@@ -333,10 +333,23 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let mut radii = Vec::new();
     for set in sets {
         let radius = need_num(set, "radius_mm", &what)?;
+        if radius <= 0.0 {
+            return Err(format!("{what}: radius must be positive"));
+        }
         let points: Vec<Value> = arr_of(set, "edges")
             .iter()
-            .filter_map(|e| e.get("point").cloned())
-            .collect();
+            .map(|e| {
+                let point = need_val(e, "point", &what)?;
+                if point.as_array().map_or(true, |p| {
+                    p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
+                }) {
+                    return Err(format!(
+                        "{what}: edge point must have three numeric coordinates"
+                    ));
+                }
+                Ok(point.clone())
+            })
+            .collect::<Result<_, String>>()?;
         if points.is_empty() {
             return Err(format!("{what}: an edge set has no edge points"));
         }
@@ -344,6 +357,9 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         edges.extend(points);
     }
     let mut params = json!({"name": name, "edges": edges, "radius": radii[0]});
+    if let Some(chain) = item.get("tangent_chain").and_then(Value::as_bool) {
+        params["tangent_chain"] = json!(chain);
+    }
     if sets.len() > 1 {
         params["edge_radii"] = json!(radii);
         params["tangent_chain"] = json!(false);
@@ -535,6 +551,29 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn fillet_refuses_partial_edge_sets_and_keeps_explicit_selection() {
+        let mut item = json!({"name":"Round", "tangent_chain":false,
+            "edge_sets":[{"radius_mm":2, "edges":[{"point":[1,2,3]}]}]});
+        let mut commands = Vec::new();
+        emit_fillet(&item, &mut commands).unwrap();
+        assert_eq!(
+            commands,
+            vec![cmd(
+                "solid.fillet",
+                json!({
+                    "name":"Round", "edges":[[1,2,3]], "radius":2.0, "tangent_chain":false
+                })
+            )]
+        );
+        item["edge_sets"][0]["edges"] = json!([{"point":[1,2,3]}, {}]);
+        assert!(emit_fillet(&item, &mut Vec::new()).is_err());
+        item["edge_sets"][0]["edges"] = json!([{"point":[1,2]}]);
+        assert!(emit_fillet(&item, &mut Vec::new()).is_err());
+        item["edge_sets"][0]["radius_mm"] = json!(-1);
+        assert!(emit_fillet(&item, &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn unsupported_feature_names_the_missing_translation() {
