@@ -448,7 +448,7 @@ def test_new_body_name_is_read_after_the_feature():
 
 @pytest.mark.parametrize("feature_attrs, set_attrs", [({"isG2": True}, {}), ({}, {"continuity": 2})])
 def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs):
-    es = obj("ConstantRadiusFilletEdgeSet", isChordLength=False, **set_attrs)
+    es = obj("ConstantRadiusFilletEdgeSet", isChordLength=False, edges=[obj("BRepEdge", pointOnEdge=fakes.pt(0, 0, 0))], **set_attrs)
     fillet = obj("FilletFeature", edgeSets=[es], **feature_attrs)
     design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
     model = extract_design(fakes.fake_app(), design)
@@ -680,3 +680,38 @@ def test_split_result_geometry_and_names():
     assert results[0]["volume_mm3"] == 6000
     assert results[0]["center_of_mass_mm"] == [30, 15, 5]
     assert results[1]["bounds_mm"] == [[0, 0, 0], [20, 30, 10]]
+
+
+@pytest.mark.parametrize("feature_g2", [False, True])
+@pytest.mark.parametrize("failure", [None, "curve", "side", "start", "end", "missing"])
+def test_curvature_fillet_brep_conditions(feature_g2, failure):
+    side1 = obj("BRepFace", geometry=obj("Plane"))
+    side2 = obj("BRepFace", geometry=obj("Plane"))
+    ends = [obj("BRepFace", geometry=obj("Plane")) for _ in range(2)]
+    vertices = [obj("BRepVertex", edges=[obj("BRepEdge", faces=[side1, side2, end])]) for end in ends]
+    edge = obj("BRepEdge", geometry=obj("Line3D"), faces=[side1, side2],
+               startVertex=vertices[0], endVertex=vertices[1], pointOnEdge=fakes.pt(0, 0, .5))
+    if failure == "curve":
+        edge.geometry = obj("Arc3D")
+    elif failure == "side":
+        side1.geometry = obj("Cylinder")
+    elif failure in ("start", "end"):
+        ends[0 if failure == "start" else 1].geometry = obj("Cylinder")
+    elif failure == "missing":
+        vertices[0].edges = []
+    es = obj("ConstantRadiusFilletEdgeSet", radius=fakes.param(.2), edges=[edge],
+             continuity=1 if feature_g2 else 2)
+    feature = obj("FilletFeature", edgeSets=[es], isG2=feature_g2)
+    design, _ = box_design([fakes.timeline_object(feature, "Fillet1")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    if failure:
+        assert entry["kind"] == "unsupported"
+        expected = {"curve": "Line3D", "side": "adjacent faces", "start": "startVertex",
+                    "end": "endVertex", "missing": "startVertex"}[failure]
+        assert expected in entry["reason"]
+    else:
+        assert entry["type"] == "curvature"
+        assert entry["tangent_chain"] is False
+        assert entry["edge_sets"][0]["radius_mm"] == 2
+        validate(model)

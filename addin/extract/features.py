@@ -350,23 +350,49 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
             "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
 
 
+def _check_curvature_edge(edge):
+    prefix = "curvature (G2) fillet: "
+    if type_name(getattr(edge, "geometry", None)) != "Line3D":
+        raise Unsupported(prefix + "edge geometry is not Line3D")
+    faces = items(getattr(edge, "faces", None))
+    if len(faces) != 2 or any(type_name(getattr(f, "geometry", None)) != "Plane" for f in faces):
+        raise Unsupported(prefix + "edge must have two planar adjacent faces")
+    adjacent = {token(f) for f in faces}
+    for label in ("startVertex", "endVertex"):
+        vertex = getattr(edge, label, None)
+        ends = {}
+        for incident in items(getattr(vertex, "edges", None)):
+            for face in items(getattr(incident, "faces", None)):
+                if token(face) not in adjacent:
+                    ends[token(face)] = face
+        if len(ends) != 1 or any(type_name(getattr(f, "geometry", None)) != "Plane" for f in ends.values()):
+            raise Unsupported(prefix + label + " must have one planar end face")
+
+
 def extract_fillet(feature, tid, name, suppressed, ctx):
-    if bool(getattr(feature, "isG2", False)):
-        raise Unsupported("curvature (G2) fillet continuity")
+    feature_g2 = bool(getattr(feature, "isG2", False))
+    types = set()
     if getattr(feature, "isRollingBallCorner", True) is False:
         raise Unsupported("setback fillet corners")
     sets = []
     for es in items(feature.edgeSets):
         if type_name(es) != "ConstantRadiusFilletEdgeSet":
             raise Unsupported("only constant-radius fillets are supported")
-        if int(getattr(es, "continuity", 1) or 1) != 1:
-            raise Unsupported("curvature (G2) fillet continuity")
+        continuity = int(getattr(es, "continuity", 1))
+        if continuity not in (1, 2):
+            raise Unsupported("fillet continuity is neither tangent nor curvature (G2)")
+        curvature = feature_g2 or continuity == 2
+        types.add("curvature" if curvature else "constant")
+        if len(types) > 1:
+            raise Unsupported("mixed tangent and curvature (G2) edge sets")
         if bool(getattr(es, "isChordLength", False)):
             raise Unsupported("chord-length fillets are not supported")
         edges = []
         for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
             if not hasattr(edge, "pointOnEdge"):
                 raise Unsupported("fillet face or feature selections are not edge selections")
+            if curvature:
+                _check_curvature_edge(edge)
             edges.append({"point": units.point3_mm(edge.pointOnEdge)})
         if not edges:
             raise Unsupported("a fillet with no readable edges")
@@ -376,6 +402,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     return {
         "id": tid, "name": name, "kind": "fillet", "suppressed": suppressed,
         "edge_sets": sets,
+        **({"type": "curvature", "tangent_chain": False} if "curvature" in types else {}),
     }
 
 

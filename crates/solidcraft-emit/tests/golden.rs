@@ -403,3 +403,8 @@ fn ambiguous_split_names_are_refused() {
         .any(|w| w.contains("ambiguous result centroid")));
     assert!(!emitted.script.to_string().contains("body.rename"));
 }
+
+#[test]
+fn box_curvature_fillet_matches_golden() {
+    check("box_curvature_fillet");
+}

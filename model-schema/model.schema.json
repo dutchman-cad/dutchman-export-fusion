@@ -285,6 +285,7 @@
     },
     "fillet": {
       "properties": {
+        "type": { "enum": ["constant", "curvature"] },
         "tangent_chain": { "type": "boolean", "description": "False selects exactly the evaluated edges, without expanding tangent chains." },
         "kind": { "const": "fillet" },
         "edge_sets": {

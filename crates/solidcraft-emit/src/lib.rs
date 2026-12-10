@@ -574,6 +574,11 @@ fn emit_sweep(
 fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let name = need_str(item, "name", "fillet")?;
     let what = format!("fillet {name}");
+    let fillet_type = match item.get("type") {
+        None => "constant",
+        Some(Value::String(value)) if value == "constant" || value == "curvature" => value.as_str(),
+        _ => return Err(format!("{what}: unsupported fillet type")),
+    };
     let sets = arr_of(item, "edge_sets");
     if sets.is_empty() {
         return Err(format!("{what}: no edge sets"));
@@ -608,6 +613,10 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let mut params = json!({"name": name, "edges": edges, "radius": radii[0]});
     if let Some(chain) = item.get("tangent_chain").and_then(Value::as_bool) {
         params["tangent_chain"] = json!(chain);
+    }
+    if fillet_type == "curvature" {
+        params["type"] = json!("curvature");
+        params["tangent_chain"] = json!(false);
     }
     if sets.len() > 1 {
         params["edge_radii"] = json!(radii);
