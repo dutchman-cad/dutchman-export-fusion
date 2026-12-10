@@ -169,9 +169,12 @@ fn profiles_param(item: &Value) -> Option<Value> {
     if profiles.is_empty() {
         return None;
     }
+    // SolidCraft takes one profile form per command: points only when every profile has an
+    // interior point, else every profile by its loops.
+    let points = uses_points(item);
     let mut out = Vec::new();
     for prof in profiles {
-        if let Some(point) = prof.get("point") {
+        if let (true, Some(point)) = (points, prof.get("point")) {
             out.push(json!({"point": point}));
             continue;
         }
@@ -188,6 +191,12 @@ fn profiles_param(item: &Value) -> Option<Value> {
         out.push(json!({"loops": ls}));
     }
     Some(Value::Array(out))
+}
+
+/// Whether every profile of the feature is picked by an interior point.
+fn uses_points(item: &Value) -> bool {
+    let profiles = arr_of(item, "profiles");
+    !profiles.is_empty() && profiles.iter().all(|p| p.get("point").is_some())
 }
 
 fn operation_of(item: &Value) -> &str {
@@ -260,10 +269,7 @@ fn emit_extrude(
     }
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if arr_of(item, "profiles")
-            .iter()
-            .any(|p| p.get("point").is_some())
-        {
+        if uses_points(item) {
             p.insert("exact_regions".into(), json!(true));
         }
     }
@@ -308,10 +314,7 @@ fn emit_revolve(
     p.insert("operation".into(), json!(operation_of(item)));
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if arr_of(item, "profiles")
-            .iter()
-            .any(|p| p.get("point").is_some())
-        {
+        if uses_points(item) {
             p.insert("exact_regions".into(), json!(true));
         }
     }
