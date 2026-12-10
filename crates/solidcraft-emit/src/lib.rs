@@ -637,8 +637,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         })();
         if let Err(reason) = result {
             commands.truncate(checkpoint);
-            if reason.contains("extrude_single_body_multiple_regions")
-                || reason.contains("two-sided extrusion extents must have opposite directions")
+            if reason.contains("two-sided extrusion extents must have opposite directions")
                 || reason.contains("extrude_new_body_result_unverified")
             {
                 return Err(format!("{name}: {reason}"));
