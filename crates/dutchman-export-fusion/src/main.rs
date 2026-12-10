@@ -81,7 +81,9 @@ fn read_json(path: &Path) -> Result<Value, String> {
 // Numeric names avoid treating Fusion feature/body names as filesystem paths.
 fn write_step_sidecars(model: &mut Value, output: &Path) -> Result<(), String> {
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
-    let stem = output.file_name().and_then(|s| s.to_str())
+    let stem = output
+        .file_name()
+        .and_then(|s| s.to_str())
         .ok_or("output filename is not UTF-8")?;
     let mut manifest = Vec::new();
     if let Some(timeline) = model.get_mut("timeline").and_then(Value::as_array_mut) {
@@ -102,8 +104,7 @@ fn write_step_sidecars(model: &mut Value, output: &Path) -> Result<(), String> {
     if !manifest.is_empty() {
         let path = parent.join(format!("{stem}.sidecars.json"));
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text)
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(())
 }

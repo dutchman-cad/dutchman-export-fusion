@@ -556,7 +556,8 @@ mod empty_base_tests {
     fn empty_base_has_no_commands_or_warnings() {
         let result = emit(&json!({"schema": MODEL_SCHEMA, "timeline": [
             {"kind": "empty_base", "name": "Empty base"}
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         assert_eq!(result.script["commands"], json!([]));
         assert!(result.warnings.is_empty());
     }
