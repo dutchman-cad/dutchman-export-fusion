@@ -333,9 +333,13 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let mut radii = Vec::new();
     for set in sets {
         let radius = need_num(set, "radius_mm", &what)?;
-        let points: Vec<Value> = arr_of(set, "edges").iter()
-            .filter_map(|e| e.get("point").cloned()).collect();
-        if points.is_empty() { return Err(format!("{what}: an edge set has no edge points")); }
+        let points: Vec<Value> = arr_of(set, "edges")
+            .iter()
+            .filter_map(|e| e.get("point").cloned())
+            .collect();
+        if points.is_empty() {
+            return Err(format!("{what}: an edge set has no edge points"));
+        }
         radii.extend(points.iter().map(|_| json!(radius)));
         edges.extend(points);
     }
@@ -448,50 +452,56 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         }
         let checkpoint = commands.len();
         let result = (|| -> Result<(), String> {
-        match kind {
-            "sketch" => {
-                emit_sketch(item, &mut commands)?;
-                if let Some(id) = str_of(item, "id") {
-                    sketches.insert(id.to_string(), name.to_string());
+            match kind {
+                "sketch" => {
+                    emit_sketch(item, &mut commands)?;
+                    if let Some(id) = str_of(item, "id") {
+                        sketches.insert(id.to_string(), name.to_string());
+                    }
+                }
+                "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
+                "mirror" => {
+                    let selection = if item.get("bodies").is_some() {
+                        "bodies"
+                    } else {
+                        "features"
+                    };
+                    let mut params = Map::new();
+                    params.insert(
+                        selection.into(),
+                        need_val(item, selection, "mirror")?.clone(),
+                    );
+                    params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
+                    commands.push(cmd("solid.mirror", Value::Object(params)));
+                }
+                "split" => commands.push(cmd(
+                    "solid.split_body",
+                    json!({
+                        "body": need_str(item, "body", "split")?,
+                        "plane": need_val(item, "plane", "split")?,
+                    }),
+                )),
+                "revolve" => emit_revolve(item, &sketches, &mut commands)?,
+                "fillet" => emit_fillet(item, &mut commands)?,
+                "hole" => emit_hole(item, &mut commands)?,
+                // Sketches carry evaluated frames; no standalone plane command is needed.
+                "construction_plane" => {
+                    need_val(item, "plane", "construction plane")?;
+                }
+                "unsupported" => {
+                    let ty = str_of(item, "fusion_type").unwrap_or("unknown");
+                    let reason = str_of(item, "reason").unwrap_or(
+                        "Fusion feature has no evaluated geometry translation in this model",
+                    );
+                    return Err(format!("{name}: {ty}: {reason}"));
+                }
+                other => {
+                    return Err(format!(
+                        "{name}: model feature kind {other:?} has no geometry translation"
+                    ))
                 }
             }
-            "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
-            "mirror" => {
-                let selection = if item.get("bodies").is_some() {
-                    "bodies"
-                } else {
-                    "features"
-                };
-                let mut params = Map::new();
-                params.insert(
-                    selection.into(),
-                    need_val(item, selection, "mirror")?.clone(),
-                );
-                params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
-                commands.push(cmd("solid.mirror", Value::Object(params)));
-            }
-            "split" => commands.push(cmd(
-                "solid.split_body",
-                json!({
-                    "body": need_str(item, "body", "split")?,
-                    "plane": need_val(item, "plane", "split")?,
-                }),
-            )),
-            "revolve" => emit_revolve(item, &sketches, &mut commands)?,
-            "fillet" => emit_fillet(item, &mut commands)?,
-            "hole" => emit_hole(item, &mut commands)?,
-            // Sketches carry evaluated frames; no standalone plane command is needed.
-            "construction_plane" => {
-                need_val(item, "plane", "construction plane")?;
-            }
-            "unsupported" => {
-                let ty = str_of(item, "fusion_type").unwrap_or("unknown");
-                let reason = str_of(item, "reason").unwrap_or("Fusion feature has no evaluated geometry translation in this model");
-                return Err(format!("{name}: {ty}: {reason}"));
-            }
-            other => return Err(format!("{name}: model feature kind {other:?} has no geometry translation")),
-        }
-        Ok(())
+            Ok(())
         })();
         if let Err(reason) = result {
             commands.truncate(checkpoint);
@@ -521,7 +531,6 @@ pub fn normalize_numbers(v: &Value) -> Value {
         other => other.clone(),
     }
 }
-
 
 #[cfg(test)]
 mod refusal_tests {

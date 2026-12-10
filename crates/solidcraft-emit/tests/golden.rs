@@ -260,8 +260,10 @@ fn profiles_without_a_point_each_keep_every_profile_on_loops() {
 fn supported_commands_survive_a_refused_item() {
     let mut model = read(repo_root().join("tests/models/box.json"));
     let baseline = emit(&model).unwrap().script;
-    model["timeline"].as_array_mut().unwrap().insert(0,
-        json!({"kind":"unsupported", "name":"Removed", "reason":"no body-delete command"}));
+    model["timeline"].as_array_mut().unwrap().insert(
+        0,
+        json!({"kind":"unsupported", "name":"Removed", "reason":"no body-delete command"}),
+    );
     let result = emit(&model).unwrap();
     assert_eq!(result.script, baseline);
     assert!(result.warnings[0].contains("Removed"));
@@ -270,11 +272,12 @@ fn supported_commands_survive_a_refused_item() {
 #[test]
 fn several_fillet_radii_are_one_command() {
     let result = emit(&json!({"schema": "dutchman-export.model/1", "timeline": [
-        {"kind":"fillet", "name":"Rounds", "edge_sets":[
-            {"radius_mm":1, "edges":[{"point":[1,0,0]}]},
-            {"radius_mm":2, "edges":[{"point":[0,1,0]}]}
-        ]}]})).unwrap();
+    {"kind":"fillet", "name":"Rounds", "edge_sets":[
+        {"radius_mm":1, "edges":[{"point":[1,0,0]}]},
+        {"radius_mm":2, "edges":[{"point":[0,1,0]}]}
+    ]}]}))
+    .unwrap();
     let commands = result.script["commands"].as_array().unwrap();
     assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0]["params"]["edge_radii"], json!([1.0,2.0]));
+    assert_eq!(commands[0]["params"]["edge_radii"], json!([1.0, 2.0]));
 }
