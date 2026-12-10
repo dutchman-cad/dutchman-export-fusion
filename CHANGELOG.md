@@ -10,6 +10,8 @@ All notable changes to this project are listed here.
   all, up to a face or plane, start offsets, tapers), revolves, constant-radius fillets,
   holes (simple, counterbore, countersink, drill tips), mirrors and splits. Profiles are
   picked by region. Features it can't rebuild stop with a named reason.
+- A feature it can't rebuild is skipped with its reason and the rest of the design still
+  exports; it never writes a shape that differs from Fusion's without a warning.
 - The export never changes your design: it reads each feature with the timeline rolled to
   it, always puts the timeline back, never saves, and stops with an error if a body's
   volume, area or center of mass changed.
