@@ -329,28 +329,22 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if sets.is_empty() {
         return Err(format!("{what}: no edge sets"));
     }
-    for (i, set) in sets.iter().enumerate() {
-        let edges: Vec<Value> = arr_of(set, "edges")
-            .iter()
-            .filter_map(|e| e.get("point").cloned())
-            .collect();
-        if edges.is_empty() {
-            return Err(format!("{what}: an edge set has no edge points"));
-        }
-        let set_name = if i == 0 {
-            name.to_string()
-        } else {
-            format!("{name}_{}", i + 1)
-        };
-        out.push(cmd(
-            "solid.fillet",
-            json!({
-                "edges": edges,
-                "radius": need_num(set, "radius_mm", &what)?,
-                "name": set_name,
-            }),
-        ));
+    let mut edges = Vec::new();
+    let mut radii = Vec::new();
+    for set in sets {
+        let radius = need_num(set, "radius_mm", &what)?;
+        let points: Vec<Value> = arr_of(set, "edges").iter()
+            .filter_map(|e| e.get("point").cloned()).collect();
+        if points.is_empty() { return Err(format!("{what}: an edge set has no edge points")); }
+        radii.extend(points.iter().map(|_| json!(radius)));
+        edges.extend(points);
     }
+    let mut params = json!({"name": name, "edges": edges, "radius": radii[0]});
+    if sets.len() > 1 {
+        params["edge_radii"] = json!(radii);
+        params["tangent_chain"] = json!(false);
+    }
+    out.push(cmd("solid.fillet", params));
     Ok(())
 }
 
@@ -426,7 +420,7 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 /// Emit a SolidCraft command script from a model.
 ///
 /// Suppressed timeline items are skipped with warnings. Unsupported or
-/// incomplete active items stop emission to prevent partial geometry.
+/// incomplete active items are skipped with named warnings.
 pub fn emit(model: &Value) -> Result<Emitted, String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
@@ -452,6 +446,8 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             warnings.push(format!("{kind} {name}: suppressed, skipped"));
             continue;
         }
+        let checkpoint = commands.len();
+        let result = (|| -> Result<(), String> {
         match kind {
             "sketch" => {
                 emit_sketch(item, &mut commands)?;
@@ -495,6 +491,12 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             }
             other => return Err(format!("{name}: model feature kind {other:?} has no geometry translation")),
         }
+        Ok(())
+        })();
+        if let Err(reason) = result {
+            commands.truncate(checkpoint);
+            warnings.push(format!("{kind} {name}: {reason}; skipped"));
+        }
     }
 
     Ok(Emitted {
@@ -530,7 +532,8 @@ mod refusal_tests {
         let model = json!({"schema": MODEL_SCHEMA, "timeline": [
             {"kind": "unsupported", "name": "RemoveBody-Body", "fusion_type": "RemoveFeature"}
         ]});
-        let reason = emit(&model).err().expect("refusal");
+        let emitted = emit(&model).expect("partial emission");
+        let reason = emitted.warnings.join("\n");
         assert!(reason.contains("RemoveBody-Body"));
         assert!(reason.contains("no evaluated geometry translation"));
     }

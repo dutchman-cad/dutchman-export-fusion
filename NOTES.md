@@ -1,29 +1,39 @@
-Round 5 coverage
+Round 5b
+========
 
-Geometry comparison reviewed from the supplied run's emitted scripts and body
-validation reports. E01e loses 3 mm of end position with start_offset; E03a swaps
-split body names; F15c loses half the angular sweep; F36a changes geometry by
-applying radius sets sequentially; P20a/P20b miss through-all cuts. These classes
-now refuse explicitly: offset starts, splits, partial/two-sided revolves,
-multiple fillet sets, and through-all extrudes. These are conservative refusals,
-including some recipes that may previously have rebuilt successfully.
+E01e: remove the offset-start family refusal. To-entity endpoints are measured
+from the sketch plane in Fusion; subtract the evaluated start offset when
+converting that endpoint to a SolidCraft distance. Keep the signed normal offset.
+Distance extents remain lengths from their start.
 
-Hole OneSideToExtentDefinition reads toEntity directly, never a nonexistent
-extent member. BaseFeature STEP export uses an isolated single-body Component
-(the STEP geometry argument), catches API rejection with a named reason, and
-retains temporary file cleanup and the existing never-save/preservation guard.
-Multi-body components refuse rather than export unrelated geometry.
+E03a: restore planar split extraction and reverse the tool normal to exchange
+the retained and split halves. The 0.60.1 catalog exposes body_names for new
+bodies only, not the changed original body; its reply distinguishes created_bodies
+from changed_bodies. This normal correction still needs real E03a validation;
+the catalog does not document the geometric ordering of the halves.
 
-SolidCraft 0.60.1 command catalogue inspected. No body-delete command exists;
-RemoveFeature refuses explicitly. component.insert_design accepts STEP paths,
-but this exporter has no persistent sidecar path or linked-component identity
-mapping. Keep the STEP payload and name that limitation rather than claim an
-inline STEP import works. No source document is saved or modified.
+F15c: remove partial/two-sided revolve refusal. Fusion symmetric extentType is
+1 (2 means two sides). Serialize twice the symmetric half angle; SolidCraft's
+symmetric angle is total sweep. Preserve angle2 for independent second sides.
 
-Unexpected extraction failures no longer expose Python exception text as the
-reason. Unknown feature types name the missing geometry translation. Active
-unsupported items stop Rust emission rather than produce partial geometry.
+F36a: the 0.60.1 solid.fillet catalog supports edge_radii, in edges order,
+with tangent_chain false. Emit multiple radius sets together in one command.
+Retain the single-set command form. G2, chord and setback refusals remain.
 
-Validation: Python fake suite: 70 passed. Rust regression tests updated/added;
-not run (cargo prohibited in this lane). GitHub CI and real Fusion rerun remain
-required, especially the one-side hole target and isolated-component STEP API.
+P20a/P20b: project every bounding-box corner of every participant onto the
+profile normal, accounting for the start offset. Use the full maximum reach
+plus 1 mm clearance, with the requested direction or both sides. Refuse missing
+participant bounds specifically. Mixed distance/through-all two-side extents
+still lack extraction support; two through-all extents are supported.
+
+Emission: unsupported and malformed items produce named warnings. Roll back
+commands from an incomplete item and continue emitting subsequent items. Schema
+and top-level extraction errors remain fatal. Added Rust regression coverage for
+partial emission and simultaneous radii; Rust tests must run in GitHub CI.
+
+Keep round 5's OneSideToExtent hole handling, isolated-component STEP export,
+RemoveFeature reason, and exception-text-free extraction reasons.
+
+Validation: Python fake API regression suite; see .lane/pytest-r5b.log.
+No cargo invoked. Actual mismatch-file volume/body-identity checks remain for
+SolidCraft/Fusion validation, particularly E03a's retained half mapping.

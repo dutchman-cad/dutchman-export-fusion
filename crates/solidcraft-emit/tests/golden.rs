@@ -62,7 +62,7 @@ fn wrong_schema_is_refused() {
 }
 
 #[test]
-fn active_unsupported_items_stop_emission() {
+fn active_unsupported_items_keep_partial_model() {
     let model = json!({
         "schema": "dutchman-export.model/1",
         "timeline": [
@@ -70,7 +70,8 @@ fn active_unsupported_items_stop_emission() {
             {"id": "t2", "name": "Fillet1", "kind": "fillet", "suppressed": true}
         ]
     });
-    assert!(emit(&model).err().expect("refusal").contains("LoftFeature"));
+    let result = emit(&model).unwrap();
+    assert!(result.warnings.iter().any(|w| w.contains("LoftFeature")));
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn an_extrude_of_an_unknown_sketch_is_an_error() {
              "operation": "new", "extent": {"type": "distance", "distance_mm": 1.0, "direction": "positive"}}
         ]
     });
-    assert!(emit(&model).is_err());
+    assert!(emit(&model).unwrap().warnings[0].contains("sketch nope"));
 }
 
 #[test]
@@ -96,7 +97,7 @@ fn refusal_reason_survives_emission() {
         {"kind": "unsupported", "name": "Base", "fusion_type": "BaseFeature",
          "reason": "no serialized B-rep"}
     ]});
-    assert!(emit(&model).err().expect("refusal").contains("no serialized B-rep"));
+    assert!(emit(&model).unwrap().warnings[0].contains("no serialized B-rep"));
 }
 
 #[test]
@@ -253,4 +254,27 @@ fn profiles_without_a_point_each_keep_every_profile_on_loops() {
         ])
     );
     assert!(params.get("exact_regions").is_none());
+}
+
+#[test]
+fn supported_commands_survive_a_refused_item() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let baseline = emit(&model).unwrap().script;
+    model["timeline"].as_array_mut().unwrap().insert(0,
+        json!({"kind":"unsupported", "name":"Removed", "reason":"no body-delete command"}));
+    let result = emit(&model).unwrap();
+    assert_eq!(result.script, baseline);
+    assert!(result.warnings[0].contains("Removed"));
+}
+
+#[test]
+fn several_fillet_radii_are_one_command() {
+    let result = emit(&json!({"schema": "dutchman-export.model/1", "timeline": [
+        {"kind":"fillet", "name":"Rounds", "edge_sets":[
+            {"radius_mm":1, "edges":[{"point":[1,0,0]}]},
+            {"radius_mm":2, "edges":[{"point":[0,1,0]}]}
+        ]}]})).unwrap();
+    let commands = result.script["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["params"]["edge_radii"], json!([1.0,2.0]));
 }

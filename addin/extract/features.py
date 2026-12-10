@@ -125,12 +125,11 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
-    if abs(start_offset) > 1e-9:
-        raise Unsupported("offset extrude start: SolidCraft start offset does not preserve Fusion end position")
 
     extent = None
     two = bool(getattr(feature, "hasTwoExtents", False))
-    if two:
+    both_through = two and all(type_name(e) == "ThroughAllExtentDefinition" for e in (feature.extentOne, feature.extentTwo))
+    if two and not both_through:
         e1, e2 = feature.extentOne, feature.extentTwo
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
             extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
@@ -158,12 +157,32 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
                 raise Unsupported("to-entity extrude target is not parallel to the profile")
             delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
-            distance = dot(delta, n)
+            distance = dot(delta, n) - start_offset
             offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
             distance += offset if distance >= 0 else -offset
             extent = geometry.extrude_extent("one_side", distance)
         elif kind == "ThroughAllExtentDefinition":
-            raise Unsupported("through-all extrude: Fusion direction and participant bounds cannot be translated reliably")
+            bodies = items(getattr(feature, "participantBodies", None))
+            if not bodies:
+                bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
+            origin, _, _, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
+            origin = units.point3_mm(origin)
+            normal = geometry.normalize(units.vector3(normal))
+            import itertools
+            projections = []
+            for body in bodies:
+                box = getattr(body, "boundingBox", None)
+                if box is None:
+                    raise Unsupported("through-all participant has no evaluated bounds")
+                for corner in itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint))):
+                    projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
+            if not projections:
+                raise Unsupported("through-all extrude has no evaluated participant bounds")
+            direction = int(getattr(feature, "extentDirection", getattr(defn, "direction", 0)))
+            reach = max(abs(v) for v in projections) + 1.0
+            extent = geometry.extrude_extent("one_side", -reach if direction == 1 else reach)
+            if direction == 2 or two:
+                extent = geometry.extrude_extent("two_sides", reach, reach)
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
@@ -212,7 +231,7 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
-    symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 2
+    symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 1
     try:
         angle_two = param_value(getattr(feature, "angleTwo", None), 0.0)
     except RuntimeError:
@@ -228,8 +247,6 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         angle = units.rad_to_deg(param_value(defn.angle))
     if abs(angle) <= 1e-9 or abs(angle) > 360 + 1e-9:
         raise Unsupported(f"a revolve angle of {angle:g} degrees")
-    if abs(angle) < 360 - 1e-9 or symmetric or abs(angle_two) > 1e-9:
-        raise Unsupported("partial or two-sided revolve: angular start and sweep cannot be preserved")
     return {
         "id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs,
@@ -244,8 +261,6 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         raise Unsupported("curvature (G2) fillet continuity")
     if getattr(feature, "isRollingBallCorner", True) is False:
         raise Unsupported("setback fillet corners")
-    if len(items(feature.edgeSets)) > 1:
-        raise Unsupported("multiple fillet radius sets require simultaneous blending; sequential fillets change geometry")
     sets = []
     for es in items(feature.edgeSets):
         if type_name(es) != "ConstantRadiusFilletEdgeSet":
@@ -419,7 +434,19 @@ def extract_move(feature, tid, name, suppressed, ctx):
 
 
 def extract_split(feature, tid, name, suppressed, ctx):
-    raise Unsupported("split body: SolidCraft assigns the original body name to the opposite half; downstream body identities cannot be preserved")
+    tool = getattr(feature, "splittingTool", None)
+    plane = getattr(tool, "geometry", None)
+    body = getattr(feature, "splitBody", None)
+    if plane is None and hasattr(tool, "normal"):
+        plane = tool
+    if body is None:
+        bodies = items(getattr(feature, "bodies", None))
+        body = bodies[0] if bodies else None
+    if body is None or plane is None or not hasattr(plane, "normal"):
+        raise Unsupported("split requires an evaluated plane and a named body")
+    return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
+            "body": str(body.name), "plane": {"origin": units.point3_mm(plane.origin),
+            "normal": [-v for v in geometry.normalize(units.vector3(plane.normal))]}}
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):

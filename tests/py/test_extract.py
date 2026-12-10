@@ -103,8 +103,8 @@ def test_symmetric_and_through_all_extents():
     ext.operation = 1
     ext.participantBodies = [NS(name="Body1", boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))]
     model = extract_design(fakes.fake_app(), design)
-    assert "through-all extrude" in model["timeline"][1]["reason"]
-    assert model["timeline"][1]["kind"] == "unsupported"
+    assert model["timeline"][1]["extent"]["direction"] == "negative"
+    assert model["timeline"][1]["extent"]["distance_mm"] == 11
 
 
 def test_two_sided_extent():
@@ -271,10 +271,7 @@ def test_revolve_angle_one(angle):
               axis=axis, angleOne=fakes.param(math.radians(angle)), angleTwo=None)
     design.timeline.item(1).entity = rev
     model = extract_design(fakes.fake_app(), design)
-    if angle == 360:
-        assert model["timeline"][1]["angle_deg"] == pytest.approx(angle)
-    else:
-        assert "angular start and sweep" in model["timeline"][1]["reason"]
+    assert model["timeline"][1]["angle_deg"] == pytest.approx(angle)
     validate(model)
 
 
@@ -401,13 +398,14 @@ def test_revolve_extents(symmetric, second, first, total):
         axis=sketch.sketchCurves.sketchLines[0],
         angleOne=fakes.param(math.radians(first)), angleTwo=fakes.param(math.radians(second)))
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
-    assert 'angular start and sweep' in entry['reason']
+    assert entry['angle_deg'] == pytest.approx(total)
+    assert entry['angle2_deg'] == pytest.approx(second)
 
 
 def test_start_offset():
     design, _ = box_design()
     design.timeline.item(1).entity.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.5))
-    assert 'offset extrude start' in extract_design(fakes.fake_app(), design)['timeline'][1]['reason']
+    assert extract_design(fakes.fake_app(), design)['timeline'][1]['start_offset_mm'] == 5
 
 
 def test_planar_feature_mirror_and_split():
@@ -417,7 +415,7 @@ def test_planar_feature_mirror_and_split():
     design, _ = box_design([fakes.timeline_object(mirror, 'Mirror'), fakes.timeline_object(split, 'Split')])
     entries = extract_design(fakes.fake_app(), design)['timeline']
     assert entries[-2]['features'] == ['Extrude1']
-    assert 'split body' in entries[-1]['reason']
+    assert entries[-1]['kind'] == 'split'
     validate(extract_design(fakes.fake_app(), design))
 
 
@@ -462,9 +460,7 @@ def test_split_accepts_direct_plane_and_evaluated_body():
     from extract.common import Context
     feature = NS(splittingTool=NS(origin=pt(0, 0, 1), normal=pt(0, 0, 1)),
                  bodies=[NS(name="Block")])
-    from extract.features import Unsupported
-    with pytest.raises(Unsupported, match="split body"):
-        extract_split(feature, "t1", "Split", False, Context())
+    assert extract_split(feature, "t1", "Split", False, Context())["plane"]["normal"] == [0, 0, -1]
 
 
 def test_base_step_payload_and_cleanup(tmp_path):
@@ -488,10 +484,10 @@ def test_base_step_payload_and_cleanup(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_multiple_fillet_sets_refuse_simultaneous_blend():
+def test_multiple_fillet_sets_are_not_blanket_refused():
     feature = obj("FilletFeature", edgeSets=[NS(), NS()])
     design, _ = box_design([fakes.timeline_object(feature, "Fillet")])
-    assert "simultaneous blending" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+    assert "simultaneous blending" not in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
 
 
 def test_remove_body_has_specific_reason():
@@ -508,3 +504,28 @@ def test_one_side_to_hole_reads_target_without_extent():
                      geometry=NS(origin=pt(0, 0, -2), normal=pt(0, 0, 1)))),
                  holeDiameter=fakes.param(.4))
     assert extract_hole(feature, "t1", "Hole", False, Context())["extent"]["distance_mm"] == 20
+
+
+def test_offset_to_plane_measures_length_from_start():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.3))
+    ext.extentDefinition = obj('ToEntityExtentDefinition', entity=NS(
+        geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1))))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['start_offset_mm'] == 3
+    assert entry['extent']['distance_mm'] == 17
+
+
+@pytest.mark.parametrize('direction', [0, 1, 2])
+def test_through_all_uses_corners_on_both_sides(direction):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=direction)
+    ext.operation = 1
+    ext.participantBodies = [NS(name='Body1', boundingBox=NS(
+        minPoint=pt(-1, -1, -3), maxPoint=pt(1, 1, 2)))]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent']['distance_mm'] == 31
+    if direction == 2:
+        assert entry['extent']['distance2_mm'] == 31
