@@ -244,7 +244,7 @@ def test_chord_fillet_refuses_with_reason():
     assert "chord-length" in model["timeline"][-1]["reason"]
 
 
-@pytest.mark.parametrize("kind, reason", [("BaseFeature", "serialized B-rep"),
+@pytest.mark.parametrize("kind, reason", [("BaseFeature", "body collection is unavailable"),
     ("Occurrence", "assembly occurrence"), ("MirrorFeature", "evaluated planar geometry"),
     ("MoveFeature", "identity mapping")])
 def test_explicit_refusals(kind, reason):
@@ -492,7 +492,7 @@ def test_multiple_fillet_sets_are_not_blanket_refused():
 
 def test_remove_body_has_specific_reason():
     design, _ = box_design([fakes.timeline_object(obj("RemoveFeature"), "RemoveBody-Body")])
-    assert "no body-delete command" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+    assert "requires named BRepBody inputs" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
 
 
 def test_one_side_to_hole_reads_target_without_extent():
@@ -570,3 +570,49 @@ def test_symmetric_revolve_stated_on_its_angle_extent():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['angle_deg'] == pytest.approx(180)
     assert entry['symmetric'] is True
+
+
+def test_empty_base_is_geometry_free():
+    from extract.features import extract_base, Unsupported
+    from extract.common import Context
+    assert extract_base(NS(bodies=[]), "t1", "Empty", False, Context())["kind"] == "empty_base"
+    with pytest.raises(Unsupported, match="collection is unavailable"):
+        extract_base(NS(), "t1", "Unreadable", False, Context())
+
+
+@pytest.mark.parametrize("kind", ["RemoveFeature", "MoveFeature"])
+def test_named_body_edit(kind):
+    matrix = [[0, -1, 0, 2], [1, 0, 0, 3], [0, 0, 1, 4], [0, 0, 0, 1]]
+    body = obj("BRepBody", name="Body1")
+    feature = obj(kind, bodies=[body], inputEntities=[body],
+                  definition=NS(transform=NS(getCell=lambda r, c: matrix[r][c])))
+    design, _ = box_design([fakes.timeline_object(feature, "Edit")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == ("move" if kind == "MoveFeature" else "remove")
+    assert entry["bodies"] == ["Body1"]
+    if kind == "MoveFeature":
+        assert [row[3] for row in entry["matrix"][:3]] == [20, 30, 40]
+        assert entry["matrix"][0][:3] == [0, -1, 0]
+    validate(model)
+
+
+@pytest.mark.parametrize("value", [2, -1, float("nan")])
+def test_move_rejects_nonrigid_matrix(value):
+    matrix = [[value, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    feature = obj("MoveFeature", inputEntities=[obj("BRepBody", name="Body1")],
+                  definition=NS(transform=NS(getCell=lambda r, c: matrix[r][c])))
+    design, _ = box_design([fakes.timeline_object(feature, "Move")])
+    assert extract_design(fakes.fake_app(), design)["timeline"][-1]["kind"] == "unsupported"
+
+
+def test_revolve_two_sides_angle_extent_definition():
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj("RevolveFeature", operation=3,
+        profile=fakes.profile_for(sketch), axis=sketch.sketchCurves.sketchLines[0],
+        extentDefinition=obj("TwoSidesAngleExtentDefinition",
+            angleOne=fakes.param(math.pi / 2), angleTwo=fakes.param(math.pi / 4)))
+    entry = extract_design(fakes.fake_app(), design)["timeline"][1]
+    assert entry["angle_deg"] == pytest.approx(90)
+    assert entry["angle2_deg"] == pytest.approx(45)
+    assert entry["symmetric"] is False

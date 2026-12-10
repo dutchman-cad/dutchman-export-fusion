@@ -283,6 +283,21 @@ fn several_fillet_radii_are_one_command() {
 }
 
 #[test]
+fn body_move_matches_golden() {
+    check("move");
+}
+
+#[test]
+fn body_remove_matches_golden() {
+    check("remove");
+}
+
+#[test]
+fn two_sided_revolve_matches_golden() {
+    check("revolve_two_sides");
+}
+
+#[test]
 fn sheet_face_matches_golden() {
     check("sheet_face");
 }
