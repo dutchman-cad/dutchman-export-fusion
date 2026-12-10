@@ -260,7 +260,10 @@ fn emit_extrude(
     }
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if arr_of(item, "profiles").iter().any(|p| p.get("point").is_some()) {
+        if arr_of(item, "profiles")
+            .iter()
+            .any(|p| p.get("point").is_some())
+        {
             p.insert("exact_regions".into(), json!(true));
         }
     }
@@ -305,7 +308,10 @@ fn emit_revolve(
     p.insert("operation".into(), json!(operation_of(item)));
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if arr_of(item, "profiles").iter().any(|p| p.get("point").is_some()) {
+        if arr_of(item, "profiles")
+            .iter()
+            .any(|p| p.get("point").is_some())
+        {
             p.insert("exact_regions".into(), json!(true));
         }
     }
