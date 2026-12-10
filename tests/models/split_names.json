@@ -128,6 +128,7 @@
       "body_name": "Body1"
     },
     {
+      "id": "t2s",
       "kind": "split",
       "name": "Split1",
       "body": "Body1",
@@ -186,7 +187,8 @@
             ]
           ]
         }
-      ]
+      ],
+      "suppressed": false
     },
     {
       "id": "t3",
