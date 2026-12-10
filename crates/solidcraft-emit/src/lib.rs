@@ -384,6 +384,63 @@ fn emit_revolve(
     Ok(())
 }
 
+fn emit_sweep(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "sweep")?;
+    let sketch_id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{name}: unknown profile sketch"))?;
+    let orientation = need_str(item, "orientation", name)?;
+    if !matches!(orientation, "perpendicular" | "parallel") {
+        return Err(format!("{name}: unsupported sweep orientation"));
+    }
+    for key in ["twist_deg", "taper_deg"] {
+        if num_of(item, key).unwrap_or(0.0) != 0.0 {
+            return Err(format!(
+                "{name}: sweep {key} has no verified exact translation"
+            ));
+        }
+    }
+    if item.get("rails").is_some() {
+        return Err(format!(
+            "{name}: sweep guide rails have no verified exact translation"
+        ));
+    }
+    let path = arr_of(item, "path")
+        .iter()
+        .map(|entry| {
+            let sid = need_str(entry, "sketch", name)?;
+            let sketch = sketches
+                .get(sid)
+                .ok_or_else(|| format!("{name}: unknown path sketch"))?;
+            Ok(json!({"sketch": sketch, "curve": need_str(entry, "curve", name)?}))
+        })
+        .collect::<Result<Vec<Value>, String>>()?;
+    if path.is_empty() {
+        return Err(format!("{name}: empty sweep path"));
+    }
+    let mut params = json!({"name": name, "sketch": sketch, "path": path,
+        "orientation": orientation, "operation": operation_of(item)});
+    if let Some(body) = str_of(item, "body_name") {
+        params["body_name"] = json!(body);
+    }
+    if !arr_of(item, "targets").is_empty() {
+        params["targets"] = json!(arr_of(item, "targets"));
+    }
+    if let Some(profiles) = profiles_param(item) {
+        params["profiles"] = profiles;
+        if uses_points(item) {
+            params["exact_regions"] = json!(true);
+        }
+    }
+    out.push(cmd("solid.sweep", params));
+    Ok(())
+}
+
 fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let name = need_str(item, "name", "fillet")?;
     let what = format!("fillet {name}");
@@ -569,6 +626,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     named_bodies.remove(body);
                 }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
+                "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
                 "hole" => emit_hole(item, &mut commands)?,
                 // Sketches carry evaluated frames; no standalone plane command is needed.

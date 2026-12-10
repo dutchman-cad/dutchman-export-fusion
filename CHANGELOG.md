@@ -4,6 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Add neutral-model extraction and emission for full-length sketch-path sweeps with
+  perpendicular or parallel orientation. Twist, taper, guides, partial paths and
+  paths outside exported sketches retain named refusals. Recipe validation is pending.
+
 - First version: the Fusion add-in, the neutral model schema, the `solidcraft-emit`
   library and the `dutchman-export-fusion` module program.
 - Exports sketches, construction planes, extrudes (distance, symmetric, two-sided, through

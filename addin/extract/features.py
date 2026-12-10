@@ -292,6 +292,38 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     }
 
 
+def extract_sweep(feature, tid, name, suppressed, ctx):
+    # A taper angle is not SolidCraft's linear end scale. Keep that distinction explicit.
+    for field, label in (("twistAngle", "twist"), ("taperAngle", "taper")):
+        if abs(param_value(getattr(feature, field, None), 0.0)) > 1e-12:
+            raise Unsupported("sweep " + label + " has no verified exact translation")
+    if getattr(feature, "guideRail", None) is not None or getattr(feature, "guideSurface", None) is not None:
+        raise Unsupported("sweep guide rails or guide surface have no verified exact translation")
+    for field, expected in (("distanceOne", 1.0), ("distanceTwo", 0.0)):
+        if abs(param_value(getattr(feature, field, None), expected) - expected) > 1e-12:
+            raise Unsupported("partial or two-sided sweep path has no verified exact translation")
+    orientation = int(feature.orientation)
+    if orientation not in (0, 1):
+        raise Unsupported("sweep orientation " + str(orientation))
+    sketch_id, refs = _profile_refs(feature.profile, ctx)
+    path = []
+    for entry in items(feature.path):
+        curve = getattr(entry, "entity", None)
+        parent = getattr(curve, "parentSketch", None)
+        sid = ctx.sketch_ids.get(token(parent)) if parent is not None else None
+        eid = ctx.entity_ids.get(token(curve))
+        if sid is None or eid is None:
+            raise Unsupported("sweep path is not an earlier exported sketch curve")
+        path.append({"sketch": sid, "curve": eid})
+    if not path:
+        raise Unsupported("sweep has no path curves")
+    return {"id": tid, "name": name, "kind": "sweep", "suppressed": suppressed,
+            "sketch": sketch_id, "profiles": refs, "path": path,
+            "orientation": "perpendicular" if orientation == 0 else "parallel",
+            "operation": _operation(feature, ctx, name), "body_name": _body_name(feature),
+            "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
+
+
 def extract_fillet(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isG2", False)):
         raise Unsupported("curvature (G2) fillet continuity")

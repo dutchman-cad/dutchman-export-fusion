@@ -11,6 +11,7 @@ MODEL_SCHEMA = "dutchman-export.model/1"
 _FEATURES = {
     "ExtrudeFeature": features.extract_extrude,
     "RevolveFeature": features.extract_revolve,
+    "SweepFeature": features.extract_sweep,
     "FilletFeature": features.extract_fillet,
     "HoleFeature": features.extract_hole,
     "ConstructionPlane": features.extract_plane,

@@ -330,3 +330,24 @@ fn sheet_face_and_chamfer_refuse_incomplete_or_asymmetric_inputs() {
             .any(|c| c["command"] == "sheet.manage_rules" || c["command"] == "solid.chamfer"));
     }
 }
+
+#[test]
+fn sweep_matches_golden() {
+    check("sweep");
+}
+
+#[test]
+fn sweep_refuses_missing_path_sketch_and_unverified_taper() {
+    let mut model = read(repo_root().join("tests/models/sweep.json"));
+    model["timeline"][2]["path"][0]["sketch"] = json!("missing");
+    let result = emit(&model).unwrap();
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.contains("unknown path sketch")));
+    model["timeline"][2]["path"][0]["sketch"] = json!("path");
+    model["timeline"][2]["taper_deg"] = json!(2);
+    let result = emit(&model).unwrap();
+    assert!(result.warnings.iter().any(|w| w.contains("taper_deg")));
+    assert!(!result.script.to_string().contains("solid.sweep"));
+}

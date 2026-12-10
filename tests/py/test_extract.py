@@ -616,3 +616,30 @@ def test_revolve_two_sides_angle_extent_definition():
     assert entry["angle_deg"] == pytest.approx(90)
     assert entry["angle2_deg"] == pytest.approx(45)
     assert entry["symmetric"] is False
+
+
+def test_sweep_extracts_named_sketch_path():
+    from extract.common import Context, token
+    from extract.features import extract_sweep, Unsupported
+    sketch = fakes.box_sketch()
+    ctx = Context()
+    ctx.sketch_ids[token(sketch)] = "profile"
+    profile = fakes.profile_for(sketch)
+    for loop in profile.profileLoops:
+        for pc in loop.profileCurves:
+            ctx.entity_ids[token(pc.sketchEntity)] = "edge"
+    curve = obj("SketchLine", parentSketch=sketch)
+    ctx.entity_ids[token(curve)] = "path_line"
+    feature = obj("SweepFeature", profile=profile, path=[NS(entity=curve)],
+                  orientation=0, operation=3)
+    entry = extract_sweep(feature, "sweep", "Sweep", False, ctx)
+    assert entry["path"] == [{"sketch": "profile", "curve": "path_line"}]
+    assert entry["orientation"] == "perpendicular"
+    for field in ("twistAngle", "taperAngle"):
+        setattr(feature, field, fakes.param(0.1))
+        with pytest.raises(Unsupported, match="verified exact"):
+            extract_sweep(feature, "sweep", "Sweep", False, ctx)
+        setattr(feature, field, fakes.param(0))
+    feature.guideRail = NS()
+    with pytest.raises(Unsupported, match="guide"):
+        extract_sweep(feature, "sweep", "Sweep", False, ctx)
