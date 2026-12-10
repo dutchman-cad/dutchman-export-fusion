@@ -52,11 +52,45 @@ def _profile_refs(profile_or_collection, ctx):
             for pc in items(loop.profileCurves):
                 eid = ctx.entity_ids.get(token(pc.sketchEntity))
                 if eid is None:
+                    eid = ctx.entity_ids.get(token(getattr(pc.sketchEntity, "nativeObject", None)))
+                if eid is None:
                     raise Unsupported("a profile curve is not a sketch curve of this design")
                 curves.append(eid)
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
-        refs.append({"loops": loops})
+        ref = {"loops": loops}
+        # A centroid is an exact region pick only when it is inside that profile.
+        # Fusion provides the centroid in sketch coordinates. Keep loop picks for
+        # holes and other regions whose centroid can lie outside the material.
+        if len(loops) == 1 and hasattr(prof, "areaProperties") and _centroid_inside(prof):
+            center = prof.areaProperties().centroid
+            ref["point"] = [units.cm_to_mm(center.x), units.cm_to_mm(center.y)]
+        refs.append(ref)
     return sketch_id, refs
+
+
+def _centroid_inside(profile):
+    """Check the proposed pick against the actual trimmed profile boundary."""
+    center = profile.areaProperties().centroid
+    polygon = []
+    for curve in items(items(profile.profileLoops)[0].profileCurves):
+        evaluator = curve.geometry.evaluator
+        ok, low, high = evaluator.getParameterExtents()
+        if not ok:
+            return False
+        ok, points = evaluator.getStrokes(low, high, 1e-6)
+        if not ok or len(points) < 2:
+            return False
+        if polygon:
+            distance = lambda p: (p.x-polygon[-1].x)**2 + (p.y-polygon[-1].y)**2
+            if distance(points[-1]) < distance(points[0]):
+                points = list(reversed(points))
+        polygon.extend(points)
+    inside = False
+    for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+        if (a.y > center.y) != (b.y > center.y):
+            if center.x < (b.x-a.x)*(center.y-a.y)/(b.y-a.y)+a.x:
+                inside = not inside
+    return inside
 
 
 def _dist_mm(defn):
@@ -77,6 +111,17 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     start_offset = 0.0
     if type_name(start) == "OffsetStartDefinition":
         start_offset = units.cm_to_mm(param_value(start.offset))
+    elif type_name(start) == "FromEntityStartDefinition":
+        plane = getattr(getattr(start, "entity", None), "geometry", None)
+        if plane is None or not hasattr(plane, "normal"):
+            raise Unsupported("from-entity start has no evaluated plane")
+        origin, _x, _y, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
+        n = geometry.normalize(units.vector3(normal))
+        pn = geometry.normalize(units.vector3(plane.normal))
+        if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
+            raise Unsupported("from-entity start is not parallel to the sketch")
+        start_offset = geometry.dot([a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
+        start_offset += units.cm_to_mm(param_value(getattr(start, "offset", None), 0.0))
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
@@ -115,7 +160,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             distance += offset if distance >= 0 else -offset
             extent = geometry.extrude_extent("one_side", distance)
         elif kind == "ThroughAllExtentDefinition":
-            direction = _DIRECTIONS.get(int(getattr(defn, "direction", 0)), "positive")
+            direction = _DIRECTIONS.get(int(getattr(feature, "extentDirection", getattr(defn, "direction", 0))), "positive")
             bodies = items(getattr(feature, "participantBodies", None))
             if not bodies:
                 bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
@@ -131,8 +176,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 for corner in itertools.product(*zip(lo, hi)):
                     reach = max(reach, abs(geometry.dot([a-b for a, b in zip(corner, origin)], normal)))
             if not bodies or reach == 0:
-                raise Unsupported("through-all extrude has no evaluated body bounds")
-            extent = {"type": "distance", "distance_mm": 2 * (reach + 1.0), "direction": direction}
+                extent = geometry.extrude_extent("through_all", through_direction=direction)
+            else:
+                extent = {"type": "distance", "distance_mm": 2 * (reach + 1.0), "direction": direction}
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
@@ -181,7 +227,7 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
-    symmetric = bool(getattr(feature, "isSymmetric", False))
+    symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 2
     try:
         angle_two = param_value(getattr(feature, "angleTwo", None), 0.0)
     except RuntimeError:
@@ -258,6 +304,8 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         raise Unsupported("a hole with no position")
 
     extent_def = feature.extentDefinition
+    if type_name(extent_def) == "OneSideToExtentDefinition":
+        extent_def = extent_def.extent
     kind = type_name(extent_def)
     if kind in ("DistanceExtentDefinition", "DistanceHoleExtentDefinition"):
         extent = {"type": "distance", "distance_mm": abs(_dist_mm(extent_def))}
@@ -319,7 +367,26 @@ def extract_plane(feature, tid, name, suppressed, ctx):
 
 
 def extract_base(feature, tid, name, suppressed, ctx):
-    raise Unsupported("base feature has no serialized B-rep; mass properties cannot reconstruct an imported body")
+    bodies = items(getattr(feature, "bodies", None))
+    if not bodies:
+        raise Unsupported("base feature has no bodies for serialized B-rep export")
+    import os
+    import tempfile
+    payloads = []
+    manager = feature.parentComponent.parentDesign.exportManager
+    with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
+        for index, body in enumerate(bodies):
+            path = os.path.join(directory, str(index) + ".step")
+            options = manager.createSTEPExportOptions(path, body)
+            if not manager.execute(options):
+                raise Unsupported("base feature STEP export failed")
+            with open(path, encoding="utf-8") as stream:
+                payloads.append({"name": str(body.name), "step_text": stream.read()})
+    # Preserve the payload even when the target command contract cannot consume
+    # inline STEP. Never silently pretend the imported body was rebuilt.
+    return {"id": tid, "name": name, "kind": "unsupported", "suppressed": suppressed,
+            "fusion_type": "BaseFeature", "step_bodies": payloads,
+            "reason": "SolidCraft 0.60.1 file.import opens a new design from a path; no inline STEP body command"}
 
 
 def extract_occurrence(feature, tid, name, suppressed, ctx):
@@ -353,6 +420,11 @@ def extract_split(feature, tid, name, suppressed, ctx):
     tool = getattr(feature, "splittingTool", None)
     plane = getattr(tool, "geometry", None)
     body = getattr(feature, "splitBody", None)
+    if plane is None and hasattr(tool, "normal"):
+        plane = tool
+    if body is None:
+        bodies = items(getattr(feature, "bodies", None))
+        body = bodies[0] if bodies else None
     if body is None or plane is None or not hasattr(plane, "normal"):
         raise Unsupported("split requires an evaluated plane and a named body")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,

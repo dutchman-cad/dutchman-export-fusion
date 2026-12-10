@@ -223,3 +223,17 @@ fn symmetric_revolve_retains_the_total_sweep() {
         assert!((fusion.sin() - emitted.sin()).abs() < 1e-12);
     }
 }
+
+#[test]
+fn point_profile_pick_is_an_exact_region() {
+    let model = json!({"schema": "dutchman-export.model/1", "timeline": [
+        {"kind":"sketch", "id":"s", "name":"Sketch", "plane":{"standard":"XY"}},
+        {"kind":"extrude", "name":"Lens", "sketch":"s",
+         "profiles":[{"loops":[], "point":[0,-18]}],
+         "extent":{"type":"distance", "distance_mm":10}}
+    ]});
+    let result = emit(&model).unwrap();
+    let params = &result.script["commands"][2]["params"];
+    assert_eq!(params["profiles"], json!([{"point":[0,-18]}]));
+    assert_eq!(params["exact_regions"], true);
+}

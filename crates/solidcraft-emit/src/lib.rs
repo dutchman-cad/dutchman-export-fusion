@@ -171,6 +171,10 @@ fn profiles_param(item: &Value) -> Option<Value> {
     }
     let mut out = Vec::new();
     for prof in profiles {
+        if let Some(point) = prof.get("point") {
+            out.push(json!({"point": point}));
+            continue;
+        }
         let loops = arr_of(prof, "loops");
         let ls: Vec<Value> = loops
             .iter()
@@ -256,6 +260,9 @@ fn emit_extrude(
     }
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
+        if arr_of(item, "profiles").iter().any(|p| p.get("point").is_some()) {
+            p.insert("exact_regions".into(), json!(true));
+        }
     }
     out.push(cmd("solid.extrude", Value::Object(p)));
     Ok(())
@@ -298,6 +305,9 @@ fn emit_revolve(
     p.insert("operation".into(), json!(operation_of(item)));
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
+        if arr_of(item, "profiles").iter().any(|p| p.get("point").is_some()) {
+            p.insert("exact_regions".into(), json!(true));
+        }
     }
     out.push(cmd("solid.revolve", Value::Object(p)));
     Ok(())

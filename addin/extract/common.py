@@ -36,6 +36,7 @@ class Context:
 
     def __init__(self):
         self.warnings = []
+        self.step_directory = None
         # sketch entityToken -> timeline id, and entity token -> id within its sketch
         self.sketch_ids = {}
         self.sketch_entries = {}

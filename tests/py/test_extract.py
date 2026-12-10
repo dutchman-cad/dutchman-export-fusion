@@ -453,3 +453,33 @@ def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs):
     design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
     model = extract_design(fakes.fake_app(), design)
     assert "curvature (G2)" in model["timeline"][-1]["reason"]
+
+
+def test_split_accepts_direct_plane_and_evaluated_body():
+    from extract.features import extract_split
+    from extract.common import Context
+    feature = NS(splittingTool=NS(origin=pt(0, 0, 1), normal=pt(0, 0, 1)),
+                 bodies=[NS(name="Block")])
+    result = extract_split(feature, "t1", "Split", False, Context())
+    assert result["body"] == "Block"
+    assert result["plane"]["origin"] == [0, 0, 10]
+
+
+def test_base_step_payload_and_cleanup(tmp_path):
+    from extract.features import extract_base
+    from extract.common import Context
+    class Manager:
+        def createSTEPExportOptions(self, path, body):
+            assert body.name == "Imported"
+            return path
+        def execute(self, path):
+            with open(path, "w") as stream:
+                stream.write("ISO-10303-21;\nEND-ISO-10303-21;")
+            return True
+    ctx = Context()
+    ctx.step_directory = str(tmp_path)
+    feature = NS(bodies=[NS(name="Imported")],
+                 parentComponent=NS(parentDesign=NS(exportManager=Manager())))
+    result = extract_base(feature, "t1", "Base", False, ctx)
+    assert result["step_bodies"][0]["step_text"].startswith("ISO-10303-21;")
+    assert list(tmp_path.iterdir()) == []

@@ -53,7 +53,7 @@ def _extract_timeline(design, ctx):
             continue
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
-                before = ftype not in ("Sketch", "ConstructionPlane")
+                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature")
                 if tobj.rollTo(before) is False:
                     raise RuntimeError("timeline rollback failed")
             if ftype == "Sketch":
