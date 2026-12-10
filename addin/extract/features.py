@@ -125,6 +125,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
+    if abs(start_offset) > 1e-9:
+        raise Unsupported("offset extrude start: SolidCraft start offset does not preserve Fusion end position")
+
     extent = None
     two = bool(getattr(feature, "hasTwoExtents", False))
     if two:
@@ -160,25 +163,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             distance += offset if distance >= 0 else -offset
             extent = geometry.extrude_extent("one_side", distance)
         elif kind == "ThroughAllExtentDefinition":
-            direction = _DIRECTIONS.get(int(getattr(feature, "extentDirection", getattr(defn, "direction", 0))), "positive")
-            bodies = items(getattr(feature, "participantBodies", None))
-            if not bodies:
-                bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
-            prof = items(feature.profile)[0]
-            origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
-            origin = units.point3_mm(origin)
-            normal = geometry.normalize(units.vector3(normal))
-            reach = 0.0
-            for body in bodies:
-                box = body.boundingBox
-                lo, hi = units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)
-                import itertools
-                for corner in itertools.product(*zip(lo, hi)):
-                    reach = max(reach, abs(geometry.dot([a-b for a, b in zip(corner, origin)], normal)))
-            if not bodies or reach == 0:
-                extent = geometry.extrude_extent("through_all", through_direction=direction)
-            else:
-                extent = {"type": "distance", "distance_mm": 2 * (reach + 1.0), "direction": direction}
+            raise Unsupported("through-all extrude: Fusion direction and participant bounds cannot be translated reliably")
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
@@ -243,6 +228,8 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         angle = units.rad_to_deg(param_value(defn.angle))
     if abs(angle) <= 1e-9 or abs(angle) > 360 + 1e-9:
         raise Unsupported(f"a revolve angle of {angle:g} degrees")
+    if abs(angle) < 360 - 1e-9 or symmetric or abs(angle_two) > 1e-9:
+        raise Unsupported("partial or two-sided revolve: angular start and sweep cannot be preserved")
     return {
         "id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs,
@@ -257,6 +244,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         raise Unsupported("curvature (G2) fillet continuity")
     if getattr(feature, "isRollingBallCorner", True) is False:
         raise Unsupported("setback fillet corners")
+    if len(items(feature.edgeSets)) > 1:
+        raise Unsupported("multiple fillet radius sets require simultaneous blending; sequential fillets change geometry")
     sets = []
     for es in items(feature.edgeSets):
         if type_name(es) != "ConstantRadiusFilletEdgeSet":
@@ -305,14 +294,17 @@ def extract_hole(feature, tid, name, suppressed, ctx):
 
     extent_def = feature.extentDefinition
     if type_name(extent_def) == "OneSideToExtentDefinition":
-        extent_def = extent_def.extent
+        # Hole to-extent definitions expose toEntity directly, not extent.
+        target = getattr(extent_def, "toEntity", None)
+        if target is None:
+            raise Unsupported("one-side to-entity hole: Fusion did not provide a target entity")
     kind = type_name(extent_def)
     if kind in ("DistanceExtentDefinition", "DistanceHoleExtentDefinition"):
         extent = {"type": "distance", "distance_mm": abs(_dist_mm(extent_def))}
     elif kind in ("ThroughAllExtentDefinition", "AllHoleExtentDefinition", "AllExtentDefinition"):
         extent = {"type": "through_all"}
-    elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition"):
-        plane = getattr(getattr(extent_def, "entity", None), "geometry", None)
+    elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition", "OneSideToExtentDefinition"):
+        plane = getattr(getattr(extent_def, "toEntity", None) or getattr(extent_def, "entity", None), "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("to-entity hole target has no evaluated plane")
         normal = geometry.normalize(units.vector3(plane.normal))
@@ -377,16 +369,26 @@ def extract_base(feature, tid, name, suppressed, ctx):
     with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
         for index, body in enumerate(bodies):
             path = os.path.join(directory, str(index) + ".step")
-            options = manager.createSTEPExportOptions(path, body)
-            if not manager.execute(options):
-                raise Unsupported("base feature STEP export failed")
+            # STEP export geometry is a Component, not a BRepBody. Export only
+            # when that component contains exactly this base feature's body.
+            component = feature.parentComponent
+            component_bodies = items(getattr(component, "bRepBodies", None))
+            if len(bodies) != 1 or len(component_bodies) != 1 or token(component_bodies[0]) != token(body):
+                raise Unsupported("base feature STEP export requires an isolated single-body component")
+            try:
+                options = manager.createSTEPExportOptions(path, component)
+                exported = manager.execute(options)
+            except Exception:
+                raise Unsupported("base feature STEP export: Fusion rejected the component geometry") from None
+            if not exported:
+                raise Unsupported("base feature STEP export failed for the isolated component")
             with open(path, encoding="utf-8") as stream:
                 payloads.append({"name": str(body.name), "step_text": stream.read()})
     # Preserve the payload even when the target command contract cannot consume
     # inline STEP. Never silently pretend the imported body was rebuilt.
     return {"id": tid, "name": name, "kind": "unsupported", "suppressed": suppressed,
             "fusion_type": "BaseFeature", "step_bodies": payloads,
-            "reason": "SolidCraft 0.60.1 file.import opens a new design from a path; no inline STEP body command"}
+            "reason": "base feature STEP insertion requires a persistent sidecar path and linked-component body identity mapping; inline STEP payload cannot be inserted"}
 
 
 def extract_occurrence(feature, tid, name, suppressed, ctx):
@@ -417,16 +419,8 @@ def extract_move(feature, tid, name, suppressed, ctx):
 
 
 def extract_split(feature, tid, name, suppressed, ctx):
-    tool = getattr(feature, "splittingTool", None)
-    plane = getattr(tool, "geometry", None)
-    body = getattr(feature, "splitBody", None)
-    if plane is None and hasattr(tool, "normal"):
-        plane = tool
-    if body is None:
-        bodies = items(getattr(feature, "bodies", None))
-        body = bodies[0] if bodies else None
-    if body is None or plane is None or not hasattr(plane, "normal"):
-        raise Unsupported("split requires an evaluated plane and a named body")
-    return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
-            "body": str(body.name), "plane": {"origin": units.point3_mm(plane.origin),
-            "normal": geometry.normalize(units.vector3(plane.normal))}}
+    raise Unsupported("split body: SolidCraft assigns the original body name to the opposite half; downstream body identities cannot be preserved")
+
+
+def extract_remove(feature, tid, name, suppressed, ctx):
+    raise Unsupported("remove body: SolidCraft 0.60.1 has no body-delete command; deleting a component or source feature changes other geometry")

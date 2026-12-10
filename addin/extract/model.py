@@ -19,6 +19,7 @@ _FEATURES = {
     "MirrorFeature": features.extract_mirror,
     "MoveFeature": features.extract_move,
     "SplitBodyFeature": features.extract_split,
+    "RemoveFeature": features.extract_remove,
 }
 
 
@@ -47,7 +48,7 @@ def _extract_timeline(design, ctx):
             ftype = type_name(entity) or "Unknown"
         except Exception as exc:
             entry = _unsupported(tid, name, suppressed, "Unknown")
-            entry["reason"] = str(exc)
+            entry["reason"] = "Fusion timeline entity could not be read"
             timeline.append(entry)
             ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
             continue
@@ -70,7 +71,9 @@ def _extract_timeline(design, ctx):
                     entry["body_name"] = features._body_name(entity)
                 timeline.append(entry)
             else:
-                timeline.append(_unsupported(tid, name, suppressed, ftype))
+                entry = _unsupported(tid, name, suppressed, ftype)
+                entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
+                timeline.append(entry)
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
@@ -79,7 +82,7 @@ def _extract_timeline(design, ctx):
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
             entry = _unsupported(tid, name, suppressed, ftype)
-            entry["reason"] = str(exc)
+            entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
     return timeline

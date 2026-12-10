@@ -425,8 +425,8 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 
 /// Emit a SolidCraft command script from a model.
 ///
-/// Suppressed and unsupported timeline items are skipped and reported in
-/// `warnings`. A supported item whose fields are incomplete is an error.
+/// Suppressed timeline items are skipped with warnings. Unsupported or
+/// incomplete active items stop emission to prevent partial geometry.
 pub fn emit(model: &Value) -> Result<Emitted, String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
@@ -490,10 +490,10 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             }
             "unsupported" => {
                 let ty = str_of(item, "fusion_type").unwrap_or("unknown");
-                let reason = str_of(item, "reason").unwrap_or("feature kind is not implemented");
-                warnings.push(format!("{name}: {ty} is not supported, skipped: {reason}"));
+                let reason = str_of(item, "reason").unwrap_or("Fusion feature has no evaluated geometry translation in this model");
+                return Err(format!("{name}: {ty}: {reason}"));
             }
-            other => warnings.push(format!("{name}: unknown kind {other:?}, skipped")),
+            other => return Err(format!("{name}: model feature kind {other:?} has no geometry translation")),
         }
     }
 
@@ -517,5 +517,21 @@ pub fn normalize_numbers(v: &Value) -> Value {
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_feature_names_the_missing_translation() {
+        let model = json!({"schema": MODEL_SCHEMA, "timeline": [
+            {"kind": "unsupported", "name": "RemoveBody-Body", "fusion_type": "RemoveFeature"}
+        ]});
+        let reason = emit(&model).err().expect("refusal");
+        assert!(reason.contains("RemoveBody-Body"));
+        assert!(reason.contains("no evaluated geometry translation"));
     }
 }

@@ -103,8 +103,8 @@ def test_symmetric_and_through_all_extents():
     ext.operation = 1
     ext.participantBodies = [NS(name="Body1", boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))]
     model = extract_design(fakes.fake_app(), design)
-    assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 22.0, "direction": "negative"}
-    assert model["timeline"][1]["operation"] == "cut"
+    assert "through-all extrude" in model["timeline"][1]["reason"]
+    assert model["timeline"][1]["kind"] == "unsupported"
 
 
 def test_two_sided_extent():
@@ -271,7 +271,10 @@ def test_revolve_angle_one(angle):
               axis=axis, angleOne=fakes.param(math.radians(angle)), angleTwo=None)
     design.timeline.item(1).entity = rev
     model = extract_design(fakes.fake_app(), design)
-    assert model["timeline"][1]["angle_deg"] == pytest.approx(angle)
+    if angle == 360:
+        assert model["timeline"][1]["angle_deg"] == pytest.approx(angle)
+    else:
+        assert "angular start and sweep" in model["timeline"][1]["reason"]
     validate(model)
 
 
@@ -317,7 +320,7 @@ def test_input_edges_read_before_feature_and_exception_reason():
             raise RuntimeError('edge read failed')
     design, _ = box_design([fakes.timeline_object(BadFillet(), 'Fillet')])
     result = extract_design(fakes.fake_app(), design)
-    assert result['timeline'][-1]['reason'] == 'edge read failed'
+    assert result['timeline'][-1]['reason'] == 'FilletFeature: Fusion could not provide the evaluated feature geometry'
     assert design.timeline.markerPosition == 3
 
 
@@ -366,7 +369,7 @@ def test_revolve_evaluated_axis(kind):
     design.timeline.item(1).entity = obj('RevolveFeature',
         profile=fakes.profile_for(sketch), operation=3,
         axis=obj(kind, geometry=obj('InfiniteLine3D', origin=pt(0, 0, 0), direction=pt(0, 1, 0))),
-        angleOne=fakes.param(math.pi))
+        angleOne=fakes.param(2 * math.pi))
     result = extract_design(fakes.fake_app(), design)
     axis = result['timeline'][1]['axis']
     assert axis['point'] == [0, 0, 0]
@@ -398,14 +401,13 @@ def test_revolve_extents(symmetric, second, first, total):
         axis=sketch.sketchCurves.sketchLines[0],
         angleOne=fakes.param(math.radians(first)), angleTwo=fakes.param(math.radians(second)))
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
-    assert entry['angle_deg'] == pytest.approx(total)
-    assert entry['angle2_deg'] == pytest.approx(second)
+    assert 'angular start and sweep' in entry['reason']
 
 
 def test_start_offset():
     design, _ = box_design()
     design.timeline.item(1).entity.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.5))
-    assert extract_design(fakes.fake_app(), design)['timeline'][1]['start_offset_mm'] == 5
+    assert 'offset extrude start' in extract_design(fakes.fake_app(), design)['timeline'][1]['reason']
 
 
 def test_planar_feature_mirror_and_split():
@@ -415,7 +417,7 @@ def test_planar_feature_mirror_and_split():
     design, _ = box_design([fakes.timeline_object(mirror, 'Mirror'), fakes.timeline_object(split, 'Split')])
     entries = extract_design(fakes.fake_app(), design)['timeline']
     assert entries[-2]['features'] == ['Extrude1']
-    assert entries[-1]['body'] == 'Body1'
+    assert 'split body' in entries[-1]['reason']
     validate(extract_design(fakes.fake_app(), design))
 
 
@@ -460,9 +462,9 @@ def test_split_accepts_direct_plane_and_evaluated_body():
     from extract.common import Context
     feature = NS(splittingTool=NS(origin=pt(0, 0, 1), normal=pt(0, 0, 1)),
                  bodies=[NS(name="Block")])
-    result = extract_split(feature, "t1", "Split", False, Context())
-    assert result["body"] == "Block"
-    assert result["plane"]["origin"] == [0, 0, 10]
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported, match="split body"):
+        extract_split(feature, "t1", "Split", False, Context())
 
 
 def test_base_step_payload_and_cleanup(tmp_path):
@@ -470,7 +472,7 @@ def test_base_step_payload_and_cleanup(tmp_path):
     from extract.common import Context
     class Manager:
         def createSTEPExportOptions(self, path, body):
-            assert body.name == "Imported"
+            assert body.bRepBodies[0].name == "Imported"
             return path
         def execute(self, path):
             with open(path, "w") as stream:
@@ -478,8 +480,31 @@ def test_base_step_payload_and_cleanup(tmp_path):
             return True
     ctx = Context()
     ctx.step_directory = str(tmp_path)
-    feature = NS(bodies=[NS(name="Imported")],
-                 parentComponent=NS(parentDesign=NS(exportManager=Manager())))
+    body = NS(name="Imported")
+    feature = NS(bodies=[body],
+                 parentComponent=NS(bRepBodies=[body], parentDesign=NS(exportManager=Manager())))
     result = extract_base(feature, "t1", "Base", False, ctx)
     assert result["step_bodies"][0]["step_text"].startswith("ISO-10303-21;")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_multiple_fillet_sets_refuse_simultaneous_blend():
+    feature = obj("FilletFeature", edgeSets=[NS(), NS()])
+    design, _ = box_design([fakes.timeline_object(feature, "Fillet")])
+    assert "simultaneous blending" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+
+
+def test_remove_body_has_specific_reason():
+    design, _ = box_design([fakes.timeline_object(obj("RemoveFeature"), "RemoveBody-Body")])
+    assert "no body-delete command" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+
+
+def test_one_side_to_hole_reads_target_without_extent():
+    from extract.features import extract_hole
+    from extract.common import Context
+    feature = NS(holeType=0, holePositionDefinition=obj("EdgeHolePositionDefinition"),
+                 position=pt(0, 0, 0), direction=pt(0, 0, -1),
+                 extentDefinition=obj("OneSideToExtentDefinition", toEntity=NS(
+                     geometry=NS(origin=pt(0, 0, -2), normal=pt(0, 0, 1)))),
+                 holeDiameter=fakes.param(.4))
+    assert extract_hole(feature, "t1", "Hole", False, Context())["extent"]["distance_mm"] == 20

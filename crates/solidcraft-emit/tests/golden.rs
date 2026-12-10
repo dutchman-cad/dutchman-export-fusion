@@ -62,7 +62,7 @@ fn wrong_schema_is_refused() {
 }
 
 #[test]
-fn unsupported_and_suppressed_items_are_skipped_with_a_warning() {
+fn active_unsupported_items_stop_emission() {
     let model = json!({
         "schema": "dutchman-export.model/1",
         "timeline": [
@@ -70,10 +70,7 @@ fn unsupported_and_suppressed_items_are_skipped_with_a_warning() {
             {"id": "t2", "name": "Fillet1", "kind": "fillet", "suppressed": true}
         ]
     });
-    let emitted = emit(&model).expect("emit");
-    assert_eq!(emitted.script, json!({"commands": []}));
-    assert_eq!(emitted.warnings.len(), 2);
-    assert!(emitted.warnings[0].contains("LoftFeature"));
+    assert!(emit(&model).err().expect("refusal").contains("LoftFeature"));
 }
 
 #[test]
@@ -99,9 +96,7 @@ fn refusal_reason_survives_emission() {
         {"kind": "unsupported", "name": "Base", "fusion_type": "BaseFeature",
          "reason": "no serialized B-rep"}
     ]});
-    let emitted = emit(&model).unwrap();
-    assert!(emitted.warnings[0].contains("no serialized B-rep"));
-    assert_eq!(emitted.script, json!({"commands": []}));
+    assert!(emit(&model).err().expect("refusal").contains("no serialized B-rep"));
 }
 
 #[test]
