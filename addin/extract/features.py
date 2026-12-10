@@ -207,10 +207,16 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
 
 
 def extract_fillet(feature, tid, name, suppressed, ctx):
+    if bool(getattr(feature, "isG2", False)):
+        raise Unsupported("curvature (G2) fillet continuity")
+    if getattr(feature, "isRollingBallCorner", True) is False:
+        raise Unsupported("setback fillet corners")
     sets = []
     for es in items(feature.edgeSets):
         if type_name(es) != "ConstantRadiusFilletEdgeSet":
             raise Unsupported("only constant-radius fillets are supported")
+        if int(getattr(es, "continuity", 1) or 1) != 1:
+            raise Unsupported("curvature (G2) fillet continuity")
         if bool(getattr(es, "isChordLength", False)):
             raise Unsupported("chord-length fillets are not supported")
         edges = []

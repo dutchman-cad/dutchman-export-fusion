@@ -61,7 +61,14 @@ def _extract_timeline(design, ctx):
                 timeline.append(entry)
                 ctx.sketch_entries[tid] = entry
             elif ftype in _FEATURES:
-                timeline.append(_FEATURES[ftype](entity, tid, name, suppressed, ctx))
+                entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
+                if "body_name" in entry and entry["body_name"] is None and not suppressed:
+                    # Rolled to just before the feature, it has no bodies yet: read the body it
+                    # makes with the marker just after it, so later targets can name that body.
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    entry["body_name"] = features._body_name(entity)
+                timeline.append(entry)
             else:
                 timeline.append(_unsupported(tid, name, suppressed, ftype))
                 ctx.warn(f"{name}: {ftype} is not supported yet")

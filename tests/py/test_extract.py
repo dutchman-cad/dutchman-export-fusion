@@ -417,3 +417,39 @@ def test_planar_feature_mirror_and_split():
     assert entries[-2]['features'] == ['Extrude1']
     assert entries[-1]['body'] == 'Body1'
     validate(extract_design(fakes.fake_app(), design))
+
+
+def test_new_body_name_is_read_after_the_feature():
+    design, _ = box_design()
+    tl = design.timeline
+    ext = tl.item(1).entity
+    body = NS(name="Bracket")
+
+    def bodies_now():
+        # Fusion: rolled to just before the feature, it has made no body yet.
+        return [body] if tl.markerPosition >= 2 else []
+
+    class Rolled:
+        def __init__(self, inner):
+            self._inner = inner
+
+        @property
+        def bodies(self):
+            return bodies_now()
+
+        def __getattr__(self, attr):
+            return getattr(self._inner, attr)
+
+    tl.item(1).entity = Rolled(ext)
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][1]["body_name"] == "Bracket"
+    assert tl.markerPosition == tl.count
+
+
+@pytest.mark.parametrize("feature_attrs, set_attrs", [({"isG2": True}, {}), ({}, {"continuity": 2})])
+def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs):
+    es = obj("ConstantRadiusFilletEdgeSet", isChordLength=False, **set_attrs)
+    fillet = obj("FilletFeature", edgeSets=[es], **feature_attrs)
+    design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
+    model = extract_design(fakes.fake_app(), design)
+    assert "curvature (G2)" in model["timeline"][-1]["reason"]
