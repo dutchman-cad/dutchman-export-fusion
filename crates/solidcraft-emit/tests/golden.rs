@@ -101,7 +101,7 @@ fn refusal_reason_survives_emission() {
 }
 
 #[test]
-fn single_loop_profile_keeps_outer_identity() {
+fn single_outer_loop_is_a_curve_selection() {
     let model = read(repo_root().join("tests/models/box.json"));
     let emitted = emit(&model).unwrap();
     let commands = emitted.script["commands"].as_array().unwrap();
@@ -110,8 +110,8 @@ fn single_loop_profile_keeps_outer_identity() {
         .find(|c| c["command"] == "solid.extrude")
         .unwrap();
     let profile = &extrude["params"]["profiles"][0];
-    assert!(profile.get("curves").is_none());
-    assert_eq!(profile["loops"][0]["outer"], json!(true));
+    assert!(profile.get("loops").is_none());
+    assert_eq!(profile["curves"], json!(["l1", "l2", "l3", "l4"]));
 }
 
 #[test]
