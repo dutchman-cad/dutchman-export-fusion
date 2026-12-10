@@ -570,3 +570,11 @@ def test_symmetric_revolve_stated_on_its_angle_extent():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['angle_deg'] == pytest.approx(180)
     assert entry['symmetric'] is True
+
+
+def test_empty_base_is_geometry_free():
+    from extract.features import extract_base, Unsupported
+    from extract.common import Context
+    assert extract_base(NS(bodies=[]), "t1", "Empty", False, Context())["kind"] == "empty_base"
+    with pytest.raises(Unsupported, match="collection is unavailable"):
+        extract_base(NS(), "t1", "Unreadable", False, Context())

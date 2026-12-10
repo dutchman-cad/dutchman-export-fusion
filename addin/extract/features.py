@@ -405,9 +405,12 @@ def extract_plane(feature, tid, name, suppressed, ctx):
 
 
 def extract_base(feature, tid, name, suppressed, ctx):
-    bodies = items(getattr(feature, "bodies", None))
+    collection = getattr(feature, "bodies", None)
+    if collection is None:
+        raise Unsupported("base feature body collection is unavailable")
+    bodies = items(collection)
     if not bodies:
-        raise Unsupported("base feature has no bodies for serialized B-rep export")
+        return {"id": tid, "name": name, "kind": "empty_base", "suppressed": suppressed}
     import os
     import tempfile
     payloads = []

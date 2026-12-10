@@ -488,6 +488,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 "construction_plane" => {
                     need_val(item, "plane", "construction plane")?;
                 }
+                "empty_base" => {}
                 "unsupported" => {
                     let ty = str_of(item, "fusion_type").unwrap_or("unknown");
                     let reason = str_of(item, "reason").unwrap_or(
@@ -545,5 +546,18 @@ mod refusal_tests {
         let reason = emitted.warnings.join("\n");
         assert!(reason.contains("RemoveBody-Body"));
         assert!(reason.contains("no evaluated geometry translation"));
+    }
+}
+
+#[cfg(test)]
+mod empty_base_tests {
+    use super::*;
+    #[test]
+    fn empty_base_has_no_commands_or_warnings() {
+        let result = emit(&json!({"schema": MODEL_SCHEMA, "timeline": [
+            {"kind": "empty_base", "name": "Empty base"}
+        ]})).unwrap();
+        assert_eq!(result.script["commands"], json!([]));
+        assert!(result.warnings.is_empty());
     }
 }

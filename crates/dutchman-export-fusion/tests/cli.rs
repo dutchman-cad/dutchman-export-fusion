@@ -115,3 +115,24 @@ fn emitted_scripts_validate_against_solidcraft() {
         );
     }
 }
+
+#[test]
+fn base_payload_writes_relative_sidecar_and_keeps_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("model.json");
+    let script = dir.path().join("part.json");
+    std::fs::write(&model, serde_json::to_string(&serde_json::json!({
+        "schema": "dutchman-export.model/1", "timeline": [{
+            "kind": "unsupported", "name": "Base", "fusion_type": "BaseFeature",
+            "reason": "body identity mapping is unverified",
+            "step_bodies": [{"name": "../../body", "step_text": "STEP payload"}]
+        }]
+    })).unwrap()).unwrap();
+    let result = bin().arg("emit").arg(&model).arg("-o").arg(&script).output().unwrap();
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("identity mapping"));
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("part.json.sidecars.json")).unwrap()).unwrap();
+    assert_eq!(manifest[0]["path"], "part.json.base-0-0.step");
+    assert_eq!(std::fs::read_to_string(dir.path().join("part.json.base-0-0.step")).unwrap(), "STEP payload");
+}
