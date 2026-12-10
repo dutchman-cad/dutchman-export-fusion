@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 *.model.json.bak
 .DS_Store
+
+/.lane/

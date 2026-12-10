@@ -87,3 +87,30 @@ fn an_extrude_of_an_unknown_sketch_is_an_error() {
     });
     assert!(emit(&model).is_err());
 }
+
+#[test]
+fn evaluated_construction_plane_needs_no_replay_command() {
+    check("construction_plane");
+}
+
+#[test]
+fn refusal_reason_survives_emission() {
+    let model = json!({"schema": "dutchman-export.model/1", "timeline": [
+        {"kind": "unsupported", "name": "Base", "fusion_type": "BaseFeature",
+         "reason": "no serialized B-rep"}
+    ]});
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings[0].contains("no serialized B-rep"));
+    assert_eq!(emitted.script, json!({"commands": []}));
+}
+
+#[test]
+fn single_loop_profile_keeps_outer_identity() {
+    let model = read(repo_root().join("tests/models/box.json"));
+    let emitted = emit(&model).unwrap();
+    let commands = emitted.script["commands"].as_array().unwrap();
+    let extrude = commands.iter().find(|c| c["command"] == "solid.extrude").unwrap();
+    let profile = &extrude["params"]["profiles"][0];
+    assert!(profile.get("curves").is_none());
+    assert_eq!(profile["loops"][0]["outer"], json!(true));
+}

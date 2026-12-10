@@ -172,20 +172,14 @@ fn profiles_param(item: &Value) -> Option<Value> {
     let mut out = Vec::new();
     for prof in profiles {
         let loops = arr_of(prof, "loops");
-        if loops.len() == 1 {
-            out.push(json!({"curves": loops[0].get("curves").cloned().unwrap_or(json!([]))}));
-        } else {
-            let ls: Vec<Value> = loops
-                .iter()
-                .map(|l| {
-                    json!({
-                        "curves": l.get("curves").cloned().unwrap_or(json!([])),
-                        "outer": l.get("outer").and_then(Value::as_bool).unwrap_or(false),
-                    })
-                })
-                .collect();
-            out.push(json!({"loops": ls}));
-        }
+        let ls: Vec<Value> = loops
+            .iter()
+            .map(|l| json!({
+                "curves": l.get("curves").cloned().unwrap_or(json!([])),
+                "outer": l.get("outer").and_then(Value::as_bool).unwrap_or(false),
+            }))
+            .collect();
+        out.push(json!({"loops": ls}));
     }
     Some(Value::Array(out))
 }
@@ -421,9 +415,12 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             "revolve" => emit_revolve(item, &sketches, &mut commands)?,
             "fillet" => emit_fillet(item, &mut commands)?,
             "hole" => emit_hole(item, &mut commands)?,
+            // Sketches carry evaluated frames; no standalone plane command is needed.
+            "construction_plane" => { need_val(item, "plane", "construction plane")?; }
             "unsupported" => {
                 let ty = str_of(item, "fusion_type").unwrap_or("unknown");
-                warnings.push(format!("{name}: {ty} is not supported, skipped"));
+                let reason = str_of(item, "reason").unwrap_or("feature kind is not implemented");
+                warnings.push(format!("{name}: {ty} is not supported, skipped: {reason}"));
             }
             other => warnings.push(format!("{name}: unknown kind {other:?}, skipped")),
         }

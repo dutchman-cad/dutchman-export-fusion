@@ -112,11 +112,16 @@
         "operation": "new",
         "profiles": [
           {
-            "curves": [
-              "l1",
-              "l2",
-              "l3",
-              "l4"
+            "loops": [
+              {
+                "curves": [
+                  "l1",
+                  "l2",
+                  "l3",
+                  "l4"
+                ],
+                "outer": true
+              }
             ]
           }
         ]

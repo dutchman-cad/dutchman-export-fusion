@@ -13,6 +13,11 @@ _FEATURES = {
     "RevolveFeature": features.extract_revolve,
     "FilletFeature": features.extract_fillet,
     "HoleFeature": features.extract_hole,
+    "ConstructionPlane": features.extract_plane,
+    "BaseFeature": features.extract_base,
+    "Occurrence": features.extract_occurrence,
+    "MirrorFeature": features.extract_mirror,
+    "MoveFeature": features.extract_move,
 }
 
 
@@ -52,7 +57,9 @@ def extract_timeline(design, ctx):
                 timeline.append(_unsupported(tid, name, suppressed, ftype))
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
-            timeline.append(_unsupported(tid, name, suppressed, ftype))
+            entry = _unsupported(tid, name, suppressed, ftype)
+            entry["reason"] = str(why)
+            timeline.append(entry)
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
             timeline.append(_unsupported(tid, name, suppressed, ftype))

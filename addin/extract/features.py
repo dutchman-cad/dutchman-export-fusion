@@ -74,10 +74,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
             extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
     else:
-        defn = feature.extentDefinition
+        defn = getattr(feature, "extentOne", None) or feature.extentDefinition
         kind = type_name(defn)
         if kind == "DistanceExtentDefinition":
-            extent = geometry.extrude_extent("one_side", _dist_mm(defn))
+            extent = geometry.extrude_extent(
+                "symmetric" if bool(getattr(feature, "isSymmetric", False)) else "one_side",
+                _dist_mm(defn), symmetric_full_length=True)
         elif kind == "SymmetricExtentDefinition":
             extent = geometry.extrude_extent(
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
@@ -112,10 +114,23 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     axis_id = ctx.entity_ids.get(token(axis))
     if axis_id is None:
         raise Unsupported("the revolve axis is not in an earlier sketch")
-    defn = feature.extentDefinition
-    if type_name(defn) != "AngleExtentDefinition":
-        raise Unsupported("this revolve extent is not a single angle")
-    angle = units.rad_to_deg(param_value(defn.angle))
+    if bool(getattr(feature, "isSymmetric", False)):
+        raise Unsupported("symmetric revolve requires an angular start offset not supported by the emitter")
+    try:
+        angle_two = param_value(getattr(feature, "angleTwo", None), 0.0)
+    except RuntimeError:
+        # Fusion can reject reading the inactive second extent.
+        angle_two = 0.0
+    if angle_two and abs(angle_two) > 1e-9:
+        raise Unsupported("two-sided revolve requires an angular start offset not supported by the emitter")
+    angle_one = getattr(feature, "angleOne", None)
+    if angle_one is not None:
+        angle = units.rad_to_deg(param_value(angle_one))
+    else:
+        defn = feature.extentDefinition
+        if type_name(defn) != "AngleExtentDefinition":
+            raise Unsupported("this revolve extent is not a single angle")
+        angle = units.rad_to_deg(param_value(defn.angle))
     if angle <= 0 or angle > 360 + 1e-9:
         raise Unsupported(f"a revolve angle of {angle:g} degrees")
     return {
@@ -131,8 +146,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     for es in items(feature.edgeSets):
         if type_name(es) != "ConstantRadiusFilletEdgeSet":
             raise Unsupported("only constant-radius fillets are supported")
+        if bool(getattr(es, "isChordLength", False)):
+            raise Unsupported("chord-length fillets are not supported")
         edges = []
-        for edge in items(es.edges):
+        for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
+            if not hasattr(edge, "pointOnEdge"):
+                raise Unsupported("fillet face or feature selections are not edge selections")
             edges.append({"point": units.point3_mm(edge.pointOnEdge)})
         if not edges:
             raise Unsupported("a fillet with no readable edges")
@@ -184,3 +203,38 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         item["countersink_diameter_mm"] = units.cm_to_mm(param_value(feature.countersinkDiameter))
         item["countersink_angle_deg"] = units.rad_to_deg(param_value(feature.countersinkAngle))
     return item
+
+
+def extract_plane(feature, tid, name, suppressed, ctx):
+    """Snapshot the evaluated plane, independent of its construction method.
+
+    Fusion resolves offset, angle, three-point, midplane and tangent definitions
+    into a Plane geometry. Sketches already carry their own evaluated frame.
+    """
+    plane = feature.geometry
+    normal = geometry.normalize(units.vector3(plane.normal))
+    # Choose a stable perpendicular frame; this frame is not the sketch frame.
+    seed = [1.0, 0.0, 0.0] if abs(normal[0]) < 0.9 else [0.0, 1.0, 0.0]
+    def cross(a, b):
+        return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+    x = geometry.normalize(cross(seed, normal))
+    y = cross(normal, x)
+    return {"id": tid, "name": name, "kind": "construction_plane",
+            "suppressed": suppressed,
+            "plane": {"origin": units.point3_mm(plane.origin), "x_dir": x, "y_dir": y}}
+
+
+def extract_base(feature, tid, name, suppressed, ctx):
+    raise Unsupported("base feature has no serialized B-rep; mass properties cannot reconstruct an imported body")
+
+
+def extract_occurrence(feature, tid, name, suppressed, ctx):
+    raise Unsupported("assembly occurrence transforms and body instances are not supported")
+
+
+def extract_mirror(feature, tid, name, suppressed, ctx):
+    raise Unsupported("mirror requires body/feature identity mapping and a verified SolidCraft mirror command contract")
+
+
+def extract_move(feature, tid, name, suppressed, ctx):
+    raise Unsupported("move requires body identity mapping and a verified SolidCraft transform command contract")

@@ -209,3 +209,85 @@ def test_timeline_groups_are_skipped_and_features_still_read():
     model = extract_design(fakes.fake_app(), design)
     assert len(model["timeline"]) == len(items)
     assert model["timeline"][0]["id"] == "t1"
+
+
+@pytest.mark.parametrize("definition", ["Offset", "Angle", "ThreePoints", "Midplane", "Tangent"])
+def test_evaluated_construction_plane(definition):
+    plane = obj("ConstructionPlane", definition=obj(definition + "ConstructionPlaneDefinition"),
+                geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1)))
+    design, _ = box_design([fakes.timeline_object(plane, "Plane1")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "construction_plane"
+    assert entry["plane"]["origin"] == [0, 0, 20]
+    x, y = entry["plane"]["x_dir"], entry["plane"]["y_dir"]
+    assert x[0]*y[1] - x[1]*y[0] == pytest.approx(1)
+    validate(model)
+
+
+def test_modern_extrude_extent_one():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    del ext.extentDefinition
+    ext.extentOne = obj("DistanceExtentDefinition", distance=fakes.param(0.4))
+    ext.isSymmetric = True
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][1]["extent"] == {
+        "type": "distance", "distance_mm": 4.0, "direction": "symmetric"}
+
+
+def test_chord_fillet_refuses_with_reason():
+    fillet = obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet", isChordLength=True)])
+    design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
+    model = extract_design(fakes.fake_app(), design)
+    assert "chord-length" in model["timeline"][-1]["reason"]
+
+
+@pytest.mark.parametrize("kind, reason", [("BaseFeature", "serialized B-rep"),
+    ("Occurrence", "assembly occurrence"), ("MirrorFeature", "identity mapping"),
+    ("MoveFeature", "identity mapping")])
+def test_explicit_refusals(kind, reason):
+    design, _ = box_design([fakes.timeline_object(obj(kind), kind)])
+    model = extract_design(fakes.fake_app(), design)
+    assert reason in model["timeline"][-1]["reason"]
+    validate(model)
+
+
+def test_fillet_entity_selection():
+    fillet = obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet",
+        radius=fakes.param(0.1), entities=[NS(pointOnEdge=pt(1, 2, 3))])])
+    design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][-1]["edge_sets"] == [
+        {"radius_mm": 1, "edges": [{"point": [10, 20, 30]}]}]
+
+
+@pytest.mark.parametrize("angle", [90, 360])
+def test_revolve_angle_one(angle):
+    design, sketch = box_design()
+    axis = sketch.sketchCurves.sketchLines[0]
+    rev = obj("RevolveFeature", profile=fakes.profile_for(sketch), operation=3,
+              axis=axis, angleOne=fakes.param(math.radians(angle)), angleTwo=None)
+    design.timeline.item(1).entity = rev
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][1]["angle_deg"] == pytest.approx(angle)
+    validate(model)
+
+
+@pytest.mark.parametrize("hole_type", [0, 2])
+def test_simple_and_countersink_depth(hole_type):
+    sketch = fakes.fake_sketch("holes")
+    sp = NS(worldGeometry=pt(1, 2, 0), parentSketch=sketch)
+    hole = obj("HoleFeature", holeType=hole_type,
+        holePositionDefinition=obj("SketchPointsHolePositionDefinition", sketchPoints=[sp]),
+        extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(2)),
+        holeDiameter=fakes.param(0.4), countersinkDiameter=fakes.param(0.8),
+        countersinkAngle=fakes.param(math.pi / 2))
+    design, _ = box_design([fakes.timeline_object(hole, "Hole1")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["hole_type"] == ("simple" if hole_type == 0 else "countersink")
+    assert entry["extent"] == {"type": "distance", "distance_mm": 20}
+    if hole_type == 2:
+        assert entry["countersink_angle_deg"] == pytest.approx(90)
+    validate(model)
