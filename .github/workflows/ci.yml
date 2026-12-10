@@ -31,6 +31,17 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Build the release program
+        run: cargo build --release -p dutchman-export-fusion
+      - name: Upload the program
+        uses: actions/upload-artifact@v4
+        with:
+          name: dutchman-export-fusion-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/dutchman-export-fusion
+            target/release/dutchman-export-fusion.exe
+          if-no-files-found: error
+          retention-days: 14
 
   solidcraft:
     name: Rust tests against SolidCraft
