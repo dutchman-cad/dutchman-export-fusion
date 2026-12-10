@@ -122,12 +122,18 @@ fn single_loop_profile_keeps_outer_identity() {
 fn evaluated_feature_parameters_are_preserved() {
     let mut model = read(repo_root().join("tests/models/revolve.json"));
     let timeline = model["timeline"].as_array_mut().unwrap();
-    let revolve = timeline.iter_mut().find(|v| v["kind"] == "revolve").unwrap();
+    let revolve = timeline
+        .iter_mut()
+        .find(|v| v["kind"] == "revolve")
+        .unwrap();
     revolve["angle_deg"] = json!(-270.0);
     revolve["angle2_deg"] = json!(30.0);
     let result = emit(&model).unwrap();
     let commands = result.script["commands"].as_array().unwrap();
-    let params = &commands.iter().find(|c| c["command"] == "solid.revolve").unwrap()["params"];
+    let params = &commands
+        .iter()
+        .find(|c| c["command"] == "solid.revolve")
+        .unwrap()["params"];
     assert_eq!(params["angle"], -270.0);
     assert_eq!(params["angle2"], 30.0);
     // Negative rotation about an axis equals positive rotation about its reverse.
@@ -143,14 +149,22 @@ fn evaluated_feature_parameters_are_preserved() {
 #[test]
 fn extrude_offset_draft_and_targets_are_preserved() {
     let mut model = read(repo_root().join("tests/models/box.json"));
-    let item = model["timeline"].as_array_mut().unwrap().iter_mut()
-        .find(|v| v["kind"] == "extrude").unwrap();
+    let item = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["kind"] == "extrude")
+        .unwrap();
     item["start_offset_mm"] = json!(5.0);
     item["taper_deg"] = json!(3.0);
     item["targets"] = json!(["Body1"]);
     let result = emit(&model).unwrap();
-    let p = &result.script["commands"].as_array().unwrap().iter()
-        .find(|c| c["command"] == "solid.extrude").unwrap()["params"];
+    let p = &result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "solid.extrude")
+        .unwrap()["params"];
     assert_eq!(p["start_offset"], 5.0);
     assert_eq!(p["taper"], 3.0);
     assert_eq!(p["targets"], json!(["Body1"]));
@@ -158,7 +172,9 @@ fn extrude_offset_draft_and_targets_are_preserved() {
 
 #[test]
 fn error_record_is_never_emitted_as_an_empty_success() {
-    assert!(emit(&json!({"schema": solidcraft_emit::MODEL_SCHEMA, "error": "guard failure"})).is_err());
+    assert!(
+        emit(&json!({"schema": solidcraft_emit::MODEL_SCHEMA, "error": "guard failure"})).is_err()
+    );
 }
 
 #[test]
@@ -179,13 +195,21 @@ fn mirror_split_and_drill_tip_have_commands() {
 #[test]
 fn symmetric_revolve_retains_the_total_sweep() {
     let mut model = read(repo_root().join("tests/models/revolve.json"));
-    let item = model["timeline"].as_array_mut().unwrap().iter_mut()
-        .find(|v| v["kind"] == "revolve").unwrap();
+    let item = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["kind"] == "revolve")
+        .unwrap();
     item["angle_deg"] = json!(180.0);
     item["symmetric"] = json!(true);
     let result = emit(&model).unwrap();
-    let p = &result.script["commands"].as_array().unwrap().iter()
-        .find(|c| c["command"] == "solid.revolve").unwrap()["params"];
+    let p = &result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "solid.revolve")
+        .unwrap()["params"];
     assert_eq!(p["direction"], "symmetric");
     assert_eq!(p["angle"], 180.0);
     // The native symmetric sweep covers [-90,90], exactly Fusion's
@@ -193,7 +217,8 @@ fn symmetric_revolve_retains_the_total_sweep() {
     for i in 0..=100 {
         let fusion = (-90.0_f64 + 180.0 * i as f64 / 100.0).to_radians();
         let emitted = (-p["angle"].as_f64().unwrap() / 2.0
-            + p["angle"].as_f64().unwrap() * i as f64 / 100.0).to_radians();
+            + p["angle"].as_f64().unwrap() * i as f64 / 100.0)
+            .to_radians();
         assert!((fusion.cos() - emitted.cos()).abs() < 1e-12);
         assert!((fusion.sin() - emitted.sin()).abs() < 1e-12);
     }

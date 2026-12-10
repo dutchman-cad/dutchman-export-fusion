@@ -442,16 +442,26 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             }
             "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
             "mirror" => {
-                let selection = if item.get("bodies").is_some() { "bodies" } else { "features" };
+                let selection = if item.get("bodies").is_some() {
+                    "bodies"
+                } else {
+                    "features"
+                };
                 let mut params = Map::new();
-                params.insert(selection.into(), need_val(item, selection, "mirror")?.clone());
+                params.insert(
+                    selection.into(),
+                    need_val(item, selection, "mirror")?.clone(),
+                );
                 params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
                 commands.push(cmd("solid.mirror", Value::Object(params)));
             }
-            "split" => commands.push(cmd("solid.split_body", json!({
-                "body": need_str(item, "body", "split")?,
-                "plane": need_val(item, "plane", "split")?,
-            }))),
+            "split" => commands.push(cmd(
+                "solid.split_body",
+                json!({
+                    "body": need_str(item, "body", "split")?,
+                    "plane": need_val(item, "plane", "split")?,
+                }),
+            )),
             "revolve" => emit_revolve(item, &sketches, &mut commands)?,
             "fillet" => emit_fillet(item, &mut commands)?,
             "hole" => emit_hole(item, &mut commands)?,
