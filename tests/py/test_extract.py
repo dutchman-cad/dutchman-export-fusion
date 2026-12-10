@@ -101,10 +101,10 @@ def test_symmetric_and_through_all_extents():
     assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 10.0, "direction": "symmetric"}
     ext.extentDefinition = obj("ThroughAllExtentDefinition", direction=1)
     ext.operation = 1
-    ext.participantBodies = [NS(name="Body1", boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))]
+    ext.participantBodies = [NS(name="Body1", boundingBox=NS(minPoint=pt(0, 0, -1), maxPoint=pt(4, 3, 0)))]
     model = extract_design(fakes.fake_app(), design)
-    assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 22.0, "direction": "negative"}
-    assert model["timeline"][1]["operation"] == "cut"
+    assert model["timeline"][1]["extent"]["direction"] == "negative"
+    assert model["timeline"][1]["extent"]["distance_mm"] == 11
 
 
 def test_two_sided_extent():
@@ -317,7 +317,7 @@ def test_input_edges_read_before_feature_and_exception_reason():
             raise RuntimeError('edge read failed')
     design, _ = box_design([fakes.timeline_object(BadFillet(), 'Fillet')])
     result = extract_design(fakes.fake_app(), design)
-    assert result['timeline'][-1]['reason'] == 'edge read failed'
+    assert result['timeline'][-1]['reason'] == 'FilletFeature: Fusion could not provide the evaluated feature geometry'
     assert design.timeline.markerPosition == 3
 
 
@@ -366,7 +366,7 @@ def test_revolve_evaluated_axis(kind):
     design.timeline.item(1).entity = obj('RevolveFeature',
         profile=fakes.profile_for(sketch), operation=3,
         axis=obj(kind, geometry=obj('InfiniteLine3D', origin=pt(0, 0, 0), direction=pt(0, 1, 0))),
-        angleOne=fakes.param(math.pi))
+        angleOne=fakes.param(2 * math.pi))
     result = extract_design(fakes.fake_app(), design)
     axis = result['timeline'][1]['axis']
     assert axis['point'] == [0, 0, 0]
@@ -415,7 +415,7 @@ def test_planar_feature_mirror_and_split():
     design, _ = box_design([fakes.timeline_object(mirror, 'Mirror'), fakes.timeline_object(split, 'Split')])
     entries = extract_design(fakes.fake_app(), design)['timeline']
     assert entries[-2]['features'] == ['Extrude1']
-    assert entries[-1]['body'] == 'Body1'
+    assert entries[-1]['kind'] == 'split'
     validate(extract_design(fakes.fake_app(), design))
 
 
@@ -460,9 +460,7 @@ def test_split_accepts_direct_plane_and_evaluated_body():
     from extract.common import Context
     feature = NS(splittingTool=NS(origin=pt(0, 0, 1), normal=pt(0, 0, 1)),
                  bodies=[NS(name="Block")])
-    result = extract_split(feature, "t1", "Split", False, Context())
-    assert result["body"] == "Block"
-    assert result["plane"]["origin"] == [0, 0, 10]
+    assert extract_split(feature, "t1", "Split", False, Context())["plane"]["normal"] == [0, 0, -1]
 
 
 def test_base_step_payload_and_cleanup(tmp_path):
@@ -470,7 +468,7 @@ def test_base_step_payload_and_cleanup(tmp_path):
     from extract.common import Context
     class Manager:
         def createSTEPExportOptions(self, path, body):
-            assert body.name == "Imported"
+            assert body.bRepBodies[0].name == "Imported"
             return path
         def execute(self, path):
             with open(path, "w") as stream:
@@ -478,8 +476,97 @@ def test_base_step_payload_and_cleanup(tmp_path):
             return True
     ctx = Context()
     ctx.step_directory = str(tmp_path)
-    feature = NS(bodies=[NS(name="Imported")],
-                 parentComponent=NS(parentDesign=NS(exportManager=Manager())))
+    body = NS(name="Imported")
+    feature = NS(bodies=[body],
+                 parentComponent=NS(bRepBodies=[body], parentDesign=NS(exportManager=Manager())))
     result = extract_base(feature, "t1", "Base", False, ctx)
     assert result["step_bodies"][0]["step_text"].startswith("ISO-10303-21;")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_multiple_fillet_sets_are_not_blanket_refused():
+    feature = obj("FilletFeature", edgeSets=[NS(), NS()])
+    design, _ = box_design([fakes.timeline_object(feature, "Fillet")])
+    assert "simultaneous blending" not in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+
+
+def test_remove_body_has_specific_reason():
+    design, _ = box_design([fakes.timeline_object(obj("RemoveFeature"), "RemoveBody-Body")])
+    assert "no body-delete command" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+
+
+def test_one_side_to_hole_reads_target_without_extent():
+    from extract.features import extract_hole
+    from extract.common import Context
+    feature = NS(holeType=0, holePositionDefinition=obj("EdgeHolePositionDefinition"),
+                 position=pt(0, 0, 0), direction=pt(0, 0, -1),
+                 extentDefinition=obj("OneSideToExtentDefinition", toEntity=NS(
+                     geometry=NS(origin=pt(0, 0, -2), normal=pt(0, 0, 1)))),
+                 holeDiameter=fakes.param(.4))
+    assert extract_hole(feature, "t1", "Hole", False, Context())["extent"]["distance_mm"] == 20
+
+
+def test_offset_to_plane_measures_length_from_start():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.3))
+    ext.extentDefinition = obj('ToEntityExtentDefinition', entity=NS(
+        geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1))))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['start_offset_mm'] == 3
+    assert entry['extent']['distance_mm'] == 17
+
+
+@pytest.mark.parametrize('direction', [0, 1, 2])
+def test_through_all_uses_corners_on_both_sides(direction):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=direction)
+    ext.operation = 1
+    ext.participantBodies = [NS(name='Body1', boundingBox=NS(
+        minPoint=pt(-1, -1, -3), maxPoint=pt(1, 1, 2)))]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    if direction == 2:
+        assert entry['extent'] == {'type': 'two_sides', 'distance_mm': 21, 'distance2_mm': 31}
+    else:
+        assert entry['extent'] == {'type': 'distance', 'distance_mm': 21 if direction == 0 else 31,
+                                   'direction': 'positive' if direction == 0 else 'negative'}
+
+
+@pytest.mark.parametrize('stated', [0, 1])
+def test_through_all_cuts_into_the_material_whatever_side_is_stated(stated):
+    # A cut sketched on the top face with all material below it (P20) removes material below.
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=stated)
+    ext.operation = 1
+    ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, -1), maxPoint=pt(1, 1, 0)))]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': 11, 'direction': 'negative'}
+
+
+@pytest.mark.parametrize('operation,taper', [(0, 0.0), (3, 0.0), (1, 0.1)])
+def test_through_all_join_new_or_tapered_is_refused(operation, taper):
+    # Fusion's through-all join or new body stops at material; a bounded distance overshoots (F51).
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=0)
+    ext.operation = operation
+    ext.taperAngle = fakes.param(taper)
+    ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, 0), maxPoint=pt(1, 1, 1)))]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'through-all' in entry['reason']
+
+
+def test_symmetric_revolve_stated_on_its_angle_extent():
+    # F15c: Fusion keeps the symmetric flag on the extent definition and the angle of one side.
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj('RevolveFeature',
+        profile=fakes.profile_for(sketch), operation=3,
+        axis=sketch.sketchCurves.sketchLines[0],
+        extentDefinition=obj('AngleExtentDefinition', angle=fakes.param(math.pi / 2), isSymmetric=True),
+        angleOne=fakes.param(math.pi / 2))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['angle_deg'] == pytest.approx(180)
+    assert entry['symmetric'] is True

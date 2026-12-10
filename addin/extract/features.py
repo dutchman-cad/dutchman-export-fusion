@@ -125,9 +125,11 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
+
     extent = None
     two = bool(getattr(feature, "hasTwoExtents", False))
-    if two:
+    both_through = two and all(type_name(e) == "ThroughAllExtentDefinition" for e in (feature.extentOne, feature.extentTwo))
+    if two and not both_through:
         e1, e2 = feature.extentOne, feature.extentTwo
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
             extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
@@ -155,30 +157,58 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
                 raise Unsupported("to-entity extrude target is not parallel to the profile")
             delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
-            distance = dot(delta, n)
+            distance = dot(delta, n) - start_offset
             offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
             distance += offset if distance >= 0 else -offset
             extent = geometry.extrude_extent("one_side", distance)
         elif kind == "ThroughAllExtentDefinition":
-            direction = _DIRECTIONS.get(int(getattr(feature, "extentDirection", getattr(defn, "direction", 0))), "positive")
             bodies = items(getattr(feature, "participantBodies", None))
             if not bodies:
                 bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
-            prof = items(feature.profile)[0]
-            origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
+            origin, _, _, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
             origin = units.point3_mm(origin)
             normal = geometry.normalize(units.vector3(normal))
-            reach = 0.0
+            import itertools
+            projections = []
             for body in bodies:
-                box = body.boundingBox
-                lo, hi = units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)
-                import itertools
-                for corner in itertools.product(*zip(lo, hi)):
-                    reach = max(reach, abs(geometry.dot([a-b for a, b in zip(corner, origin)], normal)))
-            if not bodies or reach == 0:
-                extent = geometry.extrude_extent("through_all", through_direction=direction)
+                box = getattr(body, "boundingBox", None)
+                if box is None:
+                    raise Unsupported("through-all participant has no evaluated bounds")
+                for corner in itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint))):
+                    projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
+            if not projections:
+                raise Unsupported("through-all extrude has no evaluated participant bounds")
+            if int(feature.operation) != 1:
+                # Fusion's through-all join or new body stops at material it meets; a
+                # bounded distance would overshoot it.
+                raise Unsupported("a through-all extrude that is not a cut")
+            for taper_name in ("taperAngle", "taperAngleOne", "taperAngleTwo"):
+                try:
+                    tapered = abs(param_value(getattr(feature, taper_name, None), 0.0)) > 1e-12
+                except RuntimeError:
+                    tapered = False
+                if tapered:
+                    raise Unsupported("a tapered through-all cut")
+            ahead = max(projections)
+            behind = -min(projections)
+            if two or both_through or int(getattr(defn, "direction", 0)) == 2:
+                extent = geometry.extrude_extent("two_sides", max(ahead, 0.0) + 1.0, max(behind, 0.0) + 1.0)
+            elif ahead > 1e-9 and behind > 1e-9:
+                # Material on both sides of the profile: only Fusion's own side flag decides.
+                if hasattr(defn, "isFlipDirection"):
+                    flip = bool(defn.isFlipDirection)
+                elif int(getattr(defn, "direction", -1)) in (0, 1):
+                    flip = int(defn.direction) == 1
+                else:
+                    raise Unsupported("a through-all cut with material on both sides and no stated side")
+                extent = geometry.extrude_extent("one_side", -(behind + 1.0) if flip else ahead + 1.0)
+            elif ahead > 1e-9:
+                extent = geometry.extrude_extent("one_side", ahead + 1.0)
+            elif behind > 1e-9:
+                # All the material lies behind the profile: a through-all cut goes there.
+                extent = geometry.extrude_extent("one_side", -(behind + 1.0))
             else:
-                extent = {"type": "distance", "distance_mm": 2 * (reach + 1.0), "direction": direction}
+                raise Unsupported("a through-all cut whose bodies don't reach past its profile")
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
@@ -227,7 +257,12 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
-    symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 2
+    symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 1
+    try:
+        # Fusion states a symmetric revolve on its angle extent, with the angle of one side.
+        symmetric = symmetric or bool(getattr(getattr(feature, "extentDefinition", None), "isSymmetric", False))
+    except RuntimeError:
+        pass
     try:
         angle_two = param_value(getattr(feature, "angleTwo", None), 0.0)
     except RuntimeError:
@@ -305,14 +340,17 @@ def extract_hole(feature, tid, name, suppressed, ctx):
 
     extent_def = feature.extentDefinition
     if type_name(extent_def) == "OneSideToExtentDefinition":
-        extent_def = extent_def.extent
+        # Hole to-extent definitions expose toEntity directly, not extent.
+        target = getattr(extent_def, "toEntity", None)
+        if target is None:
+            raise Unsupported("one-side to-entity hole: Fusion did not provide a target entity")
     kind = type_name(extent_def)
     if kind in ("DistanceExtentDefinition", "DistanceHoleExtentDefinition"):
         extent = {"type": "distance", "distance_mm": abs(_dist_mm(extent_def))}
     elif kind in ("ThroughAllExtentDefinition", "AllHoleExtentDefinition", "AllExtentDefinition"):
         extent = {"type": "through_all"}
-    elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition"):
-        plane = getattr(getattr(extent_def, "entity", None), "geometry", None)
+    elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition", "OneSideToExtentDefinition"):
+        plane = getattr(getattr(extent_def, "toEntity", None) or getattr(extent_def, "entity", None), "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("to-entity hole target has no evaluated plane")
         normal = geometry.normalize(units.vector3(plane.normal))
@@ -377,16 +415,26 @@ def extract_base(feature, tid, name, suppressed, ctx):
     with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
         for index, body in enumerate(bodies):
             path = os.path.join(directory, str(index) + ".step")
-            options = manager.createSTEPExportOptions(path, body)
-            if not manager.execute(options):
-                raise Unsupported("base feature STEP export failed")
+            # STEP export geometry is a Component, not a BRepBody. Export only
+            # when that component contains exactly this base feature's body.
+            component = feature.parentComponent
+            component_bodies = items(getattr(component, "bRepBodies", None))
+            if len(bodies) != 1 or len(component_bodies) != 1 or token(component_bodies[0]) != token(body):
+                raise Unsupported("base feature STEP export requires an isolated single-body component")
+            try:
+                options = manager.createSTEPExportOptions(path, component)
+                exported = manager.execute(options)
+            except Exception:
+                raise Unsupported("base feature STEP export: Fusion rejected the component geometry") from None
+            if not exported:
+                raise Unsupported("base feature STEP export failed for the isolated component")
             with open(path, encoding="utf-8") as stream:
                 payloads.append({"name": str(body.name), "step_text": stream.read()})
     # Preserve the payload even when the target command contract cannot consume
     # inline STEP. Never silently pretend the imported body was rebuilt.
     return {"id": tid, "name": name, "kind": "unsupported", "suppressed": suppressed,
             "fusion_type": "BaseFeature", "step_bodies": payloads,
-            "reason": "SolidCraft 0.60.1 file.import opens a new design from a path; no inline STEP body command"}
+            "reason": "base feature STEP insertion requires a persistent sidecar path and linked-component body identity mapping; inline STEP payload cannot be inserted"}
 
 
 def extract_occurrence(feature, tid, name, suppressed, ctx):
@@ -429,4 +477,8 @@ def extract_split(feature, tid, name, suppressed, ctx):
         raise Unsupported("split requires an evaluated plane and a named body")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
             "body": str(body.name), "plane": {"origin": units.point3_mm(plane.origin),
-            "normal": geometry.normalize(units.vector3(plane.normal))}}
+            "normal": [-v for v in geometry.normalize(units.vector3(plane.normal))]}}
+
+
+def extract_remove(feature, tid, name, suppressed, ctx):
+    raise Unsupported("remove body: SolidCraft 0.60.1 has no body-delete command; deleting a component or source feature changes other geometry")

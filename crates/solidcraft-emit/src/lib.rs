@@ -329,28 +329,26 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if sets.is_empty() {
         return Err(format!("{what}: no edge sets"));
     }
-    for (i, set) in sets.iter().enumerate() {
-        let edges: Vec<Value> = arr_of(set, "edges")
+    let mut edges = Vec::new();
+    let mut radii = Vec::new();
+    for set in sets {
+        let radius = need_num(set, "radius_mm", &what)?;
+        let points: Vec<Value> = arr_of(set, "edges")
             .iter()
             .filter_map(|e| e.get("point").cloned())
             .collect();
-        if edges.is_empty() {
+        if points.is_empty() {
             return Err(format!("{what}: an edge set has no edge points"));
         }
-        let set_name = if i == 0 {
-            name.to_string()
-        } else {
-            format!("{name}_{}", i + 1)
-        };
-        out.push(cmd(
-            "solid.fillet",
-            json!({
-                "edges": edges,
-                "radius": need_num(set, "radius_mm", &what)?,
-                "name": set_name,
-            }),
-        ));
+        radii.extend(points.iter().map(|_| json!(radius)));
+        edges.extend(points);
     }
+    let mut params = json!({"name": name, "edges": edges, "radius": radii[0]});
+    if sets.len() > 1 {
+        params["edge_radii"] = json!(radii);
+        params["tangent_chain"] = json!(false);
+    }
+    out.push(cmd("solid.fillet", params));
     Ok(())
 }
 
@@ -425,8 +423,8 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 
 /// Emit a SolidCraft command script from a model.
 ///
-/// Suppressed and unsupported timeline items are skipped and reported in
-/// `warnings`. A supported item whose fields are incomplete is an error.
+/// Suppressed timeline items are skipped with warnings. Unsupported or
+/// incomplete active items are skipped with named warnings.
 pub fn emit(model: &Value) -> Result<Emitted, String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
@@ -452,48 +450,62 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             warnings.push(format!("{kind} {name}: suppressed, skipped"));
             continue;
         }
-        match kind {
-            "sketch" => {
-                emit_sketch(item, &mut commands)?;
-                if let Some(id) = str_of(item, "id") {
-                    sketches.insert(id.to_string(), name.to_string());
+        let checkpoint = commands.len();
+        let result = (|| -> Result<(), String> {
+            match kind {
+                "sketch" => {
+                    emit_sketch(item, &mut commands)?;
+                    if let Some(id) = str_of(item, "id") {
+                        sketches.insert(id.to_string(), name.to_string());
+                    }
+                }
+                "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
+                "mirror" => {
+                    let selection = if item.get("bodies").is_some() {
+                        "bodies"
+                    } else {
+                        "features"
+                    };
+                    let mut params = Map::new();
+                    params.insert(
+                        selection.into(),
+                        need_val(item, selection, "mirror")?.clone(),
+                    );
+                    params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
+                    commands.push(cmd("solid.mirror", Value::Object(params)));
+                }
+                "split" => commands.push(cmd(
+                    "solid.split_body",
+                    json!({
+                        "body": need_str(item, "body", "split")?,
+                        "plane": need_val(item, "plane", "split")?,
+                    }),
+                )),
+                "revolve" => emit_revolve(item, &sketches, &mut commands)?,
+                "fillet" => emit_fillet(item, &mut commands)?,
+                "hole" => emit_hole(item, &mut commands)?,
+                // Sketches carry evaluated frames; no standalone plane command is needed.
+                "construction_plane" => {
+                    need_val(item, "plane", "construction plane")?;
+                }
+                "unsupported" => {
+                    let ty = str_of(item, "fusion_type").unwrap_or("unknown");
+                    let reason = str_of(item, "reason").unwrap_or(
+                        "Fusion feature has no evaluated geometry translation in this model",
+                    );
+                    return Err(format!("{name}: {ty}: {reason}"));
+                }
+                other => {
+                    return Err(format!(
+                        "{name}: model feature kind {other:?} has no geometry translation"
+                    ))
                 }
             }
-            "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
-            "mirror" => {
-                let selection = if item.get("bodies").is_some() {
-                    "bodies"
-                } else {
-                    "features"
-                };
-                let mut params = Map::new();
-                params.insert(
-                    selection.into(),
-                    need_val(item, selection, "mirror")?.clone(),
-                );
-                params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
-                commands.push(cmd("solid.mirror", Value::Object(params)));
-            }
-            "split" => commands.push(cmd(
-                "solid.split_body",
-                json!({
-                    "body": need_str(item, "body", "split")?,
-                    "plane": need_val(item, "plane", "split")?,
-                }),
-            )),
-            "revolve" => emit_revolve(item, &sketches, &mut commands)?,
-            "fillet" => emit_fillet(item, &mut commands)?,
-            "hole" => emit_hole(item, &mut commands)?,
-            // Sketches carry evaluated frames; no standalone plane command is needed.
-            "construction_plane" => {
-                need_val(item, "plane", "construction plane")?;
-            }
-            "unsupported" => {
-                let ty = str_of(item, "fusion_type").unwrap_or("unknown");
-                let reason = str_of(item, "reason").unwrap_or("feature kind is not implemented");
-                warnings.push(format!("{name}: {ty} is not supported, skipped: {reason}"));
-            }
-            other => warnings.push(format!("{name}: unknown kind {other:?}, skipped")),
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            commands.truncate(checkpoint);
+            warnings.push(format!("{kind} {name}: {reason}; skipped"));
         }
     }
 
@@ -517,5 +529,21 @@ pub fn normalize_numbers(v: &Value) -> Value {
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_feature_names_the_missing_translation() {
+        let model = json!({"schema": MODEL_SCHEMA, "timeline": [
+            {"kind": "unsupported", "name": "RemoveBody-Body", "fusion_type": "RemoveFeature"}
+        ]});
+        let emitted = emit(&model).expect("partial emission");
+        let reason = emitted.warnings.join("\n");
+        assert!(reason.contains("RemoveBody-Body"));
+        assert!(reason.contains("no evaluated geometry translation"));
     }
 }
