@@ -289,9 +289,6 @@ fn emit_extrude(
         .get(sketch_id)
         .ok_or_else(|| format!("{what}: sketch {sketch_id} is not in the timeline before it"))?;
     let _ = warnings;
-    if operation_of(item) == "new" && arr_of(item, "profiles").len() > 1 {
-        return Err(format!("{what}: extrude_single_body_multiple_regions: disconnected regions cannot be represented as one body exactly"));
-    }
     let extent = need_val(item, "extent", &what)?;
     let mut p = Map::new();
     p.insert("sketch".into(), json!(sketch));
@@ -781,6 +778,22 @@ mod body_name_tests {
 #[cfg(test)]
 mod profile_compatibility_tests {
     use super::*;
+
+    #[test]
+    fn crossed_rectangle_cells_use_exact_region_points() {
+        let item = json!({"name":"Crossed", "sketch":"s", "operation":"new",
+            "extent":{"type":"distance", "distance_mm":10},
+            "profiles":[{"point":[1,1]},{"point":[3,1]}]});
+        let mut sketches = HashMap::new();
+        sketches.insert("s".into(), "Crossed sketch".into());
+        let mut out = Vec::new();
+        emit_extrude(&item, &sketches, &mut out, &mut Vec::new()).unwrap();
+        assert_eq!(out[0]["params"]["exact_regions"], json!(true));
+        assert_eq!(
+            out[0]["params"]["profiles"],
+            json!([{"point":[1,1]},{"point":[3,1]}])
+        );
+    }
 
     #[test]
     fn single_outer_loop_uses_curve_selection_but_holes_keep_loops() {

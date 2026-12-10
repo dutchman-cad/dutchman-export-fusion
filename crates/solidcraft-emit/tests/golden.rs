@@ -329,26 +329,15 @@ fn sheet_face_and_chamfer_refuse_incomplete_or_asymmetric_inputs() {
 }
 
 #[test]
-fn disconnected_new_body_regions_are_refused_loudly() {
-    let mut model = read(repo_root().join("tests/models/box.json"));
-    let feature = model["timeline"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["kind"] == "extrude")
-        .unwrap();
-    let profile = feature["profiles"][0].clone();
-    feature["profiles"] = json!([profile.clone(), profile]);
-    assert!(emit(&model)
-        .unwrap_err()
-        .contains("extrude_single_body_multiple_regions"));
-}
-
-#[test]
 fn refused_two_sided_extrusion_cannot_become_an_empty_script() {
     let model = json!({"schema":"dutchman-export.model/1", "timeline":[{
         "kind":"unsupported", "name":"SyntheticExtrude", "fusion_type":"ExtrudeFeature",
         "reason":"two-sided extrusion extents must have opposite directions"
     }]});
     assert!(emit(&model).unwrap_err().contains("two-sided extrusion"));
+}
+
+#[test]
+fn crossed_rectangle_matches_golden() {
+    check("crossed_rectangle");
 }
