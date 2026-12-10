@@ -168,6 +168,7 @@
       "description": "One region of a sketch: its outer loop and any inner loops, as lists of sketch entity ids.",
       "required": ["loops"],
       "properties": {
+        "point": { "$ref": "#/$defs/point2", "description": "Interior point for an exact region pick, checked against the trimmed boundary." },
         "loops": {
           "type": "array",
           "minItems": 1,
