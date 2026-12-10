@@ -101,7 +101,7 @@ def test_symmetric_and_through_all_extents():
     assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 10.0, "direction": "symmetric"}
     ext.extentDefinition = obj("ThroughAllExtentDefinition", direction=1)
     ext.operation = 1
-    ext.participantBodies = [NS(boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1))) ]
+    ext.participantBodies = [NS(name="Body1", boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))]
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 22.0, "direction": "negative"}
     assert model["timeline"][1]["operation"] == "cut"
@@ -245,7 +245,7 @@ def test_chord_fillet_refuses_with_reason():
 
 
 @pytest.mark.parametrize("kind, reason", [("BaseFeature", "serialized B-rep"),
-    ("Occurrence", "assembly occurrence"), ("MirrorFeature", "identity mapping"),
+    ("Occurrence", "assembly occurrence"), ("MirrorFeature", "evaluated planar geometry"),
     ("MoveFeature", "identity mapping")])
 def test_explicit_refusals(kind, reason):
     design, _ = box_design([fakes.timeline_object(obj(kind), kind)])
