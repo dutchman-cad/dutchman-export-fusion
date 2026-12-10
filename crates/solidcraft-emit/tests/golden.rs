@@ -101,7 +101,7 @@ fn refusal_reason_survives_emission() {
 }
 
 #[test]
-fn single_loop_profile_keeps_outer_identity() {
+fn single_outer_loop_is_a_curve_selection() {
     let model = read(repo_root().join("tests/models/box.json"));
     let emitted = emit(&model).unwrap();
     let commands = emitted.script["commands"].as_array().unwrap();
@@ -110,8 +110,8 @@ fn single_loop_profile_keeps_outer_identity() {
         .find(|c| c["command"] == "solid.extrude")
         .unwrap();
     let profile = &extrude["params"]["profiles"][0];
-    assert!(profile.get("curves").is_none());
-    assert_eq!(profile["loops"][0]["outer"], json!(true));
+    assert!(profile.get("loops").is_none());
+    assert_eq!(profile["curves"], json!(["l1", "l2", "l3", "l4"]));
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn point_profile_pick_is_an_exact_region() {
 }
 
 #[test]
-fn profiles_without_a_point_each_keep_every_profile_on_loops() {
+fn profiles_without_a_point_each_drop_every_point_pick() {
     // SolidCraft refuses one command mixing loop and point picks.
     let model = json!({"schema": "dutchman-export.model/1", "timeline": [
         {"kind":"sketch", "id":"s", "name":"Sketch", "plane":{"standard":"XY"}},
@@ -248,10 +248,7 @@ fn profiles_without_a_point_each_keep_every_profile_on_loops() {
     let params = &result.script["commands"][2]["params"];
     assert_eq!(
         params["profiles"],
-        json!([
-            {"loops":[{"curves":["a"], "outer":true}]},
-            {"loops":[{"curves":["b"], "outer":true}]}
-        ])
+        json!([{"curves":["a"]}, {"curves":["b"]}])
     );
     assert!(params.get("exact_regions").is_none());
 }
@@ -402,4 +399,39 @@ fn ambiguous_split_names_are_refused() {
         .iter()
         .any(|w| w.contains("ambiguous result centroid")));
     assert!(!emitted.script.to_string().contains("body.rename"));
+}
+
+#[test]
+fn refused_two_sided_extrusion_cannot_become_an_empty_script() {
+    let model = json!({"schema":"dutchman-export.model/1", "timeline":[{
+        "kind":"unsupported", "name":"SyntheticExtrude", "fusion_type":"ExtrudeFeature",
+        "reason":"two-sided extrusion extents must have opposite directions"
+    }]});
+    assert!(emit(&model).unwrap_err().contains("two-sided extrusion"));
+}
+
+#[test]
+fn crossed_rectangle_matches_golden() {
+    check("crossed_rectangle");
+}
+
+#[test]
+fn disconnected_new_body_regions_are_emitted() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let feature = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["kind"] == "extrude")
+        .unwrap();
+    let profile = feature["profiles"][0].clone();
+    feature["profiles"] = json!([profile.clone(), profile]);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty());
+    assert!(emitted.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["command"] == "solid.extrude"
+            && c["params"]["profiles"].as_array().unwrap().len() == 2));
 }
