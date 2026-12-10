@@ -289,6 +289,9 @@ fn emit_extrude(
         .get(sketch_id)
         .ok_or_else(|| format!("{what}: sketch {sketch_id} is not in the timeline before it"))?;
     let _ = warnings;
+    if operation_of(item) == "new" && arr_of(item, "profiles").len() > 1 {
+        return Err(format!("{what}: extrude_single_body_multiple_regions: disconnected regions cannot be represented as one body exactly"));
+    }
     let extent = need_val(item, "extent", &what)?;
     let mut p = Map::new();
     p.insert("sketch".into(), json!(sketch));
@@ -637,6 +640,12 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         })();
         if let Err(reason) = result {
             commands.truncate(checkpoint);
+            if reason.contains("extrude_single_body_multiple_regions")
+                || reason.contains("two-sided extrusion extents must have opposite directions")
+                || reason.contains("extrude_new_body_result_unverified")
+            {
+                return Err(format!("{name}: {reason}"));
+            }
             warnings.push(format!("{kind} {name}: {reason}; skipped"));
         } else {
             for c in &commands[checkpoint..] {
