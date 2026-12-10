@@ -63,6 +63,15 @@ def _extract_timeline(design, ctx):
                 timeline.append(entry)
                 ctx.sketch_entries[tid] = entry
             elif ftype in _FEATURES:
+                if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
+                    from .common import items
+                    for profile in items(getattr(entity, "profile", None)):
+                        parent = getattr(profile, "parentSketch", None)
+                        if parent is not None and ctx.resolve(ctx.sketch_ids, parent) is None:
+                            sid = tid + "_profile"
+                            snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
+                            timeline.append(snapshot)
+                            ctx.sketch_entries[sid] = snapshot
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
                 if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
@@ -104,6 +113,7 @@ def extract_timeline(design, ctx):
 def extract_design(app, design):
     """Return the neutral model of `design` as a dict."""
     ctx = Context()
+    ctx.design = design
     timeline_obj = design.timeline
     try:
         if timeline_obj.markerPosition != timeline_obj.count:
