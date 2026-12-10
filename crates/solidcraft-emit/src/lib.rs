@@ -423,7 +423,8 @@ fn emit_sweep(
     if path.is_empty() {
         return Err(format!("{name}: empty sweep path"));
     }
-    let mut params = json!({"name": name, "sketch": sketch, "path": path,
+    let path_sketch = path[0]["sketch"].clone();
+    let mut params = json!({"name": name, "sketch": sketch, "path_sketch": path_sketch, "path": path,
         "orientation": orientation, "operation": operation_of(item)});
     if let Some(body) = str_of(item, "body_name") {
         params["body_name"] = json!(body);
