@@ -666,3 +666,17 @@ def test_centered_thin_extrude_preserves_wall(monkeypatch):
     feature.thinExtrudeWallLocationOne = 18
     refused = extract_design(fakes.fake_app(), design)
     assert "wall orientation" in refused["timeline"][1]["reason"]
+
+
+def test_split_result_geometry_and_names():
+    from extract.features import split_result_bodies
+    bodies = []
+    for name, x in [("Right", 3), ("Left", 1)]:
+        body = fakes.fake_body(name, 6, 10, (x, 1.5, .5))
+        body.boundingBox = NS(minPoint=pt(x-1, 0, 0), maxPoint=pt(x+1, 3, 1))
+        bodies.append(body)
+    results = split_result_bodies(NS(bodies=bodies))
+    assert [r["name"] for r in results] == ["Right", "Left"]
+    assert results[0]["volume_mm3"] == 6000
+    assert results[0]["center_of_mass_mm"] == [30, 15, 5]
+    assert results[1]["bounds_mm"] == [[0, 0, 0], [20, 30, 10]]

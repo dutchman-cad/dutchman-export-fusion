@@ -64,6 +64,71 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
     Ok((commands, sidecars))
 }
 
+// The planar split in 0.60.1 keeps the positive half-space under the input
+// name. Certify two separated pieces geometrically, never by Fusion collection order.
+fn split_names(item: &Value) -> Result<Vec<String>, String> {
+    let results = arr_of(item, "result_bodies");
+    if results.is_empty() {
+        return Ok(Vec::new());
+    }
+    let vector = |v: &Value| -> Result<Vec<f64>, String> {
+        let a = v.as_array().ok_or("split: expected 3-vector")?;
+        if a.len() != 3 {
+            return Err("split: expected 3-vector".into());
+        }
+        a.iter()
+            .map(|x| {
+                x.as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or("split: invalid coordinate".into())
+            })
+            .collect()
+    };
+    let origin = vector(&item["plane"]["origin"])?;
+    let normal = vector(&item["plane"]["normal"])?;
+    if normal.iter().map(|v| v * v).sum::<f64>() < 1e-12 || results.len() != 2 {
+        return Err("split: requires two geometrically separated result bodies".into());
+    }
+    let mut names = vec![String::new(), String::new()];
+    for result in results {
+        let name = need_str(result, "name", "split result")?;
+        let center = vector(&result["center_of_mass_mm"])?;
+        let lo = vector(&result["bounds_mm"][0])?;
+        let hi = vector(&result["bounds_mm"][1])?;
+        if name.is_empty()
+            || num_of(result, "volume_mm3").map_or(true, |v| !v.is_finite() || v <= 0.0)
+            || (0..3).any(|i| lo[i] > center[i] || center[i] > hi[i])
+        {
+            return Err("split: invalid result mass properties".into());
+        }
+        let dot = (0..3)
+            .map(|i| (center[i] - origin[i]) * normal[i])
+            .sum::<f64>();
+        if dot.abs() < 1e-7 {
+            return Err("split: ambiguous result centroid".into());
+        }
+        let side = if dot > 0.0 { 0 } else { 1 };
+        for mask in 0..8 {
+            let d = (0..3)
+                .map(|i| {
+                    ((if mask & (1 << i) == 0 { lo[i] } else { hi[i] }) - origin[i]) * normal[i]
+                })
+                .sum::<f64>();
+            if (side == 0 && d < -1e-7) || (side == 1 && d > 1e-7) {
+                return Err("split: result bounds cross splitting plane".into());
+            }
+        }
+        if !names[side].is_empty() {
+            return Err("split: ambiguous result correspondence".into());
+        }
+        names[side] = name.into();
+    }
+    if names[0] == names[1] {
+        return Err("split: duplicate result names".into());
+    }
+    Ok(names)
+}
+
 fn cmd(id: &str, params: Value) -> Value {
     json!({"command": id, "params": params})
 }
@@ -639,7 +704,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     let mut warnings: Vec<String> = Vec::new();
     let mut sketches: HashMap<String, String> = HashMap::new();
     // Bodies a command named itself, so a later move or removal resolves to the same body in
-    // SolidCraft. A split leaves its pieces' names to SolidCraft, so the split body leaves the set.
+    // SolidCraft. A split without result geometry invalidates its input identity.
     let mut named_bodies: HashSet<String> = HashSet::new();
 
     for p in arr_of(model, "parameters") {
@@ -655,6 +720,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             continue;
         }
         let checkpoint = commands.len();
+        let body_checkpoint = named_bodies.clone();
         let result = (|| -> Result<(), String> {
             match kind {
                 "sketch" => {
@@ -682,6 +748,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "split" => {
                     let body = need_str(item, "body", "split")?;
+                    let names = split_names(item)?;
+                    if !names.is_empty()
+                        && (!named_bodies.contains(body)
+                            || named_bodies.contains(&format!("{body} (1)"))
+                            || names.iter().any(|n| n != body && named_bodies.contains(n)))
+                    {
+                        return Err("split: input or result body identity collision".into());
+                    }
                     commands.push(cmd(
                         "solid.split_body",
                         json!({
@@ -690,6 +764,33 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }),
                     ));
                     named_bodies.remove(body);
+                    if !names.is_empty() {
+                        // Explicit temporary names prevent swaps from colliding.
+                        let temporary = [
+                            format!("__fusion_split_{index}_0"),
+                            format!("__fusion_split_{index}_1"),
+                        ];
+                        let sources = [body.to_string(), format!("{body} (1)")];
+                        if temporary
+                            .iter()
+                            .any(|n| named_bodies.contains(n) || names.contains(n))
+                        {
+                            return Err("split: temporary name collision".into());
+                        }
+                        for i in 0..2 {
+                            commands.push(cmd(
+                                "body.rename",
+                                json!({"body":sources[i], "name":temporary[i]}),
+                            ));
+                        }
+                        for i in 0..2 {
+                            commands.push(cmd(
+                                "body.rename",
+                                json!({"body":temporary[i], "name":names[i]}),
+                            ));
+                            named_bodies.insert(names[i].clone());
+                        }
+                    }
                 }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "sweep" => emit_sweep(item, &sketches, &mut commands)?,
@@ -772,6 +873,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         })();
         if let Err(reason) = result {
             commands.truncate(checkpoint);
+            named_bodies = body_checkpoint;
             warnings.push(format!("{kind} {name}: {reason}; skipped"));
         } else {
             for c in &commands[checkpoint..] {

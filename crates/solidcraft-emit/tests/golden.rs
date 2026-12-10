@@ -380,3 +380,26 @@ fn base_step_refuses_wire_payload_by_body_name() {
     assert_eq!(result.script["commands"], json!([]));
     assert!(result.warnings[0].contains("Wire"));
 }
+
+#[test]
+fn split_names_match_geometry_not_collection_order() {
+    check("split_names");
+}
+
+#[test]
+fn ambiguous_split_names_are_refused() {
+    let mut model = read(repo_root().join("tests/models/split_names.json"));
+    let split = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["kind"] == "split")
+        .unwrap();
+    split["result_bodies"][0]["center_of_mass_mm"] = json!([20, 15, 5]);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|w| w.contains("ambiguous result centroid")));
+    assert!(!emitted.script.to_string().contains("body.rename"));
+}

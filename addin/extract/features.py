@@ -579,3 +579,19 @@ def extract_remove(feature, tid, name, suppressed, ctx):
         raise Unsupported("remove body requires named BRepBody inputs")
     return {"id": tid, "name": name, "kind": "remove", "suppressed": suppressed,
             "bodies": [str(b.name) for b in bodies]}
+
+
+def split_result_bodies(feature):
+    """Read identities and geometry at the marker immediately after the split."""
+    from .bodies import _properties
+    results = []
+    for body in items(getattr(feature, "bodies", None)):
+        props = _properties(body)
+        box = body.boundingBox
+        results.append({
+            "name": str(body.name),
+            "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
+            "center_of_mass_mm": units.point3_mm(props.centerOfMass),
+            "bounds_mm": [units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)],
+        })
+    return results

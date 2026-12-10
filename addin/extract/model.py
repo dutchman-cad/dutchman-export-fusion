@@ -64,12 +64,16 @@ def _extract_timeline(design, ctx):
                 ctx.sketch_entries[tid] = entry
             elif ftype in _FEATURES:
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
-                if "body_name" in entry and entry["body_name"] is None and not suppressed:
+                if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["body_name"] = features._body_name(entity)
+                if entry.get("kind") == "split" and not suppressed:
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    entry["result_bodies"] = features.split_result_bodies(entity)
                 timeline.append(entry)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
