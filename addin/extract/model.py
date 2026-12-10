@@ -25,12 +25,24 @@ def _unsupported(tid, name, suppressed, fusion_type):
 
 def extract_timeline(design, ctx):
     timeline = []
-    for n, tobj in enumerate(list(design.timeline.timelineObjects), 1):
+    tl = design.timeline
+    n = 0
+    for i in range(tl.count):
+        tobj = tl.item(i)
+        # A group is a folder in the timeline; its features are listed as items of their own.
+        if bool(getattr(tobj, "isGroup", False)):
+            continue
+        n += 1
         tid = f"t{n}"
         name = str(tobj.name)
         suppressed = bool(getattr(tobj, "isSuspended", False))
-        entity = tobj.entity
-        ftype = type_name(entity) or "Unknown"
+        try:
+            entity = tobj.entity
+            ftype = type_name(entity) or "Unknown"
+        except Exception as exc:
+            timeline.append(_unsupported(tid, name, suppressed, "Unknown"))
+            ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
+            continue
         try:
             if ftype == "Sketch":
                 timeline.append(extract_sketch(entity, tid, name, suppressed, ctx))

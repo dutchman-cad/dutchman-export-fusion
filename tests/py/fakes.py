@@ -72,10 +72,28 @@ def timeline_object(entity, name, suspended=False):
     return NS(entity=entity, name=name, isSuspended=suspended)
 
 
+class Timeline:
+    """Like adsk.fusion.Timeline: the timeline is itself the collection (count, item(i));
+    it has no list attribute, so reading one fails here as it does in Fusion."""
+
+    __slots__ = ("_items", "markerPosition")
+
+    def __init__(self, items):
+        self._items = list(items)
+        self.markerPosition = len(self._items)
+
+    @property
+    def count(self):
+        return len(self._items)
+
+    def item(self, index):
+        return self._items[index]
+
+
 def fake_design(timeline_objects, bodies=(), user_params=(), all_params=()):
     comp = NS(bRepBodies=list(bodies))
     return NS(
-        timeline=NS(timelineObjects=list(timeline_objects), markerPosition=len(timeline_objects), count=len(timeline_objects)),
+        timeline=Timeline(timeline_objects),
         userParameters=list(user_params),
         allParameters=list(all_params),
         allComponents=[comp],

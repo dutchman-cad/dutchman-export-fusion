@@ -81,21 +81,21 @@ def test_unsupported_feature_gets_an_entry_and_a_warning():
 
 def test_suppressed_flag_is_carried():
     design, sketch = box_design()
-    design.timeline.timelineObjects[1].isSuspended = True
+    design.timeline.item(1).isSuspended = True
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][1]["suppressed"] is True
 
 
 def test_tapered_extrude_is_unsupported():
     design, _ = box_design()
-    design.timeline.timelineObjects[1].entity.taperAngle = fakes.param(math.radians(5))
+    design.timeline.item(1).entity.taperAngle = fakes.param(math.radians(5))
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][1]["kind"] == "unsupported"
 
 
 def test_symmetric_and_through_all_extents():
     design, _ = box_design()
-    ext = design.timeline.timelineObjects[1].entity
+    ext = design.timeline.item(1).entity
     ext.extentDefinition = obj("SymmetricExtentDefinition", distance=fakes.param(0.5), isFullLength=False)
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 10.0, "direction": "symmetric"}
@@ -108,7 +108,7 @@ def test_symmetric_and_through_all_extents():
 
 def test_two_sided_extent():
     design, _ = box_design()
-    ext = design.timeline.timelineObjects[1].entity
+    ext = design.timeline.item(1).entity
     ext.hasTwoExtents = True
     ext.extentOne = obj("DistanceExtentDefinition", distance=fakes.param(0.4))
     ext.extentTwo = obj("DistanceExtentDefinition", distance=fakes.param(0.2))
@@ -198,3 +198,14 @@ def test_hand_written_models_match_the_schema():
     for n in names:
         with open(os.path.join(models, n), encoding="utf-8") as f:
             validate(json.load(f))
+
+
+def test_timeline_groups_are_skipped_and_features_still_read():
+    from types import SimpleNamespace as NS
+    group = NS(isGroup=True, name="Group1", isSuspended=False)
+    design, _ = box_design()
+    items = [design.timeline.item(i) for i in range(design.timeline.count)]
+    design.timeline = fakes.Timeline([group] + items)
+    model = extract_design(fakes.fake_app(), design)
+    assert len(model["timeline"]) == len(items)
+    assert model["timeline"][0]["id"] == "t1"
