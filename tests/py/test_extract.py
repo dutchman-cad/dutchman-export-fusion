@@ -244,7 +244,7 @@ def test_chord_fillet_refuses_with_reason():
     assert "chord-length" in model["timeline"][-1]["reason"]
 
 
-@pytest.mark.parametrize("kind, reason", [("BaseFeature", "serialized B-rep"),
+@pytest.mark.parametrize("kind, reason", [("BaseFeature", "body collection is unavailable"),
     ("Occurrence", "assembly occurrence"), ("MirrorFeature", "evaluated planar geometry"),
     ("MoveFeature", "identity mapping")])
 def test_explicit_refusals(kind, reason):
