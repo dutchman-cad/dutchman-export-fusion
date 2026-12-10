@@ -1,0 +1,32 @@
+[
+  {
+    "path": "README.md",
+    "text": ", select **DutchmanExport** and ",
+    "reason": "Two actions follow an introductory menu location; the menu name is unchanged."
+  },
+  {
+    "path": "README.md",
+    "text": ", which builds the script in SolidCraft and ",
+    "reason": "Relative clause with two coordinated verbs."
+  },
+  {
+    "path": "README.md",
+    "text": ", to a depth or ",
+    "reason": "Two alternative hole extents follow an introductory phrase."
+  },
+  {
+    "path": "CONTRIBUTING.md",
+    "text": ", open an issue first and ",
+    "reason": "Two coordinated actions follow a condition."
+  },
+  {
+    "path": "CHANGELOG.md",
+    "text": ", up to a face or ",
+    "reason": "Two alternatives within a single extent item."
+  },
+  {
+    "path": "addin/extract/model.py",
+    "text": ", rolled back or ",
+    "reason": "Binary qualification: rolled back or not."
+  }
+]

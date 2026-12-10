@@ -18,7 +18,7 @@ SolidCraft's command ids and parameters come from `solidcraft-cli commands --id 
 Say you add `chamfer`. Do these four things in one pull request.
 
 1. **Extract** (`addin/extract/features.py`): read the Fusion feature into a plain dict with
-   `kind`, `id`, `name`, `suppressed` and its own fields. Convert to millimeters and degrees. Raise
+   `kind`, `id`, `name`, `suppressed`, and its own fields. Convert to millimeters and degrees. Raise
    `Unsupported("one sentence")` for variants you do not handle. Register it in `_FEATURES` in
    `addin/extract/model.py`. Keep the geometry math in `geometry.py` as plain functions and add a
    pytest case in `tests/py`, using the stand-in objects in `tests/py/fakes.py`.
@@ -27,7 +27,7 @@ Say you add `chamfer`. Do these four things in one pull request.
 3. **Emit** (`crates/solidcraft-emit/src/lib.rs`): turn the item into SolidCraft commands.
 4. **Model test**: add `tests/models/<name>.json` with mass properties you computed by hand, and
    `tests/golden/<name>.solidcraft.json`, the script it must emit. Build the golden with
-   `solidcraft-cli eval` and check its volume, area and center of mass against your numbers. Add the
+   `solidcraft-cli eval` and check its volume, area, and center of mass against your numbers. Add the
    name to `tests/py` only if it needs more than the schema check, and to the `golden.rs` and
    `cli.rs` lists.
 
@@ -42,7 +42,7 @@ cargo test --workspace
 python -m pytest tests/py
 ```
 
-CI runs the same on Linux, Windows and macOS, and builds the goldens with the latest SolidCraft
+CI runs the same on Linux, Windows, and macOS, and builds the goldens with the latest SolidCraft
 release.
 
 ## Style

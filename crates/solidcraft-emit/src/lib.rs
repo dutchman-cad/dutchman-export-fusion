@@ -346,7 +346,7 @@ fn emit_sheet_face(
     let radius = need_num(item, "bend_radius_mm", what)?;
     let k = need_num(item, "k_factor", what)?;
     if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
-        return Err("sheet face: invalid thickness, radius or K-factor".into());
+        return Err("sheet face: invalid thickness, radius, or K-factor".into());
     }
     let flip = item
         .get("flip")
@@ -379,7 +379,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let angle = need_num(p, "angle", "flange")?;
     let radius = need_num(p, "radius", "flange")?;
     if height <= 0.0 || angle <= 0.0 || angle > 180.0 || radius < 0.0 {
-        return Err("flange: invalid height, angle or radius".into());
+        return Err("flange: invalid height, angle, or radius".into());
     }
     let edges = arr_of(p, "edges");
     if edges.is_empty()
@@ -400,7 +400,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     ) || str_of(p, "bend_relief_shape") != Some("tear")
         || p.get("flip").and_then(Value::as_bool).is_none()
     {
-        return Err("flange: unrecognized position, height datum, direction or relief".into());
+        return Err("flange: unrecognized position, height datum, direction, or relief".into());
     }
     let allowed = [
         "type",
