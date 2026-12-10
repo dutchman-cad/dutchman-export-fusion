@@ -1,5 +1,10 @@
 {
   "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "base_step"
+  },
   "timeline": [
     {
       "id": "t0",
@@ -13,5 +18,9 @@
         }
       ]
     }
-  ]
+  ],
+  "units": "mm",
+  "parameters": [],
+  "bodies": [],
+  "warnings": []
 }
