@@ -235,7 +235,7 @@ fn point_profile_pick_is_an_exact_region() {
 }
 
 #[test]
-fn profiles_without_a_point_each_keep_every_profile_on_loops() {
+fn profiles_without_a_point_each_drop_every_point_pick() {
     // SolidCraft refuses one command mixing loop and point picks.
     let model = json!({"schema": "dutchman-export.model/1", "timeline": [
         {"kind":"sketch", "id":"s", "name":"Sketch", "plane":{"standard":"XY"}},
@@ -248,10 +248,7 @@ fn profiles_without_a_point_each_keep_every_profile_on_loops() {
     let params = &result.script["commands"][2]["params"];
     assert_eq!(
         params["profiles"],
-        json!([
-            {"loops":[{"curves":["a"], "outer":true}]},
-            {"loops":[{"curves":["b"], "outer":true}]}
-        ])
+        json!([{"curves":["a"]}, {"curves":["b"]}])
     );
     assert!(params.get("exact_regions").is_none());
 }
