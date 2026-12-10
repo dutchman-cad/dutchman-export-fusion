@@ -1,1 +1,1 @@
-UI pass screenshots for pull request 3 (Fusion on Windows, window-only, cropped). Not part of the program.
+UI pass screenshots for the exporter pull requests (Fusion on Windows, window-only, cropped; paths blanked). Not part of the program.
