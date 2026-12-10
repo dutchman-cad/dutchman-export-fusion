@@ -296,3 +296,37 @@ fn body_remove_matches_golden() {
 fn two_sided_revolve_matches_golden() {
     check("revolve_two_sides");
 }
+
+#[test]
+fn sheet_face_matches_golden() {
+    check("sheet_face");
+}
+
+#[test]
+fn chamfer_matches_golden() {
+    check("chamfer");
+}
+
+#[test]
+fn sheet_face_and_chamfer_refuse_incomplete_or_asymmetric_inputs() {
+    for name in ["sheet_face", "chamfer"] {
+        let mut model = read(repo_root().join(format!("tests/models/{name}.json")));
+        let item = model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        if name == "sheet_face" {
+            item.as_object_mut().unwrap().remove("k_factor");
+        } else {
+            item["angle_deg"] = json!(30);
+        }
+        let result = emit(&model).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(!result.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["command"] == "sheet.manage_rules" || c["command"] == "solid.chamfer"));
+    }
+}
