@@ -47,7 +47,9 @@ jobs:
           gh release download --repo tangency-labs/solidcraft \
             --pattern 'solidcraft-*-linux-x86_64.tar.gz' \
             --dir "$RUNNER_TEMP/solidcraft"
-          tar -xzf "$RUNNER_TEMP"/solidcraft/solidcraft-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP/solidcraft"
+          for t in "$RUNNER_TEMP"/solidcraft/*.tar.gz; do
+            tar -xzf "$t" -C "$RUNNER_TEMP/solidcraft"
+          done
           CLI="$(find "$RUNNER_TEMP/solidcraft" -type f -name solidcraft-cli | head -n 1)"
           test -x "$CLI"
           echo "SOLIDCRAFT_CLI=$CLI" >> "$GITHUB_ENV"
