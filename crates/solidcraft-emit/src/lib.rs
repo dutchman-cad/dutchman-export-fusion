@@ -208,6 +208,68 @@ fn operation_of(item: &Value) -> &str {
     }
 }
 
+fn emit_sheet_face(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let what = "sheet face";
+    let name = need_str(item, "name", what)?;
+    let sketch_id = need_str(item, "sketch", what)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("sheet face: unknown sketch {sketch_id}"))?;
+    let thickness = need_num(item, "thickness_mm", what)?;
+    let radius = need_num(item, "bend_radius_mm", what)?;
+    let k = need_num(item, "k_factor", what)?;
+    if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
+        return Err("sheet face: invalid thickness, radius or K-factor".into());
+    }
+    let flip = item
+        .get("flip")
+        .and_then(Value::as_bool)
+        .ok_or("sheet face: missing side")?;
+    if uses_points(item) {
+        return Err("sheet face: point profile picks are not supported".into());
+    }
+    let rule = format!("Dutchman {name}");
+    out.push(cmd(
+        "sheet.manage_rules",
+        json!({"name":rule, "thickness":thickness,
+        "bend_radius":radius, "k_factor":k, "unfold_method":"k_factor"}),
+    ));
+    let mut p = json!({"type":"base", "name":name, "sketch":sketch, "rule":rule, "flip":flip});
+    if let Some(profiles) = profiles_param(item) {
+        p["profiles"] = profiles;
+    }
+    out.push(cmd("sheet.flange", p));
+    Ok(())
+}
+
+fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let distance = need_num(item, "distance_mm", "chamfer")?;
+    let edges = arr_of(item, "edges");
+    if distance <= 0.0
+        || edges.is_empty()
+        || edges.iter().any(|p| {
+            p.as_array().map_or(true, |a| {
+                a.len() != 3 || a.iter().any(|v| v.as_f64().is_none())
+            })
+        })
+    {
+        return Err("chamfer: positive distance and complete edge points required".into());
+    }
+    if item.get("angle_deg").is_some() || item.get("distance2_mm").is_some() {
+        return Err("chamfer: asymmetric reference face is not mapped".into());
+    }
+    out.push(cmd(
+        "solid.chamfer",
+        json!({"name":need_str(item,"name","chamfer")?,
+        "edges":edges,"distance":distance,"tangent_chain":false}),
+    ));
+    Ok(())
+}
+
 fn emit_extrude(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -333,10 +395,23 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let mut radii = Vec::new();
     for set in sets {
         let radius = need_num(set, "radius_mm", &what)?;
+        if radius <= 0.0 {
+            return Err(format!("{what}: radius must be positive"));
+        }
         let points: Vec<Value> = arr_of(set, "edges")
             .iter()
-            .filter_map(|e| e.get("point").cloned())
-            .collect();
+            .map(|e| {
+                let point = need_val(e, "point", &what)?;
+                if point.as_array().map_or(true, |p| {
+                    p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
+                }) {
+                    return Err(format!(
+                        "{what}: edge point must have three numeric coordinates"
+                    ));
+                }
+                Ok(point.clone())
+            })
+            .collect::<Result<_, String>>()?;
         if points.is_empty() {
             return Err(format!("{what}: an edge set has no edge points"));
         }
@@ -344,6 +419,9 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         edges.extend(points);
     }
     let mut params = json!({"name": name, "edges": edges, "radius": radii[0]});
+    if let Some(chain) = item.get("tangent_chain").and_then(Value::as_bool) {
+        params["tangent_chain"] = json!(chain);
+    }
     if sets.len() > 1 {
         params["edge_radii"] = json!(radii);
         params["tangent_chain"] = json!(false);
@@ -459,6 +537,8 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         sketches.insert(id.to_string(), name.to_string());
                     }
                 }
+                "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
+                "chamfer" => emit_chamfer(item, &mut commands)?,
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
@@ -535,6 +615,29 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn fillet_refuses_partial_edge_sets_and_keeps_explicit_selection() {
+        let mut item = json!({"name":"Round", "tangent_chain":false,
+            "edge_sets":[{"radius_mm":2, "edges":[{"point":[1,2,3]}]}]});
+        let mut commands = Vec::new();
+        emit_fillet(&item, &mut commands).unwrap();
+        assert_eq!(
+            commands,
+            vec![cmd(
+                "solid.fillet",
+                json!({
+                    "name":"Round", "edges":[[1,2,3]], "radius":2.0, "tangent_chain":false
+                })
+            )]
+        );
+        item["edge_sets"][0]["edges"] = json!([{"point":[1,2,3]}, {}]);
+        assert!(emit_fillet(&item, &mut Vec::new()).is_err());
+        item["edge_sets"][0]["edges"] = json!([{"point":[1,2]}]);
+        assert!(emit_fillet(&item, &mut Vec::new()).is_err());
+        item["edge_sets"][0]["radius_mm"] = json!(-1);
+        assert!(emit_fillet(&item, &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn unsupported_feature_names_the_missing_translation() {
