@@ -45,7 +45,7 @@ Use `--app-dir DIR` to choose another AddIns folder. The command prints
 3. Pick where to save. Next to the chosen file the add-in writes `<design>.model.json`,
    then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
 4. If `solidcraft-cli` is found (`SOLIDCRAFT_CLI` or `PATH`), the add-in also runs `validate`,
-   which builds the script in SolidCraft and compares each body's volume, area and centre of
+   which builds the script in SolidCraft and compares each body's volume, area and center of
    mass with the numbers Fusion reported (relative tolerance 1e-4).
 
 The add-in finds the program through `DUTCHMAN_EXPORT_FUSION` (a full path) or `PATH`.

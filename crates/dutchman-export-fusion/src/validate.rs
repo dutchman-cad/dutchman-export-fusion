@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
 
-/// Relative tolerance for volume, area and centre of mass.
+/// Relative tolerance for volume, area and center of mass.
 pub const TOLERANCE: f64 = 1e-4;
 
 pub struct Report {
