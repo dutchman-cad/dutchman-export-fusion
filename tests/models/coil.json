@@ -1,0 +1,145 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "coil"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l5",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            20
+          ],
+          "construction": true
+        },
+        {
+          "id": "l1",
+          "start": [
+            5,
+            0
+          ],
+          "end": [
+            15,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "l2",
+          "start": [
+            15,
+            0
+          ],
+          "end": [
+            15,
+            20
+          ],
+          "construction": false
+        },
+        {
+          "id": "l3",
+          "start": [
+            15,
+            20
+          ],
+          "end": [
+            5,
+            20
+          ],
+          "construction": false
+        },
+        {
+          "id": "l4",
+          "start": [
+            5,
+            20
+          ],
+          "end": [
+            5,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Coil1",
+      "kind": "coil",
+      "suppressed": false,
+      "sketch": "t1",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "l1",
+                "l2",
+                "l3",
+                "l4"
+              ]
+            }
+          ]
+        }
+      ],
+      "axis": "l5",
+      "operation": "new",
+      "pitch_mm": 5,
+      "revolutions": 4,
+      "clockwise": false,
+      "reversed": false
+    }
+  ],
+  "bodies": [
+    {
+      "name": "Body1",
+      "volume_mm3": 21991.148575128555,
+      "area_mm2": 5759.227038639955,
+      "center_of_mass_mm": [
+        0,
+        20,
+        0
+      ]
+    }
+  ],
+  "warnings": []
+}

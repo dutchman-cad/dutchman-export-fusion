@@ -435,3 +435,81 @@ fn disconnected_new_body_regions_are_emitted() {
         .any(|c| c["command"] == "solid.extrude"
             && c["params"]["profiles"].as_array().unwrap().len() == 2));
 }
+
+#[test]
+fn sheet_flange_matches_golden() {
+    check("sheet_flange");
+}
+
+#[test]
+fn flange_unknown_override_is_refused() {
+    let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
+    model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["parameters"]["offset"] = json!(5);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|w| w.contains("unrecognized parameter")));
+}
+
+#[test]
+fn rectangular_pattern_matches_golden() {
+    check("rectangular_pattern");
+}
+
+#[test]
+fn circular_pattern_matches_golden() {
+    check("circular_pattern");
+}
+
+#[test]
+fn coil_matches_golden() {
+    check("coil");
+}
+
+#[test]
+fn inventor_sweep_matches_golden() {
+    check("sweep_inventor");
+}
+
+#[test]
+fn shell_matches_golden() {
+    check("shell");
+}
+#[test]
+fn split_matches_golden() {
+    check("split");
+}
+
+#[test]
+fn extrude_to_matches_golden() {
+    check("extrude_to");
+}
+
+#[test]
+fn both_sweep_forms_keep_translation_refusals() {
+    for fixture in ["sweep", "sweep_inventor"] {
+        for (key, value) in [
+            ("twist_deg", json!(3)),
+            ("taper_deg", json!(2)),
+            ("rails", json!([])),
+        ] {
+            let mut model = read(repo_root().join(format!("tests/models/{fixture}.json")));
+            model["timeline"][2][key] = value;
+            let emitted = emit(&model).unwrap();
+            assert!(emitted
+                .warnings
+                .iter()
+                .any(|w| w.contains(key) || w.contains("guide rails")));
+            assert!(!emitted.script["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["command"] == "solid.sweep"));
+        }
+    }
+}

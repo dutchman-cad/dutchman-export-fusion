@@ -369,6 +369,62 @@ fn emit_sheet_face(
     Ok(())
 }
 
+// Inventor flange parameters are already converted to mm/degrees by ModelBuilder.
+fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let p = item.get("parameters").ok_or("flange: missing parameters")?;
+    if str_of(p, "type") != Some("edge") {
+        return Err("flange: contour attachment and material side are not mapped".into());
+    }
+    let height = need_num(p, "height", "flange")?;
+    let angle = need_num(p, "angle", "flange")?;
+    let radius = need_num(p, "radius", "flange")?;
+    if height <= 0.0 || angle <= 0.0 || angle > 180.0 || radius < 0.0 {
+        return Err("flange: invalid height, angle or radius".into());
+    }
+    let edges = arr_of(p, "edges");
+    if edges.is_empty()
+        || edges.iter().any(|v| {
+            v.as_array().map_or(true, |a| {
+                a.len() != 3 || a.iter().any(|n| n.as_f64().is_none())
+            })
+        })
+    {
+        return Err("flange: complete edge points required".into());
+    }
+    if !matches!(
+        str_of(p, "position"),
+        Some("inside" | "outside" | "material_outside")
+    ) || !matches!(
+        str_of(p, "height_from"),
+        Some("outer" | "inner" | "tangent")
+    ) || str_of(p, "bend_relief_shape") != Some("tear")
+        || p.get("flip").and_then(Value::as_bool).is_none()
+    {
+        return Err("flange: unrecognized position, height datum, direction or relief".into());
+    }
+    let allowed = [
+        "type",
+        "height",
+        "angle",
+        "radius",
+        "edges",
+        "position",
+        "height_from",
+        "bend_relief_shape",
+        "flip",
+        "name",
+    ];
+    if p.as_object()
+        .ok_or("flange: parameters must be an object")?
+        .keys()
+        .any(|k| !allowed.contains(&k.as_str()))
+    {
+        return Err("flange: unrecognized parameter override".into());
+    }
+    out.push(cmd("sheet.flange", p.clone()));
+    Ok(())
+}
+
 fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let distance = need_num(item, "distance_mm", "chamfer")?;
     let edges = arr_of(item, "edges");
@@ -435,6 +491,20 @@ fn emit_extrude(
         p.insert("targets".into(), json!(arr_of(item, "targets")));
     }
     match str_of(extent, "type") {
+        Some("to") => {
+            p.insert("to".into(), need_val(extent, "to", &what)?.clone());
+            p.insert(
+                "extend_to_face".into(),
+                json!(extent
+                    .get("extend_to_face")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)),
+            );
+            p.insert(
+                "direction".into(),
+                json!(str_of(extent, "direction").unwrap_or("positive")),
+            );
+        }
         Some("distance") => {
             p.insert(
                 "distance".into(),
@@ -533,6 +603,55 @@ fn emit_revolve(
     Ok(())
 }
 
+// Inventor's guarded coil and planar sweep readers only produce these exact forms.
+fn emit_coil(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "path feature")?;
+    let kind = need_str(item, "kind", name)?;
+    let sketch_id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{name}: unknown sketch {sketch_id}"))?;
+    let mut p = Map::new();
+    p.insert("name".into(), json!(name));
+    p.insert("sketch".into(), json!(sketch));
+    p.insert("operation".into(), json!(operation_of(item)));
+    let profiles =
+        profiles_param(item).ok_or_else(|| format!("{name}: missing selected profiles"))?;
+    p.insert("profiles".into(), profiles);
+    if uses_points(item) {
+        return Err(format!(
+            "{name}: point-selected path profiles are not supported exactly"
+        ));
+    }
+    if kind == "coil" {
+        p.insert("axis".into(), json!(need_str(item, "axis", name)?));
+        for (src, dst) in [("pitch_mm", "pitch"), ("revolutions", "revolutions")] {
+            let value = need_num(item, src, name)?;
+            if value <= 0.0 {
+                return Err(format!("{name}: {src} must be positive"));
+            }
+            p.insert(dst.into(), json!(value));
+        }
+        for key in ["clockwise", "reversed"] {
+            p.insert(
+                key.into(),
+                json!(item
+                    .get(key)
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| format!("{name}: missing {key}"))?),
+            );
+        }
+        // With a sketch section its plane defines the ends. SolidCraft refuses
+        // end_cut (and built-in section parameters) in this form.
+    }
+    out.push(cmd(&format!("solid.{kind}"), Value::Object(p)));
+    Ok(())
+}
+
 fn emit_sweep(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -559,9 +678,21 @@ fn emit_sweep(
             "{name}: sweep guide rails have no verified exact translation"
         ));
     }
+    let inventor_path = item.get("path_sketch").is_some();
+    if inventor_path && (profiles_param(item).is_none() || uses_points(item)) {
+        return Err(format!(
+            "{name}: point-selected or missing path profiles are not supported exactly"
+        ));
+    }
     let path = arr_of(item, "path")
         .iter()
         .map(|entry| {
+            if inventor_path {
+                return entry
+                    .as_str()
+                    .map(|s| json!(s))
+                    .ok_or_else(|| format!("{name}: invalid path"));
+            }
             let sid = need_str(entry, "sketch", name)?;
             let sketch = sketches
                 .get(sid)
@@ -572,7 +703,14 @@ fn emit_sweep(
     if path.is_empty() {
         return Err(format!("{name}: empty sweep path"));
     }
-    let path_sketch = path[0]["sketch"].clone();
+    let path_sketch = if inventor_path {
+        let sid = need_str(item, "path_sketch", name)?;
+        json!(sketches
+            .get(sid)
+            .ok_or_else(|| format!("{name}: unknown path sketch {sid}"))?)
+    } else {
+        path[0]["sketch"].clone()
+    };
     let mut params = json!({"name": name, "sketch": sketch, "path_sketch": path_sketch, "path": path,
         "orientation": orientation, "operation": operation_of(item)});
     if let Some(body) = str_of(item, "body_name") {
@@ -750,8 +888,35 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     }
                 }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
+                "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
+                "shell" => {
+                    commands.push(cmd(
+                        "solid.shell",
+                        json!({
+                            "name": name,
+                            "thickness": need_num(item, "thickness_mm", "shell")?,
+                            "direction": need_str(item, "direction", "shell")?,
+                            "faces": need_val(item, "faces", "shell")?,
+                            "tangent_chain": false,
+                        }),
+                    ));
+                }
                 "chamfer" => emit_chamfer(item, &mut commands)?,
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
+                "rectangular_pattern" | "circular_pattern" => {
+                    let params = need_val(item, "parameters", "pattern")?;
+                    if !params.is_object() {
+                        return Err(format!("pattern {name}: parameters must be an object"));
+                    }
+                    commands.push(cmd(
+                        if kind == "rectangular_pattern" {
+                            "solid.pattern.rectangular"
+                        } else {
+                            "solid.pattern.circular"
+                        },
+                        params.clone(),
+                    ));
+                }
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
                         "bodies"
@@ -813,6 +978,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     }
                 }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
+                "coil" => emit_coil(item, &sketches, &mut commands)?,
                 "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
                 "hole" => emit_hole(item, &mut commands)?,
@@ -877,7 +1043,9 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "empty_base" => {}
                 "unsupported" => {
-                    let ty = str_of(item, "fusion_type").unwrap_or("unknown");
+                    let ty = str_of(item, "source_type")
+                        .or_else(|| str_of(item, "fusion_type"))
+                        .unwrap_or("unknown");
                     let reason = str_of(item, "reason").unwrap_or(
                         "Fusion feature has no evaluated geometry translation in this model",
                     );
