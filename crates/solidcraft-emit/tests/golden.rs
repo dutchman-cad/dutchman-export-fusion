@@ -281,3 +281,18 @@ fn several_fillet_radii_are_one_command() {
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0]["params"]["edge_radii"], json!([1.0, 2.0]));
 }
+
+#[test]
+fn body_move_matches_golden() {
+    check("move");
+}
+
+#[test]
+fn body_remove_matches_golden() {
+    check("remove");
+}
+
+#[test]
+fn two_sided_revolve_matches_golden() {
+    check("revolve_two_sides");
+}

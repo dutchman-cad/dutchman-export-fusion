@@ -488,6 +488,19 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 "construction_plane" => {
                     need_val(item, "plane", "construction plane")?;
                 }
+                "move" | "remove" => {
+                    let bodies = arr_of(item, "bodies");
+                    if bodies.is_empty() || bodies.iter().any(|b| b.as_str().map_or(true, |s| s.is_empty())) {
+                        return Err(format!("{name}: expected named body inputs"));
+                    }
+                    let mut params = Map::new();
+                    params.insert("bodies".into(), json!(bodies));
+                    if kind == "move" {
+                        params.insert("matrix".into(), need_val(item, "matrix", name)?.clone());
+                        params.insert("name".into(), json!(name));
+                    }
+                    commands.push(cmd(if kind == "move" { "solid.move" } else { "solid.remove" }, Value::Object(params)));
+                }
                 "empty_base" => {}
                 "unsupported" => {
                     let ty = str_of(item, "fusion_type").unwrap_or("unknown");

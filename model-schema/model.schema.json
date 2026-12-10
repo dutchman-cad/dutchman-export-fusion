@@ -57,7 +57,7 @@
       "properties": {
         "id": { "type": "string", "description": "Unique within the model; features refer to sketches by it." },
         "name": { "type": "string" },
-        "kind": { "enum": ["sketch", "extrude", "revolve", "fillet", "hole", "construction_plane", "mirror", "split", "empty_base", "unsupported"] },
+        "kind": { "enum": ["sketch", "extrude", "revolve", "fillet", "hole", "construction_plane", "mirror", "split", "move", "remove", "empty_base", "unsupported"] },
         "suppressed": { "type": "boolean" }
       },
       "oneOf": [
@@ -66,7 +66,7 @@
         { "$ref": "#/$defs/revolve" },
         { "$ref": "#/$defs/fillet" },
         { "$ref": "#/$defs/hole" },
-        { "properties": {"kind": {"enum": ["mirror", "split", "empty_base"]}} },
+        { "properties": {"kind": {"enum": ["mirror", "split", "move", "remove", "empty_base"]}} },
         { "$ref": "#/$defs/construction_plane" },
         { "$ref": "#/$defs/unsupported" }
       ]
@@ -241,6 +241,8 @@
           ]
         },
         "angle_deg": { "type": "number", "minimum": -360, "maximum": 360 },
+        "angle2_deg": { "type": "number", "minimum": -360, "maximum": 360 },
+        "symmetric": { "type": "boolean" },
         "operation": { "$ref": "#/$defs/operation" }
       },
       "required": ["kind", "sketch", "axis", "angle_deg", "operation"]

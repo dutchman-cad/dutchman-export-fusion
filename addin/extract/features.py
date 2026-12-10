@@ -269,6 +269,11 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         # Fusion can reject reading the inactive second extent.
         angle_two = 0.0
     angle_one = getattr(feature, "angleOne", None)
+    definition = getattr(feature, "extentDefinition", None)
+    if type_name(definition) == "TwoSidesAngleExtentDefinition":
+        angle_one = definition.angleOne
+        angle_two = param_value(definition.angleTwo)
+        symmetric = False
     if angle_one is not None:
         angle = units.rad_to_deg(param_value(angle_one))
     else:
@@ -464,7 +469,33 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
 
 
 def extract_move(feature, tid, name, suppressed, ctx):
-    raise Unsupported("move requires body identity mapping and a verified SolidCraft transform command contract")
+    entities = items(getattr(feature, "inputEntities", None))
+    if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
+        raise Unsupported("move requires body identity mapping for named body inputs")
+    definition = getattr(feature, "definition", None)
+    transform = getattr(definition, "transform", None)
+    if transform is None:
+        transform = getattr(feature, "transform", None)
+    if transform is None:
+        raise Unsupported("move has no evaluated rigid transform")
+    import math
+    matrix = [[float(transform.getCell(r, c)) for c in range(4)] for r in range(4)]
+    if not all(math.isfinite(v) for row in matrix for v in row):
+        raise Unsupported("move transform contains non-finite values")
+    if any(abs(matrix[3][c] - (1 if c == 3 else 0)) > 1e-9 for c in range(4)):
+        raise Unsupported("move transform is not affine")
+    rotation = [row[:3] for row in matrix[:3]]
+    if any(abs(geometry.dot(a, b) - (1 if i == j else 0)) > 1e-9
+           for i, a in enumerate(rotation) for j, b in enumerate(rotation)):
+        raise Unsupported("move transform is not rigid")
+    a, b, c = rotation
+    determinant = a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0])
+    if abs(determinant - 1) > 1e-9:
+        raise Unsupported("move transform contains a reflection")
+    for row in matrix[:3]:
+        row[3] = units.cm_to_mm(row[3])
+    return {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
+            "bodies": [str(e.name) for e in entities], "matrix": matrix}
 
 
 def extract_split(feature, tid, name, suppressed, ctx):
@@ -484,4 +515,8 @@ def extract_split(feature, tid, name, suppressed, ctx):
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):
-    raise Unsupported("remove body: SolidCraft 0.60.1 has no body-delete command; deleting a component or source feature changes other geometry")
+    bodies = items(getattr(feature, "bodies", None))
+    if not bodies or any(type_name(b) != "BRepBody" or not getattr(b, "name", None) for b in bodies):
+        raise Unsupported("remove body requires named BRepBody inputs")
+    return {"id": tid, "name": name, "kind": "remove", "suppressed": suppressed,
+            "bodies": [str(b.name) for b in bodies]}
