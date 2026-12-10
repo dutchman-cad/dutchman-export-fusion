@@ -107,16 +107,11 @@
         "name": "Extrude1",
         "profiles": [
           {
-            "loops": [
-              {
-                "curves": [
-                  "l1",
-                  "l2",
-                  "l3",
-                  "l4"
-                ],
-                "outer": true
-              }
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
             ]
           }
         ],

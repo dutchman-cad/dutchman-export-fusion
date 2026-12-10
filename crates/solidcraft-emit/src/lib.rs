@@ -179,6 +179,12 @@ fn profiles_param(item: &Value) -> Option<Value> {
             continue;
         }
         let loops = arr_of(prof, "loops");
+        // A single loop is a curve selection. Explicit loops request a separate
+        // region and change overlap resolution in SolidCraft 0.60.1.
+        if loops.len() == 1 && loops[0].get("outer").and_then(Value::as_bool) == Some(true) {
+            out.push(json!({"curves": loops[0].get("curves").cloned().unwrap_or(json!([]))}));
+            continue;
+        }
         let ls: Vec<Value> = loops
             .iter()
             .map(|l| {
@@ -631,6 +637,11 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         })();
         if let Err(reason) = result {
             commands.truncate(checkpoint);
+            if reason.contains("two-sided extrusion extents must have opposite directions")
+                || reason.contains("extrude_new_body_result_unverified")
+            {
+                return Err(format!("{name}: {reason}"));
+            }
             warnings.push(format!("{kind} {name}: {reason}; skipped"));
         } else {
             for c in &commands[checkpoint..] {
@@ -760,5 +771,40 @@ mod body_name_tests {
         let emitted = emit(&split_then_remove("Body1")).expect("partial emission");
         assert!(!emitted.script.to_string().contains("solid.remove"));
         assert_eq!(emitted.warnings.len(), 1, "{:?}", emitted.warnings);
+    }
+}
+
+#[cfg(test)]
+mod profile_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn crossed_rectangle_cells_use_exact_region_points() {
+        let item = json!({"name":"Crossed", "sketch":"s", "operation":"new",
+            "extent":{"type":"distance", "distance_mm":10},
+            "profiles":[{"point":[1,1]},{"point":[3,1]}]});
+        let mut sketches = HashMap::new();
+        sketches.insert("s".into(), "Crossed sketch".into());
+        let mut out = Vec::new();
+        emit_extrude(&item, &sketches, &mut out, &mut Vec::new()).unwrap();
+        assert_eq!(out[0]["params"]["exact_regions"], json!(true));
+        assert_eq!(
+            out[0]["params"]["profiles"],
+            json!([{"point":[1,1]},{"point":[3,1]}])
+        );
+    }
+
+    #[test]
+    fn single_outer_loop_uses_curve_selection_but_holes_keep_loops() {
+        let outer = json!({"outer":true,"curves":["a","b","c"]});
+        assert_eq!(
+            profiles_param(&json!({"profiles":[{"loops":[outer.clone()]}]})),
+            Some(json!([{"curves":["a","b","c"]}]))
+        );
+        let region = json!({"loops":[outer,{"outer":false,"curves":["hole"]}]});
+        assert_eq!(
+            profiles_param(&json!({"profiles":[region.clone()]})),
+            Some(json!([region]))
+        );
     }
 }
