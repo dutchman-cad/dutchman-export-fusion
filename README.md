@@ -1,0 +1,91 @@
+# dutchman-export-fusion
+
+Exports a Fusion design's timeline to a SolidCraft command script, from inside Fusion.
+It is a Dutchman `cad-exporter` module.
+
+Fusion keeps the history of a design: sketches, extrudes, fillets and holes, in order.
+This add-in reads that history, writes it as a small neutral JSON model, and the module
+program turns the model into a SolidCraft script (`{"commands":[...]}`). The result is a
+parametric rebuild in SolidCraft, not a mesh.
+
+## Parts
+
+| Path | What it is |
+|---|---|
+| `addin/` | The Fusion add-in (Python). Adds **Export to SolidCraft...** to the Utilities tab. |
+| `addin/extract/` | Reads the design into the model. Plain functions, tested without Fusion. |
+| `model-schema/model.schema.json` | The neutral model (`dutchman-export.model/1`). CAD-neutral, shared with other exporters. |
+| `crates/solidcraft-emit` | Library: model JSON to SolidCraft command script. |
+| `crates/dutchman-export-fusion` | The module program (`info`, `install-addin`, `open-docs`, `emit`, `validate`). |
+| `tests/models`, `tests/golden` | Hand-written models and the scripts they must emit. |
+
+## Install
+
+In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
+
+Or from a shell:
+
+```
+dutchman-export-fusion install-addin
+```
+
+This copies the add-in into Fusion's AddIns folder:
+
+- Windows: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`
+- macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`
+
+Use `--app-dir DIR` to choose another AddIns folder. The command prints
+`{"installed":true,"path":...}` or `{"installed":false,"reason":...}` with `--json`.
+
+## Run it in Fusion
+
+1. In Fusion open **Utilities > Add-Ins** (Scripts and Add-Ins), select **DutchmanExport** and press **Run**.
+   Tick **Run on Startup** to keep it loaded.
+2. Open a design and choose **Utilities > Export to SolidCraft...**.
+3. Pick where to save. Next to the chosen file the add-in writes `<design>.model.json`,
+   then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
+4. If `solidcraft-cli` is found (`SOLIDCRAFT_CLI` or `PATH`), the add-in also runs `validate`,
+   which builds the script in SolidCraft and compares each body's volume, area and centre of
+   mass with the numbers Fusion reported (relative tolerance 1e-4).
+
+The add-in finds the program through `DUTCHMAN_EXPORT_FUSION` (a full path) or `PATH`.
+Open the script in SolidCraft, or build it with `solidcraft-cli run script.json --save part.sc`.
+
+## What is covered today
+
+Read from the timeline, in order:
+
+- **Sketch**: plane, lines, arcs, circles and free points. Constraints and dimensions are
+  recorded in the model but not yet used when emitting.
+- **Extrude**: profiles chosen by sketch loop; join, cut, new body, intersect; one side, symmetric,
+  two sides, or through all. Taper must be zero.
+- **Revolve**: profile, a sketch line as the axis, angle.
+- **Fillet**: constant radius, edges referenced by a point on each edge.
+- **Hole**: simple, counterbore and countersink, from sketch points, to a depth or through all.
+- **Parameters**: user and model parameters with expression, value and unit.
+- **Bodies**: volume, area and center of mass from Fusion's physical properties, used to check the rebuild.
+
+Anything else becomes `{"kind":"unsupported","fusion_type":...}` in the model plus a warning, and
+is left out of the script. Suppressed features are left out too.
+
+This is a first version. It has been exercised against hand-written models and recorded
+inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
+
+Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
+SolidCraft as explicit planes unless they are origin planes.
+
+## Build and test
+
+```
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+python -m pytest tests/py
+```
+
+Set `SOLIDCRAFT_CLI` to a `solidcraft-cli` binary to also check that each emitted script builds
+to the model's mass properties.
+
+## License
+
+Apache-2.0. See `LICENSE`.
