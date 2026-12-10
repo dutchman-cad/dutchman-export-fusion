@@ -291,6 +291,16 @@ fn emit_extrude(
         p.insert("body_name".into(), json!(body));
     }
     p.insert("operation".into(), json!(operation_of(item)));
+    if let Some(thin) = item.get("thin") {
+        let thickness = need_num(thin, "thickness_mm", &what)?;
+        if thickness <= 0.0 || str_of(thin, "side") != Some("center") {
+            return Err(format!("{what}: thin wall requires positive thickness and verified centered side"));
+        }
+        p.insert("thin".into(), json!(true));
+        p.insert("thickness".into(), json!(thickness));
+        p.insert("side".into(), json!("center"));
+    }
+
     for (source, target) in [("taper_deg", "taper"), ("start_offset_mm", "start_offset")] {
         if let Some(value) = num_of(item, source).filter(|v| *v != 0.0) {
             p.insert(target.into(), json!(value));
@@ -649,7 +659,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         .find(|b| !named_bodies.contains(*b))
                     {
                         return Err(format!(
-                            "{name}: body {unknown:?} was not named by an exported feature, so SolidCraft may know it by another name"
+                            "{name}: body {unknown:?} was not named by an exported feature, (missing exported body identity or split-piece correspondence)"
                         ));
                     }
                     if kind == "remove" {

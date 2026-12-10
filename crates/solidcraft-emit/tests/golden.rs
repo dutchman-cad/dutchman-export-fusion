@@ -351,3 +351,8 @@ fn sweep_refuses_missing_path_sketch_and_unverified_taper() {
     assert!(result.warnings.iter().any(|w| w.contains("taper_deg")));
     assert!(!result.script.to_string().contains("solid.sweep"));
 }
+
+#[test]
+fn centered_thin_wall_matches_golden() {
+    check("thin_center");
+}

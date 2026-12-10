@@ -41,6 +41,8 @@ def _profile_refs(profile_or_collection, ctx):
             raise Unsupported(f"the profile is a {type_name(prof) or 'face'}, not a sketch profile")
         parent = getattr(prof, "parentSketch", None)
         sid = ctx.sketch_ids.get(token(parent)) if parent is not None else None
+        if sid is None and parent is not None:
+            sid = ctx.sketch_ids.get(token(getattr(parent, "nativeObject", None)))
         if sid is None:
             raise Unsupported("the profile's sketch is not earlier in the timeline")
         if sketch_id not in (None, sid):
@@ -103,8 +105,26 @@ def _body_name(feature):
 
 
 def extract_extrude(feature, tid, name, suppressed, ctx):
+    thin = None
     if bool(getattr(feature, "isThinExtrude", False)):
-        raise Unsupported("thin extrude wall thickness is not serialized")
+        thickness = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessOne", None), 0.0))
+        location = getattr(feature, "thinExtrudeWallLocationOne", None)
+        # Only centered walls have orientation-independent equivalence. Fusion's
+        # side-one convention has not been verified against profile loop winding.
+        try:
+            import adsk.fusion
+            centered = adsk.fusion.ThinExtrudeWallLocation.CenterThinExtrudeWallLocation
+        except (ImportError, AttributeError):
+            raise Unsupported("thin extrude: Fusion wall-location enum is unavailable") from None
+        if location != centered:
+            raise Unsupported("thin extrude: one-sided wall orientation versus profile loop winding is unverified")
+        if thickness <= 0:
+            raise Unsupported("thin extrude: evaluated wall thickness is missing or nonpositive")
+        if bool(getattr(feature, "hasTwoExtents", False)):
+            second = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessTwo", None), 0.0))
+            if second != thickness or getattr(feature, "thinExtrudeWallLocationTwo", None) != centered:
+                raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
+        thin = {"thickness_mm": thickness, "side": "center"}
     sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
     start = getattr(feature, "startExtent", None)
@@ -148,7 +168,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             target = getattr(defn, "entity", None)
             plane = getattr(target, "geometry", None)
             if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
-                raise Unsupported("to-entity extrude target is not an evaluated plane")
+                raise Unsupported("to-entity extrude: nonplanar target face point and exported body identity are unavailable")
             prof = items(feature.profile)[0]
             origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
             n = geometry.normalize(units.vector3(normal))
@@ -181,7 +201,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             if int(feature.operation) != 1:
                 # Fusion's through-all join or new body stops at material it meets; a
                 # bounded distance would overshoot it.
-                raise Unsupported("a through-all extrude that is not a cut")
+                raise Unsupported("through-all non-cut: exact stopping surface and participant correspondence are unverified")
             for taper_name in ("taperAngle", "taperAngleOne", "taperAngleTwo"):
                 try:
                     tapered = abs(param_value(getattr(feature, taper_name, None), 0.0)) > 1e-12
@@ -222,6 +242,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs, "operation": operation,
         "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
+        **({"thin": thin} if thin else {}),
         "body_name": _body_name(feature),
         "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
     }
@@ -279,7 +300,7 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     else:
         defn = feature.extentDefinition
         if type_name(defn) != "AngleExtentDefinition":
-            raise Unsupported("this revolve extent is not a single angle")
+            raise Unsupported("revolve extent " + type_name(defn) + ": evaluated angle or target face point is unavailable")
         angle = units.rad_to_deg(param_value(defn.angle))
     if abs(angle) <= 1e-9 or abs(angle) > 360 + 1e-9:
         raise Unsupported(f"a revolve angle of {angle:g} degrees")

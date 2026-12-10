@@ -643,3 +643,25 @@ def test_sweep_extracts_named_sketch_path():
     feature.guideRail = NS()
     with pytest.raises(Unsupported, match="guide"):
         extract_sweep(feature, "sweep", "Sweep", False, ctx)
+
+
+def test_centered_thin_extrude_preserves_wall(monkeypatch):
+    import sys
+    import types
+    fusion = types.ModuleType("adsk.fusion")
+    fusion.ThinExtrudeWallLocation = NS(CenterThinExtrudeWallLocation=17)
+    adsk = types.ModuleType("adsk")
+    adsk.fusion = fusion
+    monkeypatch.setitem(sys.modules, "adsk", adsk)
+    monkeypatch.setitem(sys.modules, "adsk.fusion", fusion)
+    design, _ = box_design()
+    feature = design.timeline.item(1).entity
+    feature.isThinExtrude = True
+    feature.thinExtrudeWallThicknessOne = fakes.param(0.2)
+    feature.thinExtrudeWallLocationOne = 17
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][1]["thin"] == {"thickness_mm": 2.0, "side": "center"}
+    validate(model)
+    feature.thinExtrudeWallLocationOne = 18
+    refused = extract_design(fakes.fake_app(), design)
+    assert "wall orientation" in refused["timeline"][1]["reason"]

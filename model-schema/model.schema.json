@@ -202,6 +202,13 @@
     "extrude": {
       "properties": {
         "kind": { "const": "extrude" },
+        "thin": {
+          "type": "object", "required": ["thickness_mm", "side"],
+          "properties": {
+            "thickness_mm": {"type": "number", "exclusiveMinimum": 0},
+            "side": {"const": "center"}
+          }
+        },
         "sketch": { "type": "string", "description": "The id of a sketch earlier in the timeline." },
         "profiles": { "type": "array", "items": { "$ref": "#/$defs/profileRef" }, "description": "Empty or absent: every region." },
         "operation": { "$ref": "#/$defs/operation" },
