@@ -178,11 +178,37 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                     projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
             if not projections:
                 raise Unsupported("through-all extrude has no evaluated participant bounds")
-            direction = int(getattr(feature, "extentDirection", getattr(defn, "direction", 0)))
-            reach = max(abs(v) for v in projections) + 1.0
-            extent = geometry.extrude_extent("one_side", -reach if direction == 1 else reach)
-            if direction == 2 or two:
-                extent = geometry.extrude_extent("two_sides", reach, reach)
+            if int(feature.operation) != 1:
+                # Fusion's through-all join or new body stops at material it meets; a
+                # bounded distance would overshoot it.
+                raise Unsupported("a through-all extrude that is not a cut")
+            for taper_name in ("taperAngle", "taperAngleOne", "taperAngleTwo"):
+                try:
+                    tapered = abs(param_value(getattr(feature, taper_name, None), 0.0)) > 1e-12
+                except RuntimeError:
+                    tapered = False
+                if tapered:
+                    raise Unsupported("a tapered through-all cut")
+            ahead = max(projections)
+            behind = -min(projections)
+            if two or both_through or int(getattr(defn, "direction", 0)) == 2:
+                extent = geometry.extrude_extent("two_sides", max(ahead, 0.0) + 1.0, max(behind, 0.0) + 1.0)
+            elif ahead > 1e-9 and behind > 1e-9:
+                # Material on both sides of the profile: only Fusion's own side flag decides.
+                if hasattr(defn, "isFlipDirection"):
+                    flip = bool(defn.isFlipDirection)
+                elif int(getattr(defn, "direction", -1)) in (0, 1):
+                    flip = int(defn.direction) == 1
+                else:
+                    raise Unsupported("a through-all cut with material on both sides and no stated side")
+                extent = geometry.extrude_extent("one_side", -(behind + 1.0) if flip else ahead + 1.0)
+            elif ahead > 1e-9:
+                extent = geometry.extrude_extent("one_side", ahead + 1.0)
+            elif behind > 1e-9:
+                # All the material lies behind the profile: a through-all cut goes there.
+                extent = geometry.extrude_extent("one_side", -(behind + 1.0))
+            else:
+                raise Unsupported("a through-all cut whose bodies don't reach past its profile")
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
@@ -232,6 +258,11 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 1
+    try:
+        # Fusion states a symmetric revolve on its angle extent, with the angle of one side.
+        symmetric = symmetric or bool(getattr(getattr(feature, "extentDefinition", None), "isSymmetric", False))
+    except RuntimeError:
+        pass
     try:
         angle_two = param_value(getattr(feature, "angleTwo", None), 0.0)
     except RuntimeError:

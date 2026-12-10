@@ -101,7 +101,7 @@ def test_symmetric_and_through_all_extents():
     assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 10.0, "direction": "symmetric"}
     ext.extentDefinition = obj("ThroughAllExtentDefinition", direction=1)
     ext.operation = 1
-    ext.participantBodies = [NS(name="Body1", boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))]
+    ext.participantBodies = [NS(name="Body1", boundingBox=NS(minPoint=pt(0, 0, -1), maxPoint=pt(4, 3, 0)))]
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][1]["extent"]["direction"] == "negative"
     assert model["timeline"][1]["extent"]["distance_mm"] == 11
@@ -526,6 +526,47 @@ def test_through_all_uses_corners_on_both_sides(direction):
     ext.participantBodies = [NS(name='Body1', boundingBox=NS(
         minPoint=pt(-1, -1, -3), maxPoint=pt(1, 1, 2)))]
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
-    assert entry['extent']['distance_mm'] == 31
     if direction == 2:
-        assert entry['extent']['distance2_mm'] == 31
+        assert entry['extent'] == {'type': 'two_sides', 'distance_mm': 21, 'distance2_mm': 31}
+    else:
+        assert entry['extent'] == {'type': 'distance', 'distance_mm': 21 if direction == 0 else 31,
+                                   'direction': 'positive' if direction == 0 else 'negative'}
+
+
+@pytest.mark.parametrize('stated', [0, 1])
+def test_through_all_cuts_into_the_material_whatever_side_is_stated(stated):
+    # A cut sketched on the top face with all material below it (P20) removes material below.
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=stated)
+    ext.operation = 1
+    ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, -1), maxPoint=pt(1, 1, 0)))]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': 11, 'direction': 'negative'}
+
+
+@pytest.mark.parametrize('operation,taper', [(0, 0.0), (3, 0.0), (1, 0.1)])
+def test_through_all_join_new_or_tapered_is_refused(operation, taper):
+    # Fusion's through-all join or new body stops at material; a bounded distance overshoots (F51).
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=0)
+    ext.operation = operation
+    ext.taperAngle = fakes.param(taper)
+    ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, 0), maxPoint=pt(1, 1, 1)))]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'through-all' in entry['reason']
+
+
+def test_symmetric_revolve_stated_on_its_angle_extent():
+    # F15c: Fusion keeps the symmetric flag on the extent definition and the angle of one side.
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj('RevolveFeature',
+        profile=fakes.profile_for(sketch), operation=3,
+        axis=sketch.sketchCurves.sketchLines[0],
+        extentDefinition=obj('AngleExtentDefinition', angle=fakes.param(math.pi / 2), isSymmetric=True),
+        angleOne=fakes.param(math.pi / 2))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['angle_deg'] == pytest.approx(180)
+    assert entry['symmetric'] is True
