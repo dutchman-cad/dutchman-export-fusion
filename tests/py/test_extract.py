@@ -699,3 +699,28 @@ def test_changed_token_resolves_design_entity():
     ctx = Context()
     ctx.design = NS(findEntityByToken=lambda key: [entity] if key == "old" else [])
     assert ctx.resolve({"old": "l1"}, entity) == "l1"
+
+
+@pytest.mark.parametrize("name", ["Rigid", "Pin", "Slider"])
+def test_assembly_constraint_refusal_names_relationship(name):
+    design, _ = box_design([fakes.timeline_object(obj("AssemblyConstraintSet"), name)])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert f"AssemblyConstraintSet {name}" in entry["reason"]
+    assert "occurrence placement alone" in entry["reason"]
+    validate(model)
+
+
+@pytest.mark.parametrize("kind", ["SketchFittedSpline", "SketchControlPointSpline", "SketchEllipse"])
+def test_profile_curve_refusal_names_untranslated_geometry(kind):
+    design, sketch = box_design()
+    profile = fakes.profile_for(sketch)
+    profile.profileLoops[0].profileCurves[0].sketchEntity = obj(kind, name="Boundary")
+    design.timeline.item(1).entity.profile = profile
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert f"Boundary ({kind})" in entry["reason"]
+    assert "no exact SolidCraft" in entry["reason"]
+    validate(model)

@@ -513,3 +513,17 @@ fn both_sweep_forms_keep_translation_refusals() {
         }
     }
 }
+
+#[test]
+fn named_reader_refusals_preserve_only_the_prior_solid() {
+    for (name, reason) in [
+        ("assembly_refusal", "AssemblyConstraintSet Pin"),
+        ("profile_curve_refusal", "Boundary (SketchControlPointSpline)"),
+    ] {
+        let model = read(repo_root().join(format!("tests/models/{name}.json")));
+        let golden = read(repo_root().join(format!("tests/golden/{name}.solidcraft.json")));
+        let result = emit(&model).expect("partial model");
+        assert_eq!(normalize_numbers(&result.script), normalize_numbers(&golden));
+        assert!(result.warnings.iter().any(|warning| warning.contains(reason)));
+    }
+}

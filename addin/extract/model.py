@@ -9,6 +9,7 @@ from .sketch import extract_sketch
 MODEL_SCHEMA = "dutchman-export.model/1"
 
 _FEATURES = {
+    "AssemblyConstraintSet": features.extract_assembly_constraints,
     "ExtrudeFeature": features.extract_extrude,
     "RevolveFeature": features.extract_revolve,
     "SweepFeature": features.extract_sweep,

@@ -68,7 +68,11 @@ def _profile_refs(profile_or_collection, ctx):
                 if eid is None:
                     eid = ctx.entity_ids.get(token(getattr(pc.sketchEntity, "nativeObject", None)))
                 if eid is None:
-                    raise Unsupported("a profile curve is not a sketch curve of this design")
+                    curve = pc.sketchEntity
+                    kind = type_name(curve) or "Unknown"
+                    label = str(getattr(curve, "name", "") or kind)
+                    raise Unsupported(
+                        f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available")
                 curves.append(eid)
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
         ref = {"loops": loops}
@@ -619,3 +623,10 @@ def split_result_bodies(feature):
             "bounds_mm": [units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)],
         })
     return results
+
+
+def extract_assembly_constraints(feature, tid, name, suppressed, ctx):
+    """Assembly relationships cannot be replaced with solid modelling operations."""
+    raise Unsupported(
+        f"AssemblyConstraintSet {name}: assembly relationships have no exact "
+        "SolidCraft translation; occurrence placement alone does not preserve them")
