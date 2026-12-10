@@ -172,20 +172,16 @@ fn profiles_param(item: &Value) -> Option<Value> {
     let mut out = Vec::new();
     for prof in profiles {
         let loops = arr_of(prof, "loops");
-        if loops.len() == 1 {
-            out.push(json!({"curves": loops[0].get("curves").cloned().unwrap_or(json!([]))}));
-        } else {
-            let ls: Vec<Value> = loops
-                .iter()
-                .map(|l| {
-                    json!({
-                        "curves": l.get("curves").cloned().unwrap_or(json!([])),
-                        "outer": l.get("outer").and_then(Value::as_bool).unwrap_or(false),
-                    })
+        let ls: Vec<Value> = loops
+            .iter()
+            .map(|l| {
+                json!({
+                    "curves": l.get("curves").cloned().unwrap_or(json!([])),
+                    "outer": l.get("outer").and_then(Value::as_bool).unwrap_or(false),
                 })
-                .collect();
-            out.push(json!({"loops": ls}));
-        }
+            })
+            .collect();
+        out.push(json!({"loops": ls}));
     }
     Some(Value::Array(out))
 }
@@ -211,14 +207,23 @@ fn emit_extrude(
     let sketch = sketches
         .get(sketch_id)
         .ok_or_else(|| format!("{what}: sketch {sketch_id} is not in the timeline before it"))?;
-    if num_of(item, "taper_deg").unwrap_or(0.0) != 0.0 {
-        warnings.push(format!("{what}: taper is not carried over"));
-    }
+    let _ = warnings;
     let extent = need_val(item, "extent", &what)?;
     let mut p = Map::new();
     p.insert("sketch".into(), json!(sketch));
     p.insert("name".into(), json!(name));
+    if let Some(body) = str_of(item, "body_name") {
+        p.insert("body_name".into(), json!(body));
+    }
     p.insert("operation".into(), json!(operation_of(item)));
+    for (source, target) in [("taper_deg", "taper"), ("start_offset_mm", "start_offset")] {
+        if let Some(value) = num_of(item, source).filter(|v| *v != 0.0) {
+            p.insert(target.into(), json!(value));
+        }
+    }
+    if !arr_of(item, "targets").is_empty() {
+        p.insert("targets".into(), json!(arr_of(item, "targets")));
+    }
     match str_of(extent, "type") {
         Some("distance") => {
             p.insert(
@@ -279,8 +284,17 @@ fn emit_revolve(
     let mut p = Map::new();
     p.insert("sketch".into(), json!(sketch));
     p.insert("name".into(), json!(name));
+    if let Some(body) = str_of(item, "body_name") {
+        p.insert("body_name".into(), json!(body));
+    }
     p.insert("axis".into(), axis_param);
     p.insert("angle".into(), json!(need_num(item, "angle_deg", &what)?));
+    if let Some(angle) = num_of(item, "angle2_deg").filter(|v| *v != 0.0) {
+        p.insert("angle2".into(), json!(angle));
+    }
+    if item.get("symmetric").and_then(Value::as_bool) == Some(true) {
+        p.insert("direction".into(), json!("symmetric"));
+    }
     p.insert("operation".into(), json!(operation_of(item)));
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
@@ -341,6 +355,12 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             json!(need_num(item, "diameter_mm", &what)?),
         );
         p.insert("type".into(), json!(hole_type));
+        if let Some(angle) = num_of(item, "tip_angle_deg") {
+            p.insert("tip_angle".into(), json!(angle));
+            if hole_type == "simple" && angle < 180.0 {
+                p.insert("type".into(), json!("drilled"));
+            }
+        }
         match hole_type {
             "simple" => {}
             "counterbore" => {
@@ -389,6 +409,9 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 /// Suppressed and unsupported timeline items are skipped and reported in
 /// `warnings`. A supported item whose fields are incomplete is an error.
 pub fn emit(model: &Value) -> Result<Emitted, String> {
+    if let Some(error) = str_of(model, "error") {
+        return Err(error.to_string());
+    }
     let schema = str_of(model, "schema").unwrap_or("");
     if schema != MODEL_SCHEMA {
         return Err(format!(
@@ -418,12 +441,38 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
             }
             "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
+            "mirror" => {
+                let selection = if item.get("bodies").is_some() {
+                    "bodies"
+                } else {
+                    "features"
+                };
+                let mut params = Map::new();
+                params.insert(
+                    selection.into(),
+                    need_val(item, selection, "mirror")?.clone(),
+                );
+                params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
+                commands.push(cmd("solid.mirror", Value::Object(params)));
+            }
+            "split" => commands.push(cmd(
+                "solid.split_body",
+                json!({
+                    "body": need_str(item, "body", "split")?,
+                    "plane": need_val(item, "plane", "split")?,
+                }),
+            )),
             "revolve" => emit_revolve(item, &sketches, &mut commands)?,
             "fillet" => emit_fillet(item, &mut commands)?,
             "hole" => emit_hole(item, &mut commands)?,
+            // Sketches carry evaluated frames; no standalone plane command is needed.
+            "construction_plane" => {
+                need_val(item, "plane", "construction plane")?;
+            }
             "unsupported" => {
                 let ty = str_of(item, "fusion_type").unwrap_or("unknown");
-                warnings.push(format!("{name}: {ty} is not supported, skipped"));
+                let reason = str_of(item, "reason").unwrap_or("feature kind is not implemented");
+                warnings.push(format!("{name}: {ty} is not supported, skipped: {reason}"));
             }
             other => warnings.push(format!("{name}: unknown kind {other:?}, skipped")),
         }

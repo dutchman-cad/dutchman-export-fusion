@@ -57,7 +57,7 @@
       "properties": {
         "id": { "type": "string", "description": "Unique within the model; features refer to sketches by it." },
         "name": { "type": "string" },
-        "kind": { "enum": ["sketch", "extrude", "revolve", "fillet", "hole", "unsupported"] },
+        "kind": { "enum": ["sketch", "extrude", "revolve", "fillet", "hole", "construction_plane", "mirror", "split", "unsupported"] },
         "suppressed": { "type": "boolean" }
       },
       "oneOf": [
@@ -66,6 +66,8 @@
         { "$ref": "#/$defs/revolve" },
         { "$ref": "#/$defs/fillet" },
         { "$ref": "#/$defs/hole" },
+        { "properties": {"kind": {"enum": ["mirror", "split"]}} },
+        { "$ref": "#/$defs/construction_plane" },
         { "$ref": "#/$defs/unsupported" }
       ]
     },
@@ -237,7 +239,7 @@
             }
           ]
         },
-        "angle_deg": { "type": "number", "exclusiveMinimum": 0, "maximum": 360 },
+        "angle_deg": { "type": "number", "minimum": -360, "maximum": 360 },
         "operation": { "$ref": "#/$defs/operation" }
       },
       "required": ["kind", "sketch", "axis", "angle_deg", "operation"]
@@ -293,9 +295,18 @@
       },
       "required": ["kind", "hole_type", "positions", "direction", "diameter_mm", "extent"]
     },
+    "construction_plane": {
+      "description": "Evaluated plane; dependent sketches carry their own resolved frame.",
+      "required": ["kind", "plane"],
+      "properties": {
+        "kind": { "const": "construction_plane" },
+        "plane": { "$ref": "#/$defs/plane" }
+      }
+    },
     "unsupported": {
       "properties": {
         "kind": { "const": "unsupported" },
+        "reason": { "type": "string" },
         "fusion_type": { "type": "string", "description": "The source application's own type name for the feature." }
       },
       "required": ["kind", "fusion_type"]

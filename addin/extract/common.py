@@ -38,6 +38,7 @@ class Context:
         self.warnings = []
         # sketch entityToken -> timeline id, and entity token -> id within its sketch
         self.sketch_ids = {}
+        self.sketch_entries = {}
         self.entity_ids = {}
 
     def warn(self, text):

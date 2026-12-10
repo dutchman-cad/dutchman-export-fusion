@@ -13,6 +13,12 @@ _FEATURES = {
     "RevolveFeature": features.extract_revolve,
     "FilletFeature": features.extract_fillet,
     "HoleFeature": features.extract_hole,
+    "ConstructionPlane": features.extract_plane,
+    "BaseFeature": features.extract_base,
+    "Occurrence": features.extract_occurrence,
+    "MirrorFeature": features.extract_mirror,
+    "MoveFeature": features.extract_move,
+    "SplitBodyFeature": features.extract_split,
 }
 
 
@@ -23,7 +29,7 @@ def _unsupported(tid, name, suppressed, fusion_type):
     }
 
 
-def extract_timeline(design, ctx):
+def _extract_timeline(design, ctx):
     timeline = []
     tl = design.timeline
     n = 0
@@ -40,24 +46,51 @@ def extract_timeline(design, ctx):
             entity = tobj.entity
             ftype = type_name(entity) or "Unknown"
         except Exception as exc:
-            timeline.append(_unsupported(tid, name, suppressed, "Unknown"))
+            entry = _unsupported(tid, name, suppressed, "Unknown")
+            entry["reason"] = str(exc)
+            timeline.append(entry)
             ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
             continue
         try:
+            if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
+                before = ftype not in ("Sketch", "ConstructionPlane")
+                if tobj.rollTo(before) is False:
+                    raise RuntimeError("timeline rollback failed")
             if ftype == "Sketch":
-                timeline.append(extract_sketch(entity, tid, name, suppressed, ctx))
+                entry = extract_sketch(entity, tid, name, suppressed, ctx)
+                timeline.append(entry)
+                ctx.sketch_entries[tid] = entry
             elif ftype in _FEATURES:
-                timeline.append(_FEATURES[ftype](entity, tid, name, suppressed, ctx))
+                entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
+                if "body_name" in entry and entry["body_name"] is None and not suppressed:
+                    # Rolled to just before the feature, it has no bodies yet: read the body it
+                    # makes with the marker just after it, so later targets can name that body.
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    entry["body_name"] = features._body_name(entity)
+                timeline.append(entry)
             else:
                 timeline.append(_unsupported(tid, name, suppressed, ftype))
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
-            timeline.append(_unsupported(tid, name, suppressed, ftype))
+            entry = _unsupported(tid, name, suppressed, ftype)
+            entry["reason"] = str(why)
+            timeline.append(entry)
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
-            timeline.append(_unsupported(tid, name, suppressed, ftype))
+            entry = _unsupported(tid, name, suppressed, ftype)
+            entry["reason"] = str(exc)
+            timeline.append(entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
     return timeline
+
+
+def extract_timeline(design, ctx):
+    marker = design.timeline.markerPosition
+    try:
+        return _extract_timeline(design, ctx)
+    finally:
+        design.timeline.markerPosition = marker
 
 
 def extract_design(app, design):

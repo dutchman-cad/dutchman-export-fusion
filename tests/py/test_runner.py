@@ -52,3 +52,54 @@ def test_a_failed_emit_is_reported(tmp_path):
     result = runner.export_files({}, script, runner=fake_run, environ={}, which={"dutchman-export-fusion": "/bin/dxf"}.get)
     assert result["emitted"] is False
     assert "boom" in result["messages"][0]
+
+
+def test_guard_noise_and_real_change():
+    import fakes
+    body = fakes.fake_body('box', 1, 1, (0, 0, 0))
+    design = fakes.fake_design([], [body])
+    def noise(app, design):
+        body.physicalProperties.volume *= 1 + 3e-14
+        return {'ok': True}
+    assert runner.extract_preserving_design(fakes.fake_app(), design, noise) == {'ok': True}
+    def change(app, design):
+        body.physicalProperties.volume *= 1 + 1e-6
+    error = runner.extract_preserving_design(fakes.fake_app(), design, change)
+    assert 'volume_mm3' in error['error']
+    json.dumps(error, allow_nan=False)
+
+
+def test_guard_marker_off_by_one():
+    # A marker setter that fails to restore must still fail the exact guard.
+    import fakes
+    class Timeline:
+        count = 2
+        def __init__(self):
+            self.position = 2
+        @property
+        def markerPosition(self):
+            return self.position
+        @markerPosition.setter
+        def markerPosition(self, value):
+            self.position = value - 1
+    design = fakes.fake_design([])
+    design.timeline = Timeline()
+    error = runner.extract_preserving_design(fakes.fake_app(), design, lambda a, d: {})
+    assert 'timeline marker' in error['error']
+
+
+def test_error_model_is_written_without_emitting(tmp_path):
+    result = runner.export_files({'error': 'guard failure'}, str(tmp_path / 'x.json'),
+                                which=lambda n: (_ for _ in ()).throw(AssertionError(n)))
+    assert json.load(open(result['model_path']))['error'] == 'guard failure'
+    assert not result['emitted']
+
+
+def test_guard_center_tolerance_and_exact_count():
+    assert runner._same_bodies([(1, 1, (0, 0, 0))], [(1, 1, (4e-12, 0, 0))])
+    assert not runner._same_bodies([(1, 1, (0, 0, 0))], [(1, 1, (2e-7, 0, 0))])
+    import fakes
+    design = fakes.fake_design([])
+    def change_count(app, design):
+        design.timeline._items.append(NS())
+    assert 'timeline count' in runner.extract_preserving_design(fakes.fake_app(), design, change_count)['error']

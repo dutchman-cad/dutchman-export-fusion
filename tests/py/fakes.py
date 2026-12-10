@@ -81,6 +81,11 @@ class Timeline:
     def __init__(self, items):
         self._items = list(items)
         self.markerPosition = len(self._items)
+        for index, entry in enumerate(self._items):
+            def roll(before, index=index):
+                self.markerPosition = index if before else index + 1
+                return True
+            entry.rollTo = roll
 
     @property
     def count(self):

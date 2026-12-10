@@ -63,9 +63,22 @@ def _dist_mm(defn):
     return units.cm_to_mm(param_value(defn.distance))
 
 
+def _body_name(feature):
+    bodies = items(getattr(feature, "bodies", None))
+    return str(bodies[0].name) if len(bodies) == 1 and int(feature.operation) in (3, 4) else None
+
+
 def extract_extrude(feature, tid, name, suppressed, ctx):
+    if bool(getattr(feature, "isThinExtrude", False)):
+        raise Unsupported("thin extrude wall thickness is not serialized")
     sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
+    start = getattr(feature, "startExtent", None)
+    start_offset = 0.0
+    if type_name(start) == "OffsetStartDefinition":
+        start_offset = units.cm_to_mm(param_value(start.offset))
+    elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
+        raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
     extent = None
     two = bool(getattr(feature, "hasTwoExtents", False))
@@ -74,32 +87,67 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
             extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
     else:
-        defn = feature.extentDefinition
+        defn = getattr(feature, "extentOne", None) or feature.extentDefinition
         kind = type_name(defn)
         if kind == "DistanceExtentDefinition":
-            extent = geometry.extrude_extent("one_side", _dist_mm(defn))
+            extent = geometry.extrude_extent(
+                "symmetric" if bool(getattr(feature, "isSymmetric", False)) else "one_side",
+                _dist_mm(defn), symmetric_full_length=True)
         elif kind == "SymmetricExtentDefinition":
             extent = geometry.extrude_extent(
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
+        elif kind == "ToEntityExtentDefinition":
+            target = getattr(defn, "entity", None)
+            plane = getattr(target, "geometry", None)
+            if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
+                raise Unsupported("to-entity extrude target is not an evaluated plane")
+            prof = items(feature.profile)[0]
+            origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
+            n = geometry.normalize(units.vector3(normal))
+            pn = geometry.normalize(units.vector3(plane.normal))
+            dot = lambda a, b: sum(x*y for x, y in zip(a, b))
+            if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
+                raise Unsupported("to-entity extrude target is not parallel to the profile")
+            delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
+            distance = dot(delta, n)
+            offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
+            distance += offset if distance >= 0 else -offset
+            extent = geometry.extrude_extent("one_side", distance)
         elif kind == "ThroughAllExtentDefinition":
             direction = _DIRECTIONS.get(int(getattr(defn, "direction", 0)), "positive")
-            extent = geometry.extrude_extent("through_all", through_direction=direction)
+            bodies = items(getattr(feature, "participantBodies", None))
+            if not bodies:
+                bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
+            prof = items(feature.profile)[0]
+            origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
+            origin = units.point3_mm(origin)
+            normal = geometry.normalize(units.vector3(normal))
+            reach = 0.0
+            for body in bodies:
+                box = body.boundingBox
+                lo, hi = units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)
+                import itertools
+                for corner in itertools.product(*zip(lo, hi)):
+                    reach = max(reach, abs(geometry.dot([a-b for a, b in zip(corner, origin)], normal)))
+            if not bodies or reach == 0:
+                raise Unsupported("through-all extrude has no evaluated body bounds")
+            extent = {"type": "distance", "distance_mm": 2 * (reach + 1.0), "direction": direction}
     if extent is None:
-        raise Unsupported("this extent type is not supported")
+        raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
     taper = 0.0
     try:
         taper = units.rad_to_deg(param_value(feature.taperAngle, 0.0))
     except Exception:
         taper = 0.0
-    if abs(taper) > 1e-9:
-        raise Unsupported("a tapered extrude")
 
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs, "operation": operation,
-        "extent": extent, "taper_deg": 0.0,
+        "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
+        "body_name": _body_name(feature),
+        "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
     }
 
 
@@ -107,32 +155,74 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
     axis = feature.axis
-    if type_name(axis) != "SketchLine":
-        raise Unsupported("the revolve axis is not a sketch line")
-    axis_id = ctx.entity_ids.get(token(axis))
-    if axis_id is None:
-        raise Unsupported("the revolve axis is not in an earlier sketch")
-    defn = feature.extentDefinition
-    if type_name(defn) != "AngleExtentDefinition":
-        raise Unsupported("this revolve extent is not a single angle")
-    angle = units.rad_to_deg(param_value(defn.angle))
-    if angle <= 0 or angle > 360 + 1e-9:
+    axis_model = None
+    if type_name(axis) == "SketchLine":
+        axis_id = ctx.entity_ids.get(token(axis))
+        if axis_id is None:
+            raise Unsupported("the revolve axis is not in an earlier sketch")
+        axis_model = {"type": "sketch_line", "entity": axis_id}
+    else:
+        line = getattr(axis, "geometry", None)
+        if type_name(line) not in ("Line3D", "InfiniteLine3D"):
+            raise Unsupported("revolve axis is not an evaluated linear axis or edge")
+        point = units.point3_mm(line.origin)
+        direction = geometry.normalize(units.vector3(line.direction))
+        sketch = ctx.sketch_entries[sketch_id]
+        plane = sketch["plane"]
+        x, y = plane["x_dir"], plane["y_dir"]
+        normal = [x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0]]
+        delta = [a-b for a, b in zip(point, plane["origin"])]
+        dot = lambda a, b: sum(u*v for u, v in zip(a, b))
+        if abs(dot(delta, normal)) > 1e-6 or abs(dot(direction, normal)) > 1e-8:
+            raise Unsupported("revolve axis does not lie in the profile plane")
+        start = [dot(delta, x), dot(delta, y)]
+        end = [start[0]+dot(direction, x), start[1]+dot(direction, y)]
+        axis_id = "axis_" + tid
+        sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
+        axis_model = {"type": "sketch_line", "entity": axis_id,
+                      "point": point, "direction": direction}
+    symmetric = bool(getattr(feature, "isSymmetric", False))
+    try:
+        angle_two = param_value(getattr(feature, "angleTwo", None), 0.0)
+    except RuntimeError:
+        # Fusion can reject reading the inactive second extent.
+        angle_two = 0.0
+    angle_one = getattr(feature, "angleOne", None)
+    if angle_one is not None:
+        angle = units.rad_to_deg(param_value(angle_one))
+    else:
+        defn = feature.extentDefinition
+        if type_name(defn) != "AngleExtentDefinition":
+            raise Unsupported("this revolve extent is not a single angle")
+        angle = units.rad_to_deg(param_value(defn.angle))
+    if abs(angle) <= 1e-9 or abs(angle) > 360 + 1e-9:
         raise Unsupported(f"a revolve angle of {angle:g} degrees")
     return {
         "id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs,
-        "axis": {"type": "sketch_line", "entity": axis_id},
-        "angle_deg": angle, "operation": operation,
+        "axis": axis_model,
+        "angle_deg": 2 * angle if symmetric else angle, "angle2_deg": units.rad_to_deg(angle_two),
+        "symmetric": symmetric, "operation": operation, "body_name": _body_name(feature),
     }
 
 
 def extract_fillet(feature, tid, name, suppressed, ctx):
+    if bool(getattr(feature, "isG2", False)):
+        raise Unsupported("curvature (G2) fillet continuity")
+    if getattr(feature, "isRollingBallCorner", True) is False:
+        raise Unsupported("setback fillet corners")
     sets = []
     for es in items(feature.edgeSets):
         if type_name(es) != "ConstantRadiusFilletEdgeSet":
             raise Unsupported("only constant-radius fillets are supported")
+        if int(getattr(es, "continuity", 1) or 1) != 1:
+            raise Unsupported("curvature (G2) fillet continuity")
+        if bool(getattr(es, "isChordLength", False)):
+            raise Unsupported("chord-length fillets are not supported")
         edges = []
-        for edge in items(es.edges):
+        for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
+            if not hasattr(edge, "pointOnEdge"):
+                raise Unsupported("fillet face or feature selections are not edge selections")
             edges.append({"point": units.point3_mm(edge.pointOnEdge)})
         if not edges:
             raise Unsupported("a fillet with no readable edges")
@@ -150,10 +240,15 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     if hole_type is None:
         raise Unsupported("this hole type")
     pos_def = feature.holePositionDefinition
-    if type_name(pos_def) != "SketchPointsHolePositionDefinition":
-        raise Unsupported("holes placed by edges are not supported yet")
     positions, direction = [], None
-    for sp in items(pos_def.sketchPoints):
+    if type_name(pos_def) != "SketchPointsHolePositionDefinition":
+        center = getattr(feature, "position", None)
+        vector = getattr(feature, "direction", None)
+        if center is None or vector is None:
+            raise Unsupported("edge-referenced hole has no evaluated position/direction")
+        positions = [units.point3_mm(center)]
+        direction = geometry.normalize(units.vector3(vector))
+    for sp in items(getattr(pos_def, "sketchPoints", None)):
         positions.append(units.point3_mm(sp.worldGeometry))
         if direction is None:
             _o, _x, _y, z_axis = sp.parentSketch.transform.getAsCoordinateSystem()
@@ -164,12 +259,27 @@ def extract_hole(feature, tid, name, suppressed, ctx):
 
     extent_def = feature.extentDefinition
     kind = type_name(extent_def)
-    if kind == "DistanceExtentDefinition":
+    if kind in ("DistanceExtentDefinition", "DistanceHoleExtentDefinition"):
         extent = {"type": "distance", "distance_mm": abs(_dist_mm(extent_def))}
-    elif kind == "ThroughAllExtentDefinition":
+    elif kind in ("ThroughAllExtentDefinition", "AllHoleExtentDefinition", "AllExtentDefinition"):
         extent = {"type": "through_all"}
+    elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition"):
+        plane = getattr(getattr(extent_def, "entity", None), "geometry", None)
+        if plane is None or not hasattr(plane, "normal"):
+            raise Unsupported("to-entity hole target has no evaluated plane")
+        normal = geometry.normalize(units.vector3(plane.normal))
+        denominator = geometry.dot(direction, normal)
+        if abs(denominator) < 1e-9:
+            raise Unsupported("to-entity hole direction is parallel to target")
+        origin = units.point3_mm(plane.origin)
+        distances = [geometry.dot([a-b for a, b in zip(origin, pos)], normal) / denominator
+                     for pos in positions]
+        if min(distances) <= 0 or max(distances) - min(distances) > 1e-6:
+            raise Unsupported("to-entity hole positions have different or nonpositive depths")
+        extent = {"type": "distance", "distance_mm": distances[0]}
+
     else:
-        raise Unsupported("this hole extent")
+        raise Unsupported("this hole extent: " + kind)
 
     item = {
         "id": tid, "name": name, "kind": "hole", "suppressed": suppressed,
@@ -177,6 +287,9 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         "diameter_mm": units.cm_to_mm(param_value(feature.holeDiameter)),
         "extent": extent,
     }
+    tip = getattr(feature, "tipAngle", None)
+    if tip is not None:
+        item["tip_angle_deg"] = units.rad_to_deg(param_value(tip))
     if hole_type == "counterbore":
         item["counterbore_diameter_mm"] = units.cm_to_mm(param_value(feature.counterboreDiameter))
         item["counterbore_depth_mm"] = units.cm_to_mm(param_value(feature.counterboreDepth))
@@ -184,3 +297,64 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         item["countersink_diameter_mm"] = units.cm_to_mm(param_value(feature.countersinkDiameter))
         item["countersink_angle_deg"] = units.rad_to_deg(param_value(feature.countersinkAngle))
     return item
+
+
+def extract_plane(feature, tid, name, suppressed, ctx):
+    """Snapshot the evaluated plane, independent of its construction method.
+
+    Fusion resolves offset, angle, three-point, midplane and tangent definitions
+    into a Plane geometry. Sketches already carry their own evaluated frame.
+    """
+    plane = feature.geometry
+    normal = geometry.normalize(units.vector3(plane.normal))
+    # Choose a stable perpendicular frame; this frame is not the sketch frame.
+    seed = [1.0, 0.0, 0.0] if abs(normal[0]) < 0.9 else [0.0, 1.0, 0.0]
+    def cross(a, b):
+        return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+    x = geometry.normalize(cross(seed, normal))
+    y = cross(normal, x)
+    return {"id": tid, "name": name, "kind": "construction_plane",
+            "suppressed": suppressed,
+            "plane": {"origin": units.point3_mm(plane.origin), "x_dir": x, "y_dir": y}}
+
+
+def extract_base(feature, tid, name, suppressed, ctx):
+    raise Unsupported("base feature has no serialized B-rep; mass properties cannot reconstruct an imported body")
+
+
+def extract_occurrence(feature, tid, name, suppressed, ctx):
+    raise Unsupported("assembly occurrence transforms and body instances are not supported")
+
+
+def extract_mirror(feature, tid, name, suppressed, ctx):
+    plane = getattr(getattr(feature, "mirrorPlane", None), "geometry", None)
+    if plane is None or not hasattr(plane, "normal"):
+        raise Unsupported("mirror plane has no evaluated planar geometry")
+    entities = items(feature.inputEntities)
+    if not entities:
+        raise Unsupported("mirror has no readable selections")
+    if all(type_name(e) == "BRepBody" for e in entities):
+        selection = "bodies"
+    elif all(type_name(e).endswith("Feature") for e in entities):
+        selection = "features"
+    else:
+        raise Unsupported("mirror requires all bodies or all features")
+    return {"id": tid, "name": name, "kind": "mirror", "suppressed": suppressed,
+            selection: [str(e.name) for e in entities],
+            "plane": {"origin": units.point3_mm(plane.origin),
+                      "normal": geometry.normalize(units.vector3(plane.normal))}}
+
+
+def extract_move(feature, tid, name, suppressed, ctx):
+    raise Unsupported("move requires body identity mapping and a verified SolidCraft transform command contract")
+
+
+def extract_split(feature, tid, name, suppressed, ctx):
+    tool = getattr(feature, "splittingTool", None)
+    plane = getattr(tool, "geometry", None)
+    body = getattr(feature, "splitBody", None)
+    if body is None or plane is None or not hasattr(plane, "normal"):
+        raise Unsupported("split requires an evaluated plane and a named body")
+    return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
+            "body": str(body.name), "plane": {"origin": units.point3_mm(plane.origin),
+            "normal": geometry.normalize(units.vector3(plane.normal))}}

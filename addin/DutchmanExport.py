@@ -16,7 +16,7 @@ _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 
-from extract import extract_design  # noqa: E402
+from extract.runner import extract_preserving_design  # noqa: E402
 from extract.runner import SCRIPT_SUFFIX, export_files  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
@@ -43,7 +43,7 @@ def _export(app, ui):
     if design is None:
         ui.messageBox("Open a design first.")
         return
-    model = extract_design(app, design)
+    model = extract_preserving_design(app, design)
     path = _ask_for_path(ui, model["source"]["document"])
     if not path:
         return
