@@ -29,6 +29,18 @@ def _operation(feature, ctx, name):
     return _OPERATIONS[op]
 
 
+def _target_point(definition):
+    target = getattr(definition, "entity", None)
+    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+        raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
+    point = getattr(target, "pointOnFace", None)
+    if point is None:
+        point = getattr(target, "geometry", None)
+    if point is None or not hasattr(point, "x"):
+        raise Unsupported("to-entity target has no evaluated face or vertex point")
+    return units.point3_mm(point)
+
+
 def _profile_refs(profile_or_collection, ctx):
     """Return (sketch timeline id, [profile refs]) for one or more profiles."""
     profiles = items(profile_or_collection)
@@ -40,7 +52,7 @@ def _profile_refs(profile_or_collection, ctx):
         if type_name(prof) != "Profile":
             raise Unsupported(f"the profile is a {type_name(prof) or 'face'}, not a sketch profile")
         parent = getattr(prof, "parentSketch", None)
-        sid = ctx.sketch_ids.get(token(parent)) if parent is not None else None
+        sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
         if sid is None and parent is not None:
             sid = ctx.sketch_ids.get(token(getattr(parent, "nativeObject", None)))
         if sid is None:
@@ -52,7 +64,7 @@ def _profile_refs(profile_or_collection, ctx):
         for loop in items(prof.profileLoops):
             curves = []
             for pc in items(loop.profileCurves):
-                eid = ctx.entity_ids.get(token(pc.sketchEntity))
+                eid = ctx.resolve(ctx.entity_ids, pc.sketchEntity)
                 if eid is None:
                     eid = ctx.entity_ids.get(token(getattr(pc.sketchEntity, "nativeObject", None)))
                 if eid is None:
@@ -168,67 +180,70 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             target = getattr(defn, "entity", None)
             plane = getattr(target, "geometry", None)
             if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
-                raise Unsupported("to-entity extrude: nonplanar target face point and exported body identity are unavailable")
-            prof = items(feature.profile)[0]
-            origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
-            n = geometry.normalize(units.vector3(normal))
-            pn = geometry.normalize(units.vector3(plane.normal))
-            dot = lambda a, b: sum(x*y for x, y in zip(a, b))
-            if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
-                raise Unsupported("to-entity extrude target is not parallel to the profile")
-            delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
-            distance = dot(delta, n) - start_offset
-            offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
-            distance += offset if distance >= 0 else -offset
-            extent = geometry.extrude_extent("one_side", distance)
-        elif kind == "ThroughAllExtentDefinition":
-            bodies = items(getattr(feature, "participantBodies", None))
-            if not bodies:
-                bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
-            origin, _, _, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
-            origin = units.point3_mm(origin)
-            normal = geometry.normalize(units.vector3(normal))
-            import itertools
-            projections = []
-            for body in bodies:
-                box = getattr(body, "boundingBox", None)
-                if box is None:
-                    raise Unsupported("through-all participant has no evaluated bounds")
-                for corner in itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint))):
-                    projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
-            if not projections:
-                raise Unsupported("through-all extrude has no evaluated participant bounds")
-            if int(feature.operation) != 1:
-                # Fusion's through-all join or new body stops at material it meets; a
-                # bounded distance would overshoot it.
-                raise Unsupported("through-all non-cut: exact stopping surface and participant correspondence are unverified")
-            for taper_name in ("taperAngle", "taperAngleOne", "taperAngleTwo"):
-                try:
-                    tapered = abs(param_value(getattr(feature, taper_name, None), 0.0)) > 1e-12
-                except RuntimeError:
-                    tapered = False
-                if tapered:
-                    raise Unsupported("a tapered through-all cut")
-            ahead = max(projections)
-            behind = -min(projections)
-            if two or both_through or int(getattr(defn, "direction", 0)) == 2:
-                extent = geometry.extrude_extent("two_sides", max(ahead, 0.0) + 1.0, max(behind, 0.0) + 1.0)
-            elif ahead > 1e-9 and behind > 1e-9:
-                # Material on both sides of the profile: only Fusion's own side flag decides.
-                if hasattr(defn, "isFlipDirection"):
-                    flip = bool(defn.isFlipDirection)
-                elif int(getattr(defn, "direction", -1)) in (0, 1):
-                    flip = int(defn.direction) == 1
-                else:
-                    raise Unsupported("a through-all cut with material on both sides and no stated side")
-                extent = geometry.extrude_extent("one_side", -(behind + 1.0) if flip else ahead + 1.0)
-            elif ahead > 1e-9:
-                extent = geometry.extrude_extent("one_side", ahead + 1.0)
-            elif behind > 1e-9:
-                # All the material lies behind the profile: a through-all cut goes there.
-                extent = geometry.extrude_extent("one_side", -(behind + 1.0))
+                extent = {"type": "to_entity", "point_mm": _target_point(defn),
+                          "extend_to_face": bool(getattr(defn, "isExtended", False))}
             else:
-                raise Unsupported("a through-all cut whose bodies don't reach past its profile")
+                prof = items(feature.profile)[0]
+                origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
+                n = geometry.normalize(units.vector3(normal))
+                pn = geometry.normalize(units.vector3(plane.normal))
+                dot = lambda a, b: sum(x*y for x, y in zip(a, b))
+                if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
+                    raise Unsupported("to-entity extrude target is not parallel to the profile")
+                delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
+                distance = dot(delta, n) - start_offset
+                offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
+                distance += offset if distance >= 0 else -offset
+                extent = geometry.extrude_extent("one_side", distance)
+        elif kind == "ThroughAllExtentDefinition":
+            if int(feature.operation) != 1:
+                direction = int(getattr(defn, "direction", 0))
+                extent = {"type": "through_all", "direction": "symmetric" if two or direction == 2 else
+                          "negative" if bool(getattr(defn, "isFlipDirection", False)) or direction == 1 else "positive"}
+            else:
+                bodies = items(getattr(feature, "participantBodies", None))
+                if not bodies:
+                    bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
+                origin, _, _, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
+                origin = units.point3_mm(origin)
+                normal = geometry.normalize(units.vector3(normal))
+                import itertools
+                projections = []
+                for body in bodies:
+                    box = getattr(body, "boundingBox", None)
+                    if box is None:
+                        raise Unsupported("through-all participant has no evaluated bounds")
+                    for corner in itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint))):
+                        projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
+                if not projections:
+                    raise Unsupported("through-all extrude has no evaluated participant bounds")
+                for taper_name in ("taperAngle", "taperAngleOne", "taperAngleTwo"):
+                    try:
+                        tapered = abs(param_value(getattr(feature, taper_name, None), 0.0)) > 1e-12
+                    except RuntimeError:
+                        tapered = False
+                    if tapered:
+                        raise Unsupported("a tapered through-all cut")
+                ahead = max(projections)
+                behind = -min(projections)
+                if two or both_through or int(getattr(defn, "direction", 0)) == 2:
+                    extent = geometry.extrude_extent("two_sides", max(ahead, 0.0) + 1.0, max(behind, 0.0) + 1.0)
+                elif ahead > 1e-9 and behind > 1e-9:
+                    # Material on both sides of the profile: only Fusion's own side flag decides.
+                    if hasattr(defn, "isFlipDirection"):
+                        flip = bool(defn.isFlipDirection)
+                    elif int(getattr(defn, "direction", -1)) in (0, 1):
+                        flip = int(defn.direction) == 1
+                    else:
+                        raise Unsupported("a through-all cut with material on both sides and no stated side")
+                    extent = geometry.extrude_extent("one_side", -(behind + 1.0) if flip else ahead + 1.0)
+                elif ahead > 1e-9:
+                    extent = geometry.extrude_extent("one_side", ahead + 1.0)
+                elif behind > 1e-9:
+                    # All the material lies behind the profile: a through-all cut goes there.
+                    extent = geometry.extrude_extent("one_side", -(behind + 1.0))
+                else:
+                    raise Unsupported("a through-all cut whose bodies don't reach past its profile")
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
@@ -278,6 +293,12 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
+    definition = getattr(feature, "extentDefinition", None)
+    if type_name(definition) == "ToEntityExtentDefinition":
+        return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
+                "sketch": sketch_id, "profiles": refs, "axis": axis_model,
+                "to_point_mm": _target_point(definition), "angle_deg": 360,
+                "operation": operation, "body_name": _body_name(feature)}
     symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 1
     try:
         # Fusion states a symmetric revolve on its angle extent, with the angle of one side.
@@ -299,9 +320,12 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         angle = units.rad_to_deg(param_value(angle_one))
     else:
         defn = feature.extentDefinition
-        if type_name(defn) != "AngleExtentDefinition":
+        if type_name(defn) == "FullExtentDefinition":
+            angle = 360.0
+        elif type_name(defn) != "AngleExtentDefinition":
             raise Unsupported("revolve extent " + type_name(defn) + ": evaluated angle or target face point is unavailable")
-        angle = units.rad_to_deg(param_value(defn.angle))
+        else:
+            angle = units.rad_to_deg(param_value(defn.angle))
     if abs(angle) <= 1e-9 or abs(angle) > 360 + 1e-9:
         raise Unsupported(f"a revolve angle of {angle:g} degrees")
     return {
@@ -331,7 +355,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     for entry in items(feature.path):
         curve = getattr(entry, "entity", None)
         parent = getattr(curve, "parentSketch", None)
-        sid = ctx.sketch_ids.get(token(parent)) if parent is not None else None
+        sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
         eid = ctx.entity_ids.get(token(curve))
         ref = getattr(ctx, "base_edge_refs", {}).get(token(curve))
         if ref is None:

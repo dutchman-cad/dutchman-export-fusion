@@ -556,8 +556,11 @@ def test_through_all_join_new_or_tapered_is_refused(operation, taper):
     ext.taperAngle = fakes.param(taper)
     ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, 0), maxPoint=pt(1, 1, 1)))]
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
-    assert entry['kind'] == 'unsupported'
-    assert 'through-all' in entry['reason']
+    if operation == 1:
+        assert entry['kind'] == 'unsupported'
+        assert 'through-all' in entry['reason']
+    else:
+        assert entry['extent'] == {'type': 'through_all', 'direction': 'positive'}
 
 
 def test_symmetric_revolve_stated_on_its_angle_extent():
@@ -680,3 +683,19 @@ def test_split_result_geometry_and_names():
     assert results[0]["volume_mm3"] == 6000
     assert results[0]["center_of_mass_mm"] == [30, 15, 5]
     assert results[1]["bounds_mm"] == [[0, 0, 0], [20, 30, 10]]
+
+
+def test_curved_to_entity_extent():
+    design, _ = box_design()
+    design.timeline.item(1).entity.extentDefinition = obj("ToEntityExtentDefinition",
+        entity=NS(pointOnFace=pt(1, 2, 3)), isExtended=True)
+    entry = extract_design(fakes.fake_app(), design)["timeline"][1]
+    assert entry["extent"] == {"type": "to_entity", "point_mm": [10, 20, 30], "extend_to_face": True}
+
+
+def test_changed_token_resolves_design_entity():
+    from extract.common import Context
+    entity = NS(entityToken="new")
+    ctx = Context()
+    ctx.design = NS(findEntityByToken=lambda key: [entity] if key == "old" else [])
+    assert ctx.resolve({"old": "l1"}, entity) == "l1"

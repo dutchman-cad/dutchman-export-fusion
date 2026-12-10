@@ -449,6 +449,16 @@ fn emit_extrude(
                 json!(need_num(extent, "distance2_mm", &what)?),
             );
         }
+        Some("to_entity") => {
+            p.insert("to".into(), need_val(extent, "point_mm", &what)?.clone());
+            p.insert(
+                "extend_to_face".into(),
+                json!(extent
+                    .get("extend_to_face")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)),
+            );
+        }
         Some("through_all") => {
             p.insert("through_all".into(), json!(true));
             p.insert(
@@ -495,7 +505,11 @@ fn emit_revolve(
         p.insert("body_name".into(), json!(body));
     }
     p.insert("axis".into(), axis_param);
-    p.insert("angle".into(), json!(need_num(item, "angle_deg", &what)?));
+    if let Some(point) = item.get("to_point_mm") {
+        p.insert("to".into(), point.clone());
+    } else {
+        p.insert("angle".into(), json!(need_num(item, "angle_deg", &what)?));
+    }
     if let Some(angle) = num_of(item, "angle2_deg").filter(|v| *v != 0.0) {
         p.insert("angle2".into(), json!(angle));
     }

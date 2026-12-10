@@ -245,6 +245,15 @@
             },
             {
               "type": "object",
+              "required": ["type", "point_mm"],
+              "properties": {
+                "type": { "const": "to_entity" },
+                "point_mm": { "$ref": "#/$defs/point3" },
+                "extend_to_face": { "type": "boolean" }
+              }
+            },
+            {
+              "type": "object",
               "required": ["type"],
               "properties": {
                 "type": { "const": "through_all" },
@@ -276,6 +285,7 @@
             }
           ]
         },
+        "to_point_mm": { "$ref": "#/$defs/point3" },
         "angle_deg": { "type": "number", "minimum": -360, "maximum": 360 },
         "angle2_deg": { "type": "number", "minimum": -360, "maximum": 360 },
         "symmetric": { "type": "boolean" },
