@@ -356,3 +356,27 @@ fn sweep_refuses_missing_path_sketch_and_unverified_taper() {
 fn centered_thin_wall_matches_golden() {
     check("thin_center");
 }
+
+#[test]
+fn base_step_matches_golden_and_returns_sidecar() {
+    check("base_step");
+    let model = read(repo_root().join("tests/models/base_step.json"));
+    let emitted = emit(&model).unwrap();
+    assert_eq!(emitted.sidecars.len(), 1);
+    assert_eq!(emitted.sidecars[0].path, "base-0-0.step");
+    assert_eq!(
+        emitted.sidecars[0].text,
+        model["timeline"][0]["step_bodies"][0]["step_text"]
+    );
+}
+
+#[test]
+fn base_step_refuses_wire_payload_by_body_name() {
+    let result = emit(&json!({"schema":solidcraft_emit::MODEL_SCHEMA,"timeline":[{
+        "kind":"base_step","name":"Base","step_bodies":[{"name":"Wire","step_text":"ISO-10303-21;"}]
+    }]}))
+    .unwrap();
+    assert!(result.sidecars.is_empty());
+    assert_eq!(result.script["commands"], json!([]));
+    assert!(result.warnings[0].contains("Wire"));
+}

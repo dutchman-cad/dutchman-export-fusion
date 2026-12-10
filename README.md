@@ -89,3 +89,8 @@ to the model's mass properties.
 ## License
 
 Apache-2.0. See `LICENSE`.
+
+Base STEP sidecars are written beside emitted scripts. Run these scripts with
+`solidcraft-cli run script.json --script-relative`. Only an explicitly named
+single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
+payloads produce a named refusal.

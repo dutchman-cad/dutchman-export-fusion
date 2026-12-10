@@ -1,0 +1,17 @@
+{
+  "schema": "dutchman-export.model/1",
+  "timeline": [
+    {
+      "id": "t0",
+      "name": "Base",
+      "kind": "base_step",
+      "suppressed": false,
+      "step_bodies": [
+        {
+          "name": "Seed",
+          "step_text": "ISO-10303-21;\nDATA;\n#1=MANIFOLD_SOLID_BREP('Seed',#2);\nENDSEC;\nEND-ISO-10303-21;\n"
+        }
+      ]
+    }
+  ]
+}

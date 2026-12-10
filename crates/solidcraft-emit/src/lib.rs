@@ -14,7 +14,54 @@ pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
 #[derive(Debug, Clone)]
 pub struct Emitted {
     pub script: Value,
+    pub sidecars: Vec<Sidecar>,
     pub warnings: Vec<String>,
+}
+
+/// A relative, generated filename and its STEP contents. Writers save these
+/// beside the script and run it with `--script-relative`.
+#[derive(Debug, Clone)]
+pub struct Sidecar {
+    pub path: String,
+    pub text: String,
+    pub body_name: String,
+}
+
+// Only a single explicitly named solid can be mapped without guessing the
+// importer's generated names. Wires, assemblies and unnamed solids refuse.
+fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
+    let bodies = arr_of(item, "step_bodies");
+    if bodies.is_empty() {
+        return Err("base STEP has no payloads".into());
+    }
+    let mut commands = Vec::new();
+    let mut sidecars = Vec::new();
+    for (j, body) in bodies.iter().enumerate() {
+        let name = need_str(body, "name", "base STEP")?;
+        let text = need_str(body, "step_text", name)?;
+        let solids: Vec<_> = text.split("MANIFOLD_SOLID_BREP(").skip(1).collect();
+        let prefix = format!("'{}',", name.replace('\'', "''"));
+        if name.is_empty() || solids.len() != 1 || !solids[0].trim_start().starts_with(&prefix) {
+            return Err(format!("base STEP body {name:?}: requires exactly one MANIFOLD_SOLID_BREP with the Fusion body name; root body identity cannot be certified"));
+        }
+        let path = format!("base-{index}-{j}.step");
+        let component = format!("__fusion_base_{index}_{j}");
+        commands.push(cmd(
+            "file.insert_step",
+            json!({"path":path,"name":component,"link":false,"names":"solid","up":"z"}),
+        ));
+        commands.push(cmd(
+            "component.move_bodies",
+            json!({"bodies":[name],"component":"root"}),
+        ));
+        commands.push(cmd("component.activate", json!({"component":"root"})));
+        sidecars.push(Sidecar {
+            path,
+            text: text.into(),
+            body_name: name.into(),
+        });
+    }
+    Ok((commands, sidecars))
 }
 
 fn cmd(id: &str, params: Value) -> Value {
@@ -294,7 +341,9 @@ fn emit_extrude(
     if let Some(thin) = item.get("thin") {
         let thickness = need_num(thin, "thickness_mm", &what)?;
         if thickness <= 0.0 || str_of(thin, "side") != Some("center") {
-            return Err(format!("{what}: thin wall requires positive thickness and verified centered side"));
+            return Err(format!(
+                "{what}: thin wall requires positive thickness and verified centered side"
+            ));
         }
         p.insert("thin".into(), json!(true));
         p.insert("thickness".into(), json!(thickness));
@@ -592,7 +641,8 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         emit_parameter(p, &mut commands, &mut warnings);
     }
 
-    for item in arr_of(model, "timeline") {
+    let mut sidecars = Vec::new();
+    for (index, item) in arr_of(model, "timeline").iter().enumerate() {
         let kind = str_of(item, "kind").unwrap_or("");
         let name = str_of(item, "name").unwrap_or("?");
         if item.get("suppressed").and_then(Value::as_bool) == Some(true) {
@@ -682,6 +732,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         Value::Object(params),
                     ));
                 }
+                "base_step" => {
+                    let (steps, files) = base_steps(item, index)?;
+                    for file in &files {
+                        named_bodies.insert(file.body_name.clone());
+                    }
+                    commands.extend(steps);
+                    sidecars.extend(files);
+                }
                 "empty_base" => {}
                 "unsupported" => {
                     let ty = str_of(item, "fusion_type").unwrap_or("unknown");
@@ -713,6 +771,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     Ok(Emitted {
         script: json!({ "commands": commands }),
         warnings,
+        sidecars,
     })
 }
 

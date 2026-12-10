@@ -480,6 +480,7 @@ def test_base_step_payload_and_cleanup(tmp_path):
     feature = NS(bodies=[body],
                  parentComponent=NS(bRepBodies=[body], parentDesign=NS(exportManager=Manager())))
     result = extract_base(feature, "t1", "Base", False, ctx)
+    assert result["kind"] == "base_step"
     assert result["step_bodies"][0]["step_text"].startswith("ISO-10303-21;")
     assert list(tmp_path.iterdir()) == []
 

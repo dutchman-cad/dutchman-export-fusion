@@ -491,11 +491,9 @@ def extract_base(feature, tid, name, suppressed, ctx):
                 raise Unsupported("base feature STEP export failed for the isolated component")
             with open(path, encoding="utf-8") as stream:
                 payloads.append({"name": str(body.name), "step_text": stream.read()})
-    # Preserve the payload even when the target command contract cannot consume
-    # inline STEP. Never silently pretend the imported body was rebuilt.
-    return {"id": tid, "name": name, "kind": "unsupported", "suppressed": suppressed,
-            "fusion_type": "BaseFeature", "step_bodies": payloads,
-            "reason": "base feature STEP insertion requires a persistent sidecar path and linked-component body identity mapping; inline STEP payload cannot be inserted"}
+    return {"id": tid, "name": name, "kind": "base_step", "suppressed": suppressed,
+            "step_bodies": payloads}
+
 
 
 def extract_occurrence(feature, tid, name, suppressed, ctx):
