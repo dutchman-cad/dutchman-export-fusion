@@ -3,11 +3,15 @@
 Lengths are in cm, like Fusion's API.
 """
 
+from itertools import count
 from types import SimpleNamespace as NS
 
 
+_tokens = count()
+
+
 def obj(type_name, **attrs):
-    return NS(objectType="adsk::fusion::" + type_name, entityToken=attrs.pop("token", None) or str(id(attrs)), **attrs)
+    return NS(objectType="adsk::fusion::" + type_name, entityToken=attrs.pop("token", None) or "fake-" + str(next(_tokens)), **attrs)
 
 
 def pt(x, y, z=0.0):

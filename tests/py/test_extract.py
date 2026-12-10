@@ -711,7 +711,10 @@ def test_curvature_fillet_brep_conditions(feature_g2, failure):
                     "end": "endVertex", "missing": "startVertex"}[failure]
         assert expected in entry["reason"]
     else:
-        assert entry["type"] == "curvature"
-        assert entry["tangent_chain"] is False
-        assert entry["edge_sets"][0]["radius_mm"] == 2
+        # Topology is eligible, but measured Fusion/SolidCraft blends differ.
+        from extract.features import _check_curvature_edge
+        _check_curvature_edge(edge)
+        assert entry["kind"] == "unsupported"
+        assert "blend differs from Fusion" in entry["reason"]
+        assert "1e-4" in entry["reason"]
         validate(model)

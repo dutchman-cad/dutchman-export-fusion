@@ -399,6 +399,9 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         sets.append({"radius_mm": units.cm_to_mm(param_value(es.radius)), "edges": edges})
     if not sets:
         raise Unsupported("a fillet with no edge sets")
+    if "curvature" in types:
+        raise Unsupported("curvature (G2) fillet: SolidCraft 0.60.1 blend differs from Fusion "
+                          "beyond mass-property tolerance 1e-4; skipped")
     return {
         "id": tid, "name": name, "kind": "fillet", "suppressed": suppressed,
         "edge_sets": sets,
