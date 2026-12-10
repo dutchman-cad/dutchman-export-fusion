@@ -5,7 +5,7 @@
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The schema string a model must carry.
 pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
@@ -438,6 +438,9 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     let mut commands: Vec<Value> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut sketches: HashMap<String, String> = HashMap::new();
+    // Bodies a command named itself, so a later move or removal resolves to the same body in
+    // SolidCraft. A split leaves its pieces' names to SolidCraft, so the split body leaves the set.
+    let mut named_bodies: HashSet<String> = HashSet::new();
 
     for p in arr_of(model, "parameters") {
         emit_parameter(p, &mut commands, &mut warnings);
@@ -474,13 +477,17 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
                     commands.push(cmd("solid.mirror", Value::Object(params)));
                 }
-                "split" => commands.push(cmd(
-                    "solid.split_body",
-                    json!({
-                        "body": need_str(item, "body", "split")?,
-                        "plane": need_val(item, "plane", "split")?,
-                    }),
-                )),
+                "split" => {
+                    let body = need_str(item, "body", "split")?;
+                    commands.push(cmd(
+                        "solid.split_body",
+                        json!({
+                            "body": body,
+                            "plane": need_val(item, "plane", "split")?,
+                        }),
+                    ));
+                    named_bodies.remove(body);
+                }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
                 "hole" => emit_hole(item, &mut commands)?,
@@ -496,6 +503,20 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                             .any(|b| b.as_str().map_or(true, |s| s.is_empty()))
                     {
                         return Err(format!("{name}: expected named body inputs"));
+                    }
+                    if let Some(unknown) = bodies
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .find(|b| !named_bodies.contains(*b))
+                    {
+                        return Err(format!(
+                            "{name}: body {unknown:?} was not named by an exported feature, so SolidCraft may know it by another name"
+                        ));
+                    }
+                    if kind == "remove" {
+                        for b in bodies.iter().filter_map(Value::as_str) {
+                            named_bodies.remove(b);
+                        }
                     }
                     let mut params = Map::new();
                     params.insert("bodies".into(), json!(bodies));
@@ -531,6 +552,12 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         if let Err(reason) = result {
             commands.truncate(checkpoint);
             warnings.push(format!("{kind} {name}: {reason}; skipped"));
+        } else {
+            for c in &commands[checkpoint..] {
+                if let Some(body) = c.get("params").and_then(|p| str_of(p, "body_name")) {
+                    named_bodies.insert(body.to_string());
+                }
+            }
         }
     }
 
@@ -584,5 +611,51 @@ mod empty_base_tests {
         .unwrap();
         assert_eq!(result.script["commands"], json!([]));
         assert!(result.warnings.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod body_name_tests {
+    use super::*;
+
+    /// The removal test model (a box named Body1, then a removal), with a split of Body1 put
+    /// before the removal and the removal naming `removed`.
+    fn split_then_remove(removed: &str) -> Value {
+        let mut model: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/models/remove.json"
+        )))
+        .expect("remove model");
+        let timeline = model
+            .get_mut("timeline")
+            .and_then(Value::as_array_mut)
+            .expect("timeline");
+        let at = timeline.len() - 1;
+        timeline.insert(
+            at,
+            json!({"kind": "split", "name": "Split1", "body": "Body1",
+                "plane": {"origin": [20.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}}),
+        );
+        if let Some(remove) = timeline.last_mut().and_then(Value::as_object_mut) {
+            remove.insert("bodies".into(), json!([removed]));
+        }
+        model
+    }
+
+    #[test]
+    fn removing_a_body_only_a_split_named_is_refused() {
+        let emitted = emit(&split_then_remove("Body2")).expect("partial emission");
+        let script = emitted.script.to_string();
+        assert!(script.contains("solid.split_body"), "{script}");
+        assert!(!script.contains("solid.remove"), "{script}");
+        let warnings = emitted.warnings.join("\n");
+        assert!(warnings.contains("\"Body2\" was not named"), "{warnings}");
+    }
+
+    #[test]
+    fn a_split_body_is_no_longer_known_by_its_old_name() {
+        let emitted = emit(&split_then_remove("Body1")).expect("partial emission");
+        assert!(!emitted.script.to_string().contains("solid.remove"));
+        assert_eq!(emitted.warnings.len(), 1, "{:?}", emitted.warnings);
     }
 }
