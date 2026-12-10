@@ -1,0 +1,453 @@
+//! Turns a neutral model (`dutchman-export.model/1`) into a SolidCraft command
+//! script: `{"commands":[{"command":ID,"params":{...}}]}`.
+//!
+//! The command ids and parameters come from `solidcraft-cli commands --id <id>`
+//! and the `solidcraft-modeling` skill that ships with SolidCraft.
+
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+/// The schema string a model must carry.
+pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
+
+/// The result of an emit: the script and what could not be carried over.
+#[derive(Debug, Clone)]
+pub struct Emitted {
+    pub script: Value,
+    pub warnings: Vec<String>,
+}
+
+fn cmd(id: &str, params: Value) -> Value {
+    json!({"command": id, "params": params})
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+fn num_of(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64)
+}
+
+fn arr_of<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+}
+
+fn need_str<'a>(v: &'a Value, key: &str, what: &str) -> Result<&'a str, String> {
+    str_of(v, key).ok_or_else(|| format!("{what}: missing \"{key}\""))
+}
+
+fn need_num(v: &Value, key: &str, what: &str) -> Result<f64, String> {
+    num_of(v, key).ok_or_else(|| format!("{what}: missing number \"{key}\""))
+}
+
+fn need_val<'a>(v: &'a Value, key: &str, what: &str) -> Result<&'a Value, String> {
+    v.get(key)
+        .ok_or_else(|| format!("{what}: missing \"{key}\""))
+}
+
+fn is_simple_expression(expr: &str) -> bool {
+    !expr.is_empty()
+        && expr
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " _.+-*/()".contains(c))
+}
+
+fn emit_parameter(p: &Value, out: &mut Vec<Value>, warnings: &mut Vec<String>) {
+    if str_of(p, "kind") != Some("user") {
+        return;
+    }
+    let name = match str_of(p, "name") {
+        Some(n) if !n.is_empty() => n,
+        _ => return,
+    };
+    let expr = str_of(p, "expression").unwrap_or("");
+    let expression = if is_simple_expression(expr) {
+        expr.to_string()
+    } else if let Some(value) = num_of(p, "value") {
+        warnings.push(format!(
+            "parameter {name}: expression \"{expr}\" is not portable; used its value"
+        ));
+        match str_of(p, "quantity") {
+            Some("length") => format!("{value} mm"),
+            Some("angle") => format!("{value} deg"),
+            _ => format!("{value}"),
+        }
+    } else {
+        warnings.push(format!("parameter {name}: no usable expression or value"));
+        return;
+    };
+    out.push(cmd(
+        "parameters.add",
+        json!({"name": name, "expression": expression}),
+    ));
+}
+
+fn plane_params(item: &Value, name: &str) -> Result<Value, String> {
+    let what = format!("sketch {name}");
+    let plane = need_val(item, "plane", &what)?;
+    let mut params = Map::new();
+    match str_of(plane, "standard") {
+        Some(standard) => {
+            params.insert("plane".into(), json!(standard));
+            let offset = num_of(plane, "offset_mm").unwrap_or(0.0);
+            if offset != 0.0 {
+                params.insert("offset".into(), json!(offset));
+            }
+        }
+        None => {
+            params.insert(
+                "plane".into(),
+                json!({
+                    "origin": need_val(plane, "origin", &what)?,
+                    "x_dir": need_val(plane, "x_dir", &what)?,
+                    "y_dir": need_val(plane, "y_dir", &what)?,
+                }),
+            );
+        }
+    }
+    params.insert("name".into(), json!(name));
+    Ok(Value::Object(params))
+}
+
+fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let name = need_str(item, "name", "sketch")?;
+    let what = format!("sketch {name}");
+    out.push(cmd("sketch.create", plane_params(item, name)?));
+    for l in arr_of(item, "lines") {
+        let mut p = Map::new();
+        p.insert(
+            "points".into(),
+            json!([need_val(l, "start", &what)?, need_val(l, "end", &what)?]),
+        );
+        p.insert("ids".into(), json!([need_str(l, "id", &what)?]));
+        if l.get("construction").and_then(Value::as_bool) == Some(true) {
+            p.insert("construction".into(), json!(true));
+        }
+        out.push(cmd("sketch.line", Value::Object(p)));
+    }
+    for c in arr_of(item, "circles") {
+        let mut p = Map::new();
+        p.insert("center".into(), need_val(c, "center", &what)?.clone());
+        p.insert("radius".into(), json!(need_num(c, "radius_mm", &what)?));
+        p.insert("id".into(), json!(need_str(c, "id", &what)?));
+        if c.get("construction").and_then(Value::as_bool) == Some(true) {
+            p.insert("construction".into(), json!(true));
+        }
+        out.push(cmd("sketch.circle.center", Value::Object(p)));
+    }
+    for a in arr_of(item, "arcs") {
+        let mut p = Map::new();
+        p.insert("center".into(), need_val(a, "center", &what)?.clone());
+        p.insert("start".into(), need_val(a, "start", &what)?.clone());
+        p.insert("sweep".into(), json!(need_num(a, "sweep_deg", &what)?));
+        p.insert("id".into(), json!(need_str(a, "id", &what)?));
+        if a.get("construction").and_then(Value::as_bool) == Some(true) {
+            p.insert("construction".into(), json!(true));
+        }
+        out.push(cmd("sketch.arc.center_point", Value::Object(p)));
+    }
+    for pt in arr_of(item, "points") {
+        out.push(cmd(
+            "sketch.point",
+            json!({
+                "point": need_val(pt, "position", &what)?,
+                "id": need_str(pt, "id", &what)?,
+            }),
+        ));
+    }
+    out.push(cmd("sketch.finish", json!({})));
+    Ok(())
+}
+
+/// `profiles` for extrude and revolve. `None` means every region.
+fn profiles_param(item: &Value) -> Option<Value> {
+    let profiles = item.get("profiles").and_then(Value::as_array)?;
+    if profiles.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for prof in profiles {
+        let loops = arr_of(prof, "loops");
+        if loops.len() == 1 {
+            out.push(json!({"curves": loops[0].get("curves").cloned().unwrap_or(json!([]))}));
+        } else {
+            let ls: Vec<Value> = loops
+                .iter()
+                .map(|l| {
+                    json!({
+                        "curves": l.get("curves").cloned().unwrap_or(json!([])),
+                        "outer": l.get("outer").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                })
+                .collect();
+            out.push(json!({"loops": ls}));
+        }
+    }
+    Some(Value::Array(out))
+}
+
+fn operation_of(item: &Value) -> &str {
+    match str_of(item, "operation") {
+        Some("join") => "join",
+        Some("cut") => "cut",
+        Some("intersect") => "intersect",
+        _ => "new",
+    }
+}
+
+fn emit_extrude(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "extrude")?;
+    let what = format!("extrude {name}");
+    let sketch_id = need_str(item, "sketch", &what)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{what}: sketch {sketch_id} is not in the timeline before it"))?;
+    if num_of(item, "taper_deg").unwrap_or(0.0) != 0.0 {
+        warnings.push(format!("{what}: taper is not carried over"));
+    }
+    let extent = need_val(item, "extent", &what)?;
+    let mut p = Map::new();
+    p.insert("sketch".into(), json!(sketch));
+    p.insert("name".into(), json!(name));
+    p.insert("operation".into(), json!(operation_of(item)));
+    match str_of(extent, "type") {
+        Some("distance") => {
+            p.insert(
+                "distance".into(),
+                json!(need_num(extent, "distance_mm", &what)?),
+            );
+            p.insert(
+                "direction".into(),
+                json!(str_of(extent, "direction").unwrap_or("positive")),
+            );
+        }
+        Some("two_sides") => {
+            p.insert(
+                "distance".into(),
+                json!(need_num(extent, "distance_mm", &what)?),
+            );
+            p.insert(
+                "distance2".into(),
+                json!(need_num(extent, "distance2_mm", &what)?),
+            );
+        }
+        Some("through_all") => {
+            p.insert("through_all".into(), json!(true));
+            p.insert(
+                "direction".into(),
+                json!(str_of(extent, "direction").unwrap_or("positive")),
+            );
+        }
+        other => return Err(format!("{what}: unknown extent {other:?}")),
+    }
+    if let Some(profiles) = profiles_param(item) {
+        p.insert("profiles".into(), profiles);
+    }
+    out.push(cmd("solid.extrude", Value::Object(p)));
+    Ok(())
+}
+
+fn emit_revolve(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "revolve")?;
+    let what = format!("revolve {name}");
+    let sketch_id = need_str(item, "sketch", &what)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{what}: sketch {sketch_id} is not in the timeline before it"))?;
+    let axis = need_val(item, "axis", &what)?;
+    let axis_param = match str_of(axis, "type") {
+        Some("sketch_line") => json!(need_str(axis, "entity", &what)?),
+        Some("sketch_axis") => json!({
+            "type": "sketch_axis",
+            "axis": need_str(axis, "axis", &what)?,
+        }),
+        other => return Err(format!("{what}: unknown axis {other:?}")),
+    };
+    let mut p = Map::new();
+    p.insert("sketch".into(), json!(sketch));
+    p.insert("name".into(), json!(name));
+    p.insert("axis".into(), axis_param);
+    p.insert("angle".into(), json!(need_num(item, "angle_deg", &what)?));
+    p.insert("operation".into(), json!(operation_of(item)));
+    if let Some(profiles) = profiles_param(item) {
+        p.insert("profiles".into(), profiles);
+    }
+    out.push(cmd("solid.revolve", Value::Object(p)));
+    Ok(())
+}
+
+fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let name = need_str(item, "name", "fillet")?;
+    let what = format!("fillet {name}");
+    let sets = arr_of(item, "edge_sets");
+    if sets.is_empty() {
+        return Err(format!("{what}: no edge sets"));
+    }
+    for (i, set) in sets.iter().enumerate() {
+        let edges: Vec<Value> = arr_of(set, "edges")
+            .iter()
+            .filter_map(|e| e.get("point").cloned())
+            .collect();
+        if edges.is_empty() {
+            return Err(format!("{what}: an edge set has no edge points"));
+        }
+        let set_name = if i == 0 {
+            name.to_string()
+        } else {
+            format!("{name}_{}", i + 1)
+        };
+        out.push(cmd(
+            "solid.fillet",
+            json!({
+                "edges": edges,
+                "radius": need_num(set, "radius_mm", &what)?,
+                "name": set_name,
+            }),
+        ));
+    }
+    Ok(())
+}
+
+fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let name = need_str(item, "name", "hole")?;
+    let what = format!("hole {name}");
+    let positions = arr_of(item, "positions");
+    if positions.is_empty() {
+        return Err(format!("{what}: no positions"));
+    }
+    let hole_type = str_of(item, "hole_type").unwrap_or("simple");
+    for (i, position) in positions.iter().enumerate() {
+        let mut p = Map::new();
+        p.insert("position".into(), position.clone());
+        p.insert(
+            "direction".into(),
+            need_val(item, "direction", &what)?.clone(),
+        );
+        p.insert(
+            "diameter".into(),
+            json!(need_num(item, "diameter_mm", &what)?),
+        );
+        p.insert("type".into(), json!(hole_type));
+        match hole_type {
+            "simple" => {}
+            "counterbore" => {
+                p.insert(
+                    "cb_diameter".into(),
+                    json!(need_num(item, "counterbore_diameter_mm", &what)?),
+                );
+                p.insert(
+                    "cb_depth".into(),
+                    json!(need_num(item, "counterbore_depth_mm", &what)?),
+                );
+            }
+            "countersink" => {
+                p.insert(
+                    "cs_diameter".into(),
+                    json!(need_num(item, "countersink_diameter_mm", &what)?),
+                );
+                p.insert(
+                    "cs_angle".into(),
+                    json!(need_num(item, "countersink_angle_deg", &what)?),
+                );
+            }
+            other => return Err(format!("{what}: unknown hole type {other:?}")),
+        }
+        if let Some(extent) = item.get("extent") {
+            if str_of(extent, "type") == Some("distance") {
+                p.insert(
+                    "depth".into(),
+                    json!(need_num(extent, "distance_mm", &what)?),
+                );
+            }
+        }
+        let hole_name = if positions.len() == 1 {
+            name.to_string()
+        } else {
+            format!("{name}_{}", i + 1)
+        };
+        p.insert("name".into(), json!(hole_name));
+        out.push(cmd("solid.hole", Value::Object(p)));
+    }
+    Ok(())
+}
+
+/// Emit a SolidCraft command script from a model.
+///
+/// Suppressed and unsupported timeline items are skipped and reported in
+/// `warnings`. A supported item whose fields are incomplete is an error.
+pub fn emit(model: &Value) -> Result<Emitted, String> {
+    let schema = str_of(model, "schema").unwrap_or("");
+    if schema != MODEL_SCHEMA {
+        return Err(format!(
+            "unsupported model schema {schema:?}; expected {MODEL_SCHEMA:?}"
+        ));
+    }
+    let mut commands: Vec<Value> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut sketches: HashMap<String, String> = HashMap::new();
+
+    for p in arr_of(model, "parameters") {
+        emit_parameter(p, &mut commands, &mut warnings);
+    }
+
+    for item in arr_of(model, "timeline") {
+        let kind = str_of(item, "kind").unwrap_or("");
+        let name = str_of(item, "name").unwrap_or("?");
+        if item.get("suppressed").and_then(Value::as_bool) == Some(true) {
+            warnings.push(format!("{kind} {name}: suppressed, skipped"));
+            continue;
+        }
+        match kind {
+            "sketch" => {
+                emit_sketch(item, &mut commands)?;
+                if let Some(id) = str_of(item, "id") {
+                    sketches.insert(id.to_string(), name.to_string());
+                }
+            }
+            "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
+            "revolve" => emit_revolve(item, &sketches, &mut commands)?,
+            "fillet" => emit_fillet(item, &mut commands)?,
+            "hole" => emit_hole(item, &mut commands)?,
+            "unsupported" => {
+                let ty = str_of(item, "fusion_type").unwrap_or("unknown");
+                warnings.push(format!("{name}: {ty} is not supported, skipped"));
+            }
+            other => warnings.push(format!("{name}: unknown kind {other:?}, skipped")),
+        }
+    }
+
+    Ok(Emitted {
+        script: json!({ "commands": commands }),
+        warnings,
+    })
+}
+
+/// Turn every number in `v` into a float, so `40` and `40.0` compare equal.
+pub fn normalize_numbers(v: &Value) -> Value {
+    match v {
+        Value::Number(n) => match n.as_f64().and_then(serde_json::Number::from_f64) {
+            Some(f) => Value::Number(f),
+            None => v.clone(),
+        },
+        Value::Array(a) => Value::Array(a.iter().map(normalize_numbers).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), normalize_numbers(x)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}

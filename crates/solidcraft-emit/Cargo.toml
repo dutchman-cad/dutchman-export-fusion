@@ -1,0 +1,11 @@
+[package]
+name = "solidcraft-emit"
+description = "Turns a Dutchman neutral CAD model (dutchman-export.model/1) into a SolidCraft command script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json = "1"

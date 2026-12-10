@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/solidcraft-emit", "crates/dutchman-export-fusion"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/dutchman-cad/dutchman-export-fusion"
+homepage = "https://github.com/dutchman-cad/dutchman-export-fusion"
+rust-version = "1.75"

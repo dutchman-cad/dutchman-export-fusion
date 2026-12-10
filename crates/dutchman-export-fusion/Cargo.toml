@@ -1,0 +1,22 @@
+[package]
+name = "dutchman-export-fusion"
+description = "Dutchman cad-exporter module: exports a Fusion timeline to a SolidCraft command script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "dutchman-export-fusion"
+path = "src/main.rs"
+
+[dependencies]
+solidcraft-emit = { path = "../solidcraft-emit" }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+include_dir = "0.7"
+
+[dev-dependencies]
+tempfile = "3"
