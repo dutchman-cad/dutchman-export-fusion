@@ -174,10 +174,12 @@ fn profiles_param(item: &Value) -> Option<Value> {
         let loops = arr_of(prof, "loops");
         let ls: Vec<Value> = loops
             .iter()
-            .map(|l| json!({
-                "curves": l.get("curves").cloned().unwrap_or(json!([])),
-                "outer": l.get("outer").and_then(Value::as_bool).unwrap_or(false),
-            }))
+            .map(|l| {
+                json!({
+                    "curves": l.get("curves").cloned().unwrap_or(json!([])),
+                    "outer": l.get("outer").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
             .collect();
         out.push(json!({"loops": ls}));
     }
@@ -416,7 +418,9 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             "fillet" => emit_fillet(item, &mut commands)?,
             "hole" => emit_hole(item, &mut commands)?,
             // Sketches carry evaluated frames; no standalone plane command is needed.
-            "construction_plane" => { need_val(item, "plane", "construction plane")?; }
+            "construction_plane" => {
+                need_val(item, "plane", "construction plane")?;
+            }
             "unsupported" => {
                 let ty = str_of(item, "fusion_type").unwrap_or("unknown");
                 let reason = str_of(item, "reason").unwrap_or("feature kind is not implemented");
