@@ -197,6 +197,11 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         }
         out.push(cmd("sketch.arc.center_point", Value::Object(p)));
     }
+    for spline in arr_of(item, "splines") {
+        let mut p = spline.as_object().ok_or("invalid spline")?.clone();
+        p.remove("construction");
+        out.push(cmd("sketch.spline.control_knots", Value::Object(p)));
+    }
     for pt in arr_of(item, "points") {
         out.push(cmd(
             "sketch.point",
@@ -732,6 +737,15 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         Value::Object(params),
                     ));
                 }
+                "base_wire" => {
+                    for sketch in arr_of(item, "sketches") {
+                        emit_sketch(sketch, &mut commands)?;
+                        sketches.insert(
+                            need_str(sketch, "id", name)?.into(),
+                            need_str(sketch, "name", name)?.into(),
+                        );
+                    }
+                }
                 "base_step" => {
                     let (steps, files) = base_steps(item, index)?;
                     for file in &files {
@@ -888,5 +902,23 @@ mod body_name_tests {
         let emitted = emit(&split_then_remove("Body1")).expect("partial emission");
         assert!(!emitted.script.to_string().contains("solid.remove"));
         assert_eq!(emitted.warnings.len(), 1, "{:?}", emitted.warnings);
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    #[test]
+    fn exact_wire_spline_command() {
+        let mut out = Vec::new();
+        emit_sketch(
+            &json!({"name":"Path", "plane":{"standard":"XY"},
+            "splines":[{"id":"e1","degree":2,"points":[[0,0],[1,1],[2,0]],
+                "knots":[0,0,0,1,1,1],"weights":[1,0.5,1]}]}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out[1]["command"], "sketch.spline.control_knots");
+        assert_eq!(out[1]["params"]["weights"], json!([1, 0.5, 1]));
     }
 }

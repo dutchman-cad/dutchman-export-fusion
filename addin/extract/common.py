@@ -41,6 +41,8 @@ class Context:
         self.sketch_ids = {}
         self.sketch_entries = {}
         self.entity_ids = {}
+        # Base-feature BRepEdge token -> (generated sketch id, curve id).
+        self.base_edge_refs = {}
 
     def warn(self, text):
         self.warnings.append(text)

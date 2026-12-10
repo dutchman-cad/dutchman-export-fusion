@@ -333,6 +333,11 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
         parent = getattr(curve, "parentSketch", None)
         sid = ctx.sketch_ids.get(token(parent)) if parent is not None else None
         eid = ctx.entity_ids.get(token(curve))
+        ref = getattr(ctx, "base_edge_refs", {}).get(token(curve))
+        if ref is None:
+            ref = getattr(ctx, "base_edge_refs", {}).get(token(getattr(curve, "nativeObject", None)))
+        if ref is not None:
+            sid, eid = ref
         if sid is None or eid is None:
             raise Unsupported("sweep path is not an earlier exported sketch curve")
         path.append({"sketch": sid, "curve": eid})
@@ -469,6 +474,9 @@ def extract_base(feature, tid, name, suppressed, ctx):
     bodies = items(collection)
     if not bodies:
         return {"id": tid, "name": name, "kind": "empty_base", "suppressed": suppressed}
+    if all(getattr(b, "faces", None) is not None and not items(b.faces) for b in bodies):
+        from .wire import extract_wires
+        return extract_wires(bodies, tid, name, suppressed, ctx)
     import os
     import tempfile
     payloads = []
