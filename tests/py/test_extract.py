@@ -86,11 +86,11 @@ def test_suppressed_flag_is_carried():
     assert model["timeline"][1]["suppressed"] is True
 
 
-def test_tapered_extrude_is_unsupported():
+def test_tapered_extrude_is_preserved():
     design, _ = box_design()
     design.timeline.item(1).entity.taperAngle = fakes.param(math.radians(5))
     model = extract_design(fakes.fake_app(), design)
-    assert model["timeline"][1]["kind"] == "unsupported"
+    assert model["timeline"][1]["taper_deg"] == pytest.approx(5)
 
 
 def test_symmetric_and_through_all_extents():
@@ -101,8 +101,9 @@ def test_symmetric_and_through_all_extents():
     assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 10.0, "direction": "symmetric"}
     ext.extentDefinition = obj("ThroughAllExtentDefinition", direction=1)
     ext.operation = 1
+    ext.participantBodies = [NS(boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1))) ]
     model = extract_design(fakes.fake_app(), design)
-    assert model["timeline"][1]["extent"] == {"type": "through_all", "direction": "negative"}
+    assert model["timeline"][1]["extent"] == {"type": "distance", "distance_mm": 22.0, "direction": "negative"}
     assert model["timeline"][1]["operation"] == "cut"
 
 
@@ -332,8 +333,10 @@ def test_preservation_guard():
     assert design.timeline.markerPosition == design.timeline.count
     def mutates(app, design):
         design.allComponents[0].bRepBodies[0].physicalProperties.volume += 1
-    with pytest.raises(RuntimeError, match='body mass properties'):
-        extract_preserving_design(fakes.fake_app(), design, mutates)
+    result = extract_preserving_design(fakes.fake_app(), design, mutates)
+    assert 'body mass properties' in result['error']
+    assert 'before=' in result['error'] and 'rel=' in result['error']
+    validate(result)
 
 
 def test_to_entity_planar_extrude():
@@ -369,3 +372,48 @@ def test_revolve_evaluated_axis(kind):
     assert axis['point'] == [0, 0, 0]
     assert axis['direction'] == [0, 1, 0]
     assert result['timeline'][0]['lines'][-1]['construction']
+
+
+@pytest.mark.parametrize('kind', ['DistanceHoleExtentDefinition', 'AllHoleExtentDefinition', 'ToEntityHoleExtentDefinition'])
+def test_hole_specific_extent_classes(kind):
+    definition = obj(kind, distance=fakes.param(1),
+        entity=NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(0, 0, 1))))
+    hole = obj('HoleFeature', holeType=0,
+        holePositionDefinition=obj('EdgeHolePositionDefinition'),
+        position=pt(0, 0, 1), direction=pt(0, 0, -1),
+        extentDefinition=definition, holeDiameter=fakes.param(.4), tipAngle=fakes.param(math.pi / 2))
+    design, _ = box_design([fakes.timeline_object(hole, 'Hole')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'hole'
+    assert entry['tip_angle_deg'] == pytest.approx(90)
+    if kind != 'AllHoleExtentDefinition':
+        assert entry['extent']['distance_mm'] == pytest.approx(10)
+
+
+@pytest.mark.parametrize('symmetric,second,first,total', [(True, 0, 90, 180), (False, 30, 90, 90), (False, 0, -270, -270)])
+def test_revolve_extents(symmetric, second, first, total):
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj('RevolveFeature',
+        profile=fakes.profile_for(sketch), operation=3, isSymmetric=symmetric,
+        axis=sketch.sketchCurves.sketchLines[0],
+        angleOne=fakes.param(math.radians(first)), angleTwo=fakes.param(math.radians(second)))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['angle_deg'] == pytest.approx(total)
+    assert entry['angle2_deg'] == pytest.approx(second)
+
+
+def test_start_offset():
+    design, _ = box_design()
+    design.timeline.item(1).entity.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.5))
+    assert extract_design(fakes.fake_app(), design)['timeline'][1]['start_offset_mm'] == 5
+
+
+def test_planar_feature_mirror_and_split():
+    plane = NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))
+    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj('ExtrudeFeature', name='Extrude1')])
+    split = obj('SplitBodyFeature', splittingTool=plane, splitBody=NS(name='Body1'))
+    design, _ = box_design([fakes.timeline_object(mirror, 'Mirror'), fakes.timeline_object(split, 'Split')])
+    entries = extract_design(fakes.fake_app(), design)['timeline']
+    assert entries[-2]['features'] == ['Extrude1']
+    assert entries[-1]['body'] == 'Body1'
+    validate(extract_design(fakes.fake_app(), design))

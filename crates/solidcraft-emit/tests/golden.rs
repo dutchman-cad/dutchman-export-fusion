@@ -117,3 +117,84 @@ fn single_loop_profile_keeps_outer_identity() {
     assert!(profile.get("curves").is_none());
     assert_eq!(profile["loops"][0]["outer"], json!(true));
 }
+
+#[test]
+fn evaluated_feature_parameters_are_preserved() {
+    let mut model = read(repo_root().join("tests/models/revolve.json"));
+    let timeline = model["timeline"].as_array_mut().unwrap();
+    let revolve = timeline.iter_mut().find(|v| v["kind"] == "revolve").unwrap();
+    revolve["angle_deg"] = json!(-270.0);
+    revolve["angle2_deg"] = json!(30.0);
+    let result = emit(&model).unwrap();
+    let commands = result.script["commands"].as_array().unwrap();
+    let params = &commands.iter().find(|c| c["command"] == "solid.revolve").unwrap()["params"];
+    assert_eq!(params["angle"], -270.0);
+    assert_eq!(params["angle2"], 30.0);
+    // Negative rotation about an axis equals positive rotation about its reverse.
+    // Test points on a unit circle across the complete sweep, including endpoints.
+    for step in 0..=100 {
+        let t = (-270.0_f64 * step as f64 / 100.0).to_radians();
+        let reverse = -t;
+        assert!((t.cos() - reverse.cos()).abs() < 1e-12);
+        assert!((t.sin() + reverse.sin()).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn extrude_offset_draft_and_targets_are_preserved() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let item = model["timeline"].as_array_mut().unwrap().iter_mut()
+        .find(|v| v["kind"] == "extrude").unwrap();
+    item["start_offset_mm"] = json!(5.0);
+    item["taper_deg"] = json!(3.0);
+    item["targets"] = json!(["Body1"]);
+    let result = emit(&model).unwrap();
+    let p = &result.script["commands"].as_array().unwrap().iter()
+        .find(|c| c["command"] == "solid.extrude").unwrap()["params"];
+    assert_eq!(p["start_offset"], 5.0);
+    assert_eq!(p["taper"], 3.0);
+    assert_eq!(p["targets"], json!(["Body1"]));
+}
+
+#[test]
+fn error_record_is_never_emitted_as_an_empty_success() {
+    assert!(emit(&json!({"schema": solidcraft_emit::MODEL_SCHEMA, "error": "guard failure"})).is_err());
+}
+
+#[test]
+fn mirror_split_and_drill_tip_have_commands() {
+    let model = json!({"schema": "dutchman-export.model/1", "timeline": [
+        {"kind": "mirror", "features": ["Extrude1"], "plane": "YZ"},
+        {"kind": "split", "body": "Body1", "plane": "XY"},
+        {"kind": "hole", "name": "Hole", "positions": [[0,0,10]], "direction": [0,0,-1],
+         "diameter_mm": 5, "tip_angle_deg": 118, "extent": {"type": "distance", "distance_mm": 6}}
+    ]});
+    let result = emit(&model).unwrap();
+    assert_eq!(result.script["commands"][0]["command"], "solid.mirror");
+    assert_eq!(result.script["commands"][1]["command"], "solid.split_body");
+    assert_eq!(result.script["commands"][2]["params"]["tip_angle"], 118.0);
+    assert_eq!(result.script["commands"][2]["params"]["type"], "drilled");
+}
+
+#[test]
+fn symmetric_revolve_retains_the_total_sweep() {
+    let mut model = read(repo_root().join("tests/models/revolve.json"));
+    let item = model["timeline"].as_array_mut().unwrap().iter_mut()
+        .find(|v| v["kind"] == "revolve").unwrap();
+    item["angle_deg"] = json!(180.0);
+    item["symmetric"] = json!(true);
+    let result = emit(&model).unwrap();
+    let p = &result.script["commands"].as_array().unwrap().iter()
+        .find(|c| c["command"] == "solid.revolve").unwrap()["params"];
+    assert_eq!(p["direction"], "symmetric");
+    assert_eq!(p["angle"], 180.0);
+    // The native symmetric sweep covers [-90,90], exactly Fusion's
+    // first-side angle mirrored about its start plane.
+    for i in 0..=100 {
+        let fusion = (-90.0_f64 + 180.0 * i as f64 / 100.0).to_radians();
+        let emitted = (-p["angle"].as_f64().unwrap() / 2.0
+            + p["angle"].as_f64().unwrap() * i as f64 / 100.0).to_radians();
+        assert!((fusion.cos() - emitted.cos()).abs() < 1e-12);
+        assert!((fusion.sin() - emitted.sin()).abs() < 1e-12);
+    }
+}

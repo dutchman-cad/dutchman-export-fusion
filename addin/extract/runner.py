@@ -1,5 +1,6 @@
 """Writes the model next to the export and runs the module program on it."""
 
+import math
 import json
 import os
 import shutil
@@ -52,6 +53,9 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
         "model_path": model_path, "script_path": script_path,
         "emitted": False, "validated": None, "messages": [],
     }
+    if model.get("error"):
+        result["messages"].append(model["error"])
+        return result
     program = find_program(environ, which)
     if not program:
         result["messages"].append(
@@ -92,19 +96,58 @@ def design_state(design):
     return (design.timeline.markerPosition, design.timeline.count, bodies)
 
 
+def _same_bodies(a, b):
+    # Real Fusion: full extraction recomputation moved volume ~2e-11 mm3
+    # (relative 3e-15..3e-14), area 0, COM <=4e-11 mm. Roll/restore alone
+    # was byte-identical. These tolerances allow that recomputation noise.
+    return len(a) == len(b) and all(
+        math.isclose(x[0], y[0], rel_tol=1e-9, abs_tol=0.0)
+        and math.isclose(x[1], y[1], rel_tol=1e-9, abs_tol=0.0)
+        and all(math.isclose(u, v, rel_tol=0.0, abs_tol=1e-7)  # cm: 1e-6 mm
+                for u, v in zip(x[2], y[2])) for x, y in zip(a, b))
+
+
 def extract_preserving_design(app, design, extractor=None):
     """ROG and the UI share this guard; errors and cancellation also run it."""
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
     before = design_state(design)
+    error = None
     try:
-        return extractor(app, design)
+        model = extractor(app, design)
+    except BaseException as exc:
+        error = exc
     finally:
         # A second restoration protects callers even if an extractor fails early.
         design.timeline.markerPosition = before[0]
-        after = design_state(design)
-        if after != before:
-            labels = ("timeline marker", "timeline count", "body mass properties")
-            changed = [label for label, a, b in zip(labels, before, after) if a != b]
-            raise RuntimeError("Export changed the design: " + ", ".join(changed))
+    after = design_state(design)
+    if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
+        labels = ("timeline marker", "timeline count", "body mass properties")
+        changed = [label for label, a, b in zip(labels, before, after) if a != b]
+        details = []
+        for i in range(max(len(before[2]), len(after[2]))):
+            if i >= min(len(before[2]), len(after[2])):
+                details.append(f"body[{i}]: added or removed")
+                continue
+            a, b = before[2][i], after[2][i]
+            if a == b:
+                continue
+            for label, old, new in zip(
+                ("volume_mm3", "area_mm2", "center_x_mm", "center_y_mm", "center_z_mm"),
+                (a[0]*1000, a[1]*100, *(v*10 for v in a[2])),
+                (b[0]*1000, b[1]*100, *(v*10 for v in b[2]))):
+                delta = abs(new - old)
+                relative = delta / abs(old) if old else (0.0 if not delta else "undefined (zero baseline)")
+                details.append(f"body[{i}] {label}: before={old!r} after={new!r} abs={delta!r} rel={relative}")
+        message = "Export changed the design: " + ", ".join(changed) + "; " + "; ".join(details)
+        # Return a serializable failure, so callers that open model.json before
+        # extracting cannot leave an empty artifact when the guard trips.
+        from .model import MODEL_SCHEMA
+        return {"schema": MODEL_SCHEMA, "source": {"app": "fusion", "app_version": str(app.version),
+                "document": str(app.activeDocument.name)}, "units": "mm", "parameters": [],
+                "timeline": [], "bodies": [], "warnings": [message], "error": message}
+
+    if error is not None:
+        raise error.with_traceback(error.__traceback__)
+    return model
