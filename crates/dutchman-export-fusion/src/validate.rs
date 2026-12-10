@@ -94,6 +94,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             body_ok = false;
             problems.push(format!("body {name}: center of mass missing"));
         }
+        if !body_ok {
+            problems.push(format!("body {name}: mass properties differ from Fusion (tolerance {TOLERANCE}); see body comparison"));
+        }
         entry["ok"] = json!(body_ok);
         bodies.push(entry);
     }

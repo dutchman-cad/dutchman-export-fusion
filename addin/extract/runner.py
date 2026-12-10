@@ -76,3 +76,35 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     if checked.returncode != 0:
         result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
     return result
+
+
+def design_state(design):
+    """Snapshot every body's properties, including non-solid bodies, without saving."""
+    from .bodies import _properties
+    from .common import items
+    bodies = []
+    for component in items(design.allComponents):
+        for body in items(component.bRepBodies):
+            props = _properties(body)
+            center = props.centerOfMass
+            bodies.append((float(props.volume), float(props.area),
+                           (float(center.x), float(center.y), float(center.z))))
+    return (design.timeline.markerPosition, design.timeline.count, bodies)
+
+
+def extract_preserving_design(app, design, extractor=None):
+    """ROG and the UI share this guard; errors and cancellation also run it."""
+    if extractor is None:
+        from .model import extract_design
+        extractor = extract_design
+    before = design_state(design)
+    try:
+        return extractor(app, design)
+    finally:
+        # A second restoration protects callers even if an extractor fails early.
+        design.timeline.markerPosition = before[0]
+        after = design_state(design)
+        if after != before:
+            labels = ("timeline marker", "timeline count", "body mass properties")
+            changed = [label for label, a, b in zip(labels, before, after) if a != b]
+            raise RuntimeError("Export changed the design: " + ", ".join(changed))

@@ -291,3 +291,81 @@ def test_simple_and_countersink_depth(hole_type):
     if hole_type == 2:
         assert entry["countersink_angle_deg"] == pytest.approx(90)
     validate(model)
+
+
+def test_rollback_restores_marker_on_cancel(monkeypatch):
+    from extract import features
+    design, _ = box_design()
+    design.timeline.markerPosition = 1
+    def cancel(*args):
+        assert design.timeline.markerPosition == 1
+        raise KeyboardInterrupt()
+    monkeypatch.setitem(__import__('extract.model', fromlist=['_FEATURES'])._FEATURES,
+                        'ExtrudeFeature', cancel)
+    with pytest.raises(KeyboardInterrupt):
+        extract_design(fakes.fake_app(), design)
+    assert design.timeline.markerPosition == 1
+
+
+def test_input_edges_read_before_feature_and_exception_reason():
+    class BadFillet:
+        objectType = 'adsk::fusion::FilletFeature'
+        @property
+        def edgeSets(self):
+            assert design.timeline.markerPosition == 2
+            raise RuntimeError('edge read failed')
+    design, _ = box_design([fakes.timeline_object(BadFillet(), 'Fillet')])
+    result = extract_design(fakes.fake_app(), design)
+    assert result['timeline'][-1]['reason'] == 'edge read failed'
+    assert design.timeline.markerPosition == 3
+
+
+def test_preservation_guard():
+    from extract.runner import extract_preserving_design
+    design, _ = box_design()
+    extract_preserving_design(fakes.fake_app(), design)
+    def broken(app, design):
+        design.timeline.markerPosition = 0
+        raise RuntimeError('mid-export')
+    with pytest.raises(RuntimeError, match='mid-export'):
+        extract_preserving_design(fakes.fake_app(), design, broken)
+    assert design.timeline.markerPosition == design.timeline.count
+    def mutates(app, design):
+        design.allComponents[0].bRepBodies[0].physicalProperties.volume += 1
+    with pytest.raises(RuntimeError, match='body mass properties'):
+        extract_preserving_design(fakes.fake_app(), design, mutates)
+
+
+def test_to_entity_planar_extrude():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentOne = obj('ToEntityExtentDefinition', entity=obj('ConstructionPlane',
+        geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1))), offset=fakes.param(0))
+    result = extract_design(fakes.fake_app(), design)
+    assert result['timeline'][1]['extent']['distance_mm'] == 20
+
+
+def test_edge_hole_evaluated_placement():
+    hole = obj('HoleFeature', holeType=0,
+        holePositionDefinition=obj('EdgeHolePositionDefinition'),
+        position=pt(1, 2, 3), direction=pt(0, 0, -1),
+        extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)),
+        holeDiameter=fakes.param(.4))
+    design, _ = box_design([fakes.timeline_object(hole, 'Hole')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['positions'] == [[10, 20, 30]]
+    assert entry['direction'] == [0, 0, -1]
+
+
+@pytest.mark.parametrize('kind', ['ConstructionAxis', 'BRepEdge'])
+def test_revolve_evaluated_axis(kind):
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj('RevolveFeature',
+        profile=fakes.profile_for(sketch), operation=3,
+        axis=obj(kind, geometry=obj('InfiniteLine3D', origin=pt(0, 0, 0), direction=pt(0, 1, 0))),
+        angleOne=fakes.param(math.pi))
+    result = extract_design(fakes.fake_app(), design)
+    axis = result['timeline'][1]['axis']
+    assert axis['point'] == [0, 0, 0]
+    assert axis['direction'] == [0, 1, 0]
+    assert result['timeline'][0]['lines'][-1]['construction']

@@ -66,6 +66,9 @@ def _dist_mm(defn):
 def extract_extrude(feature, tid, name, suppressed, ctx):
     sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
+    start = getattr(feature, "startExtent", None)
+    if start is not None and type_name(start) != "ProfilePlaneStartDefinition":
+        raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
     extent = None
     two = bool(getattr(feature, "hasTwoExtents", False))
@@ -84,11 +87,28 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             extent = geometry.extrude_extent(
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
+        elif kind == "ToEntityExtentDefinition":
+            target = getattr(defn, "entity", None)
+            plane = getattr(target, "geometry", None)
+            if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
+                raise Unsupported("to-entity extrude target is not an evaluated plane")
+            prof = items(feature.profile)[0]
+            origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
+            n = geometry.normalize(units.vector3(normal))
+            pn = geometry.normalize(units.vector3(plane.normal))
+            dot = lambda a, b: sum(x*y for x, y in zip(a, b))
+            if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
+                raise Unsupported("to-entity extrude target is not parallel to the profile")
+            delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
+            distance = dot(delta, n)
+            offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
+            distance += offset if distance >= 0 else -offset
+            extent = geometry.extrude_extent("one_side", distance)
         elif kind == "ThroughAllExtentDefinition":
             direction = _DIRECTIONS.get(int(getattr(defn, "direction", 0)), "positive")
             extent = geometry.extrude_extent("through_all", through_direction=direction)
     if extent is None:
-        raise Unsupported("this extent type is not supported")
+        raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
 
     taper = 0.0
     try:
@@ -109,11 +129,32 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
     axis = feature.axis
-    if type_name(axis) != "SketchLine":
-        raise Unsupported("the revolve axis is not a sketch line")
-    axis_id = ctx.entity_ids.get(token(axis))
-    if axis_id is None:
-        raise Unsupported("the revolve axis is not in an earlier sketch")
+    axis_model = None
+    if type_name(axis) == "SketchLine":
+        axis_id = ctx.entity_ids.get(token(axis))
+        if axis_id is None:
+            raise Unsupported("the revolve axis is not in an earlier sketch")
+        axis_model = {"type": "sketch_line", "entity": axis_id}
+    else:
+        line = getattr(axis, "geometry", None)
+        if type_name(line) not in ("Line3D", "InfiniteLine3D"):
+            raise Unsupported("revolve axis is not an evaluated linear axis or edge")
+        point = units.point3_mm(line.origin)
+        direction = geometry.normalize(units.vector3(line.direction))
+        sketch = ctx.sketch_entries[sketch_id]
+        plane = sketch["plane"]
+        x, y = plane["x_dir"], plane["y_dir"]
+        normal = [x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0]]
+        delta = [a-b for a, b in zip(point, plane["origin"])]
+        dot = lambda a, b: sum(u*v for u, v in zip(a, b))
+        if abs(dot(delta, normal)) > 1e-6 or abs(dot(direction, normal)) > 1e-8:
+            raise Unsupported("revolve axis does not lie in the profile plane")
+        start = [dot(delta, x), dot(delta, y)]
+        end = [start[0]+dot(direction, x), start[1]+dot(direction, y)]
+        axis_id = "axis_" + tid
+        sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
+        axis_model = {"type": "sketch_line", "entity": axis_id,
+                      "point": point, "direction": direction}
     if bool(getattr(feature, "isSymmetric", False)):
         raise Unsupported("symmetric revolve requires an angular start offset not supported by the emitter")
     try:
@@ -136,7 +177,7 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     return {
         "id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs,
-        "axis": {"type": "sketch_line", "entity": axis_id},
+        "axis": axis_model,
         "angle_deg": angle, "operation": operation,
     }
 
@@ -169,10 +210,15 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     if hole_type is None:
         raise Unsupported("this hole type")
     pos_def = feature.holePositionDefinition
-    if type_name(pos_def) != "SketchPointsHolePositionDefinition":
-        raise Unsupported("holes placed by edges are not supported yet")
     positions, direction = [], None
-    for sp in items(pos_def.sketchPoints):
+    if type_name(pos_def) != "SketchPointsHolePositionDefinition":
+        center = getattr(feature, "position", None)
+        vector = getattr(feature, "direction", None)
+        if center is None or vector is None:
+            raise Unsupported("edge-referenced hole has no evaluated position/direction")
+        positions = [units.point3_mm(center)]
+        direction = geometry.normalize(units.vector3(vector))
+    for sp in items(getattr(pos_def, "sketchPoints", None)):
         positions.append(units.point3_mm(sp.worldGeometry))
         if direction is None:
             _o, _x, _y, z_axis = sp.parentSketch.transform.getAsCoordinateSystem()
@@ -238,3 +284,7 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
 
 def extract_move(feature, tid, name, suppressed, ctx):
     raise Unsupported("move requires body identity mapping and a verified SolidCraft transform command contract")
+
+
+def extract_split(feature, tid, name, suppressed, ctx):
+    raise Unsupported("split body: no verified SolidCraft split command in this emitter's command set")
