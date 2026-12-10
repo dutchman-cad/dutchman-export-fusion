@@ -69,7 +69,9 @@ jobs:
         run: cargo test --workspace -- --nocapture
       - name: Build the golden scripts in SolidCraft
         run: |
-          for f in tests/golden/*.solidcraft.json; do
+          # Run each script from its folder, so the STEP sidecars it names resolve.
+          cd tests/golden
+          for f in *.solidcraft.json; do
             echo "== $f"
             "$SOLIDCRAFT_CLI" eval "$f" > /dev/null
           done
