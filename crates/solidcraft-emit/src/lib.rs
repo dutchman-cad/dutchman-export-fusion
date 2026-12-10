@@ -208,6 +208,68 @@ fn operation_of(item: &Value) -> &str {
     }
 }
 
+fn emit_sheet_face(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let what = "sheet face";
+    let name = need_str(item, "name", what)?;
+    let sketch_id = need_str(item, "sketch", what)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("sheet face: unknown sketch {sketch_id}"))?;
+    let thickness = need_num(item, "thickness_mm", what)?;
+    let radius = need_num(item, "bend_radius_mm", what)?;
+    let k = need_num(item, "k_factor", what)?;
+    if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
+        return Err("sheet face: invalid thickness, radius or K-factor".into());
+    }
+    let flip = item
+        .get("flip")
+        .and_then(Value::as_bool)
+        .ok_or("sheet face: missing side")?;
+    if uses_points(item) {
+        return Err("sheet face: point profile picks are not supported".into());
+    }
+    let rule = format!("Dutchman {name}");
+    out.push(cmd(
+        "sheet.manage_rules",
+        json!({"name":rule, "thickness":thickness,
+        "bend_radius":radius, "k_factor":k, "unfold_method":"k_factor"}),
+    ));
+    let mut p = json!({"type":"base", "name":name, "sketch":sketch, "rule":rule, "flip":flip});
+    if let Some(profiles) = profiles_param(item) {
+        p["profiles"] = profiles;
+    }
+    out.push(cmd("sheet.flange", p));
+    Ok(())
+}
+
+fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let distance = need_num(item, "distance_mm", "chamfer")?;
+    let edges = arr_of(item, "edges");
+    if distance <= 0.0
+        || edges.is_empty()
+        || edges.iter().any(|p| {
+            p.as_array().map_or(true, |a| {
+                a.len() != 3 || a.iter().any(|v| v.as_f64().is_none())
+            })
+        })
+    {
+        return Err("chamfer: positive distance and complete edge points required".into());
+    }
+    if item.get("angle_deg").is_some() || item.get("distance2_mm").is_some() {
+        return Err("chamfer: asymmetric reference face is not mapped".into());
+    }
+    out.push(cmd(
+        "solid.chamfer",
+        json!({"name":need_str(item,"name","chamfer")?,
+        "edges":edges,"distance":distance,"tangent_chain":false}),
+    ));
+    Ok(())
+}
+
 fn emit_extrude(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -475,6 +537,8 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         sketches.insert(id.to_string(), name.to_string());
                     }
                 }
+                "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
+                "chamfer" => emit_chamfer(item, &mut commands)?,
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
