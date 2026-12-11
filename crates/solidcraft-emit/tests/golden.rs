@@ -443,6 +443,40 @@ fn sheet_flange_matches_golden() {
 }
 
 #[test]
+fn flange_relief_rule_preserves_dimensions() {
+    let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
+    let flange = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    flange["parameters"]["bend_relief_shape"] = json!("rectangular");
+    flange["relief_rule"] = json!({"thickness":1.0,"bend_radius":1.0,
+        "k_factor":0.44,"unfold_method":"k_factor","bend_relief_shape":"rectangular",
+        "relief_width":1.25,"relief_depth":2.5});
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let commands = emitted.script["commands"].as_array().unwrap();
+    let rule = commands
+        .iter()
+        .filter(|c| c["command"] == "sheet.manage_rules")
+        .last()
+        .unwrap();
+    assert_eq!(rule["params"]["relief_width"], json!(1.25));
+    assert_eq!(rule["params"]["relief_depth"], json!(2.5));
+    model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["relief_rule"]["relief_depth"] = json!(-1);
+    assert!(emit(&model)
+        .unwrap()
+        .warnings
+        .iter()
+        .any(|w| w.contains("relief dimensions")));
+}
+
+#[test]
 fn flange_unknown_override_is_refused() {
     let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
     model["timeline"]
@@ -740,6 +774,11 @@ fn sheet_flange_reverse_matches_golden() {
 }
 
 #[test]
+fn inventor_rib_normal_symmetric_matches_golden() {
+    check("inventor_rib_normal_symmetric");
+}
+
+#[test]
 fn inventor_corner_round_matches_golden() {
     check("inventor_corner_round");
 }
@@ -763,6 +802,7 @@ fn circular_pattern_suppressed_matches_golden() {
 fn rule_fillet_and_thicken_goldens() {
     check("rule_fillet");
     check("thicken");
+    check("thicken_inventor");
 }
 
 #[test]
@@ -894,4 +934,211 @@ fn unsupported_hole_bottoms_refuse_by_name() {
 fn extrude_two_tapers_match_golden() {
     check("extrude_two_tapers");
     check("extrude_two_tapers_zero");
+}
+
+#[test]
+fn sheet_flange_inner_matches_golden() {
+    check("sheet_flange_inner");
+}
+
+#[test]
+fn rectangular_pattern_inventor_fitted_matches_golden() {
+    check("rectangular_pattern_inventor_fitted");
+}
+
+#[test]
+fn rectangular_pattern_inventor_bodies_matches_golden() {
+    check("rectangular_pattern_inventor_bodies");
+}
+
+#[test]
+fn inventor_disconnected_extrude_matches_golden() {
+    check("extrude_disconnected");
+}
+
+#[test]
+fn inventor_to_body_face_matches_golden() {
+    check("extrude_to_body_face");
+}
+
+#[test]
+fn inventor_expanded_occurrences_match_goldens() {
+    check("assembly_rectangular_occurrences");
+    check("assembly_circular_occurrences");
+    check("assembly_feature_based_occurrences");
+    check("assembly_mirrored_occurrences");
+}
+
+#[test]
+fn inventor_thread_reader_matches_golden() {
+    check("inventor_thread_reader");
+}
+
+#[test]
+fn assembly_volume_mismatch_refuses_before_emission() {
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    model["bodies"] = json!([{"volume_mm3": 999999999.0}]);
+    let error = emit(&model).unwrap_err();
+    assert!(error.contains("assembly volume mismatch") && error.contains("999999999.000000"));
+}
+
+#[test]
+fn assembly_sketch_names_match_golden() {
+    check("assembly_sketch_names");
+    let model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
+    let emitted = emit(&model).unwrap();
+    let commands = emitted.script["commands"].as_array().unwrap();
+    for (command, sketch) in [
+        ("solid.extrude", "Sketch1__component_1"),
+        ("solid.revolve", "Sketch1__component_2"),
+    ] {
+        let feature = commands.iter().find(|c| c["command"] == command).unwrap();
+        assert_eq!(feature["params"]["sketch"], sketch);
+    }
+}
+
+#[test]
+fn assembly_optional_placement_metadata_is_validated() {
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    let volume: f64 = model["assembly"]["documents"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["volume_mm3"].as_f64().unwrap())
+        .sum::<f64>()
+        * 2.0;
+    model["bodies"] = json!([{"volume_mm3": volume, "center_of_mass_mm": [0, 0]}]);
+    assert!(emit(&model).unwrap_err().contains("placement metadata"));
+}
+
+#[test]
+fn complete_timeline_refuses_active_translation_failures_by_name() {
+    for item in [
+        json!({"kind":"unsupported", "name":"Coil1", "source_type":"CoilFeature", "reason":"axial section has no exact mapping"}),
+        json!({"kind":"extrude", "name":"BrokenExtrusion"}),
+        json!({"kind":"future_feature", "name":"Future1"}),
+    ] {
+        let model = json!({"schema":"dutchman-export.model/1", "require_complete_timeline":true,
+            "timeline":[item.clone()]});
+        let error = emit(&model).unwrap_err();
+        assert!(error.contains(item["name"].as_str().unwrap()), "{error}");
+        let mut suppressed = model;
+        suppressed["timeline"][0]["suppressed"] = json!(true);
+        assert!(emit(&suppressed).is_ok());
+    }
+}
+
+#[test]
+fn inventor_coil_preserves_section_plane_and_axis() {
+    let mut model = read(repo_root().join("tests/models/coil.json"));
+    let coil = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["kind"] == "coil")
+        .unwrap();
+    coil["axis"] = json!({"origin": [10, 20, 30], "dir": [0, 0.6, 0.8]});
+    let result = emit(&model).unwrap();
+    let command = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["command"] == "solid.coil")
+        .unwrap();
+    assert_eq!(
+        command["params"]["axis"],
+        json!({"origin": [10, 20, 30], "dir": [0, 0.6, 0.8]})
+    );
+    assert!(command["params"].get("sketch").is_some());
+    assert!(command["params"].get("section_size").is_none());
+    let coil = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["kind"] == "coil")
+        .unwrap();
+    coil["axis"]["dir"] = json!([0, 0, 0]);
+    assert!(emit(&model).unwrap_err().contains("zero coil axis"));
+}
+
+#[test]
+fn trim_split_removes_only_the_opposite_side() {
+    for (side, removed) in [("positive", "Body1 (1)"), ("negative", "Body1")] {
+        let mut model = read(repo_root().join("tests/models/box.json"));
+        // The split only trims a body whose name an earlier command established.
+        model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|v| v["kind"] == "extrude")
+            .unwrap()["body_name"] = json!("Body1");
+        model["timeline"].as_array_mut().unwrap().push(json!({
+            "kind": "split", "name": "Trim", "body": "Body1",
+            "plane": {"origin": [20, 0, 0], "normal": [1, 0, 0]},
+            "keep_side": side
+        }));
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let commands = emitted.script["commands"].as_array().unwrap();
+        let removal = commands
+            .iter()
+            .find(|c| c["command"] == "solid.remove")
+            .unwrap();
+        assert_eq!(removal["params"]["bodies"], json!([removed]));
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c["command"] == "body.rename")
+                .count(),
+            if side == "negative" { 1 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn loft_topology_options_are_not_silently_discarded() {
+    for (key, value, reason) in [
+        ("merge_tangent_faces", json!(false), "MergeTangentFaces"),
+        ("closed", json!(true), "Closed"),
+    ] {
+        let mut model = read(repo_root().join("tests/models/loft.json"));
+        model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()[key] = value;
+        let result = emit(&model).unwrap();
+        assert!(result.warnings.iter().any(|w| w.contains(reason)));
+        assert!(!result.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["command"] == "solid.loft"));
+    }
+}
+
+#[test]
+fn spatial_sweep_reuses_cross_sketch_path_model() {
+    let mut model = read(repo_root().join("tests/models/sweep_inventor.json"));
+    let sweep = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    let sid = sweep["path_sketch"].as_str().unwrap().to_owned();
+    sweep.as_object_mut().unwrap().remove("path_sketch");
+    sweep["path"] = json!([{"sketch": sid, "curve": "l1"}, {"sketch": "t1", "curve": "l1"}]);
+    let result = emit(&model).unwrap();
+    let commands = result.script["commands"].as_array().unwrap();
+    let params = &commands
+        .iter()
+        .find(|c| c["command"] == "solid.sweep")
+        .unwrap()["params"];
+    assert_eq!(params["path"][0]["curve"], "l1");
+    assert_eq!(params["path"][1]["sketch"], "Sketch1");
 }

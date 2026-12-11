@@ -1,0 +1,29 @@
+{
+  "commands": [
+    {
+      "command": "file.insert_step",
+      "params": {
+        "path": "base-0-0.step",
+        "name": "__fusion_base_0_0",
+        "link": false,
+        "names": "solid",
+        "up": "z"
+      }
+    },
+    {
+      "command": "component.move_bodies",
+      "params": {
+        "bodies": [
+          "Seed"
+        ],
+        "component": "root"
+      }
+    },
+    {
+      "command": "component.activate",
+      "params": {
+        "component": "root"
+      }
+    }
+  ]
+}

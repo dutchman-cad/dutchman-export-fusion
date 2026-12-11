@@ -1,0 +1,184 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "inventor",
+    "app_version": "2.0.0",
+    "document": "extrude_disconnected"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            40,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "l2",
+          "start": [
+            40,
+            0
+          ],
+          "end": [
+            40,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "l3",
+          "start": [
+            40,
+            30
+          ],
+          "end": [
+            0,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "l4",
+          "start": [
+            0,
+            30
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "bl1",
+          "start": [
+            60,
+            0
+          ],
+          "end": [
+            100,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "bl2",
+          "start": [
+            100,
+            0
+          ],
+          "end": [
+            100,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "bl3",
+          "start": [
+            100,
+            30
+          ],
+          "end": [
+            60,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "bl4",
+          "start": [
+            60,
+            30
+          ],
+          "end": [
+            60,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Extrude1",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "t1",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "l1",
+                "l2",
+                "l3",
+                "l4"
+              ]
+            }
+          ]
+        },
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "bl1",
+                "bl2",
+                "bl3",
+                "bl4"
+              ]
+            }
+          ]
+        }
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 10,
+        "direction": "positive"
+      },
+      "taper_deg": 0.0
+    }
+  ],
+  "bodies": [],
+  "warnings": []
+}
