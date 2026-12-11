@@ -73,6 +73,35 @@
       "items": {
         "type": "string"
       }
+    },
+    "assembly": {
+      "type": "object",
+      "required": [
+        "documents",
+        "occurrences",
+        "refusals"
+      ],
+      "properties": {
+        "documents": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#"
+          }
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assemblyOccurrence"
+          }
+        },
+        "refusals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": true,
@@ -1257,6 +1286,46 @@
           "type": "object"
         }
       }
+    },
+    "assemblyOccurrence": {
+      "type": "object",
+      "required": [
+        "name",
+        "suppressed"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "suppressed": {
+          "type": "boolean"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "grounded": {
+          "type": "boolean"
+        },
+        "document": {
+          "type": "string"
+        },
+        "matrix_mm": {
+          "type": "array",
+          "minItems": 12,
+          "maxItems": 12,
+          "items": {
+            "type": "number"
+          },
+          "description": "Row-major 3x4 parent-local rigid placement; translation in mm."
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assemblyOccurrence"
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

@@ -880,6 +880,140 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 ///
 /// Suppressed timeline items are skipped with warnings. Unsupported or
 /// incomplete active items are skipped with named warnings.
+fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
+    let refusals = arr_of(assembly, "refusals");
+    if !refusals.is_empty() {
+        return Err(format!(
+            "assembly relationships refused: {}",
+            serde_json::to_string(&refusals).unwrap()
+        ));
+    }
+    struct Builder<'a> {
+        documents: &'a Value,
+        definitions: HashMap<String, String>,
+        parameters: HashMap<String, Value>,
+        copies: HashMap<String, u64>,
+        commands: Vec<Value>,
+        warnings: Vec<String>,
+        next: u64,
+    }
+    impl Builder<'_> {
+        fn walk(&mut self, items: &[Value], parent: &str, depth: usize) -> Result<(), String> {
+            if depth > 60 {
+                return Err("assembly nesting exceeds 60".into());
+            }
+            for item in items {
+                let name = need_str(item, "name", "occurrence")?;
+                if item["suppressed"].as_bool() == Some(true) {
+                    continue;
+                }
+                let matrix = item["matrix_mm"]
+                    .as_array()
+                    .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
+                if matrix.len() != 12
+                    || matrix
+                        .iter()
+                        .any(|x| x.as_f64().map_or(true, |n| !n.is_finite()))
+                {
+                    return Err(format!("{name}: expected finite row-major 3x4 matrix"));
+                }
+                let grounded = item["grounded"]
+                    .as_bool()
+                    .ok_or("occurrence missing grounded")?;
+                let visible = item["visible"]
+                    .as_bool()
+                    .ok_or("occurrence missing visible")?;
+                self.next += 1;
+                let id = self.next;
+                let component = format!("__inv_component_{id}");
+                let mut occurrence = format!("{component}:1");
+                if !visible {
+                    return Err(format!(
+                        "{name}: hidden occurrence requires resolved numeric visibility path"
+                    ));
+                }
+                if let Some(doc) = item["document"].as_str() {
+                    if let Some(first) = self.definitions.get(doc) {
+                        let count = self.copies.entry(doc.into()).or_insert(1);
+                        *count += 1;
+                        occurrence = format!("{first}:{count}");
+                        self.commands.push(cmd(
+                            "occurrence.copy",
+                            json!({"component":first,"parent":parent}),
+                        ));
+                    } else {
+                        let source = self
+                            .documents
+                            .get(doc)
+                            .ok_or_else(|| format!("{name}: missing document {doc}"))?;
+                        let emitted = emit(source)?;
+                        if !emitted.sidecars.is_empty() || !emitted.warnings.is_empty() {
+                            return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
+                        }
+                        self.commands.push(cmd(
+                            "component.create",
+                            json!({"name":component,"parent":parent,"grounded":false}),
+                        ));
+                        for command in arr_of(&emitted.script, "commands") {
+                            if command["command"] == "parameters.add" {
+                                let key = command["params"]["name"]
+                                    .as_str()
+                                    .ok_or("parameter missing name")?;
+                                if let Some(previous) = self.parameters.get(key) {
+                                    if previous != &command["params"] {
+                                        return Err(format!(
+                                            "{name}: conflicting assembly parameter {key}"
+                                        ));
+                                    }
+                                    continue;
+                                }
+                                self.parameters
+                                    .insert(key.into(), command["params"].clone());
+                            }
+                            self.commands.push(command.clone());
+                        }
+                        self.definitions.insert(doc.into(), component.clone());
+                    }
+                } else {
+                    self.commands.push(cmd(
+                        "component.create",
+                        json!({"name":component,"parent":parent,"grounded":false}),
+                    ));
+                    self.walk(arr_of(item, "children"), &component, depth + 1)?;
+                }
+
+                self.commands.push(cmd(
+                    "occurrence.move",
+                    json!({"occurrence":occurrence,"to_matrix":matrix,"move_grounded":true}),
+                ));
+                self.commands.push(cmd(
+                    "occurrence.ground",
+                    json!({"occurrence":occurrence,"grounded":grounded}),
+                ));
+            }
+            Ok(())
+        }
+    }
+    let mut builder = Builder {
+        documents: &assembly["documents"],
+        definitions: HashMap::new(),
+        parameters: HashMap::new(),
+        copies: HashMap::new(),
+        commands: Vec::new(),
+        warnings: Vec::new(),
+        next: 0,
+    };
+    builder.walk(arr_of(assembly, "occurrences"), "root", 0)?;
+    builder
+        .commands
+        .push(cmd("component.activate", json!({"component":"root"})));
+    Ok(Emitted {
+        script: json!({"commands":builder.commands}),
+        warnings: builder.warnings,
+        sidecars: Vec::new(),
+    })
+}
+
 pub fn emit(model: &Value) -> Result<Emitted, String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
@@ -889,6 +1023,9 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         return Err(format!(
             "unsupported model schema {schema:?}; expected {MODEL_SCHEMA:?}"
         ));
+    }
+    if let Some(assembly) = model.get("assembly") {
+        return emit_assembly(assembly);
     }
     let mut commands: Vec<Value> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();

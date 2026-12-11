@@ -596,3 +596,34 @@ fn chamfer_reference_face_refusals() {
             .any(|c| c["command"] == "solid.chamfer"));
     }
 }
+
+#[test]
+fn assembly_instances_matches_golden() {
+    check("assembly_instances");
+}
+
+#[test]
+fn assembly_relationship_refuses_by_name() {
+    let model = json!({"schema":"dutchman-export.model/1", "assembly":{
+        "documents":{}, "occurrences":[], "refusals":["Mate1: MateConstraint requires verified frames"]}});
+    assert!(emit(&model).unwrap_err().contains("Mate1"));
+}
+
+#[test]
+fn assembly_suppressed_unresolved_reference_is_not_dereferenced() {
+    let model = json!({"schema":"dutchman-export.model/1", "assembly":{
+        "documents":{}, "refusals":[], "occurrences":[{"name":"missing", "suppressed":true}]}});
+    assert!(emit(&model).is_ok());
+}
+
+#[test]
+fn assembly_hidden_occurrence_refuses_by_name() {
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    model["assembly"]["occurrences"][0]["visible"] = json!(false);
+    assert!(emit(&model).unwrap_err().contains("block: hidden"));
+}
+
+#[test]
+fn assembly_nested_matches_golden() {
+    check("assembly_nested");
+}
