@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export sweep chains from missing path sketches and exactly representable model
+  edges using auxiliary sketches. Preserve orientation and twist.
+- Docs: describe supported sweep geometry and named option refusals in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
