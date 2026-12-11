@@ -4,6 +4,14 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export Fusion chamfers with two distances and with a distance and an angle. Each distance runs
+  along the face Fusion names (the first face of the edge, or the second when flipped), as the
+  matching SolidCraft chamfer's `flip` setting. Edges that disagree about the order, vertical
+  edges, and non-positive second distances or angles keep named refusals.
+- Docs: list the chamfer kinds and their face rule in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

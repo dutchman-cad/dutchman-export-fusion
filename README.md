@@ -74,6 +74,12 @@ Read from the timeline, in order:
   two sides, or through all. Taper must be zero.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
+- **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
+  on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
+  Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
+  (the one facing up most) and sets its flip to match. Edges that disagree, two faces that face up
+  equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
+  degrees) are refused by name.
 - **Hole**: simple, counterbore, and countersink, from sketch points, to a depth or through all.
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
