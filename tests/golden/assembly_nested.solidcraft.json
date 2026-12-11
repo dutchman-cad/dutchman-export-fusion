@@ -9,17 +9,9 @@
       }
     },
     {
-      "command": "component.create",
-      "params": {
-        "name": "__inv_component_2",
-        "parent": "__inv_component_1",
-        "grounded": false
-      }
-    },
-    {
       "command": "parameters.add",
       "params": {
-        "name": "L__component_2",
+        "name": "L__component_1",
         "expression": "40 mm"
       }
     },
@@ -27,7 +19,7 @@
       "command": "sketch.create",
       "params": {
         "plane": "XY",
-        "name": "Sketch1__component_2"
+        "name": "Sketch1__component_1"
       }
     },
     {
@@ -109,8 +101,8 @@
     {
       "command": "solid.extrude",
       "params": {
-        "sketch": "Sketch1__component_2",
-        "name": "Extrude1__component_2",
+        "sketch": "Sketch1__component_1",
+        "name": "Extrude1__component_1",
         "operation": "new",
         "distance": 10.0,
         "direction": "positive",
@@ -124,69 +116,6 @@
             ]
           }
         ]
-      }
-    },
-    {
-      "command": "occurrence.move",
-      "params": {
-        "occurrence": "__inv_component_2:1",
-        "to_matrix": [
-          1,
-          0,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          0,
-          1,
-          0
-        ],
-        "move_grounded": true
-      }
-    },
-    {
-      "command": "occurrence.ground",
-      "params": {
-        "occurrence": "__inv_component_2:1",
-        "grounded": true
-      }
-    },
-    {
-      "command": "occurrence.copy",
-      "params": {
-        "component": "__inv_component_2",
-        "parent": "__inv_component_1"
-      }
-    },
-    {
-      "command": "occurrence.move",
-      "params": {
-        "occurrence": "__inv_component_2:2",
-        "to_matrix": [
-          0,
-          -1,
-          0,
-          40,
-          1,
-          0,
-          0,
-          0,
-          0,
-          0,
-          1,
-          0
-        ],
-        "move_grounded": true
-      }
-    },
-    {
-      "command": "occurrence.ground",
-      "params": {
-        "occurrence": "__inv_component_2:2",
-        "grounded": false
       }
     },
     {
@@ -214,6 +143,41 @@
       "command": "occurrence.ground",
       "params": {
         "occurrence": "__inv_component_1:1",
+        "grounded": true
+      }
+    },
+    {
+      "command": "occurrence.copy",
+      "params": {
+        "component": "__inv_component_1",
+        "parent": "root"
+      }
+    },
+    {
+      "command": "occurrence.move",
+      "params": {
+        "occurrence": "__inv_component_1:2",
+        "to_matrix": [
+          0,
+          -1,
+          0,
+          100,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ],
+        "move_grounded": true
+      }
+    },
+    {
+      "command": "occurrence.ground",
+      "params": {
+        "occurrence": "__inv_component_1:2",
         "grounded": false
       }
     },

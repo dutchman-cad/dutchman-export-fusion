@@ -1155,16 +1155,13 @@ fn qualify_commands(commands: &[Value], id: u64) -> Vec<Value> {
                     // (L must not rewrite Length or the mm unit).
                     *text = text
                         .split_inclusive(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .map(|part| {
+                        .fold(String::new(), |mut out, part| {
                             let end =
                                 part.trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
-                            format!(
-                                "{}{}",
-                                parameters.get(end).map(String::as_str).unwrap_or(end),
-                                &part[end.len()..]
-                            )
-                        })
-                        .collect();
+                            out.push_str(parameters.get(end).map(String::as_str).unwrap_or(end));
+                            out.push_str(&part[end.len()..]);
+                            out
+                        });
                 }
             }
             Value::Array(values) => {
@@ -1367,14 +1364,13 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     self.walk(arr_of(item, "children"), &component, depth + 1)?;
                 }
 
-                if depth == 0 {
-                    if self
+                if depth == 0
+                    && self
                         .occurrences
                         .insert(name.into(), occurrence.clone())
                         .is_some()
-                    {
-                        return Err(format!("{name}: ambiguous occurrence name"));
-                    }
+                {
+                    return Err(format!("{name}: ambiguous occurrence name"));
                 }
                 self.commands.push(cmd(
                     "occurrence.move",
@@ -1557,7 +1553,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         if min
                             .iter()
                             .zip(max)
-                            .any(|(a, b)| a.as_f64().zip(b.as_f64()).map_or(false, |(a, b)| a > b))
+                            .any(|(a, b)| a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| a > b))
                         {
                             return Err("assembly placement metadata: inverted range box".into());
                         }
@@ -1967,6 +1963,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 == Some(true)
                 || reason.contains("two-sided extrusion extents must have opposite directions")
                 || reason.contains("extrude_new_body_result_unverified")
+                || reason.contains("zero coil axis")
             {
                 return Err(format!("{name}: {reason}"));
             }

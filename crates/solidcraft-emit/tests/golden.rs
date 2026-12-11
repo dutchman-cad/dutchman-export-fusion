@@ -1070,6 +1070,13 @@ fn inventor_coil_preserves_section_plane_and_axis() {
 fn trim_split_removes_only_the_opposite_side() {
     for (side, removed) in [("positive", "Body1 (1)"), ("negative", "Body1")] {
         let mut model = read(repo_root().join("tests/models/box.json"));
+        // The split only trims a body whose name an earlier command established.
+        model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|v| v["kind"] == "extrude")
+            .unwrap()["body_name"] = json!("Body1");
         model["timeline"].as_array_mut().unwrap().push(json!({
             "kind": "split", "name": "Trim", "body": "Body1",
             "plane": {"origin": [20, 0, 0], "normal": [1, 0, 0]},

@@ -1,5 +1,15 @@
 {
   "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "sketch_names"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [],
+  "bodies": [],
+  "warnings": [],
   "assembly": {
     "documents": {
       "box": {
@@ -310,7 +320,8 @@
           0
         ],
         "grounded": false,
-        "visible": true
+        "visible": true,
+        "suppressed": false
       },
       {
         "name": "ring",
@@ -330,8 +341,10 @@
           0
         ],
         "grounded": false,
-        "visible": true
+        "visible": true,
+        "suppressed": false
       }
-    ]
+    ],
+    "refusals": []
   }
 }
