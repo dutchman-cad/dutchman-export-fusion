@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Assemblies
+
+- Export a Joint Origin as the frame it defines (origin point with its X/Y/Z offsets, axes from its geometry), and no longer refuse Joint Origin timeline entries in a part. A flipped or angled Joint Origin keeps its refusal.
+- Export sliders that slide along X or Y by rotating the joint frame so the slide axis is its Z; custom directions, or X/Y sliders with a joint offset or angle, keep their refusal.
+- Treat a nested occurrence as not grounded (Fusion has no grounded flag there) instead of refusing.
+- Docs: NOTES.md lists what each case does.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

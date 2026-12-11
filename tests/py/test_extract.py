@@ -1258,3 +1258,12 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+def test_joint_origin_timeline_entry_is_skipped():
+    from extract import extract_design
+    design, _ = box_design()
+    entry = design.timeline.item(0)
+    entry.entity = fakes.obj('JointOrigin', name='Joint Origin1')
+    model = extract_design(fakes.fake_app(), design)
+    assert not [t for t in model['timeline'] if t.get('fusion_type') == 'JointOrigin']

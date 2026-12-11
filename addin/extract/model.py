@@ -81,6 +81,11 @@ def _extract_timeline(design, ctx):
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
                 timeline.append(entry)
                 ctx.sketch_entries[tid] = entry
+            elif ftype == "JointOrigin":
+                # A joint origin only defines a frame for joints (read where a joint uses it);
+                # it makes no geometry, so the part path has nothing to translate.
+                n -= 1
+                continue
             elif ftype in _FEATURES:
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
                     from .common import items

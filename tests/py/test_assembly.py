@@ -63,7 +63,7 @@ def test_nested_placements_and_container_geometry():
 def test_named_joint_origin_and_placement_refusals():
     design, leaf = assembly_design()
     leaf.joints = [fakes.obj('Joint', name='Hinge')]
-    leaf.jointOrigins = [fakes.obj('JointOrigin', name='Pin origin')]
+    leaf.jointOrigins = [fakes.obj('JointOrigin', name='Pin origin')]  # no readable frame
     design.rootComponent.occurrences[0].transform2 = NS(asArray=lambda: [1]*16)
     a = extract_design(fakes.fake_app(), design)['assembly']
     assert any('Block:1' in r for r in a['refusals'])
@@ -139,3 +139,55 @@ def test_joint_one_sided_limit_refuses():
     from extract.joints import limit
     with pytest.raises(ValueError, match='one-sided'):
         limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
+
+
+def _slider(direction, **extra):
+    design, _ = assembly_design()
+    b = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True, minimumValue=-1, maximumValue=1)
+    motion = NS(jointType=2, slideDirection=direction, slideLimits=b, slideValue=0)
+    joint = NS(name='S', jointMotion=motion, occurrenceOne=design.rootComponent.occurrences[0],
+               occurrenceTwo=design.rootComponent.occurrences[1], geometryOrOriginOne=joint_geometry(),
+               geometryOrOriginTwo=joint_geometry(), isFlipped=False,
+               offset=NS(value=extra.get('offset', 0)), angle=NS(value=0))
+    return joint
+
+
+def test_slider_along_x_and_y_rotates_frame():
+    from extract.joints import extract_joint
+    for direction, z, x in ((0, [1, 0, 0], [0, 1, 0]), (1, [0, 1, 0], [0, 0, 1])):
+        row = extract_joint(_slider(direction))
+        assert row['a']['z'] == z and row['a']['x'] == x and row['b']['z'] == z
+        assert row['limits'] == [[-10, 10]]
+
+
+def test_slider_custom_or_offset_refuses():
+    from extract.joints import extract_joint
+    with pytest.raises(ValueError, match='slideDirection'):
+        extract_joint(_slider(3))
+    with pytest.raises(ValueError, match='offset'):
+        extract_joint(_slider(0, offset=0.1))
+
+
+def test_joint_origin_frame_with_offsets():
+    from extract.joints import origin
+    jo = NS(geometry=joint_geometry(), offsetX=NS(value=1), offsetY=NS(value=2), offsetZ=NS(value=3),
+            angle=NS(value=0), isFlipped=False)
+    got = origin(jo, NS(name='o'))
+    assert got['point'] == [10, 20, 30] and got['z'] == [0, 0, 1] and got['x'] == [1, 0, 0]
+    jo.isFlipped = True
+    with pytest.raises(ValueError, match='flip'):
+        origin(jo, NS(name='o'))
+
+
+def test_nested_occurrence_grounded_is_false():
+    design, leaf = assembly_design()
+    parent = copy.copy(leaf)
+    parent.name, parent.entityToken = 'Parent', 'parent'
+    inner = occurrence('nested', leaf, 2)
+    del inner.isGrounded  # Fusion raises for sub-component occurrences
+    parent.occurrences = [inner]
+    design.rootComponent.occurrences = [occurrence('parent', parent, 6, grounded=True)]
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert a['occurrences'][0]['grounded']
+    assert not a['occurrences'][0]['children'][1]['grounded']
