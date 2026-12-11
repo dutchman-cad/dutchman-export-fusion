@@ -320,7 +320,7 @@ fn validate_region_selection(item: &Value) -> Result<(), String> {
     let profiles = arr_of(item, "profiles");
     let source_count = item.get("source_region_count").and_then(Value::as_u64);
     let mixed = profiles.iter().any(|p| p.get("point").is_some()) && !uses_points(item);
-    if mixed || source_count.map_or(false, |count| count > profiles.len() as u64) {
+    if mixed || source_count.is_some_and(|count| count > profiles.len() as u64) {
         return Err("profile_region_selection_mismatch: source regions cannot become fewer or larger loop selections".into());
     }
     Ok(())
