@@ -693,7 +693,7 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
             if reference is None or token(reference) not in [token(f) for f in faces]:
                 raise Unsupported(kind + ": evaluated referenceFace unavailable")
             first = [token(f) for f in faces].index(token(reference))
-            if bool(getattr(edge_set, "isFlipped", False)):
+            if getattr(edge_set, "isFlipped", False) is True:
                 first = 1 - first
             flips.append(normals[first] < normals[1-first])
         if len(set(flips)) != 1:
