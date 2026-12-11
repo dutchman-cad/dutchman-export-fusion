@@ -39,6 +39,10 @@ _FEATURES["RuleFilletFeature"] = features.extract_rule_fillet
 _FEATURES.update({"LoftFeature": features.extract_loft,
                   "RibFeature": features.extract_rib, "WebFeature": features.extract_web})
 
+_FEATURES["FlangeFeature"] = features.extract_sheet_flange
+for _sheet_type in features.SHEET_METAL_REFUSALS:
+    _FEATURES[_sheet_type] = features.refuse_sheet_metal
+
 def _unsupported(tid, name, suppressed, fusion_type):
     return {
         "id": tid, "name": name, "kind": "unsupported",
