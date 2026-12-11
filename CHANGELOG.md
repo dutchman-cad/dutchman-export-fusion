@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export Fusion single sketch-point hole placements alongside multiple sketch points,
+  retaining diameter, extent, drill tip, and counterbore or countersink dimensions.
+- Docs: describe sketch-point hole placement and supported extents in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
