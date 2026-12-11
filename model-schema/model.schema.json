@@ -73,6 +73,35 @@
       "items": {
         "type": "string"
       }
+    },
+    "assembly": {
+      "type": "object",
+      "description": "Assembly inventory; consumers must refuse until placement and joint semantics are implemented. Matrices are parent-local row-major, translation in mm.",
+      "required": [
+        "components",
+        "occurrences",
+        "joints"
+      ],
+      "properties": {
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "joints": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
     }
   },
   "additionalProperties": true,

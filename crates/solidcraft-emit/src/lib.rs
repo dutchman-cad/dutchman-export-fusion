@@ -890,6 +890,18 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             "unsupported model schema {schema:?}; expected {MODEL_SCHEMA:?}"
         ));
     }
+    if let Some(assembly) = model.get("assembly") {
+        if let Some(occurrence) = arr_of(assembly, "occurrences").first() {
+            return Err(format!(
+                "Occurrence {}: assembly placement and joint translation is not implemented",
+                str_of(occurrence, "name").unwrap_or("?")
+            ));
+        }
+        if let Some(joint) = arr_of(assembly, "joints").first() {
+            return Err(format!("Joint {}: assembly translation is not implemented",
+                str_of(joint, "name").unwrap_or("?")));
+        }
+    }
     let mut commands: Vec<Value> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut sketches: HashMap<String, String> = HashMap::new();
@@ -1137,6 +1149,16 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn assembly_inventory_cannot_silently_emit_a_root_part() {
+        let model = serde_json::json!({
+            "schema": MODEL_SCHEMA,
+            "assembly": {"occurrences": [{"name": "Bracket:1"}]}
+        });
+        let error = emit(&model).err().expect("assembly must refuse");
+        assert!(error.contains("Occurrence Bracket:1"));
+    }
 
     #[test]
     fn fillet_refuses_partial_edge_sets_and_keeps_explicit_selection() {

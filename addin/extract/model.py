@@ -132,7 +132,10 @@ def extract_design(app, design):
         document = str(app.activeDocument.name)
     except Exception:
         document = ""
+    from .assembly import extract_assembly
+    assembly = extract_assembly(design, ctx)
     return {
+        "assembly": assembly,
         "schema": MODEL_SCHEMA,
         "source": {"app": "fusion", "app_version": str(app.version), "document": document},
         "units": "mm",
