@@ -386,7 +386,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     sets = []
     for es in items(feature.edgeSets):
         if type_name(es) != "ConstantRadiusFilletEdgeSet":
-            raise Unsupported("only constant-radius fillets are supported")
+            raise Unsupported(f"{type_name(es)}: variable-radius and rule fillets have no exact neutral translation")
         if int(getattr(es, "continuity", 1) or 1) != 1:
             raise Unsupported("curvature (G2) fillet continuity")
         if bool(getattr(es, "isChordLength", False)):
@@ -556,6 +556,8 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
 
 
 def extract_move(feature, tid, name, suppressed, ctx):
+    if bool(getattr(feature, "isCopy", False)):
+        raise Unsupported("Move/Copy body copy mode has no exact neutral translation")
     entities = items(getattr(feature, "inputEntities", None))
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("move requires body identity mapping for named body inputs")
@@ -667,3 +669,105 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
 def extract_joint(feature, tid, name, suppressed, ctx):
     motion = getattr(feature, "jointMotion", None)
     raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
+
+
+def _pattern_selection(feature):
+    entities = items(feature.inputEntities)
+    if not entities or any(not getattr(e, 'name', None) for e in entities):
+        raise Unsupported('pattern requires named seed selections')
+    if all(type_name(e) == 'BRepBody' for e in entities):
+        key = 'bodies'
+    elif all(type_name(e).endswith('Feature') for e in entities):
+        key = 'features'
+    else:
+        raise Unsupported('pattern mixed, face or occurrence selections')
+    if items(getattr(feature, 'suppressedElements', None)):
+        raise Unsupported('pattern suppressed elements')
+    return {key: [str(e.name) for e in entities], 'join': key == 'features'}
+
+
+def _pattern_count(value):
+    import math
+    value = param_value(value)
+    if value is None or not math.isfinite(value) or value < 1 or int(value) != value:
+        raise Unsupported('pattern quantity must be a positive integer')
+    return int(value)
+
+
+def _pattern_axis(entity):
+    axis = getattr(entity, 'geometry', None)
+    if axis is None or not hasattr(axis, 'direction'):
+        raise Unsupported('pattern direction requires a straight line or construction axis')
+    direction = geometry.normalize(units.vector3(axis.direction))
+    if geometry.dot(direction, direction) < 0.99:
+        raise Unsupported('pattern direction is zero')
+    origin = getattr(axis, 'origin', None) or getattr(axis, 'startPoint', None)
+    return direction, origin
+
+
+def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
+    params = _pattern_selection(feature)
+    distance_type = int(feature.patternDistanceType)
+    if distance_type not in (0, 1):
+        raise Unsupported('rectangular pattern unknown distance mode')
+    for suffix, index in [('One', 1), ('Two', 2)]:
+        count = _pattern_count(getattr(feature, 'quantity' + suffix, 1))
+        if index == 2 and count == 1:
+            continue
+        if bool(getattr(feature, 'isSymmetricInDirection' + suffix, False)):
+            raise Unsupported('rectangular pattern symmetric direction ' + suffix)
+        direction, _ = _pattern_axis(getattr(feature, 'direction' + suffix + 'Entity', None))
+        distance = param_value(getattr(feature, 'distance' + suffix, None))
+        if distance is None:
+            raise Unsupported('rectangular pattern missing distance ' + suffix)
+        import math
+        if not math.isfinite(distance):
+            raise Unsupported('rectangular pattern non-finite distance ' + suffix)
+        if distance < 0:
+            direction = geometry.negate(direction)
+        params.update({f'dir{index}': direction, f'count{index}': count,
+                       f'distance{index}': 'count_spacing' if distance_type == 0 else 'count_extent',
+                       ('spacing' if distance_type == 0 else 'extent') + str(index): units.cm_to_mm(abs(distance))})
+    params['name'] = name
+    return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
+            'suppressed': suppressed, 'parameters': params}
+
+
+def extract_circular_pattern(feature, tid, name, suppressed, ctx):
+    import math
+    params = _pattern_selection(feature)
+    if bool(getattr(feature, 'isSymmetric', False)):
+        raise Unsupported('circular pattern symmetric distribution')
+    direction, origin = _pattern_axis(feature.axis)
+    if origin is None:
+        raise Unsupported('circular pattern axis has no origin')
+    angle = param_value(feature.totalAngle)
+    if not math.isfinite(angle) or angle == 0 or abs(angle) > 2 * math.pi + 1e-9:
+        raise Unsupported('circular pattern total angle must be nonzero and at most one turn')
+    params.update({'axis': {'origin': units.point3_mm(origin), 'dir': direction},
+                   'count': _pattern_count(feature.quantity), 'angle': units.rad_to_deg(abs(angle)),
+                   'reversed': angle < 0, 'name': name})
+    return {'id': tid, 'name': name, 'kind': 'circular_pattern',
+            'suppressed': suppressed, 'parameters': params}
+
+
+def extract_unmapped_feature(feature, tid, name, suppressed, ctx):
+    kind = type_name(feature)
+    if kind == 'ThreadFeature':
+        mode = 'modeled' if bool(getattr(feature, 'isModeled', False)) else 'cosmetic'
+        raise Unsupported(f'ThreadFeature {name}: {mode} thread; thread specification has no exact neutral translation')
+    reasons = {
+        'PathPatternFeature': 'path placement, orientation and spacing',
+        'CoilFeature': 'section shape, taper and end conditions',
+        'LoftFeature': 'rails, centerline and end conditions',
+        'CombineFeature': 'target/tool body identities and keep-tool policy',
+        'OffsetFacesFeature': 'offset face topology and signed distance',
+        'PressPullFeature': 'resolved offset/extrude operation',
+        'DraftFeature': 'neutral plane, pull direction and face orientation',
+        'ThickenFeature': 'surface selection and one/two-sided thickness',
+        'RibFeature': 'profile extension and thickness direction',
+        'WebFeature': 'profile extension and thickness direction',
+        'EmbossFeature': 'surface wrapping and depth',
+        'RuleFilletFeature': 'rule selection and corner policy',
+    }
+    raise Unsupported(f'{kind} {name}: {reasons.get(kind, "options")} have no exact neutral translation')

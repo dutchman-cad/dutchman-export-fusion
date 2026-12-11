@@ -772,3 +772,82 @@ def test_timeline_uses_only_count_and_item():
     marker = design.timeline.markerPosition
     assert len(extract_design(fakes.fake_app(), design)['timeline']) == 2
     assert design.timeline.markerPosition == marker
+
+
+@pytest.mark.parametrize('selection', ['BRepBody', 'ExtrudeFeature'])
+@pytest.mark.parametrize('mode', [0, 1])
+def test_fusion_rectangular_pattern(selection, mode):
+    axis = obj('ConstructionAxis', geometry=NS(direction=pt(1, 0, 0), origin=pt(0, 0, 0)))
+    feature = obj('RectangularPatternFeature', inputEntities=[obj(selection, name='Seed')],
+                  patternDistanceType=mode, quantityOne=fakes.param(3), quantityTwo=fakes.param(1),
+                  directionOneEntity=axis, distanceOne=fakes.param(2 if mode == 1 else 1))
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'rectangular_pattern'
+    params = entry['parameters']
+    assert params['bodies' if selection == 'BRepBody' else 'features'] == ['Seed']
+    assert params['dir1'] == [1, 0, 0]
+    assert params['count1'] == 3
+    assert params['spacing1' if mode == 0 else 'extent1'] == (10 if mode == 0 else 20)
+    assert params['distance1'] == ('count_spacing' if mode == 0 else 'count_extent')
+    if selection == 'ExtrudeFeature':
+        filename = 'rectangular_pattern.json' if mode == 1 else 'rectangular_pattern_spacing.json'
+        with open(os.path.join(os.path.dirname(__file__), '..', 'models', filename)) as f:
+            assert params == json.load(f)['timeline'][-1]['parameters']
+    validate(model)
+
+
+def test_fusion_circular_pattern_matches_shared_golden_input():
+    axis = obj('ConstructionAxis', geometry=NS(direction=pt(0, 0, 1), origin=pt(0, 0, 0)))
+    feature = obj('CircularPatternFeature', inputEntities=[obj('BRepBody', name='Seed')],
+                  axis=axis, quantity=fakes.param(4), totalAngle=fakes.param(-2 * math.pi))
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'circular_pattern'
+    with open(os.path.join(os.path.dirname(__file__), '..', 'models', 'circular_pattern.json')) as f:
+        assert entry['parameters'] == json.load(f)['timeline'][-1]['parameters']
+    validate(model)
+
+
+@pytest.mark.parametrize('kind, option', [
+    ('PathPatternFeature', 'path placement'), ('CoilFeature', 'section shape'),
+    ('LoftFeature', 'rails'), ('CombineFeature', 'target/tool'),
+    ('OffsetFacesFeature', 'signed distance'), ('PressPullFeature', 'resolved'),
+    ('DraftFeature', 'pull direction'), ('ThickenFeature', 'thickness'),
+    ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
+    ('EmbossFeature', 'wrapping'), ('RuleFilletFeature', 'rule selection'),
+])
+def test_feature_options_refuse_by_name(kind, option):
+    design, _ = box_design([fakes.timeline_object(obj(kind), 'NamedEdit')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert kind in entry['reason'] and 'NamedEdit' in entry['reason'] and option in entry['reason']
+
+
+@pytest.mark.parametrize('mode', [False, True])
+def test_thread_cosmetic_and_modeled_are_distinguished(mode):
+    feature = obj('ThreadFeature', isModeled=mode)
+    design, _ = box_design([fakes.timeline_object(feature, 'Thread1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert ('modeled' if mode else 'cosmetic') in entry['reason']
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'isSymmetricInDirectionOne': True}, 'symmetric'),
+    ({'suppressedElements': [1]}, 'suppressed elements'),
+    ({'quantityOne': fakes.param(2.5)}, 'integer'),
+    ({'inputEntities': [obj('BRepFace', name='Face')]}, 'face'),
+    ({'directionOneEntity': obj('SketchArc')}, 'straight line'),
+])
+def test_rectangular_pattern_unsupported_options(change, reason):
+    values = dict(inputEntities=[obj('BRepBody', name='Seed')], patternDistanceType=0,
+                  quantityOne=fakes.param(3), distanceOne=fakes.param(2),
+                  directionOneEntity=obj('ConstructionAxis', geometry=NS(direction=pt(1, 0, 0))))
+    values.update(change)
+    design, _ = box_design([fakes.timeline_object(obj('RectangularPatternFeature', **values), 'Copies')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
