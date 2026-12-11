@@ -1253,3 +1253,15 @@ fn sheet_unfold_refold_require_established_body_identity() {
         }
     }
 }
+
+// Inventor flange datum and multi-edge regression fixtures.
+#[test]
+fn sheet_flange_60_datums_match_golden() {
+    check("sheet_flange_outer_60");
+    check("sheet_flange_inner_60");
+}
+
+#[test]
+fn sheet_flange_multiple_matches_golden() {
+    check("sheet_flange_multiple");
+}
