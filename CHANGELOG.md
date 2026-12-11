@@ -4,6 +4,11 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Command line and install
+
+- Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
+- Docs: describe zip installation and batch conversion in README.md.
+
 - Add neutral-model extraction and emission for full-length sketch-path sweeps with
   perpendicular or parallel orientation. Twist, taper, guides, partial paths, and
   paths outside exported sketches retain named refusals. Recipe validation is pending.

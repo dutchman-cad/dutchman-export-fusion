@@ -48,3 +48,17 @@ release.
 ## Style
 
 US English. Plain words in commit messages and issues. Keep changes small and say what you tested.
+
+## Release packaging
+
+Run `python scripts/test-package.py` for an offline archive and release-notes check.
+To package an existing build without network access, run:
+
+```
+python scripts/package.py --binary target/release/dutchman-export-fusion --version 0.1.0 --os linux --output .lane/packages
+```
+
+Use `windows` (and the `.exe` binary) or `macos` for the other archives.
+Before pushing a `v*` tag, add `release-notes/<tag>.md` or a matching version section
+in CHANGELOG.md. Missing notes stop the release. A manual Release workflow run uses
+an existing tag and uploads artifacts for review without publishing a release.

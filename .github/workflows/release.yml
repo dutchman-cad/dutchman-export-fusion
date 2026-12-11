@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to package (dry run; never publishes)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, os: linux, suffix: ''}
+          - {runner: windows-latest, os: windows, suffix: '.exe'}
+          - {runner: macos-latest, os: macos, suffix: ''}
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Select Rust
+        run: rustup default 1.85.0
+      - name: Check packaging and release notes
+        shell: bash
+        run: |
+          python scripts/test-package.py
+          python scripts/release-notes.py "$RELEASE_TAG" > release-body.md
+      - name: Build exporter
+        run: cargo build --release -p dutchman-export-fusion
+      - name: Package
+        shell: bash
+        run: |
+          python scripts/package.py --binary "target/release/dutchman-export-fusion${{ matrix.suffix }}" --version "${RELEASE_TAG#v}" --os '${{ matrix.os }}' --output dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ matrix.os }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums and notes
+        run: |
+          cd dist
+          sha256sum *.zip > SHA256SUMS
+          cd ..
+          python scripts/release-notes.py "$RELEASE_TAG" > release-body.md
+      - name: Publish
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file release-body.md "${flags[@]}" dist/*.zip dist/SHA256SUMS

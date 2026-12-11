@@ -21,6 +21,19 @@ parametric rebuild in SolidCraft, not a mesh.
 
 ## Install
 
+Download the zip for your OS from GitHub Releases and unzip it. The archive includes
+`bin/dutchman-export-fusion` (`.exe` on Windows), `DutchmanExport/`, and this install
+readme. Put the program on `PATH`, or set `DUTCHMAN_EXPORT_FUSION` to its full path
+before starting Fusion. The macOS archive targets Apple silicon; the Linux and Windows
+archives target x86-64. Fusion itself runs on Windows and macOS; the Linux program is
+for batch emission and validation.
+
+Copy the whole `DutchmanExport` folder into the AddIns folder listed below, or use
+the program's `install-addin` command. Enable it using the steps under **Run it in Fusion**.
+For batch conversion outside Fusion, run
+`dutchman-export-fusion emit design.model.json -o design.solidcraft.json`.
+Use `dutchman-export-fusion emit --help` and `validate --help` for options.
+
 In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
 
 Or from a shell:
