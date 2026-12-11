@@ -99,6 +99,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "joints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assemblyJoint"
+          }
         }
       },
       "additionalProperties": false
@@ -1780,6 +1786,120 @@
           }
         }
       }
+    },
+    "jointOrigin": {
+      "type": "object",
+      "required": [
+        "occurrence",
+        "point",
+        "x",
+        "z"
+      ],
+      "properties": {
+        "occurrence": {
+          "type": "string"
+        },
+        "point": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "x": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "z": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "additionalProperties": false
+    },
+    "assemblyJoint": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "a",
+        "b",
+        "as_built"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "rigid",
+            "revolute",
+            "slider",
+            "cylindrical",
+            "pin_slot",
+            "planar",
+            "ball"
+          ]
+        },
+        "as_built": {
+          "type": "boolean"
+        },
+        "a": {
+          "$ref": "#/$defs/jointOrigin"
+        },
+        "b": {
+          "$ref": "#/$defs/jointOrigin"
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            ]
+          }
+        },
+        "offset": {
+          "type": "number"
+        },
+        "offset_x": {
+          "type": "number"
+        },
+        "offset_y": {
+          "type": "number"
+        },
+        "angle": {
+          "type": "number"
+        },
+        "flip": {
+          "type": "boolean"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

@@ -84,16 +84,24 @@ def extract_assembly(app, design):
         return did
 
     inspected = set()
+    joints = []
 
     def inspect(component):
         key = token(component)
         if key in inspected:
             return
         inspected.add(key)
-        for collection in ('joints', 'asBuiltJoints', 'jointOrigins'):
+        from .joints import extract_joint
+        for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
-                refusals.append(f"{component.name}/{joint.name}: {type_name(joint) or collection} "
-                                "origin frames, limits and offsets are not supported by the shared assembly schema")
+                try:
+                    if component is not root:
+                        raise ValueError('nested-component joint frames require placement context')
+                    joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
+                except Exception as exc:
+                    refusals.append(f"{component.name}/{joint.name}: origin frames, limits and offsets: {exc}")
+        for joint in items(getattr(component, 'jointOrigins', None)):
+            refusals.append(f"{component.name}/{joint.name}: standalone JointOrigin is not supported")
 
     def contents(component, ancestry):
         key = token(component)
@@ -130,4 +138,4 @@ def extract_assembly(app, design):
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
                 bodies=[], warnings=[], assembly=dict(documents=documents,
-                    occurrences=occurrences, refusals=refusals))
+                    occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))

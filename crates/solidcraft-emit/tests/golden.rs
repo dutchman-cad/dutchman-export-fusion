@@ -759,3 +759,52 @@ fn rule_fillet_and_thicken_goldens() {
     check("rule_fillet");
     check("thicken");
 }
+
+#[test]
+fn assembly_joint_goldens() {
+    for kind in [
+        "rigid",
+        "revolute",
+        "slider",
+        "cylindrical",
+        "pin_slot",
+        "planar",
+        "ball",
+    ] {
+        check(&format!("joint_{kind}"));
+        check(&format!("joint_{kind}_as_built"));
+    }
+}
+
+#[test]
+fn joint_missing_occurrence_refuses_by_name() {
+    let mut model = read(repo_root().join("tests/models/joint_rigid.json"));
+    model["assembly"]["joints"][0]["a"]["occurrence"] = json!("Absent");
+    let error = emit(&model).unwrap_err();
+    assert!(error.contains("joint_rigid") && error.contains("Absent"));
+}
+
+#[test]
+fn joint_values_and_lateral_offsets_are_preserved() {
+    let mut model = read(repo_root().join("tests/models/joint_cylindrical.json"));
+    model["assembly"]["joints"][0]["values"] = json!([20, 3]);
+    model["assembly"]["joints"][0]["offset_x"] = json!(4);
+    model["assembly"]["joints"][0]["offset_y"] = json!(5);
+    let result = emit(&model).unwrap();
+    let params = &result.script["commands"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["params"];
+    assert_eq!(params["values"], json!([20, 3]));
+    assert_eq!(params["offset_x"], json!(4));
+    assert_eq!(params["offset_y"], json!(5));
+}
+
+#[test]
+fn joint_invalid_axes_refuse_by_name() {
+    let mut model = read(repo_root().join("tests/models/joint_rigid.json"));
+    model["assembly"]["joints"][0]["a"]["x"] = json!([0, 0, 1]);
+    let error = emit(&model).unwrap_err();
+    assert!(error.contains("joint_rigid") && error.contains("orthonormal"));
+}

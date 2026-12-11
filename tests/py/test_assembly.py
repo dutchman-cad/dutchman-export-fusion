@@ -95,3 +95,47 @@ def test_fusion_assembly_fixture():
     expected = json.loads((Path(__file__).parents[1] / 'models' / 'fusion_assembly.json').read_text())
     assert actual == expected
     validate(actual)
+
+
+def joint_geometry():
+    return NS(origin=NS(x=0, y=0, z=0), primaryAxisVector=NS(x=0, y=0, z=1),
+              secondaryAxisVector=NS(x=1, y=0, z=0))
+
+
+@pytest.mark.parametrize('kind', range(7))
+@pytest.mark.parametrize('as_built', [False, True])
+def test_joint_types_frames_and_limits(kind, as_built):
+    from extract.joints import extract_joint, TYPES
+    design, _ = assembly_design()
+    bounds = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True,
+                minimumValue=-1, maximumValue=1)
+    motion = NS(jointType=kind, **{key: bounds for key in (
+        'rotationLimits', 'slideLimits', 'primarySlideLimits', 'secondarySlideLimits',
+        'rollLimits', 'pitchLimits', 'yawLimits')})
+    for key in ('rotationValue', 'slideValue', 'primarySlideValue', 'secondarySlideValue',
+                'rollValue', 'pitchValue', 'yawValue'):
+        setattr(motion, key, 0)
+    joint = NS(name='Connection', jointMotion=motion,
+               occurrenceOne=design.rootComponent.occurrences[0],
+               occurrenceTwo=design.rootComponent.occurrences[1],
+               geometry=joint_geometry(), geometryOrOriginOne=joint_geometry(),
+               geometryOrOriginTwo=joint_geometry(), isFlipped=True,
+               offset=NS(value=0.2), angle=NS(value=0.5))
+    row = extract_joint(joint, as_built)
+    assert row['type'] == TYPES[kind]
+    assert row['a']['occurrence'] == 'Block:1'
+    assert row['a']['z'] == [0, 0, 1]
+    if not as_built:
+        assert row['offset'] == 2
+        assert row['angle'] == pytest.approx(0.5*180/3.141592653589793)
+    setattr(design.rootComponent, 'asBuiltJoints' if as_built else 'joints', [joint])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert model['assembly']['joints'] == [row]
+
+
+def test_joint_one_sided_limit_refuses():
+    from extract.joints import limit
+    with pytest.raises(ValueError, match='one-sided'):
+        limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
