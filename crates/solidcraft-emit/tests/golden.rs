@@ -292,6 +292,7 @@ fn body_remove_matches_golden() {
 #[test]
 fn two_sided_revolve_matches_golden() {
     check("revolve_two_sides");
+    check("revolve_inventor_two_sides");
 }
 
 #[test]
@@ -832,4 +833,29 @@ fn modeled_hole_thread_is_refused() {
 #[test]
 fn twisted_sweep_matches_golden() {
     check("sweep_twist");
+}
+
+#[test]
+fn work_plane_frame_matches_golden() {
+    check("work_plane_frame");
+}
+
+#[test]
+fn inventor_hole_variants_match_goldens() {
+    check("box_blind_drilled");
+    check("box_spotface");
+    check("box_blind_countersink");
+}
+
+#[test]
+fn unsupported_hole_bottoms_refuse_by_name() {
+    for (kind, angle) in [("counterbore", 118), ("countersink", 90), ("simple", 0), ("simple", 181)] {
+        let model = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "timeline": [{
+            "kind": "hole", "name": "BlindHole", "positions": [[0,0,10]],
+            "direction": [0,0,-1], "diameter_mm": 6, "hole_type": kind,
+            "tip_angle_deg": angle, "extent": {"type": "distance", "distance_mm": 6}
+        }]});
+        let err = emit(&model).unwrap_err();
+        assert!(err.contains("BlindHole"), "{err}");
+    }
 }

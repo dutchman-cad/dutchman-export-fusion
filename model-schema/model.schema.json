@@ -1285,6 +1285,12 @@
             }
           ]
         },
+        "tip_angle_deg": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 180,
+          "description": "Included drill-point angle; 180 denotes a flat bottom."
+        },
         "counterbore_diameter_mm": {
           "type": "number"
         },
