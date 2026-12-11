@@ -1490,3 +1490,44 @@ def extract_move_face(feature, tid, name, suppressed, ctx):
     return dict(id=tid, name=name, kind="move_face", suppressed=suppressed,
                 face=units.point3_mm(faces[0].pointOnFace),
                 translate=[units.cm_to_mm(matrix[r][3]) for r in range(3)])
+
+
+def extract_surface_offset(feature, tid, name, suppressed, ctx):
+    """Copy/offset explicitly selected planar faces without expanding chains."""
+    import math
+    distance = param_value(getattr(feature, 'distance', None))
+    if distance is None or not math.isfinite(distance):
+        raise Unsupported('OffsetFeature distance: finite evaluated distance required')
+    selected = items(getattr(feature, 'inputEntities', None))
+    faces = []
+    body_name = None
+    for face in selected:
+        if type_name(face) != 'BRepFace' or type_name(getattr(face, 'geometry', None)) != 'Plane':
+            raise Unsupported('OffsetFeature inputEntities: only explicit planar faces have a verified exact offset')
+        body = getattr(face, 'body', None)
+        current = getattr(body, 'name', None)
+        if not current or (body_name is not None and current != body_name):
+            raise Unsupported('OffsetFeature inputEntities: faces must belong to one named body')
+        body_name = str(current)
+        point = units.point3_mm(face.pointOnFace)
+        if not all(math.isfinite(v) for v in point):
+            raise Unsupported('OffsetFeature inputEntities: non-finite face pick')
+        faces.append(point)
+    if not faces:
+        raise Unsupported('OffsetFeature inputEntities: no resolved planar faces')
+    return dict(id=tid, name=name, kind='surface_offset', suppressed=suppressed,
+                body=body_name, faces=faces, distance_mm=units.cm_to_mm(distance),
+                body_name=tid + '_surface')
+
+
+SURFACE_REFUSALS = {
+    'ExtendFeature': 'edge extension mode and neighbouring boundary reconstruction are not verified for surface.extend',
+    'TrimFeature': 'trim tools and retained regions are not mapped onto surface.trim',
+    'UntrimFeature': 'inner loop selection and outer boundary restoration are not mapped onto surface.untrim',
+    'RuledSurfaceFeature': 'ruling direction, angle and corner treatment are not mapped onto surface.ruled',
+}
+
+
+def refuse_surface(feature, tid, name, suppressed, ctx):
+    kind = type_name(feature)
+    raise Unsupported(f'{kind} {name}: ' + SURFACE_REFUSALS[kind])

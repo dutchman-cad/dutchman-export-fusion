@@ -106,7 +106,14 @@ def _extract_timeline(design, ctx):
                     # makes with the marker just after it, so later targets can name that body.
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
-                    entry["body_name"] = features._body_name(entity)
+                    if entry.get("kind") == "surface_offset":
+                        from .common import items
+                        outputs = items(getattr(entity, "bodies", None))
+                        if len(outputs) != 1 or not getattr(outputs[0], "name", None):
+                            raise features.Unsupported("OffsetFeature result: one named surface body required")
+                        entry["body_name"] = str(outputs[0].name)
+                    else:
+                        entry["body_name"] = features._body_name(entity)
                 if entry.get("kind") == "split" and "plane" in entry and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
@@ -183,3 +190,7 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull
+
+_FEATURES['OffsetFeature'] = features.extract_surface_offset
+for _surface_type in features.SURFACE_REFUSALS:
+    _FEATURES[_surface_type] = features.refuse_surface

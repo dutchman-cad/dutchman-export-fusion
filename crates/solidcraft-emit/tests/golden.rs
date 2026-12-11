@@ -953,3 +953,8 @@ fn component_replication_assembly_goldens() {
 fn direct_edits_match_goldens() {
     for name in ["scale", "replace_face", "move_face"] { check(name); }
 }
+
+#[test]
+fn surface_offset_matches_golden() {
+    check("surface_offset");
+}
