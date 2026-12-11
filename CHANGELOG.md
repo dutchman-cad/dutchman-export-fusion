@@ -4,6 +4,11 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Give to-object revolve extents a precise surface-termination refusal instead of a generic extent blocker.
+- Docs: describe supported revolve extents and the to-object limitation in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

@@ -107,3 +107,12 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+## Revolve extents
+
+Angle extents map to `solid.revolve` angles in degrees. Symmetric angle extents
+use the combined angle and symmetric direction; two-sided angles retain both
+angles. Full extents use a full turn. Fusion's `OneSideToExtentDefinition`
+to-object face or plane termination retains a named refusal: the exporter's
+SolidCraft point-target mapping does not represent surface termination exactly.
+An inactive angle is never substituted for that extent.

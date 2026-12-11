@@ -1258,3 +1258,19 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+@pytest.mark.parametrize('target', [None, NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))])
+def test_revolve_one_side_to_object_has_precise_refusal(target):
+    design, sketch = box_design()
+    definition = obj('OneSideToExtentDefinition')
+    if target is not None:
+        definition.toEntity = target
+    design.timeline.item(1).entity = obj('RevolveFeature', operation=3,
+        profile=fakes.profile_for(sketch), axis=sketch.sketchCurves.sketchLines[0],
+        angleOne=fakes.param(math.pi / 3), extentDefinition=definition)
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'OneSideToExtentDefinition: to-object face or plane termination' in entry['reason']
+    assert 'SolidCraft point-target mapping' in entry['reason']
+    assert 'angle_deg' not in entry

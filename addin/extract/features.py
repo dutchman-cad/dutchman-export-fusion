@@ -315,6 +315,14 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
+    if type_name(definition) == "OneSideToExtentDefinition":
+        # A surface termination is not the emitter's point-target rotation.
+        # In particular, a construction plane has no unique target point.
+        # Never use angleOne here: it can describe an inactive angle extent.
+        raise Unsupported(
+            "revolve extent OneSideToExtentDefinition: to-object face or plane "
+            "termination is not supported by the SolidCraft point-target mapping"
+        )
     if type_name(definition) == "ToEntityExtentDefinition":
         return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
                 "sketch": sketch_id, "profiles": refs, "axis": axis_model,
