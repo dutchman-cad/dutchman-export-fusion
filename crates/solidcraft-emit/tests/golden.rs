@@ -635,7 +635,13 @@ fn path_pattern_line_matches_golden() {
 
 #[test]
 fn fusion_batch3_matches_goldens() {
-    for name in ["combine_join", "combine_cut", "combine_intersect", "offset_faces", "fillet_chord"] {
+    for name in [
+        "combine_join",
+        "combine_cut",
+        "combine_intersect",
+        "offset_faces",
+        "fillet_chord",
+    ] {
         check(name);
     }
 }
