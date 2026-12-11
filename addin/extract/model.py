@@ -38,6 +38,9 @@ for _kind in ("ThreadFeature", "CoilFeature", "LoftFeature",
     _FEATURES[_kind] = features.extract_unmapped_feature
 
 
+_FEATURES.update({"LoftFeature": features.extract_loft,
+                  "RibFeature": features.extract_rib, "WebFeature": features.extract_web})
+
 def _unsupported(tid, name, suppressed, fusion_type):
     return {
         "id": tid, "name": name, "kind": "unsupported",

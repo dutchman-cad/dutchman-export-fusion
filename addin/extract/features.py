@@ -808,14 +808,8 @@ def extract_unmapped_feature(feature, tid, name, suppressed, ctx):
         raise Unsupported(f'ThreadFeature {name}: {mode} thread; thread specification has no exact neutral translation')
     reasons = {
         'PathPatternFeature': 'path placement, orientation and spacing',
-        'CoilFeature': 'section shape, coil type, diameter, pitch/revolutions/height, taper and end conditions',
-        'LoftFeature': 'rails, centerline, section correspondence and end conditions',
         'PressPullFeature': 'resolved offset/extrude operation',
-        'DraftFeature': 'neutral plane, pull direction and face orientation',
         'ThickenFeature': 'surface selection and one/two-sided thickness',
-        'RibFeature': 'profile extension and thickness direction',
-        'WebFeature': 'profile extension and thickness direction',
-        'EmbossFeature': 'surface wrapping and depth',
         'RuleFilletFeature': 'rule selection and corner policy',
     }
     raise Unsupported(f'{kind} {name}: {reasons.get(kind, "options")} have no exact neutral translation')
@@ -937,3 +931,70 @@ def extract_draft(feature, tid, name, suppressed, ctx):
         faces=[units.point3_mm(f.pointOnFace) for f in faces], angle=angle,
         neutral=dict(origin=units.point3_mm(g.origin), normal=units.vector3(g.normal)),
         pull=units.vector3(direction)))
+
+
+def extract_loft(feature, tid, name, suppressed, ctx):
+    if not hasattr(feature, 'loftSections'):
+        raise Unsupported(name + ': LoftFeature sections and rails state unavailable')
+    if getattr(feature, 'isClosed', True):
+        raise Unsupported('LoftFeature closed or unknown closure')
+    # Fusion exposes guides through centerLineOrRails. Do not drop them when
+    # the runtime cannot provide their state (older API versions included).
+    guides = getattr(feature, 'centerLineOrRails', None)
+    if guides is None or not hasattr(guides, 'count'):
+        raise Unsupported('LoftFeature rails/centerline state unavailable')
+    if guides.count:
+        raise Unsupported('LoftFeature rails/centerline correspondence requires explicit sketch-chain mapping')
+    if int(feature.operation) == 4:
+        raise Unsupported(name + ': LoftFeature new component ownership')
+    if items(getattr(feature, 'connectors', None)):
+        raise Unsupported(name + ': LoftFeature explicit connectors require parameter mapping')
+    sections = []
+    for section in items(feature.loftSections):
+        if not hasattr(section, 'continuity') or int(section.continuity) != 0:
+            raise Unsupported('LoftFeature end continuity/direction requires evaluated section conditions')
+        sid, refs = _profile_refs(section.profile, ctx)
+        sections.append({'sketch': sid, 'profiles': refs})
+    if len(sections) < 2:
+        raise Unsupported('LoftFeature needs at least two sections')
+    if not hasattr(feature, 'isSolid') or not feature.isSolid:
+        raise Unsupported('LoftFeature surface loft')
+    return {'id': tid, 'name': name, 'kind': 'loft', 'suppressed': suppressed,
+            'sections': sections, 'operation': _operation(feature, ctx, name),
+            'body_name': _body_name(feature),
+            'targets': [str(b.name) for b in items(getattr(feature, 'participantBodies', None))]}
+
+
+def _extract_wall(feature, tid, name, suppressed, ctx, kind):
+    required = ('profile', 'thickness', 'isSymmetric', 'isDirectionFlipped',
+                'isNormalDirection', 'isExtendProfile')
+    if any(not hasattr(feature, key) for key in required):
+        raise Unsupported(name + ': ' + type_name(feature) + ' profile extension and thickness direction state unavailable')
+    curves = []
+    sid = None
+    for curve in items(feature.profile):
+        parent = getattr(curve, 'parentSketch', None)
+        current = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
+        eid = ctx.resolve(ctx.entity_ids, curve)
+        if current is None or eid is None or (sid is not None and current != sid):
+            raise Unsupported(type_name(feature) + ' profile must contain exported curves from one sketch')
+        sid = current
+        curves.append(eid)
+    if not curves:
+        raise Unsupported(type_name(feature) + ' empty open profile')
+    thickness = units.cm_to_mm(param_value(feature.thickness))
+    if thickness <= 0:
+        raise Unsupported(type_name(feature) + ' nonpositive thickness')
+    return {'id': tid, 'name': name, 'kind': kind, 'suppressed': suppressed,
+            'sketch': sid, 'curves': curves, 'thickness_mm': thickness,
+            'direction': 'normal' if feature.isNormalDirection else 'in_plane',
+            'symmetric': bool(feature.isSymmetric), 'flip': bool(feature.isDirectionFlipped),
+            'extend': bool(feature.isExtendProfile)}
+
+
+def extract_rib(feature, tid, name, suppressed, ctx):
+    return _extract_wall(feature, tid, name, suppressed, ctx, 'rib')
+
+
+def extract_web(feature, tid, name, suppressed, ctx):
+    return _extract_wall(feature, tid, name, suppressed, ctx, 'web')
