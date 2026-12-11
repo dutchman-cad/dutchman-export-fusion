@@ -627,3 +627,8 @@ fn assembly_hidden_occurrence_refuses_by_name() {
 fn assembly_nested_matches_golden() {
     check("assembly_nested");
 }
+
+#[test]
+fn path_pattern_line_matches_golden() {
+    check("path_pattern_line");
+}

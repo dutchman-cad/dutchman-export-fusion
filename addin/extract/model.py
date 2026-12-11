@@ -30,7 +30,9 @@ _FEATURES = {
     "RemoveFeature": features.extract_remove,
 }
 
-for _kind in ("PathPatternFeature", "ThreadFeature", "CoilFeature", "LoftFeature",
+_FEATURES["PathPatternFeature"] = features.extract_path_pattern
+
+for _kind in ("ThreadFeature", "CoilFeature", "LoftFeature",
               "CombineFeature", "OffsetFacesFeature", "PressPullFeature", "DraftFeature",
               "ThickenFeature", "RibFeature", "WebFeature", "EmbossFeature", "RuleFilletFeature"):
     _FEATURES[_kind] = features.extract_unmapped_feature
