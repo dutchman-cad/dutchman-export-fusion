@@ -14,7 +14,7 @@ fn read(path: PathBuf) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn check(name: &str) {
+fn check_script(name: &str) -> solidcraft_emit::Emitted {
     let model = read(repo_root().join(format!("tests/models/{name}.json")));
     let golden = read(repo_root().join(format!("tests/golden/{name}.solidcraft.json")));
     let emitted = emit(&model).expect("emit");
@@ -23,6 +23,11 @@ fn check(name: &str) {
         normalize_numbers(&golden),
         "{name}: emitted script differs from the golden"
     );
+    emitted
+}
+
+fn check(name: &str) {
+    let emitted = check_script(name);
     assert!(
         emitted.warnings.is_empty(),
         "{name}: {:?}",
@@ -1194,4 +1199,57 @@ fn hidden_occurrence_keeps_geometry_and_reports_visibility_loss() {
     );
     assert_eq!(result.warnings.len(), 1);
     assert!(result.warnings[0].contains("hidden occurrence placed"));
+}
+
+#[test]
+fn every_model_matches_its_golden() {
+    let mut models: Vec<_> = std::fs::read_dir(repo_root().join("tests/models"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    models.sort();
+    for model in models {
+        // Refusal fixtures intentionally carry warnings; compare their scripts too.
+        check_script(model.file_stem().unwrap().to_str().unwrap());
+    }
+}
+
+#[test]
+fn sheet_unfold_refold_require_established_body_identity() {
+    for kind in ["sheet_unfold", "sheet_refold"] {
+        for strict in [false, true] {
+            for body_name in [None, Some("OtherSheet")] {
+                let mut model = read(repo_root().join(format!("tests/models/{kind}.json")));
+                model["require_complete_timeline"] = json!(strict);
+                let face = model["timeline"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|item| item["kind"] == "sheet_face")
+                    .unwrap();
+                face.as_object_mut().unwrap().remove("body_name");
+                if let Some(body) = body_name {
+                    face["body_name"] = json!(body);
+                }
+                let message = match emit(&model) {
+                    Ok(output) => {
+                        assert!(!output.script["commands"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|c| c["command"] == "sheet.unfold"
+                                || c["command"] == "sheet.refold"));
+                        output.warnings.join("\n")
+                    }
+                    Err(error) => error,
+                };
+                assert!(
+                    message
+                        .contains("FoldAll: unfold/refold: input body identity is not established"),
+                    "{message}"
+                );
+            }
+        }
+    }
 }

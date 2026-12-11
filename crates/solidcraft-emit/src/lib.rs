@@ -384,6 +384,9 @@ fn emit_sheet_face(
     if let Some(profiles) = profiles_param(item) {
         p["profiles"] = profiles;
     }
+    if let Some(body) = str_of(item, "body_name") {
+        p["body_name"] = json!(body);
+    }
     out.push(cmd("sheet.flange", p));
     Ok(())
 }
@@ -1723,13 +1726,19 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                             "{name}: unfold/refold requires a stationary face point"
                         ));
                     }
+                    let body = need_str(item, "body", "unfold/refold")?;
+                    if !named_bodies.contains(body) {
+                        return Err(format!(
+                            "{name}: unfold/refold: input body identity is not established"
+                        ));
+                    }
                     commands.push(cmd(
                         if kind == "sheet_unfold" {
                             "sheet.unfold"
                         } else {
                             "sheet.refold"
                         },
-                        json!({"name": name, "body": need_str(item, "body", "unfold/refold")?,
+                        json!({"name": name, "body": body,
                             "fixed": fixed}),
                     ));
                 }
