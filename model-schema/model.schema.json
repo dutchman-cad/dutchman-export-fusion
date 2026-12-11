@@ -47,6 +47,10 @@
       },
       "additionalProperties": true
     },
+    "require_complete_timeline": {
+      "type": "boolean",
+      "description": "When true, any active timeline translation failure refuses emission instead of producing a partial model. Suppressed items may still be skipped. Inventor exports set this flag."
+    },
     "units": {
       "const": "mm"
     },
@@ -122,7 +126,11 @@
         "operation"
       ],
       "properties": {
-        "twist_deg": {"type": "number", "minimum": -1440, "maximum": 1440},
+        "twist_deg": {
+          "type": "number",
+          "minimum": -1440,
+          "maximum": 1440
+        },
         "kind": {
           "const": "sweep"
         },
@@ -276,6 +284,21 @@
         },
         "center_of_mass_mm": {
           "$ref": "#/$defs/point3"
+        },
+        "range_box_mm": {
+          "type": "object",
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "$ref": "#/$defs/point3"
+            },
+            "max": {
+              "$ref": "#/$defs/point3"
+            }
+          }
         }
       }
     },
@@ -1307,11 +1330,6 @@
         "countersink_angle_deg": {
           "type": "number"
         },
-        "tip_angle_deg": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "maximum": 180
-        },
         "thread": {
           "type": "object",
           "description": "Cosmetic tapped-hole catalogue metadata; modeled threads must be refused.",
@@ -1772,6 +1790,10 @@
       "properties": {
         "kind": {
           "const": "thicken"
+        },
+        "remove_source_faces": {
+          "type": "boolean",
+          "description": "Remove temporary source_faces copies after thickening."
         },
         "surface_bodies": {
           "type": "array",

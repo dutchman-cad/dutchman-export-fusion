@@ -19,7 +19,7 @@
     {
       "command": "parameters.add",
       "params": {
-        "name": "L",
+        "name": "L__component_2",
         "expression": "40 mm"
       }
     },
@@ -27,7 +27,7 @@
       "command": "sketch.create",
       "params": {
         "plane": "XY",
-        "name": "Sketch1"
+        "name": "Sketch1__component_2"
       }
     },
     {
@@ -109,8 +109,8 @@
     {
       "command": "solid.extrude",
       "params": {
-        "sketch": "Sketch1",
-        "name": "Extrude1",
+        "sketch": "Sketch1__component_2",
+        "name": "Extrude1__component_2",
         "operation": "new",
         "distance": 10.0,
         "direction": "positive",
