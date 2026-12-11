@@ -1402,3 +1402,19 @@ def test_unresolvable_construction_refuses_by_name(kind, g):
     assert entry["kind"] == "unsupported"
     assert "BrokenReference" in entry["reason"]
     assert "construction" in entry["reason"]
+
+
+def test_variable_chord_fillet_refuses_by_name():
+    edge = obj("BRepEdge", pointOnEdge=pt(2, 0, 1),
+               startVertex=NS(geometry=pt(0, 0, 1)))
+    fillet = obj("FilletFeature", edgeSets=[obj("VariableRadiusFilletEdgeSet",
+        edges=[edge], startRadius=0.1, endRadius=0.2, isChordLength=True)])
+    design, _ = box_design([fakes.timeline_object(fillet, "VariableChord")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert entry["fusion_type"] == "FilletFeature"
+    assert "VariableChord" in entry["reason"]
+    assert "VariableRadiusFilletEdgeSet: chord-length variable radii" in entry["reason"]
+    assert any("VariableChord: FilletFeature skipped" in w for w in model["warnings"])
+    assert design.timeline.markerPosition == design.timeline.count
