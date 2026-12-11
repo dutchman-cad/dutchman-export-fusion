@@ -864,7 +864,7 @@ fn countersink_conical_bottom_is_preserved() {
             .unwrap();
         assert_eq!(hole["command"], "solid.hole");
         assert_eq!(hole["params"]["type"], "countersink");
-        assert_eq!(hole["params"]["tip_angle"], json!(angle));
+        assert_eq!(hole["params"]["tip_angle"], json!(f64::from(angle)));
     }
 }
 

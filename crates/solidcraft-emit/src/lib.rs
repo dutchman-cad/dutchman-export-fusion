@@ -1143,14 +1143,13 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     self.walk(arr_of(item, "children"), &component, depth + 1)?;
                 }
 
-                if depth == 0 {
-                    if self
+                if depth == 0
+                    && self
                         .occurrences
                         .insert(name.into(), occurrence.clone())
                         .is_some()
-                    {
-                        return Err(format!("{name}: ambiguous occurrence name"));
-                    }
+                {
+                    return Err(format!("{name}: ambiguous occurrence name"));
                 }
                 self.commands.push(cmd(
                     "occurrence.move",
