@@ -927,11 +927,13 @@ fn stitch_of_an_unnamed_body_is_refused() {
         .unwrap();
     stitch["surface_bodies"] = json!(["SurfA", "Unknown"]);
     let emitted = emit(&model).expect("emit");
-    assert!(emitted.warnings.iter().any(|w| w.contains("stitch Stitch1")));
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|w| w.contains("stitch Stitch1")));
 }
 
 #[test]
-
 #[test]
 fn evaluated_construction_axes_and_points_need_no_replay_commands() {
     check("construction_axis");
@@ -951,7 +953,9 @@ fn component_replication_assembly_goldens() {
 
 #[test]
 fn direct_edits_match_goldens() {
-    for name in ["scale", "replace_face", "move_face"] { check(name); }
+    for name in ["scale", "replace_face", "move_face"] {
+        check(name);
+    }
 }
 
 #[test]

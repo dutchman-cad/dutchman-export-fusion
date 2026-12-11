@@ -1412,9 +1412,17 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "surface_offset" => {
                     let faces = need_val(item, "faces", "surface_offset")?;
-                    if faces.as_array().map_or(true, |a| a.is_empty() || a.iter().any(|p|
-                        p.as_array().map_or(true, |v| v.len() != 3 || v.iter().any(|n| !n.is_number())))) {
-                        return Err(format!("surface_offset {name}: numeric face points required"));
+                    if faces.as_array().map_or(true, |a| {
+                        a.is_empty()
+                            || a.iter().any(|p| {
+                                p.as_array().map_or(true, |v| {
+                                    v.len() != 3 || v.iter().any(|n| !n.is_number())
+                                })
+                            })
+                    }) {
+                        return Err(format!(
+                            "surface_offset {name}: numeric face points required"
+                        ));
                     }
                     commands.push(cmd("surface.offset", json!({
                         "name": name, "body": need_str(item, "body", "surface_offset")?,
@@ -1474,17 +1482,22 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     }
                     if kind == "scale" {
                         let bodies = arr_of(item, "bodies");
-                        if bodies.is_empty() || bodies.iter().any(|b| {
-                            b.as_str().map_or(true, |s| !named_bodies.contains(s))
-                        }) {
+                        if bodies.is_empty()
+                            || bodies
+                                .iter()
+                                .any(|b| b.as_str().map_or(true, |s| !named_bodies.contains(s)))
+                        {
                             return Err(format!("{name}: scale requires known named bodies"));
                         }
                     }
-                    commands.push(cmd(match kind {
-                        "scale" => "solid.scale",
-                        "replace_face" => "solid.replace_face",
-                        _ => "solid.transform_face",
-                    }, Value::Object(params)));
+                    commands.push(cmd(
+                        match kind {
+                            "scale" => "solid.scale",
+                            "replace_face" => "solid.replace_face",
+                            _ => "solid.transform_face",
+                        },
+                        Value::Object(params),
+                    ));
                 }
                 "offset_faces" => {
                     let faces = arr_of(item, "faces");
