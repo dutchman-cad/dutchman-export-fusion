@@ -113,3 +113,55 @@ def extrude_extent(kind, d1_mm=None, d2_mm=None, symmetric_full_length=True, thr
     if kind == "through_all":
         return {"type": "through_all", "direction": through_direction}
     return None
+
+
+def clamp_nurbs(points, degree, knots, weights=None):
+    """Rewrite a B-spline as a clamped one over its valid domain [knots[p], knots[n]].
+
+    Fusion reports closed splines as periodic, with the knot vector running past the
+    domain. Knot insertion (Boehm) keeps the curve identical. Returns
+    (points, knots, weights or None). Raises ValueError for malformed input.
+    """
+    p, n = int(degree), len(points)
+    knots = [float(k) for k in knots]
+    if p < 1 or n < p + 1 or len(knots) != n + p + 1:
+        raise ValueError("knot vector length does not match control points and degree")
+    if any(b < a for a, b in zip(knots, knots[1:])) or not all(math.isfinite(k) for k in knots):
+        raise ValueError("knot vector is not nondecreasing")
+    lo, hi = knots[p], knots[n]
+    if not hi > lo:
+        raise ValueError("empty parameter domain")
+    if weights is not None:
+        if len(weights) != n or any(not math.isfinite(w) or w <= 0 for w in weights):
+            raise ValueError("invalid weights")
+        ctrl = [[w * c for c in pt] + [w] for pt, w in zip(points, weights)]
+    else:
+        ctrl = [list(pt) + [1.0] for pt in points]
+
+    def insert(u, upper):
+        nonlocal ctrl, knots
+        m = len(ctrl)
+        k = max(i for i in range(p, m) if (knots[i] < u if upper else knots[i] <= u))
+        new = []
+        for i in range(m + 1):
+            if i <= k - p:
+                new.append(ctrl[i])
+            elif i >= k + 1:
+                new.append(ctrl[i - 1])
+            else:
+                a = (u - knots[i]) / (knots[i + p] - knots[i])
+                new.append([(1 - a) * x + a * y for x, y in zip(ctrl[i - 1], ctrl[i])])
+        ctrl = new
+        knots = knots[:k + 1] + [u] + knots[k + 1:]
+
+    for u, upper in ((lo, False), (hi, True)):
+        while knots.count(u) < p + 1:
+            insert(u, upper)
+    first = knots.index(lo)
+    last = max(i for i, k in enumerate(knots) if k == hi)
+    knots = knots[first:last + 1]
+    ctrl = ctrl[first:first + len(knots) - p - 1]
+    out_w = [c[-1] for c in ctrl]
+    out_pts = [[x / c[-1] for x in c[:-1]] for c in ctrl]
+    rational = weights is not None and any(abs(w - out_w[0]) > 1e-12 for w in out_w)
+    return out_pts, knots, (out_w if rational else None)

@@ -1,0 +1,71 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "S"
+      }
+    },
+    {
+      "command": "sketch.spline.control_knots",
+      "params": {
+        "id": "s1",
+        "degree": 2,
+        "points": [
+          [
+            -20,
+            0
+          ],
+          [
+            0,
+            -10
+          ],
+          [
+            20,
+            0
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            -20,
+            0
+          ]
+        ],
+        "knots": [
+          0,
+          0,
+          0,
+          0.3333333333333333,
+          0.6666666666666666,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "S",
+        "name": "Cap",
+        "distance": 5,
+        "operation": "new",
+        "direction": "positive",
+        "profiles": [
+          {
+            "curves": [
+              "s1"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

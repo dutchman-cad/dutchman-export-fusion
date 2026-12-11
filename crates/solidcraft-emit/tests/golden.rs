@@ -968,3 +968,8 @@ fn fusion_thread_and_chamfer_options_match_goldens() {
     check("thread_unified");
     check("chamfer_tangent_chain");
 }
+
+#[test]
+fn spline_extrude_matches_golden() {
+    check("spline_extrude");
+}
