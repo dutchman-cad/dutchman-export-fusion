@@ -1832,6 +1832,42 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }
                     }
                 }
+                "split_face" => {
+                    let body = need_str(item, "body", "split_face")?;
+                    if !named_bodies.contains(body) {
+                        return Err(
+                            "Split: face split input body identity is not established".into()
+                        );
+                    }
+                    let faces = need_val(item, "faces", "split_face")?;
+                    if !faces.as_array().is_some_and(|a| !a.is_empty()) {
+                        return Err("Split: face split needs at least one face".into());
+                    }
+                    let mut params = Map::new();
+                    params.insert("body".into(), json!(body));
+                    params.insert("faces".into(), faces.clone());
+                    match (
+                        item.get("plane"),
+                        item.get("sketch").and_then(Value::as_str),
+                    ) {
+                        (Some(plane), None) => {
+                            params.insert("plane".into(), plane.clone());
+                        }
+                        (None, Some(id)) => {
+                            let sketch = sketches
+                                .get(id)
+                                .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
+                            params.insert("sketch".into(), json!(sketch));
+                        }
+                        _ => {
+                            return Err(
+                                "Split: face split takes exactly one tool, a plane or a sketch"
+                                    .into(),
+                            )
+                        }
+                    }
+                    commands.push(cmd("solid.split_face", Value::Object(params)));
+                }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "coil" => emit_coil(item, &sketches, &mut commands)?,
                 "coil_native" | "thread" | "emboss" | "draft" => {
