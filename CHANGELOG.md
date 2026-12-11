@@ -4,6 +4,14 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
+  angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
+  height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
+  Partial widths, corner overrides, edges that meet at a corner, and other bend positions stop
+  with a named reason. Docs: README.md lists what maps and what is refused.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

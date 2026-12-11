@@ -8,6 +8,23 @@ This add-in reads that history, writes it as a small neutral JSON model, and the
 program turns the model into a SolidCraft script (`{"commands":[...]}`). The result is a
 parametric rebuild in SolidCraft, not a mesh.
 
+## Sheet metal
+
+Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
+
+- A **base flange** becomes a SolidCraft base flange, with the thickness, bend radius, and
+  K-factor of the active sheet metal rule and the side (side one or side two) of the profile.
+- An **edge flange** on one or more full edges becomes an edge flange with its height, the
+  height datum (inner faces, outer faces, tangent to bend), angle, bend radius (the rule's, or
+  the feature's override), flip, and the bend position Inside or Start Edge.
+
+These stop with a named reason instead of an approximate shape: a centered base flange, the
+bend positions Outside, Tangent to Side, and Legacy, a height up to an object, partial widths
+(symmetric, two-sided, two offsets), flanges on edges that meet at a corner (Fusion's corner
+treatment is not reproduced), corner overrides, a bend relief other than Tear where the sheet
+runs on past the bend, and the contour flange, hems, bends, unfold, refold, flat pattern, and
+rule edits.
+
 ## Parts
 
 | Path | What it is |

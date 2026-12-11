@@ -98,6 +98,11 @@ def _extract_timeline(design, ctx):
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["body_name"] = features._body_name(entity)
+                if entry.get("kind") == "sheet_face" and not suppressed:
+                    # The sheet metal rule may only exist once the base flange has been made.
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    features.fill_sheet_face_rule(entity, entry)
                 if entry.get("kind") == "split" and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
