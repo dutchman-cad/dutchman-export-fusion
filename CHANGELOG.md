@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### History
+
+- Distinguish unsupported face, occurrence, and unknown pattern selections.
+  Refuse mixed body/feature selections explicitly and preserve feature-only
+  and body-only patterns.
+- Docs: document pattern selection boundaries and validation in NOTES.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

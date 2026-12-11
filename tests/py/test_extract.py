@@ -801,6 +801,22 @@ def test_fusion_rectangular_pattern(selection, mode):
     validate(model)
 
 
+@pytest.mark.parametrize('selection, key', [('BRepBody', 'bodies'), ('ExtrudeFeature', 'features')])
+def test_rectangular_pattern_multiple_seeds(selection, key):
+    seeds = [obj(selection, name='SeedA'), obj(selection, name='SeedB')]
+    feature = obj('RectangularPatternFeature', inputEntities=NS(count=2, item=lambda i: seeds[i]),
+                  patternDistanceType=0, quantityOne=fakes.param(3),
+                  distanceOne=fakes.param(1), directionOneEntity=obj(
+                      'ConstructionAxis', geometry=NS(direction=pt(1, 0, 0))))
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'rectangular_pattern'
+    assert entry['parameters'][key] == ['SeedA', 'SeedB']
+    assert entry['parameters']['join'] == (key == 'features')
+    validate(model)
+
+
 def test_fusion_circular_pattern_matches_shared_golden_input():
     axis = obj('ConstructionAxis', geometry=NS(direction=pt(0, 0, 1), origin=pt(0, 0, 0)))
     feature = obj('CircularPatternFeature', inputEntities=[obj('BRepBody', name='Seed')],
@@ -842,7 +858,14 @@ def test_thread_cosmetic_and_modeled_are_distinguished(mode):
     ({'isSymmetricInDirectionOne': True}, 'symmetric'),
     ({'suppressedElements': [1]}, 'suppressed elements'),
     ({'quantityOne': fakes.param(2.5)}, 'integer'),
-    ({'inputEntities': [obj('BRepFace', name='Face')]}, 'face'),
+    ({'inputEntities': [obj('BRepFace')]}, 'pattern face selections'),
+    ({'inputEntities': [obj('Occurrence', name='Instance')]}, 'pattern occurrence selections'),
+    ({'inputEntities': [obj('BRepFace'), obj('Occurrence')]}, 'pattern face and occurrence selections'),
+    ({'inputEntities': [obj('BRepBody', name='Solid'), obj('ExtrudeFeature', name='Seed')]},
+     'pattern mixed body and feature selections'),
+    ({'inputEntities': [obj('Sketch', name='Sketch')]}, 'unsupported selection types: Sketch'),
+    ({'inputEntities': None}, 'inputEntities unavailable'),
+    ({'inputEntities': []}, 'named seed selections'),
     ({'directionOneEntity': obj('SketchArc')}, 'straight line'),
 ])
 def test_rectangular_pattern_unsupported_options(change, reason):

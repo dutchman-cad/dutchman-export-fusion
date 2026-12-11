@@ -781,15 +781,32 @@ def extract_joint(feature, tid, name, suppressed, ctx):
 
 
 def _pattern_selection(feature):
-    entities = items(feature.inputEntities)
-    if not entities or any(not getattr(e, 'name', None) for e in entities):
+    selections = getattr(feature, 'inputEntities', None)
+    if selections is None:
+        raise Unsupported('pattern inputEntities unavailable')
+    entities = items(selections)
+    kinds = [type_name(e) for e in entities]
+    # Refuse geometry and assembly selections before requiring seed names:
+    # faces need not have names, and occurrences cannot map to body copies.
+    refused = []
+    if 'BRepFace' in kinds:
+        refused.append('face')
+    if 'Occurrence' in kinds:
+        refused.append('occurrence')
+    if refused:
+        raise Unsupported('pattern ' + ' and '.join(refused) + ' selections are not supported')
+    if not entities:
         raise Unsupported('pattern requires named seed selections')
-    if all(type_name(e) == 'BRepBody' for e in entities):
+    if all(kind == 'BRepBody' for kind in kinds):
         key = 'bodies'
-    elif all(type_name(e).endswith('Feature') for e in entities):
+    elif all(kind.endswith('Feature') for kind in kinds):
         key = 'features'
+    elif all(kind == 'BRepBody' or kind.endswith('Feature') for kind in kinds):
+        raise Unsupported('pattern mixed body and feature selections are not supported')
     else:
-        raise Unsupported('pattern mixed, face, or occurrence selections')
+        raise Unsupported('pattern unsupported selection types: ' + ', '.join(sorted(set(kinds))))
+    if any(not getattr(e, 'name', None) for e in entities):
+        raise Unsupported('pattern requires named seed selections')
     if items(getattr(feature, 'suppressedElements', None)):
         raise Unsupported('pattern suppressed elements')
     return {key: [str(e.name) for e in entities], 'join': key == 'features'}
