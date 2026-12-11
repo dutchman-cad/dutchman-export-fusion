@@ -58,8 +58,10 @@ def check_archive(archive, scratch, root=ROOT):
     run("validate", "--help")
     output = scratch / "box.solidcraft.json"
     run("emit", root / "tests/models/box.json", "--output", output)
-    require(output.read_bytes() == (root / "tests/golden/box.solidcraft.json").read_bytes(),
-            "emitted box script differs from golden bytes")
+    # The golden tests compare parsed JSON with numbers normalized (1 and 1.0 are equal), not bytes.
+    emitted = json.loads(output.read_text(encoding="utf-8"))
+    golden = json.loads((root / "tests/golden/box.solidcraft.json").read_text(encoding="utf-8"))
+    require(emitted == golden, "emitted box script differs from the golden")
 
 
 if __name__ == "__main__":
