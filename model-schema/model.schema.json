@@ -122,6 +122,7 @@
         "operation"
       ],
       "properties": {
+        "twist_deg": {"type": "number", "minimum": -1440, "maximum": 1440},
         "kind": {
           "const": "sweep"
         },
