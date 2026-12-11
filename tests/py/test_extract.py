@@ -642,7 +642,7 @@ def test_sweep_extracts_named_sketch_path():
     entry = extract_sweep(feature, "sweep", "Sweep", False, ctx)
     assert entry["path"] == [{"sketch": "profile", "curve": "path_line"}]
     assert entry["orientation"] == "perpendicular"
-    for field in ("twistAngle", "taperAngle"):
+    for field in ("taperAngle",):
         setattr(feature, field, fakes.param(0.1))
         with pytest.raises(Unsupported, match="verified exact"):
             extract_sweep(feature, "sweep", "Sweep", False, ctx)
@@ -1144,3 +1144,41 @@ def test_thicken_single_face_copies_exact_selection():
                                       'body_name': 't3_thicken_surface'}]
     assert entry['surface_bodies'] == ['t3_thicken_surface']
     validate(model)
+
+
+@pytest.mark.parametrize("degrees", [-1440, -90, 0, 90, 1440])
+def test_sweep_twist_in_degrees(degrees):
+    from extract.common import Context, token
+    from extract.features import extract_sweep
+    sketch = fakes.box_sketch()
+    ctx = Context()
+    ctx.sketch_ids[token(sketch)] = "profile"
+    profile = fakes.profile_for(sketch)
+    for loop in profile.profileLoops:
+        for pc in loop.profileCurves:
+            ctx.entity_ids[token(pc.sketchEntity)] = "edge"
+    curve = obj("SketchLine", parentSketch=sketch)
+    ctx.entity_ids[token(curve)] = "path"
+    feature = obj("SweepFeature", profile=profile, path=[NS(entity=curve)],
+                  orientation=0, operation=3, twistAngle=fakes.param(math.radians(degrees)))
+    assert extract_sweep(feature, "s", "Twist", False, ctx)["twist_deg"] == pytest.approx(degrees)
+
+
+def test_revolve_full_extent_overrides_inactive_angles():
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj("RevolveFeature", operation=3,
+        profile=fakes.profile_for(sketch), axis=sketch.sketchCurves.sketchLines[0],
+        angleOne=fakes.param(math.pi / 2), angleTwo=fakes.param(math.pi / 4),
+        extentDefinition=obj("FullExtentDefinition"))
+    entry = extract_design(fakes.fake_app(), design)["timeline"][1]
+    assert entry["angle_deg"] == 360
+    assert entry["angle2_deg"] == 0
+
+
+def test_revolve_unknown_extent_refused_even_with_angle():
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj("RevolveFeature", operation=3,
+        profile=fakes.profile_for(sketch), axis=sketch.sketchCurves.sketchLines[0],
+        angleOne=fakes.param(math.pi / 2), extentDefinition=obj("MysteryExtentDefinition"))
+    model = extract_design(fakes.fake_app(), design)
+    assert "MysteryExtentDefinition" in str(model["warnings"])

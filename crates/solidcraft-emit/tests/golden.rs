@@ -494,7 +494,7 @@ fn extrude_to_matches_golden() {
 fn both_sweep_forms_keep_translation_refusals() {
     for fixture in ["sweep", "sweep_inventor"] {
         for (key, value) in [
-            ("twist_deg", json!(3)),
+            ("twist_deg", json!(1441)),
             ("taper_deg", json!(2)),
             ("rails", json!([])),
         ] {
@@ -742,16 +742,20 @@ fn sheet_flange_reverse_matches_golden() {
 fn inventor_corner_round_matches_golden() {
     check("inventor_corner_round");
 }
+
+#[test]
+fn mirror_bodies_offset_matches_golden() {
+    check("mirror_bodies_offset");
 }
 
 #[test]
-fn mirror_bodies_offset_matches_golden() { check("mirror_bodies_offset"); }
+fn rectangular_pattern_suppressed_matches_golden() {
+    check("rectangular_pattern_suppressed");
+}
 
 #[test]
-fn rectangular_pattern_suppressed_matches_golden() { check("rectangular_pattern_suppressed"); }
-
-#[test]
-fn circular_pattern_suppressed_matches_golden() { check("circular_pattern_suppressed"); }
+fn circular_pattern_suppressed_matches_golden() {
+    check("circular_pattern_suppressed");
 }
 
 #[test]
@@ -807,4 +811,9 @@ fn joint_invalid_axes_refuse_by_name() {
     model["assembly"]["joints"][0]["a"]["x"] = json!([0, 0, 1]);
     let error = emit(&model).unwrap_err();
     assert!(error.contains("joint_rigid") && error.contains("orthonormal"));
+}
+
+#[test]
+fn twisted_sweep_matches_golden() {
+    check("sweep_twist");
 }

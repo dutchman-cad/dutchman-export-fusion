@@ -4,6 +4,8 @@ Each function returns a neutral timeline item, or raises Unsupported with a
 sentence the caller turns into an "unsupported" entry plus a warning.
 """
 
+import math
+
 from . import geometry, units
 from .common import items, param_value, token, type_name
 
@@ -303,6 +305,11 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
                 "sketch": sketch_id, "profiles": refs, "axis": axis_model,
                 "to_point_mm": _target_point(definition), "angle_deg": 360,
                 "operation": operation, "body_name": _body_name(feature)}
+    extent_name = type_name(definition)
+    if extent_name and extent_name not in (
+        "FullExtentDefinition", "AngleExtentDefinition", "TwoSidesAngleExtentDefinition"
+    ):
+        raise Unsupported("revolve extent " + extent_name)
     symmetric = bool(getattr(feature, "isSymmetric", False)) or int(getattr(feature, "extentType", -1)) == 1
     try:
         # Fusion states a symmetric revolve on its angle extent, with the angle of one side.
@@ -320,7 +327,11 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         angle_one = definition.angleOne
         angle_two = param_value(definition.angleTwo)
         symmetric = False
-    if angle_one is not None:
+    if extent_name == "FullExtentDefinition":
+        angle = 360.0
+        angle_two = 0.0
+        symmetric = False
+    elif angle_one is not None:
         angle = units.rad_to_deg(param_value(angle_one))
     else:
         defn = feature.extentDefinition
@@ -330,6 +341,9 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
             raise Unsupported("revolve extent " + type_name(defn) + ": evaluated angle or target face point is unavailable")
         else:
             angle = units.rad_to_deg(param_value(defn.angle))
+    total = 2 * abs(angle) if symmetric else abs(angle) + abs(units.rad_to_deg(angle_two))
+    if not math.isfinite(total) or total > 360 + 1e-9:
+        raise Unsupported("revolve combined angle exceeds a full turn or is non-finite")
     if abs(angle) <= 1e-9 or abs(angle) > 360 + 1e-9:
         raise Unsupported(f"a revolve angle of {angle:g} degrees")
     return {
@@ -343,9 +357,12 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
 
 def extract_sweep(feature, tid, name, suppressed, ctx):
     # A taper angle is not SolidCraft's linear end scale. Keep that distinction explicit.
-    for field, label in (("twistAngle", "twist"), ("taperAngle", "taper")):
+    for field, label in (("taperAngle", "taper"),):
         if abs(param_value(getattr(feature, field, None), 0.0)) > 1e-12:
             raise Unsupported("sweep " + label + " has no verified exact translation")
+    twist = units.rad_to_deg(param_value(getattr(feature, "twistAngle", None), 0.0))
+    if not math.isfinite(twist) or abs(twist) > 1440:
+        raise Unsupported("sweep twistAngle outside SolidCraft range of +/-1440 degrees")
     if getattr(feature, "guideRail", None) is not None or getattr(feature, "guideSurface", None) is not None:
         raise Unsupported("sweep guide rails or guide surface have no verified exact translation")
     for field, expected in (("distanceOne", 1.0), ("distanceTwo", 0.0)):
@@ -374,6 +391,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     return {"id": tid, "name": name, "kind": "sweep", "suppressed": suppressed,
             "sketch": sketch_id, "profiles": refs, "path": path,
             "orientation": "perpendicular" if orientation == 0 else "parallel",
+            "twist_deg": twist,
             "operation": _operation(feature, ctx, name), "body_name": _body_name(feature),
             "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
 

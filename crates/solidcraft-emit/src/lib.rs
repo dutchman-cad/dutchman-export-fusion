@@ -698,7 +698,7 @@ fn emit_sweep(
     if !matches!(orientation, "perpendicular" | "parallel") {
         return Err(format!("{name}: unsupported sweep orientation"));
     }
-    for key in ["twist_deg", "taper_deg"] {
+    for key in ["taper_deg"] {
         if num_of(item, key).unwrap_or(0.0) != 0.0 {
             return Err(format!(
                 "{name}: sweep {key} has no verified exact translation"
@@ -710,6 +710,15 @@ fn emit_sweep(
             "{name}: sweep guide rails have no verified exact translation"
         ));
     }
+    let twist = match item.get("twist_deg") {
+        None => 0.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|v| v.is_finite() && v.abs() <= 1440.0)
+            .ok_or_else(|| {
+                format!("{name}: unsupported sweep twist_deg (expected +/-1440 degrees)")
+            })?,
+    };
     let inventor_path = item.get("path_sketch").is_some();
     if inventor_path && (profiles_param(item).is_none() || uses_points(item)) {
         return Err(format!(
@@ -756,6 +765,9 @@ fn emit_sweep(
         if uses_points(item) {
             params["exact_regions"] = json!(true);
         }
+    }
+    if twist != 0.0 {
+        params["twist"] = json!(twist);
     }
     out.push(cmd("solid.sweep", params));
     Ok(())
