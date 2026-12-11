@@ -60,6 +60,18 @@ def extract_assembly(app, design):
             kind = type_name(entity)
             if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
                 continue
+            # Fusion has already materialized component pattern/mirror outputs in
+            # Component.occurrences. Export those evaluated placements once, rather
+            # than replaying the feature as a body operation in the part document.
+            if kind.endswith('Feature'):
+                selections = items(getattr(entity, 'inputEntities', None))
+                occurrence_inputs = [e for e in selections if type_name(e) == 'Occurrence']
+                if occurrence_inputs:
+                    if len(occurrence_inputs) != len(selections):
+                        refusals.append(f"{entry.name}: mixed component and non-component selections")
+                    elif kind not in ('RectangularPatternFeature', 'CircularPatternFeature', 'MirrorFeature'):
+                        refusals.append(f"{entry.name}: {kind} component replication is not supported")
+                    continue
             owner = getattr(entity, 'parentComponent', None)
             if owner is None:
                 refusals.append(f"{entry.name}: timeline feature has no component owner")

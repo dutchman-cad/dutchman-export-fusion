@@ -12,7 +12,7 @@ from test_extract import box_design, validate
 
 def occurrence(name, component, x=0, **flags):
     values = [1,0,0,x, 0,1,0,0, 0,0,1,0, 0,0,0,1]
-    return NS(name=name, component=component, transform2=NS(asArray=lambda: values),
+    return NS(objectType='adsk::fusion::Occurrence', name=name, component=component, transform2=NS(asArray=lambda: values),
               isLightBulbOn=flags.get('visible', True), isSuppressed=flags.get('suppressed', False),
               isGrounded=flags.get('grounded', False), isReferencedComponent=True)
 
@@ -139,3 +139,62 @@ def test_joint_one_sided_limit_refuses():
     from extract.joints import limit
     with pytest.raises(ValueError, match='one-sided'):
         limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
+
+
+@pytest.mark.parametrize('kind', ['RectangularPatternFeature', 'CircularPatternFeature', 'MirrorFeature'])
+def test_component_replication_uses_evaluated_occurrences(kind):
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    if kind == 'CircularPatternFeature':
+        root.occurrences[1].transform2 = NS(asArray=lambda: [
+            0,-1,0,4, 1,0,0,3, 0,0,1,0, 0,0,0,1])
+    feature = fakes.obj(kind, name='Component replication', parentComponent=root,
+                        inputEntities=[root.occurrences[0]])
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    entries.append(NS(entity=feature, name=feature.name))
+    design.timeline = NS(count=len(entries), item=lambda i: entries[i], markerPosition=len(entries))
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert len(model['assembly']['occurrences']) == 2
+    assert model['assembly']['occurrences'][1]['matrix_mm'][3] == 40
+    fixture = {'RectangularPatternFeature': 'assembly_component_rectangular',
+               'CircularPatternFeature': 'assembly_component_circular',
+               'MirrorFeature': 'assembly_component_mirror'}[kind]
+    expected = json.loads((Path(__file__).parents[1] / 'models' / (fixture + '.json')).read_text())
+    assert model == expected
+
+
+@pytest.mark.parametrize('kind,mixed', [('PathPatternFeature', False), ('MirrorFeature', True)])
+def test_component_replication_refuses_unsupported_selections(kind, mixed):
+    design, _ = assembly_design()
+    selections = [design.rootComponent.occurrences[0]]
+    if mixed:
+        selections.append(fakes.obj('BRepBody', name='Body'))
+    feature = fakes.obj(kind, inputEntities=selections, parentComponent=design.rootComponent)
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    entries.append(NS(entity=feature, name='Unsupported replication'))
+    design.timeline = NS(count=len(entries), item=lambda i: entries[i], markerPosition=len(entries))
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('Unsupported replication' in r for r in a['refusals'])
+
+
+def test_reflected_component_placement_refuses_by_occurrence_name():
+    design, _ = assembly_design()
+    design.rootComponent.occurrences[1].transform2 = NS(asArray=lambda: [
+        -1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1])
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('Block:2' in r and 'reflected' in r for r in a['refusals'])
+
+
+def test_mirror_can_export_distinct_native_component_definition():
+    design, leaf = assembly_design()
+    mirrored = copy.copy(leaf)
+    mirrored.name, mirrored.entityToken = 'Mirrored block', 'mirrored'
+    design.rootComponent.occurrences[1].component = mirrored
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    a = model['assembly']
+    assert a['refusals'] == []
+    assert len(a['documents']) == 2
+    assert a['occurrences'][0]['document'] != a['occurrences'][1]['document']

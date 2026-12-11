@@ -865,3 +865,14 @@ fn extrude_two_tapers_match_golden() {
     check("extrude_two_tapers");
     check("extrude_two_tapers_zero");
 }
+
+#[test]
+fn component_replication_assembly_goldens() {
+    for name in [
+        "assembly_component_rectangular",
+        "assembly_component_circular",
+        "assembly_component_mirror",
+    ] {
+        check(name);
+    }
+}
