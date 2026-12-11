@@ -1156,17 +1156,26 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     if connectors:
         options['connectors'] = connectors
     sections = []
-    for section in items(feature.loftSections):
-        if not hasattr(section, 'continuity') or int(section.continuity) not in (0, 1, 2):
-            raise Unsupported('LoftFeature end continuity/direction requires evaluated section conditions')
+    ends = items(feature.loftSections)
+    for index, section in enumerate(ends):
+        location = ('start' if index == 0 else
+                    'end' if index == len(ends) - 1 else 'interior')
+        continuity = getattr(section, 'continuity', None)
+        if continuity is None:
+            raise Unsupported(f'LoftFeature {location} condition unavailable: '
+                              'LoftSection.continuity is not exposed; '
+                              'cannot establish a free end')
+        # SolidCraft g1/g2 are relative to an extrusion normal to the
+        # section plane. A Fusion enum alone does not establish that reference
+        # or its direction/weight; passing its integer through would change
+        # the shape. Only the free (0) condition has an exact mapping here.
+        if continuity != 0:
+            raise Unsupported(f'LoftFeature {location} condition {continuity}: '
+                              'non-free continuity/direction is not supported; '
+                              'requires evaluated reference geometry, direction, '
+                              'and weight for solid.loft continuity or leave')
         sid, refs = _profile_refs(section.profile, ctx)
         sections.append({'sketch': sid, 'profiles': refs})
-    ends = items(feature.loftSections)
-    continuity = ['g' + str(int(end.continuity)) for end in (ends[0], ends[-1])] if ends else []
-    if any(c != 'g0' for c in continuity):
-        if guides.count or connectors:
-            raise Unsupported('LoftFeature continuity with guides/connectors: solid.loft cannot combine them')
-        options['continuity'] = continuity
     if connectors and any(len(c) != len(sections) for c in connectors):
         raise Unsupported('LoftFeature connector must select every section')
     if len(sections) < 2:

@@ -107,3 +107,9 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Loft end conditions export exactly only when every section reports free continuity.
+Missing condition state and non-free conditions produce a named refusal identifying
+whether the start, end, or an interior section needs evaluation. SolidCraft's end
+continuity uses the normal extrusion of the section as its reference; a Fusion
+continuity value alone cannot establish that reference or its direction and weight.

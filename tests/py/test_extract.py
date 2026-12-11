@@ -996,6 +996,30 @@ def test_loft_sections_and_named_guide_refusal():
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
+@pytest.mark.parametrize('position', [0, 1, 2])
+@pytest.mark.parametrize('condition', [None, 1, 2, 3, 99])
+def test_loft_nonfree_or_unavailable_conditions_are_named(position, condition):
+    from extract.common import Context
+    from extract.features import extract_loft, Unsupported
+    # Empty profiles are sufficient: the non-free condition must be refused
+    # before any attempt to approximate it or resolve its geometry.
+    sections = [NS(continuity=0, profile=None) for _ in range(3)]
+    if condition is None:
+        del sections[position].continuity
+    else:
+        sections[position].continuity = condition
+    feature = obj('LoftFeature', loftSections=sections,
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    # Supply valid earlier sections without depending on Fusion geometry.
+    from unittest.mock import patch
+    with patch('extract.features._profile_refs', return_value=('section', [])):
+        location = ['start', 'interior', 'end'][position]
+        reason = ('condition unavailable' if condition is None else
+                  f'condition {condition}: non-free continuity/direction is not supported')
+        with pytest.raises(Unsupported, match=f'LoftFeature {location} {reason}'):
+            extract_loft(feature, 'loft', 'Loft', False, Context())
+
+
 @pytest.mark.parametrize('kind', ['rib', 'web'])
 def test_wall_curve_and_options(kind):
     from extract.common import Context, token

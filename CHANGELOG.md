@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Refuse non-free loft end conditions with their section location and required
+  evaluation instead of mapping continuity numbers to a different reference.
+- Docs: describe loft end limitations in README.md and API verification in NOTES.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
