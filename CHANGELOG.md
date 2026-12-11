@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### History
+
+- Read centered thin extrudes with Fusion's plural wall-location enum.
+  Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
+- Docs: describe thin-wall coverage and placement limits in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
