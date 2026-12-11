@@ -322,6 +322,10 @@
             "combine",
             "offset_faces",
             "thicken",
+            "split_face",
+            "patch",
+            "stitch",
+            "boundary_fill",
             "coil_native",
             "thread",
             "emboss",
@@ -446,6 +450,18 @@
         },
         {
           "$ref": "#/$defs/thicken"
+        },
+        {
+          "$ref": "#/$defs/split_face"
+        },
+        {
+          "$ref": "#/$defs/patch"
+        },
+        {
+          "$ref": "#/$defs/stitch"
+        },
+        {
+          "$ref": "#/$defs/boundary_fill"
         },
         {
           "$ref": "#/$defs/coil_native"
@@ -1944,6 +1960,194 @@
         }
       },
       "additionalProperties": false
+    },
+    "split_face": {
+      "type": "object",
+      "required": [
+        "body",
+        "faces"
+      ],
+      "properties": {
+        "kind": {
+          "const": "split_face"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "A point on each face to split."
+        },
+        "plane": {
+          "type": "object",
+          "required": [
+            "origin",
+            "normal"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/point3"
+            },
+            "normal": {
+              "$ref": "#/$defs/point3"
+            }
+          }
+        },
+        "tool_face": {
+          "type": "object",
+          "required": [
+            "body",
+            "point"
+          ],
+          "properties": {
+            "body": {
+              "type": "string",
+              "minLength": 1
+            },
+            "point": {
+              "$ref": "#/$defs/point3"
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "plane"
+          ]
+        },
+        {
+          "required": [
+            "tool_face"
+          ]
+        }
+      ]
+    },
+    "patch": {
+      "type": "object",
+      "required": [
+        "edges",
+        "continuity"
+      ],
+      "properties": {
+        "kind": {
+          "const": "patch"
+        },
+        "edges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "A point on each edge of the closed boundary loop."
+        },
+        "continuity": {
+          "enum": [
+            "g0",
+            "g1",
+            "g2"
+          ]
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "stitch": {
+      "type": "object",
+      "required": [
+        "surface_bodies",
+        "tolerance_mm"
+      ],
+      "properties": {
+        "kind": {
+          "const": "stitch"
+        },
+        "surface_bodies": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "tolerance_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "boundary_fill": {
+      "type": "object",
+      "required": [
+        "tools",
+        "cells",
+        "operation"
+      ],
+      "properties": {
+        "kind": {
+          "const": "boundary_fill"
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "cells": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "A point inside each cell to fill."
+        },
+        "operation": {
+          "enum": [
+            "new",
+            "join",
+            "cut",
+            "intersect"
+          ]
+        },
+        "remove_tools": {
+          "type": "boolean"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     }
   }
 }

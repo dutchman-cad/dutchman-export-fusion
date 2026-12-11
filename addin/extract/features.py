@@ -666,20 +666,143 @@ def extract_move(feature, tid, name, suppressed, ctx):
             "bodies": [str(e.name) for e in entities], "matrix": matrix}
 
 
-def extract_split(feature, tid, name, suppressed, ctx):
+def _split_tool(feature, what):
+    """The splitting tool as ("plane", plane) or ("face", {"body", "point"}); anything else is refused."""
+    if getattr(feature, "isSplittingToolExtended", True) is False:
+        raise Unsupported(f"{what} tool is not extended: SolidCraft extends the tool's surface, so a trimmed tool is refused")
     tool = getattr(feature, "splittingTool", None)
+    kind = type_name(tool)
+    if kind == "BRepBody":
+        faces = items(getattr(tool, "faces", None))
+        if len(faces) != 1:
+            raise Unsupported(f"{what} tool body with {len(faces)} faces: only a single-face surface body can be a tool")
+        tool, kind = faces[0], "BRepFace"
+    if kind == "BRepFace":
+        owner = getattr(tool, "body", None)
+        point = getattr(tool, "pointOnFace", None)
+        if owner is None or not getattr(owner, "name", None) or point is None:
+            raise Unsupported(f"{what} tool face: a named body and a point on the face are required")
+        return "face", {"body": str(owner.name), "point": units.point3_mm(point)}
+    if kind in ("Sketch", "SketchCurve", "SketchLine", "SketchArc", "SketchFittedSpline", "Path", "Profile"):
+        raise Unsupported(f"{what} tool {kind}: only a plane, a face or a single-face surface body is supported")
     plane = getattr(tool, "geometry", None)
-    body = getattr(feature, "splitBody", None)
     if plane is None and hasattr(tool, "normal"):
         plane = tool
+    if plane is None or not hasattr(plane, "normal"):
+        raise Unsupported(f"{what} requires an evaluated plane, face or surface body as the splitting tool")
+    return "plane", plane
+
+
+def extract_split(feature, tid, name, suppressed, ctx):
+    body = getattr(feature, "splitBody", None)
     if body is None:
         bodies = items(getattr(feature, "bodies", None))
         body = bodies[0] if bodies else None
-    if body is None or plane is None or not hasattr(plane, "normal"):
-        raise Unsupported("split requires an evaluated plane and a named body")
-    return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
-            "body": str(body.name), "plane": {"origin": units.point3_mm(plane.origin),
-            "normal": [-v for v in geometry.normalize(units.vector3(plane.normal))]}}
+    if body is None or not getattr(body, "name", None):
+        raise Unsupported("split requires a named body")
+    method, tool = _split_tool(feature, "split")
+    entry = {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": str(body.name)}
+    if method == "face":
+        entry["tool_face"] = tool
+    else:
+        entry["plane"] = {"origin": units.point3_mm(tool.origin),
+                          "normal": [-v for v in geometry.normalize(units.vector3(tool.normal))]}
+    return entry
+
+
+# adsk.fusion.SplitFaceSplitTypes
+_SURFACE_INTERSECTION_SPLIT = 2
+
+
+def extract_split_face(feature, tid, name, suppressed, ctx):
+    split_type = getattr(feature, "splitType", None)
+    if split_type is not None and int(split_type) != _SURFACE_INTERSECTION_SPLIT:
+        raise Unsupported("split face: only the surface-intersection split type is supported (not along-vector or closest-point)")
+    faces = items(getattr(feature, "facesToSplit", None)) or items(getattr(feature, "faces", None))
+    if not faces or any(type_name(f) != "BRepFace" or getattr(f, "pointOnFace", None) is None for f in faces):
+        raise Unsupported("split face requires explicit face selections")
+    owners = {str(getattr(getattr(f, "body", None), "name", "")) for f in faces}
+    if len(owners) != 1 or "" in owners:
+        raise Unsupported("split face: the faces must belong to one named body")
+    method, tool = _split_tool(feature, "split face")
+    entry = {"id": tid, "name": name, "kind": "split_face", "suppressed": suppressed,
+             "body": owners.pop(), "faces": [units.point3_mm(f.pointOnFace) for f in faces]}
+    if method == "face":
+        entry["tool_face"] = tool
+    else:
+        # Unlike the body split, the face split keeps the plane's own orientation.
+        entry["plane"] = {"origin": units.point3_mm(tool.origin),
+                          "normal": geometry.normalize(units.vector3(tool.normal))}
+    return entry
+
+
+# adsk.fusion.SurfaceContinuityTypes
+_CONTINUITY = {0: "g0", 1: "g1", 2: "g2"}
+
+
+def extract_patch(feature, tid, name, suppressed, ctx):
+    if int(feature.operation) != 3:
+        raise Unsupported("patch operation other than new body: stitching the patch into a target is not represented")
+    if items(getattr(feature, "interiorRailsAndPoints", None)):
+        raise Unsupported("patch interior rails or points are not represented")
+    boundary = getattr(feature, "boundaryCurve", None)
+    entities = items(getattr(boundary, "pathEntities", None)) if boundary is not None else []
+    if not entities or any(type_name(e) != "BRepEdge" for e in entities):
+        raise Unsupported("patch boundary must be a loop of model edges; sketch-curve boundaries are not represented")
+    continuity = int(getattr(feature, "continuity", 0))
+    if continuity not in _CONTINUITY:
+        raise Unsupported(f"patch continuity {continuity}: only G0, G1 and G2 are supported")
+    owners = {str(e.body.name) for e in entities if getattr(getattr(e, "body", None), "name", None)}
+    entry = {"id": tid, "name": name, "kind": "patch", "suppressed": suppressed,
+             "edges": [units.point3_mm(e.pointOnEdge) for e in entities],
+             "continuity": _CONTINUITY[continuity], "body_name": None}
+    if len(owners) == 1:
+        entry["body"] = owners.pop()
+    return entry
+
+
+def extract_stitch(feature, tid, name, suppressed, ctx):
+    surfaces = items(getattr(feature, "stitchSurfaces", None))
+    if not surfaces or any(type_name(s) != "BRepBody" or not getattr(s, "name", None) for s in surfaces):
+        raise Unsupported("stitch requires named surface bodies; face selections are not represented")
+    if int(feature.operation) != 3:
+        raise Unsupported("stitch into a target body (join) is not represented; only a new body")
+    tolerance = param_value(getattr(feature, "tolerance", None))
+    if tolerance is None or tolerance <= 0:
+        raise Unsupported("stitch tolerance: an evaluated positive value is required")
+    return {"id": tid, "name": name, "kind": "stitch", "suppressed": suppressed,
+            "surface_bodies": [str(s.name) for s in surfaces],
+            "tolerance_mm": units.cm_to_mm(tolerance), "body_name": None}
+
+
+def _cell_point(cell):
+    point = getattr(cell, "pointOnCell", None)
+    if point is None:
+        com = getattr(getattr(cell, "physicalProperties", None), "centerOfMass", None)
+        point = com
+    return point
+
+
+def extract_boundary_fill(feature, tid, name, suppressed, ctx):
+    if int(feature.operation) == 4:
+        raise Unsupported("boundary fill new component placement")
+    tools = items(getattr(feature, "tools", None))
+    if not tools or any(type_name(t) != "BRepBody" or not getattr(t, "name", None) for t in tools):
+        raise Unsupported("boundary fill requires named tool bodies")
+    cells = items(getattr(feature, "bRepCells", None))
+    points = [_cell_point(c) for c in cells]
+    if not cells or any(p is None for p in points):
+        raise Unsupported("boundary fill cells: no point inside each selected cell could be read")
+    entry = {"id": tid, "name": name, "kind": "boundary_fill", "suppressed": suppressed,
+             "tools": [str(t.name) for t in tools],
+             "cells": [units.point3_mm(p) for p in points],
+             "operation": _operation(feature, ctx, name),
+             "remove_tools": bool(getattr(feature, "isRemoveTools", False))}
+    if entry["operation"] == "new":
+        entry["body_name"] = None
+    else:
+        entry["targets"] = [str(b.name) for b in items(getattr(feature, "participantBodies", None))]
+    return entry
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):

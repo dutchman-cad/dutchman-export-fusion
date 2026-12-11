@@ -129,6 +129,23 @@ fn split_names(item: &Value) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+fn point3(v: &Value) -> Option<Vec<f64>> {
+    let a = v.as_array()?;
+    let p: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+    (a.len() == 3 && p.len() == 3 && p.iter().all(|x| x.is_finite())).then_some(p)
+}
+
+// A face of a named body used as a splitting tool: `{body, point}`.
+fn face_tool(tool: &Value, what: &str) -> Result<Value, String> {
+    let body = str_of(tool, "body").filter(|b| !b.is_empty());
+    match (body, tool.get("point").and_then(point3)) {
+        (Some(body), Some(_)) => Ok(json!({"body": body, "point": tool["point"]})),
+        _ => Err(format!(
+            "{what}: tool face needs a named body and a point on it"
+        )),
+    }
+}
+
 fn cmd(id: &str, params: Value) -> Value {
     json!({"command": id, "params": params})
 }
@@ -1474,6 +1491,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "split" => {
                     let body = need_str(item, "body", "split")?;
+                    if let Some(tool) = item.get("tool_face") {
+                        // A face or surface body as the tool: its surface is extended, and the
+                        // pieces' order is not certified, so the result bodies stay unnamed.
+                        let tool = face_tool(tool, "split")?;
+                        commands.push(cmd("solid.split_body", json!({"body": body, "tool": tool})));
+                        named_bodies.remove(body);
+                        return Ok(());
+                    }
                     let names = split_names(item)?;
                     if !names.is_empty()
                         && (!named_bodies.contains(body)
@@ -1515,6 +1540,103 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                                 json!({"body":temporary[i], "name":names[i]}),
                             ));
                             named_bodies.insert(names[i].clone());
+                        }
+                    }
+                }
+                "split_face" => {
+                    let body = need_str(item, "body", "split_face")?;
+                    let faces = arr_of(item, "faces");
+                    if faces.is_empty() || faces.iter().any(|f| point3(f).is_none()) {
+                        return Err(format!("split_face {name}: face points required"));
+                    }
+                    let mut params = json!({"faces": faces, "body": body});
+                    if let Some(tool) = item.get("tool_face") {
+                        params["tool"] = face_tool(tool, "split_face")?;
+                    } else {
+                        params["plane"] = need_val(item, "plane", "split_face")?.clone();
+                    }
+                    commands.push(cmd("solid.split_face", params));
+                }
+                "patch" => {
+                    let edges = arr_of(item, "edges");
+                    if edges.is_empty() || edges.iter().any(|e| point3(e).is_none()) {
+                        return Err(format!("patch {name}: boundary edge points required"));
+                    }
+                    let continuity = need_str(item, "continuity", "patch")?;
+                    if !["g0", "g1", "g2"].contains(&continuity) {
+                        return Err(format!("patch {name}: unsupported continuity {continuity}"));
+                    }
+                    let mut params =
+                        json!({"edges": edges, "continuity": continuity, "name": name});
+                    for key in ["body", "body_name"] {
+                        if let Some(v) = str_of(item, key) {
+                            params[key] = json!(v);
+                        }
+                    }
+                    commands.push(cmd("surface.patch", params));
+                }
+                "stitch" => {
+                    let bodies = arr_of(item, "surface_bodies");
+                    let tolerance = need_num(item, "tolerance_mm", "stitch")?;
+                    if bodies.is_empty()
+                        || bodies
+                            .iter()
+                            .any(|b| b.as_str().map_or(true, str::is_empty))
+                        || !(tolerance > 0.0)
+                    {
+                        return Err(format!(
+                            "stitch {name}: named surface bodies and a positive tolerance required"
+                        ));
+                    }
+                    for b in bodies.iter().filter_map(Value::as_str) {
+                        if !named_bodies.contains(b) {
+                            return Err(format!(
+                                "stitch {name}: body {b:?} was not named by an exported feature"
+                            ));
+                        }
+                    }
+                    let mut params = json!({"bodies": bodies, "tolerance": format!("{tolerance} mm"),
+                        "name": name});
+                    if let Some(v) = str_of(item, "body_name") {
+                        params["body_name"] = json!(v);
+                    }
+                    commands.push(cmd("surface.stitch", params));
+                    // The surfaces are sewn into one body.
+                    for b in bodies.iter().filter_map(Value::as_str) {
+                        named_bodies.remove(b);
+                    }
+                }
+                "boundary_fill" => {
+                    let tools = arr_of(item, "tools");
+                    let cells = arr_of(item, "cells");
+                    if tools.is_empty()
+                        || tools.iter().any(|b| b.as_str().map_or(true, str::is_empty))
+                        || cells.is_empty()
+                        || cells.iter().any(|c| point3(c).is_none())
+                    {
+                        return Err(format!(
+                            "boundary_fill {name}: named tool bodies and a point in each cell required"
+                        ));
+                    }
+                    let operation = need_str(item, "operation", "boundary_fill")?;
+                    if !["new", "join", "cut", "intersect"].contains(&operation) {
+                        return Err(format!("boundary_fill {name}: unsupported operation"));
+                    }
+                    let remove_tools = item
+                        .get("remove_tools")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let mut params = json!({"tools": tools, "cells": cells,
+                        "operation": operation, "remove_tools": remove_tools});
+                    for key in ["body_name", "targets"] {
+                        if let Some(v) = item.get(key).filter(|v| !v.is_null()) {
+                            params[key] = v.clone();
+                        }
+                    }
+                    commands.push(cmd("solid.boundary_fill", params));
+                    if remove_tools {
+                        for b in tools.iter().filter_map(Value::as_str) {
+                            named_bodies.remove(b);
                         }
                     }
                 }

@@ -1258,3 +1258,119 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+# --- split tools, split face, patch, stitch, boundary fill -------------------------------------
+
+def _ctx():
+    from extract.common import Context
+    return Context()
+
+
+def _face(body="Tool", point=(1, 2, 3)):
+    return obj("BRepFace", body=NS(name=body), pointOnFace=pt(*point))
+
+
+def test_split_with_a_face_tool_names_body_and_point():
+    from extract.features import extract_split
+    feature = NS(splittingTool=_face(), splitBody=NS(name="Body1"))
+    entry = extract_split(feature, "t1", "Split", False, _ctx())
+    assert entry["tool_face"] == {"body": "Tool", "point": [10, 20, 30]}
+    assert "plane" not in entry
+
+
+def test_split_with_a_single_face_surface_body_uses_its_face():
+    from extract.features import extract_split
+    surface = obj("BRepBody", faces=[_face("Surf")])
+    entry = extract_split(NS(splittingTool=surface, splitBody=NS(name="B")), "t1", "S", False, _ctx())
+    assert entry["tool_face"]["body"] == "Surf"
+
+
+@pytest.mark.parametrize("tool, text", [
+    (obj("BRepBody", faces=[_face(), _face()]), "2 faces"),
+    (obj("Sketch"), "Sketch"),
+])
+def test_split_refuses_other_tools_by_name(tool, text):
+    from extract.features import extract_split, Unsupported
+    with pytest.raises(Unsupported, match=text):
+        extract_split(NS(splittingTool=tool, splitBody=NS(name="B")), "t1", "S", False, _ctx())
+
+
+def test_split_refuses_an_unextended_tool():
+    from extract.features import extract_split, Unsupported
+    feature = NS(splittingTool=_face(), splitBody=NS(name="B"), isSplittingToolExtended=False)
+    with pytest.raises(Unsupported, match="not extended"):
+        extract_split(feature, "t1", "S", False, _ctx())
+
+
+def test_split_face_with_plane_and_face_tools():
+    from extract.features import extract_split_face
+    face = obj("BRepFace", body=NS(name="Body1"), pointOnFace=pt(2, 0, 0))
+    plane = NS(geometry=NS(origin=pt(1, 0, 0), normal=pt(1, 0, 0)))
+    entry = extract_split_face(NS(facesToSplit=[face], splittingTool=plane), "t1", "SF", False, _ctx())
+    assert entry["kind"] == "split_face" and entry["body"] == "Body1"
+    assert entry["faces"] == [[20, 0, 0]] and entry["plane"]["normal"] == [1, 0, 0]
+    entry = extract_split_face(NS(facesToSplit=[face], splittingTool=_face()), "t1", "SF", False, _ctx())
+    assert entry["tool_face"]["body"] == "Tool"
+
+
+def test_split_face_refuses_vector_split_types():
+    from extract.features import extract_split_face, Unsupported
+    face = obj("BRepFace", body=NS(name="Body1"), pointOnFace=pt(2, 0, 0))
+    with pytest.raises(Unsupported, match="surface-intersection"):
+        extract_split_face(NS(facesToSplit=[face], splittingTool=_face(), splitType=0), "t1", "SF", False, _ctx())
+
+
+def _edge(point, body="Body1"):
+    return obj("BRepEdge", pointOnEdge=pt(*point), body=NS(name=body))
+
+
+def test_patch_reads_the_edge_loop_and_continuity():
+    from extract.features import extract_patch
+    feature = NS(operation=3, continuity=1, interiorRailsAndPoints=None,
+                 boundaryCurve=NS(pathEntities=[_edge((0, 0, 1)), _edge((1, 0, 1))]))
+    entry = extract_patch(feature, "t1", "Patch1", False, _ctx())
+    assert entry["edges"] == [[0, 0, 10], [10, 0, 10]]
+    assert entry["continuity"] == "g1" and entry["body"] == "Body1"
+
+
+@pytest.mark.parametrize("attrs, text", [
+    (dict(operation=0), "other than new body"),
+    (dict(continuity=3), "G0, G1 and G2"),
+    (dict(boundaryCurve=NS(pathEntities=[obj("SketchLine")])), "model edges"),
+    (dict(interiorRailsAndPoints=[1]), "interior rails"),
+])
+def test_patch_refuses_unrepresented_inputs_by_name(attrs, text):
+    from extract.features import extract_patch, Unsupported
+    base = dict(operation=3, continuity=0, interiorRailsAndPoints=None,
+                boundaryCurve=NS(pathEntities=[_edge((0, 0, 1))]))
+    base.update(attrs)
+    with pytest.raises(Unsupported, match=text):
+        extract_patch(NS(**base), "t1", "Patch1", False, _ctx())
+
+
+def test_stitch_reads_named_surface_bodies_and_tolerance():
+    from extract.features import extract_stitch, Unsupported
+    surfaces = [obj("BRepBody", name="A"), obj("BRepBody", name="B")]
+    entry = extract_stitch(NS(stitchSurfaces=surfaces, operation=3, tolerance=fakes.param(0.01)), "t1", "St", False, _ctx())
+    assert entry["surface_bodies"] == ["A", "B"] and entry["tolerance_mm"] == pytest.approx(0.1)
+    with pytest.raises(Unsupported, match="join"):
+        extract_stitch(NS(stitchSurfaces=surfaces, operation=0, tolerance=fakes.param(0.01)), "t1", "St", False, _ctx())
+
+
+def test_boundary_fill_reads_cells_or_refuses():
+    from extract.features import extract_boundary_fill, Unsupported
+    tools = [obj("BRepBody", name="A"), obj("BRepBody", name="B")]
+    cell = NS(pointOnCell=pt(1, 1, 1))
+    entry = extract_boundary_fill(NS(operation=3, tools=tools, bRepCells=[cell], isRemoveTools=True),
+                                  "t1", "BF", False, _ctx())
+    assert entry["tools"] == ["A", "B"] and entry["cells"] == [[10, 10, 10]] and entry["remove_tools"]
+    with pytest.raises(Unsupported, match="no point inside"):
+        extract_boundary_fill(NS(operation=3, tools=tools, bRepCells=[NS()]), "t1", "BF", False, _ctx())
+
+
+def test_new_kinds_validate_against_the_schema():
+    for name in ("split_tool_face", "split_face", "patch_stitch", "boundary_fill"):
+        path = os.path.join(os.path.dirname(__file__), "..", "models", name + ".json")
+        with open(path, encoding="utf-8") as f:
+            validate(json.load(f))

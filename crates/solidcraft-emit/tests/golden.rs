@@ -895,3 +895,37 @@ fn extrude_two_tapers_match_golden() {
     check("extrude_two_tapers");
     check("extrude_two_tapers_zero");
 }
+
+#[test]
+fn split_tool_face_matches_golden() {
+    check("split_tool_face");
+}
+
+#[test]
+fn split_face_matches_golden() {
+    check("split_face");
+}
+
+#[test]
+fn patch_stitch_matches_golden() {
+    check("patch_stitch");
+}
+
+#[test]
+fn boundary_fill_matches_golden() {
+    check("boundary_fill");
+}
+
+#[test]
+fn stitch_of_an_unnamed_body_is_refused() {
+    let mut model = read(repo_root().join("tests/models/patch_stitch.json"));
+    let stitch = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["kind"] == "stitch")
+        .unwrap();
+    stitch["surface_bodies"] = json!(["SurfA", "Unknown"]);
+    let emitted = emit(&model).expect("emit");
+    assert!(emitted.warnings.iter().any(|w| w.contains("stitch Stitch1")));
+}

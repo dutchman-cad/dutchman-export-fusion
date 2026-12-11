@@ -33,6 +33,10 @@ _FEATURES = {
 _FEATURES["PathPatternFeature"] = features.extract_path_pattern
 
 _FEATURES["ThickenFeature"] = features.extract_thicken
+_FEATURES["SplitFaceFeature"] = features.extract_split_face
+_FEATURES["PatchFeature"] = features.extract_patch
+_FEATURES["StitchFeature"] = features.extract_stitch
+_FEATURES["BoundaryFillFeature"] = features.extract_boundary_fill
 _FEATURES["RuleFilletFeature"] = features.extract_rule_fillet
 
 
@@ -98,7 +102,7 @@ def _extract_timeline(design, ctx):
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["body_name"] = features._body_name(entity)
-                if entry.get("kind") == "split" and not suppressed:
+                if entry.get("kind") == "split" and "plane" in entry and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["result_bodies"] = features.split_result_bodies(entity)
