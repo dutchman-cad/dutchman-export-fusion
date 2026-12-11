@@ -433,6 +433,10 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if type_name(es) not in ("ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"):
             raise Unsupported(f"{type_name(es)}: unresolved edge selection")
         if variable:
+            # The shared fillet command selects either variable radius or chord
+            # length. Emitting chord here would discard the endpoint radii.
+            if bool(getattr(es, "isChordLength", False)):
+                raise Unsupported("VariableRadiusFilletEdgeSet: chord-length variable radii cannot be represented by solid.fillet")
             if len(items(feature.edgeSets)) != 1 or options:
                 raise Unsupported("VariableRadiusFilletEdgeSet: multiple sets or setback corner")
             selected = items(getattr(es, "edges", None) or getattr(es, "entities", None))
