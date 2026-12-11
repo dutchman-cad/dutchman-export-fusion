@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export exact resolved sketch NURBS for supported fitted splines, control-point
+  splines, ellipses, elliptical arcs, and conics while preserving profile IDs.
+- Docs: describe profile curve coverage and evidence limits in README.md and NOTES.md.
+
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
