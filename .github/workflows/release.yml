@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # A pull request that changes packaging builds the full package as a dry run; only a tag push publishes.
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/package.py'
+      - 'scripts/release-notes.py'
   workflow_dispatch:
     inputs:
       tag:
@@ -28,11 +34,11 @@ jobs:
           - {runner: windows-latest, os: windows, suffix: '.exe'}
           - {runner: macos-latest, os: macos, suffix: ''}
     env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'pull_request' && 'v0.0.0-dryrun') || github.ref_name }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', inputs.tag || github.ref_name) }}
           persist-credentials: false
       - name: Select Rust
         run: rustup default 1.85.0
@@ -40,7 +46,10 @@ jobs:
         shell: bash
         run: |
           python scripts/test-package.py
-          python scripts/release-notes.py "$RELEASE_TAG" > release-body.md
+          # A pull request dry run has no versioned notes yet; a tag must have them.
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            python scripts/release-notes.py "$RELEASE_TAG" > release-body.md
+          fi
       - name: Build exporter
         run: cargo build --release -p dutchman-export-fusion
       - name: Package
