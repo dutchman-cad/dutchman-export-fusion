@@ -1533,3 +1533,12 @@ def test_hem_named_refusals(change, reason):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert all(text in entry['reason'] for text in ('HemFeature', 'Hem1', reason))
+
+
+def test_joint_origin_timeline_entry_is_skipped():
+    from extract import extract_design
+    design, _ = box_design()
+    entry = design.timeline.item(0)
+    entry.entity = fakes.obj('JointOrigin', name='Joint Origin1')
+    model = extract_design(fakes.fake_app(), design)
+    assert not [t for t in model['timeline'] if t.get('fusion_type') == 'JointOrigin']

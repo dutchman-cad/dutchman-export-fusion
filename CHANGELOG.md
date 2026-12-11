@@ -70,6 +70,10 @@ All notable changes to this project are listed here.
 - Map explicit full-edge single hems to sheet.hem with outer-face length, inner-radius gap, and flip. Refuse rolled, teardrop, double, and partial hems by name.
 - Docs: describe the hem contract and pending Fusion API verification in docs/fusion-hem.md and README.md.
 - Export construction planes, axes and points made in an assembly's root timeline. They now belong to the root component instead of refusing the whole export with "timeline feature has no component owner".
+- Export a Joint Origin as the frame it defines (origin point with its X/Y/Z offsets, axes from its geometry), and no longer refuse Joint Origin timeline entries in a part. A flipped or angled Joint Origin keeps its refusal.
+- Export sliders that slide along X or Y by rotating the joint frame so the slide axis is its Z; custom directions, or X/Y sliders with a joint offset or angle, keep their refusal.
+- Treat a nested occurrence as not grounded (Fusion has no grounded flag there) instead of refusing.
+- Docs: NOTES.md lists what each case does.
 
 ### Command line and install
 

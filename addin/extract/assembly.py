@@ -114,10 +114,16 @@ def extract_assembly(app, design):
                     joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
                 except Exception as exc:
                     refusals.append(f"{component.name}/{joint.name}: origin frames, limits and offsets: {exc}")
-        for joint in items(getattr(component, 'jointOrigins', None)):
-            refusals.append(f"{component.name}/{joint.name}: standalone JointOrigin is not supported")
+        for joint_origin in items(getattr(component, 'jointOrigins', None)):
+            # A joint origin is the frame joints reference; derive it once so one that cannot be
+            # read exactly is still refused by name.
+            try:
+                from .joints import origin
+                origin(joint_origin, SimpleNamespace(name=component.name))
+            except Exception as exc:
+                refusals.append(f"{component.name}/{joint_origin.name}: JointOrigin frame: {exc}")
 
-    def contents(component, ancestry):
+    def contents(component, ancestry, nested_in=False):
         key = token(component)
         if key in ancestry:
             raise ValueError(f"{component.name}: cyclic component hierarchy")
@@ -126,12 +132,14 @@ def extract_assembly(app, design):
         for occurrence in items(getattr(component, 'occurrences', None)):
             row = dict(name=str(occurrence.name),
                        suppressed=bool(getattr(occurrence, 'isSuppressed', False)),
-                       visible=bool(occurrence.isLightBulbOn), grounded=bool(occurrence.isGrounded) if component is root else False)
+                       visible=bool(occurrence.isLightBulbOn),
+                       # Fusion has no isGrounded for a sub-component occurrence; only the top level can be.
+                       grounded=False if nested_in else bool(occurrence.isGrounded))
             rows.append(row)
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
-                nested = contents(child, ancestry | {key})
+                nested = contents(child, ancestry | {key}, True)
                 has_part = bool(owned.get(token(child))) or bool(items(getattr(child, 'bRepBodies', None)))
                 if nested:
                     row['children'] = nested
