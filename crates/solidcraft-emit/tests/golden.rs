@@ -1172,3 +1172,8 @@ fn sheet_partial_bends_are_refused_by_name() {
         );
     }
 }
+
+#[test]
+fn assembly_nested_mate_matches_golden() {
+    check("assembly_nested_mate");
+}
