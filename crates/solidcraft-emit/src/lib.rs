@@ -954,6 +954,11 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if let Some(chain) = item.get("tangent_chain").and_then(Value::as_bool) {
         params["tangent_chain"] = json!(chain);
     }
+    // The body that owns the selected edges: without it a point on edges of two
+    // bodies is refused by the engine.
+    if let Some(body) = str_of(item, "body") {
+        params["body"] = json!(body);
+    }
     if let Some(kind) = str_of(item, "fillet_type") {
         if !["chord", "variable"].contains(&kind) || sets.len() != 1 {
             return Err(format!(
