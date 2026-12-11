@@ -713,3 +713,9 @@ fn variable_and_setback_fillet_goldens() {
     check("fillet_variable");
     check("fillet_setback");
 }
+
+#[test]
+fn rule_fillet_and_thicken_goldens() {
+    check("rule_fillet");
+    check("thicken");
+}

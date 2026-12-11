@@ -1183,6 +1183,52 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         sketches.insert(id.to_string(), name.to_string());
                     }
                 }
+                "thicken" => {
+                    let bodies = arr_of(item, "surface_bodies");
+                    let thickness = need_num(item, "thickness_mm", "thicken")?;
+                    if bodies.is_empty()
+                        || bodies
+                            .iter()
+                            .any(|b| b.as_str().map_or(true, str::is_empty))
+                        || thickness == 0.0
+                    {
+                        return Err(format!(
+                            "thicken {name}: named surface bodies and nonzero thickness required"
+                        ));
+                    }
+                    let symmetric = item
+                        .get("symmetric")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| format!("thicken {name}: symmetric mode required"))?;
+                    let operation = need_str(item, "operation", "thicken")?;
+                    if !["new", "join", "cut", "intersect"].contains(&operation) {
+                        return Err(format!("thicken {name}: unsupported operation"));
+                    }
+                    let mut params = json!({"name": name, "bodies": bodies,
+                        "thickness": thickness, "symmetric": symmetric, "operation": operation});
+                    for key in ["targets", "body_name"] {
+                        if let Some(value) = item.get(key) {
+                            params[key] = value.clone();
+                        }
+                    }
+                    for source in arr_of(item, "source_faces") {
+                        let point = need_val(source, "point", "thicken source face")?;
+                        if point.as_array().map_or(true, |p| {
+                            p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
+                        }) {
+                            return Err(format!("thicken {name}: source face point required"));
+                        }
+                        commands.push(cmd(
+                            "surface.offset",
+                            json!({
+                                "body": need_str(source, "body", "thicken source face")?,
+                                "faces": [point], "distance": 0, "chain": false,
+                                "body_name": need_str(source, "body_name", "thicken source face")?
+                            }),
+                        ));
+                    }
+                    commands.push(cmd("surface.thicken", params));
+                }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
                 "shell" => {
