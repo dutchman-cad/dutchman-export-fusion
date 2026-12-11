@@ -168,3 +168,10 @@ Partial-length threads retain a named refusal: length and offset alone do not
 establish which end Fusion started from. Other catalogue standards and
 non-cylindrical selections also retain named refusals. Real Fusion replay and
 body comparisons remain necessary to validate each exported design.
+Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
+accept evaluated face or vertex points, without a surface offset. Symmetric
+revolves use twice Fusion's per-side angle. Rectangular patterns accept homogeneous
+named features or bodies; faces, occurrences, and mixed seed kinds retain named
+refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
+quintic blend shape, so G2 fillets retain a named refusal rather than a shape
+approximation.

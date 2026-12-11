@@ -44,6 +44,10 @@ All notable changes to this project are listed here.
 - Read centered thin extrudes with Fusion's plural wall-location enum.
   Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
 - Docs: describe thin-wall coverage and placement limits in README.md.
+### Formats
+
+- Export Fusion one-sided to-object revolves from evaluated target points; retain symmetric angle support. Name unsupported mixed pattern seeds and explain G2 fillet refusals.
+- Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
 
 ### Command line and install
 
