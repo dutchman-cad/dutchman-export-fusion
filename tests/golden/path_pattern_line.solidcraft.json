@@ -1,0 +1,126 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            30
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            30
+          ],
+          [
+            0,
+            30
+          ]
+        ],
+        "ids": [
+          "l3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            30
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "l4"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Sketch1",
+        "name": "Seed",
+        "operation": "new",
+        "distance": 10.0,
+        "direction": "positive",
+        "profiles": [
+          {
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
+            ]
+          }
+        ],
+        "body_name": "Seed"
+      }
+    },
+    {
+      "command": "solid.pattern.rectangular",
+      "params": {
+        "features": [
+          "Seed"
+        ],
+        "dir1": [
+          1,
+          0,
+          0
+        ],
+        "count1": 3,
+        "distance1": "count_spacing",
+        "join": true,
+        "name": "Copies",
+        "spacing1": 10
+      }
+    }
+  ]
+}

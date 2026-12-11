@@ -812,7 +812,7 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
 
 
 @pytest.mark.parametrize('kind, option', [
-    ('PathPatternFeature', 'path placement'), ('CoilFeature', 'section shape'),
+    ('CoilFeature', 'section shape'),
     ('LoftFeature', 'rails'), ('CombineFeature', 'target/tool'),
     ('OffsetFacesFeature', 'signed distance'), ('PressPullFeature', 'resolved'),
     ('DraftFeature', 'pull direction'), ('ThickenFeature', 'thickness'),
@@ -851,3 +851,59 @@ def test_rectangular_pattern_unsupported_options(change, reason):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def path_pattern_feature(**changes):
+    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')],
+                  orientation=0, startPoint=fakes.param(0), quantity=fakes.param(3),
+                  distance=fakes.param(1), patternDistanceType=0,
+                  path=[NS(entity=obj('SketchLine', worldGeometry=obj(
+                      'Line3D', startPoint=pt(0, 0, 0), endPoint=pt(10, 0, 0))),
+                           isOpposedToEntity=False)])
+    values.update(changes)
+    return obj('PathPatternFeature', **values)
+
+
+def test_straight_path_pattern_matches_golden_model():
+    design, _ = box_design([fakes.timeline_object(path_pattern_feature(), 'Copies')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    with open(os.path.join(os.path.dirname(__file__), '..', 'models', 'path_pattern_line.json')) as f:
+        assert entry['parameters'] == json.load(f)['timeline'][-1]['parameters']
+    assert entry['kind'] == 'rectangular_pattern'
+    validate(model)
+
+
+@pytest.mark.parametrize('changes, option', [
+    ({'orientation': 1}, 'orientation'),
+    ({'startPoint': fakes.param(0.5)}, 'startPoint'),
+    ({'isSymmetric': True}, 'symmetric'),
+    ({'path': []}, 'path placement'),
+    ({'path': [NS(entity=obj('SketchArc', geometry=obj('Arc3D')))]}, 'curved'),
+    ({'distance': fakes.param(float('nan'))}, 'distance'),
+    ({'distance': fakes.param(20)}, 'finite path'),
+    ({'patternDistanceType': 99}, 'patternDistanceType'),
+    ({'quantity': fakes.param(1.5)}, 'quantity'),
+])
+def test_path_pattern_refuses_options(changes, option):
+    design, _ = box_design([fakes.timeline_object(path_pattern_feature(**changes), 'Copies')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert option in entry['reason']
+
+
+@pytest.mark.parametrize('distance, mode, opposed, expected', [
+    (2, 1, False, [1, 0, 0]),
+    (-1, 0, False, [-1, 0, 0]),
+    (1, 0, True, [-1, 0, 0]),
+])
+def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
+    feature = path_pattern_feature(distance=fakes.param(distance), patternDistanceType=mode)
+    feature.path[0].isOpposedToEntity = opposed
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'rectangular_pattern'
+    params = entry['parameters']
+    assert params['dir1'] == expected
+    assert params['extent1' if mode else 'spacing1'] == abs(distance) * 10
+    assert params['distance1'] == ('count_extent' if mode else 'count_spacing')

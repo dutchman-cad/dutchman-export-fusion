@@ -751,15 +751,64 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx):
             'suppressed': suppressed, 'parameters': params}
 
 
+def extract_path_pattern(feature, tid, name, suppressed, ctx):
+    """A single directed line with identical orientation is a linear pattern.
+
+    Do not flatten a chain or sample a curve: those change instance placement.
+    """
+    import math
+    if bool(getattr(feature, 'isSymmetric', False)):
+        raise Unsupported('PathPatternFeature symmetric distribution')
+    if getattr(feature, 'orientation', None) != 0:
+        raise Unsupported('PathPatternFeature orientation: only identical orientation is supported')
+    if param_value(getattr(feature, 'startPoint', None)) != 0:
+        raise Unsupported('PathPatternFeature startPoint: only an explicit zero offset is supported')
+    path = items(getattr(feature, 'path', None))
+    if len(path) != 1:
+        raise Unsupported('PathPatternFeature path placement: requires one straight path entity')
+    pe = path[0]
+    curve = getattr(pe, 'entity', None)
+    g = getattr(curve, 'worldGeometry', None)
+    if type_name(curve) == 'BRepEdge':
+        g = getattr(curve, 'geometry', None)
+    if type_name(g) != 'Line3D':
+        raise Unsupported('PathPatternFeature path placement: curved paths have no exact translation')
+    a, b = g.startPoint, g.endPoint
+    delta = [b.x - a.x, b.y - a.y, b.z - a.z]
+    length = math.sqrt(sum(v * v for v in delta))
+    if not math.isfinite(length) or length <= 0:
+        raise Unsupported('PathPatternFeature path placement: zero or non-finite line')
+    if bool(getattr(pe, 'isOpposedToEntity', False)):
+        delta = [-v for v in delta]
+    distance = param_value(getattr(feature, 'distance', None))
+    mode = getattr(feature, 'patternDistanceType', None)
+    if mode not in (0, 1):
+        raise Unsupported('PathPatternFeature patternDistanceType')
+    if distance is None or not math.isfinite(distance):
+        raise Unsupported('PathPatternFeature distance: missing or non-finite')
+    count = _pattern_count(feature.quantity)
+    extent = abs(distance) * (count - 1) if mode == 0 else abs(distance)
+    if extent > length + 1e-9:
+        raise Unsupported('PathPatternFeature distance: exceeds finite path length')
+    params = _pattern_selection(feature)
+    params.update({'dir1': [v / length * (-1 if distance < 0 else 1) for v in delta],
+                   'count1': count, 'distance1': 'count_spacing' if mode == 0 else 'count_extent',
+                   ('spacing1' if mode == 0 else 'extent1'): units.cm_to_mm(abs(distance)),
+                   'name': name})
+    return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
+            'suppressed': suppressed, 'parameters': params}
+
+
 def extract_unmapped_feature(feature, tid, name, suppressed, ctx):
     kind = type_name(feature)
     if kind == 'ThreadFeature':
-        mode = 'modeled' if bool(getattr(feature, 'isModeled', False)) else 'cosmetic'
+        flag = getattr(feature, 'isModeled', None)
+        mode = 'unknown isModeled' if flag is None else ('modeled' if flag else 'cosmetic')
         raise Unsupported(f'ThreadFeature {name}: {mode} thread; thread specification has no exact neutral translation')
     reasons = {
         'PathPatternFeature': 'path placement, orientation and spacing',
-        'CoilFeature': 'section shape, taper and end conditions',
-        'LoftFeature': 'rails, centerline and end conditions',
+        'CoilFeature': 'section shape, coil type, diameter, pitch/revolutions/height, taper and end conditions',
+        'LoftFeature': 'rails, centerline, section correspondence and end conditions',
         'CombineFeature': 'target/tool body identities and keep-tool policy',
         'OffsetFacesFeature': 'offset face topology and signed distance',
         'PressPullFeature': 'resolved offset/extrude operation',
