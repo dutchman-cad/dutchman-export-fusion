@@ -1,0 +1,145 @@
+{
+  "commands": [
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "L",
+        "expression": "40 mm"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            30
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            30
+          ],
+          [
+            0,
+            30
+          ]
+        ],
+        "ids": [
+          "l3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            30
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "l4"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "sheet.manage_rules",
+      "params": {
+        "name": "Dutchman Extrude1",
+        "thickness": 2,
+        "bend_radius": 2,
+        "k_factor": 0.44,
+        "unfold_method": "k_factor"
+      }
+    },
+    {
+      "command": "sheet.flange",
+      "params": {
+        "sketch": "Sketch1",
+        "name": "Extrude1",
+        "profiles": [
+          {
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
+            ]
+          }
+        ],
+        "type": "base",
+        "rule": "Dutchman Extrude1",
+        "flip": false
+      }
+    },
+    {
+      "command": "sheet.flange",
+      "params": {
+        "type": "edge",
+        "name": "Flange1",
+        "edges": [
+          [
+            20,
+            0,
+            2
+          ]
+        ],
+        "height": 10,
+        "angle": 90,
+        "radius": 2,
+        "position": "outside",
+        "height_from": "inner",
+        "flip": false,
+        "bend_relief_shape": "tear"
+      }
+    }
+  ]
+}

@@ -934,7 +934,6 @@ fn stitch_of_an_unnamed_body_is_refused() {
 }
 
 #[test]
-#[test]
 fn evaluated_construction_axes_and_points_need_no_replay_commands() {
     check("construction_axis");
     check("construction_point");
@@ -972,4 +971,64 @@ fn fusion_thread_and_chamfer_options_match_goldens() {
 #[test]
 fn spline_extrude_matches_golden() {
     check("spline_extrude");
+}
+
+#[test]
+fn shared_exporter_goldens() {
+    check("assembly_circular_occurrences");
+    check("assembly_feature_based_occurrences");
+    check("assembly_mirrored_occurrences");
+    check("assembly_rectangular_occurrences");
+    check("construction_plane_inventor");
+    check("extrude_disconnected");
+    check("extrude_to_body_face");
+    check("fusion_assembly");
+    check("inventor_derived_snapshot");
+    check("inventor_rib_normal_symmetric");
+    check("inventor_shell_both");
+    check("inventor_shell_closed");
+    check("inventor_shell_outside");
+    check("inventor_thicken_cut");
+    check("inventor_thread_reader");
+    check("joint_ball");
+    check("joint_ball_as_built");
+    check("joint_cylindrical");
+    check("joint_cylindrical_as_built");
+    check("joint_pin_slot");
+    check("joint_pin_slot_as_built");
+    check("joint_planar");
+    check("joint_planar_as_built");
+    check("joint_revolute");
+    check("joint_revolute_as_built");
+    check("joint_rigid_as_built");
+    check("joint_slider");
+    check("joint_slider_as_built");
+    check("mirror_bodies");
+    check("mirror_features");
+    check("rectangular_pattern_inventor_bodies");
+    check("rectangular_pattern_inventor_fitted");
+    check("rectangular_pattern_spacing");
+    check("sheet_flange_inner");
+    check("thicken_inventor");
+}
+
+// These inherited script fixtures have no source model in either exporter.
+#[test]
+fn standalone_golden_scripts_are_valid() {
+    for name in [
+        "annulus",
+        "crossed_arcs",
+        "extent_through_join",
+        "extent_to_face",
+        "revolve_partial",
+        "trimmed_circle",
+    ] {
+        let golden = read(repo_root().join(format!("tests/golden/{name}.solidcraft.json")));
+        let commands = golden["commands"].as_array().expect("script commands");
+        assert!(!commands.is_empty(), "{name}: empty script");
+        for command in commands {
+            assert!(command["command"].is_string(), "{name}: command name");
+            assert!(command["params"].is_object(), "{name}: command parameters");
+        }
+    }
 }

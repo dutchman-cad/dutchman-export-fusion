@@ -1408,6 +1408,16 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         ));
                     }
                     commands.push(cmd("surface.thicken", params));
+                    // Face copies are construction geometry, not source surface bodies.
+                    if item.get("remove_source_faces").and_then(Value::as_bool) == Some(true) {
+                        let copies: Vec<Value> = arr_of(item, "source_faces")
+                            .iter()
+                            .map(|source| source["body_name"].clone())
+                            .collect();
+                        if !copies.is_empty() {
+                            commands.push(cmd("solid.remove", json!({"bodies": copies})));
+                        }
+                    }
                 }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "surface_offset" => {
