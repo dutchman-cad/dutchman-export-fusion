@@ -84,6 +84,12 @@ is left out of the script. Suppressed features are left out too.
 This is a first version. It has been exercised against hand-written models and recorded
 inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
 
+Full-length ISO metric and ANSI Unified thread features preserve their designation,
+tolerance class, handedness, and modeled or cosmetic setting in `solid.thread`. Inch
+designations stay in inches. A missing cylindrical face selection or an unavailable
+partial-length start end produces a named refusal. Fusion API face selection still
+needs verification in a live Fusion session.
+
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
 

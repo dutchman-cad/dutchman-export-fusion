@@ -1258,3 +1258,34 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+@pytest.mark.parametrize('modeled', [False, True])
+@pytest.mark.parametrize('cls', ['2A', '2B'])
+@pytest.mark.parametrize('member', ['inputCylindricalFaces', 'threadedFaces'])
+def test_unified_thread_preserves_inch_specification(modeled, cls, member):
+    face = obj('BRepFace', geometry=obj('Cylinder'), body=NS(name='Body1'),
+               pointOnFace=pt(1, 0, 0.1))
+    feature = obj('ThreadFeature', isModeled=modeled, isFullLength=True,
+                  threadInfo=NS(threadType='ANSI Unified Screw Threads',
+                                threadDesignation='5/16-24 UNF', threadClass=cls,
+                                isRightHanded=True), **{member: [face]})
+    design, _ = box_design([fakes.timeline_object(feature, 'UnifiedThread')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'thread'
+    assert entry['parameters'] == dict(faces=[dict(body='Body1', point=[10, 0, 1])],
+                                     designation='5/16-24 UNF', modeled=modeled,
+                                     hand='right', **{'class': cls})
+
+
+@pytest.mark.parametrize('selection, reason', [
+    ({}, 'missing inputCylindricalFaces and threadedFaces'),
+    ({'inputCylindricalFaces': []}, 'empty cylindrical face selection'),
+])
+def test_thread_missing_selection_is_named(selection, reason):
+    feature = obj('ThreadFeature', isModeled=False, isFullLength=True,
+                  threadInfo=NS(threadType='ANSI Unified Screw Threads'), **selection)
+    design, _ = box_design([fakes.timeline_object(feature, 'MissingSelection')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']

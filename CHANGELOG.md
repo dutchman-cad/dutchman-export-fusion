@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export ANSI Unified thread designations, classes, handedness, and modeled or cosmetic settings.
+- Read cylindrical thread face selections defensively and name unavailable selections.
+- Docs: describe thread coverage and live Fusion verification limits in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

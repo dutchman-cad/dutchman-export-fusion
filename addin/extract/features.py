@@ -1007,14 +1007,20 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     modeled = _required(feature, 'isModeled')
     if not isinstance(modeled, bool):
         raise Unsupported(f'ThreadFeature {name}: unknown isModeled')
-    # A catalogue name is not necessarily a SolidCraft series key. Only this
-    # verified common standard is currently translated.
+    # These catalogues use designations accepted by solid.thread; do not
+    # convert inch sizes to metric or infer a series from the face diameter.
     standard = str(_required(info, 'threadType'))
-    if standard != 'ISO Metric profile':
+    if standard not in ('ISO Metric profile', 'ANSI Unified Screw Threads'):
         raise Unsupported(f'ThreadFeature {name}: standard {standard}')
-    faces = items(_required(feature, 'threadedFaces'))
+    faces_value = getattr(feature, 'inputCylindricalFaces', None)
+    if faces_value is None:
+        faces_value = getattr(feature, 'threadedFaces', None)
+    if faces_value is None:
+        raise Unsupported(f'ThreadFeature {name}: cylindrical face selection unavailable '
+                          '(missing inputCylindricalFaces and threadedFaces)')
+    faces = items(faces_value)
     if not faces:
-        raise Unsupported(f'ThreadFeature {name}: no threadedFaces')
+        raise Unsupported(f'ThreadFeature {name}: empty cylindrical face selection')
     picks = []
     for face in faces:
         if type_name(face.geometry) != 'Cylinder':
