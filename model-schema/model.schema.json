@@ -798,9 +798,9 @@
     "extrude": {
       "properties": {
         "body_name": {
-          "type": "string",
+          "type": ["string", "null"],
           "minLength": 1,
-          "description": "The name of the body a new-body extrude creates."
+          "description": "The name of the body a new-body extrude creates; null when the source names none."
         },
         "kind": {
           "const": "extrude"
