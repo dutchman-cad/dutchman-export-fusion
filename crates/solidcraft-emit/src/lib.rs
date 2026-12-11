@@ -1861,7 +1861,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }
                         _ => {
                             return Err(
-                                "Split: face split takes exactly one tool, a plane or a sketch"
+                                "Split: face split needs one tool: either a plane or a sketch"
                                     .into(),
                             )
                         }
