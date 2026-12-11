@@ -1385,6 +1385,19 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     commands.push(cmd("surface.thicken", params));
                 }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
+                "surface_offset" => {
+                    let faces = need_val(item, "faces", "surface_offset")?;
+                    if faces.as_array().map_or(true, |a| a.is_empty() || a.iter().any(|p|
+                        p.as_array().map_or(true, |v| v.len() != 3 || v.iter().any(|n| !n.is_number())))) {
+                        return Err(format!("surface_offset {name}: numeric face points required"));
+                    }
+                    commands.push(cmd("surface.offset", json!({
+                        "name": name, "body": need_str(item, "body", "surface_offset")?,
+                        "body_name": need_str(item, "body_name", "surface_offset")?,
+                        "faces": faces, "distance": need_num(item, "distance_mm", "surface_offset")?,
+                        "chain": false
+                    })));
+                }
                 "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
                 "shell" => {
                     commands.push(cmd(

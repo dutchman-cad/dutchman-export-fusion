@@ -321,6 +321,7 @@
             "sheet_flange",
             "combine",
             "offset_faces",
+            "surface_offset",
             "thicken",
             "coil_native",
             "thread",
@@ -443,6 +444,9 @@
         },
         {
           "$ref": "#/$defs/offset_faces"
+        },
+        {
+          "$ref": "#/$defs/surface_offset"
         },
         {
           "$ref": "#/$defs/thicken"
@@ -1944,6 +1948,39 @@
         }
       },
       "additionalProperties": false
+    },
+    "surface_offset": {
+      "type": "object",
+      "required": [
+        "kind",
+        "body",
+        "body_name",
+        "faces",
+        "distance_mm"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_offset"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "distance_mm": {
+          "type": "number"
+        }
+      }
     }
   }
 }
