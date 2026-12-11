@@ -908,6 +908,10 @@
         "taper_deg": {
           "type": "number",
           "description": "Only 0 is carried over."
+        },
+        "start_offset_mm": {
+          "type": "number",
+          "description": "Signed start-plane offset along sketch normal, in mm."
         }
       },
       "required": [

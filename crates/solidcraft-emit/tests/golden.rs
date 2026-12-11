@@ -712,4 +712,43 @@ fn loft_guides_resolve_timeline_sketch_ids() {
 fn variable_and_setback_fillet_goldens() {
     check("fillet_variable");
     check("fillet_setback");
+    check("inventor_fillet_variable");
+    check("inventor_fillet_setback");
 }
+
+#[test]
+fn coil_native_inventor_matches_golden() {
+    check("coil_native_inventor");
+}
+
+#[test]
+fn inventor_extrusion_options_match_goldens() {
+    for name in [
+        "inventor_from_to",
+        "inventor_to_plane",
+        "inventor_distance_from_plane",
+        "inventor_two_sides",
+    ] {
+        check(name);
+    }
+}
+
+#[test]
+fn sheet_flange_reverse_matches_golden() {
+    check("sheet_flange_reverse");
+}
+
+#[test]
+fn inventor_corner_round_matches_golden() {
+    check("inventor_corner_round");
+}
+}
+
+#[test]
+fn mirror_bodies_offset_matches_golden() { check("mirror_bodies_offset"); }
+
+#[test]
+fn rectangular_pattern_suppressed_matches_golden() { check("rectangular_pattern_suppressed"); }
+
+#[test]
+fn circular_pattern_suppressed_matches_golden() { check("circular_pattern_suppressed"); }

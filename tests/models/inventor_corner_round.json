@@ -1,0 +1,170 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "inventor",
+    "app_version": "2.0.0",
+    "document": "synthetic sheet corner rounds"
+  },
+  "units": "mm",
+  "parameters": [
+    {
+      "name": "L",
+      "kind": "user",
+      "expression": "40 mm",
+      "unit": "mm",
+      "quantity": "length",
+      "value": 40.0
+    }
+  ],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            40,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "l2",
+          "start": [
+            40,
+            0
+          ],
+          "end": [
+            40,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "l3",
+          "start": [
+            40,
+            30
+          ],
+          "end": [
+            0,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "l4",
+          "start": [
+            0,
+            30
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Extrude1",
+      "kind": "sheet_face",
+      "suppressed": false,
+      "sketch": "t1",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "l1",
+                "l2",
+                "l3",
+                "l4"
+              ]
+            }
+          ]
+        }
+      ],
+      "thickness_mm": 2,
+      "bend_radius_mm": 2,
+      "k_factor": 0.44,
+      "flip": false
+    },
+    {
+      "id": "round1",
+      "name": "Corner Round1",
+      "kind": "fillet",
+      "suppressed": false,
+      "edge_sets": [
+        {
+          "radius_mm": 3,
+          "edges": [
+            {
+              "point": [
+                0,
+                0,
+                1
+              ]
+            },
+            {
+              "point": [
+                40,
+                0,
+                1
+              ]
+            },
+            {
+              "point": [
+                40,
+                30,
+                1
+              ]
+            },
+            {
+              "point": [
+                0,
+                30,
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bodies": [],
+  "warnings": []
+}
