@@ -1262,11 +1262,6 @@ fn flatten_placements(
         } else {
             format!("{path}/{name}")
         };
-        if item["visible"].as_bool() != Some(true) {
-            return Err(format!(
-                "{name}: hidden occurrence cannot preserve assembly mass"
-            ));
-        }
         let values = item["matrix_mm"]
             .as_array()
             .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
@@ -1287,12 +1282,14 @@ fn flatten_placements(
             leaf["matrix_mm"] = json!(world);
             leaves.push(leaf);
         } else {
-            leaves.extend(flatten_placements(
-                arr_of(item, "children"),
-                &world,
-                &name,
-                depth + 1,
-            )?);
+            let mut children =
+                flatten_placements(arr_of(item, "children"), &world, &name, depth + 1)?;
+            if item["visible"].as_bool() == Some(false) {
+                for child in &mut children {
+                    child["visible"] = json!(false);
+                }
+            }
+            leaves.extend(children);
         }
     }
     Ok(leaves)
@@ -1347,8 +1344,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                 let component = format!("__inv_component_{id}");
                 let mut occurrence = format!("{component}:1");
                 if !visible {
-                    return Err(format!(
-                        "{name}: hidden occurrence cannot preserve assembly mass with the current visibility mapping; show it in Inventor and export again"
+                    self.warnings.push(format!(
+                        "{name}: hidden occurrence placed; SolidCraft 0.61 has no occurrence visibility command"
                     ));
                 }
                 if let Some(doc) = item["document"].as_str() {
@@ -2277,12 +2274,13 @@ mod nested_placement_tests {
             compose_placement(&ab, &c),
             [-1., 0., 0., 14., 0., 0., 1., 27., 0., 1., 0., 40.]
         );
-        let tree = json!([{"name":"outer", "visible":true, "matrix_mm":a,"children":[
+        let tree = json!([{"name":"outer", "visible":false, "matrix_mm":a,"children":[
             {"name":"middle", "visible":true,"matrix_mm":b,"children":[
                 {"name":"leaf", "visible":true,"grounded":false,"matrix_mm":c,"document":"part"}]}]}]);
         let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
         let leaves = flatten_placements(tree.as_array().unwrap(), &identity, "", 0).unwrap();
         assert_eq!(leaves.len(), 1);
+        assert_eq!(leaves[0]["visible"], json!(false));
         assert_eq!(leaves[0]["name"], "outer/middle/leaf");
         assert_eq!(
             leaves[0]["matrix_mm"],

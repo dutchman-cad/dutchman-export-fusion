@@ -652,10 +652,10 @@ fn assembly_suppressed_unresolved_reference_is_not_dereferenced() {
 }
 
 #[test]
-fn assembly_hidden_occurrence_refuses_by_name() {
+fn assembly_hidden_occurrence_reports_by_name() {
     let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
     model["assembly"]["occurrences"][0]["visible"] = json!(false);
-    assert!(emit(&model).unwrap_err().contains("block: hidden"));
+    assert!(emit(&model).unwrap().warnings[0].contains("block: hidden"));
 }
 
 #[test]
@@ -1181,4 +1181,17 @@ fn assembly_nested_mate_matches_golden() {
 #[test]
 fn sheet_hem_matches_golden() {
     check("sheet_hem");
+}
+
+#[test]
+fn hidden_occurrence_keeps_geometry_and_reports_visibility_loss() {
+    let model = read(repo_root().join("tests/models/assembly_hidden.json"));
+    let expected = read(repo_root().join("tests/golden/assembly_hidden.solidcraft.json"));
+    let result = emit(&model).unwrap();
+    assert_eq!(
+        normalize_numbers(&result.script),
+        normalize_numbers(&expected)
+    );
+    assert_eq!(result.warnings.len(), 1);
+    assert!(result.warnings[0].contains("hidden occurrence placed"));
 }
