@@ -948,3 +948,39 @@ def test_batch3_invalid_inputs_refuse(kind, attrs, reason):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def test_variable_fillet_evaluated_endpoints():
+    from extract.features import extract_fillet
+    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), startVertex=NS(geometry=pt(0, 0, 1)))
+    feature = obj('FilletFeature', edgeSets=[obj('VariableRadiusFilletEdgeSet',
+        edges=[edge], startRadius=0.1, endRadius=0.2)])
+    result = extract_fillet(feature, 'v', 'Variable', False, None)
+    assert result['fillet_type'] == 'variable'
+    assert result['start'] == [0, 0, 10]
+    assert result['radius2_mm'] == 2
+    assert result['tangent_chain'] is False
+
+
+@pytest.mark.parametrize('kind,attrs,key,expected', [
+    ('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'distance2_mm', 2),
+    ('DistanceAndAngleChamferEdgeSet', {'angle': math.pi/4}, 'angle_deg', 45),
+])
+def test_asymmetric_chamfer_reference(kind, attrs, key, expected):
+    from extract.features import extract_chamfer
+    top = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,0,1))))
+    side = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,-1,0))))
+    edge = obj('BRepEdge', pointOnEdge=pt(2,0,1), faces=[side, top])
+    es = obj(kind, distanceOne=0.1, edges=[edge], referenceFace=top, **attrs)
+    result = extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
+    assert result['reference_flip'] is False
+    assert result[key] == pytest.approx(expected)
+    es.isFlipped = True
+    assert extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)['reference_flip'] is True
+
+
+def test_press_pull_resolved_offset():
+    from extract.features import extract_press_pull
+    face = obj('BRepFace', pointOnFace=pt(2,0,1))
+    feature = NS(resolvedFeature=obj('OffsetFacesFeature', faces=[face], distance=-0.1))
+    assert extract_press_pull(feature, 'p', 'Press', False, None)['distance_mm'] == -1

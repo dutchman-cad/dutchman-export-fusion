@@ -645,3 +645,9 @@ fn fusion_batch3_matches_goldens() {
         check(name);
     }
 }
+
+#[test]
+fn variable_and_setback_fillet_goldens() {
+    check("fillet_variable");
+    check("fillet_setback");
+}

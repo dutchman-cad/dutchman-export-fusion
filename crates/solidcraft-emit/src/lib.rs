@@ -800,12 +800,36 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         params["tangent_chain"] = json!(chain);
     }
     if let Some(kind) = str_of(item, "fillet_type") {
-        if kind != "chord" || sets.len() != 1 {
+        if !["chord", "variable"].contains(&kind) || sets.len() != 1 {
             return Err(format!(
                 "{what}: unsupported fillet_type or multiple chord edge sets"
             ));
         }
         params["type"] = json!(kind);
+    }
+    if str_of(item, "fillet_type") == Some("variable") {
+        let end = need_num(item, "radius2_mm", &what)?;
+        if end < 0.0 { return Err(format!("{what}: negative end radius")); }
+        let start = need_val(item, "start", &what)?;
+        if start.as_array().map_or(true, |p| p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())) {
+            return Err(format!("{what}: start requires three coordinates"));
+        }
+        params["radius2"] = json!(end);
+        params["start"] = need_val(item, "start", &what)?.clone();
+        if let Some(mid) = item.get("mid") { params["mid"] = mid.clone(); }
+        if let Some(smooth) = item.get("smooth") { params["smooth"] = smooth.clone(); }
+    }
+    if let Some(corner) = item.get("corner") {
+        if sets.len() != 1 || item.get("fillet_type").is_some() {
+            return Err(format!("{what}: corner policy requires one constant radius"));
+        }
+        params["corner"] = corner.clone();
+    }
+    if let Some(setbacks) = item.get("setbacks") {
+        if sets.len() != 1 || item.get("fillet_type").is_some() {
+            return Err(format!("{what}: setbacks require one constant radius"));
+        }
+        params["setbacks"] = setbacks.clone();
     }
     if sets.len() > 1 {
         params["edge_radii"] = json!(radii);

@@ -163,3 +163,6 @@ def extract_design(app, design):
 
 _FEATURES["CombineFeature"] = features.extract_combine
 _FEATURES["OffsetFacesFeature"] = features.extract_offset_faces
+
+_FEATURES["PressPullFeature"] = features.extract_press_pull
+_FEATURES["OffsetFacesFeature"] = features.extract_offset_faces
