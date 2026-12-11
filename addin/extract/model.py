@@ -33,7 +33,7 @@ _FEATURES = {
 _FEATURES["PathPatternFeature"] = features.extract_path_pattern
 
 for _kind in ("ThreadFeature", "CoilFeature", "LoftFeature",
-              "CombineFeature", "OffsetFacesFeature", "PressPullFeature", "DraftFeature",
+              "PressPullFeature", "DraftFeature",
               "ThickenFeature", "RibFeature", "WebFeature", "EmbossFeature", "RuleFilletFeature"):
     _FEATURES[_kind] = features.extract_unmapped_feature
 
@@ -160,3 +160,6 @@ def extract_design(app, design):
         return _extract_part(app, design)
     from .assembly import extract_assembly
     return extract_assembly(app, design)
+
+_FEATURES["CombineFeature"] = features.extract_combine
+_FEATURES["OffsetFacesFeature"] = features.extract_offset_faces

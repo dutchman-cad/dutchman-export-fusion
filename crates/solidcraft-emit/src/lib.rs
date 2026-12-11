@@ -799,6 +799,12 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if let Some(chain) = item.get("tangent_chain").and_then(Value::as_bool) {
         params["tangent_chain"] = json!(chain);
     }
+    if let Some(kind) = str_of(item, "fillet_type") {
+        if kind != "chord" || sets.len() != 1 {
+            return Err(format!("{what}: unsupported fillet_type or multiple chord edge sets"));
+        }
+        params["type"] = json!(kind);
+    }
     if sets.len() > 1 {
         params["edge_radii"] = json!(radii);
         params["tangent_chain"] = json!(false);
@@ -1070,6 +1076,37 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                             "tangent_chain": false,
                         }),
                     ));
+                }
+                "combine" => {
+                    let target = need_str(item, "target", "combine")?;
+                    let tools = arr_of(item, "tools");
+                    let operation = need_str(item, "operation", "combine")?;
+                    if !matches!(operation, "join" | "cut" | "intersect")
+                        || tools.is_empty()
+                        || tools.iter().any(|t| t.as_str().map_or(true, |n| n.is_empty() || n == target))
+                    {
+                        return Err("combine: invalid operation or target/tool identities".into());
+                    }
+                    let keep = item.get("keep_tools").and_then(Value::as_bool)
+                        .ok_or("combine: keep_tools must be explicit")?;
+                    commands.push(cmd("solid.combine", json!({"name": name,
+                        "target": target, "tools": tools, "operation": operation, "keep_tools": keep})));
+                    if !keep {
+                        for tool in tools {
+                            if let Some(tool) = tool.as_str() {
+                                named_bodies.remove(tool);
+                            }
+                        }
+                    }
+                }
+                "offset_faces" => {
+                    let faces = arr_of(item, "faces");
+                    if faces.is_empty() || faces.iter().any(|p| p.as_array().map_or(true,
+                        |a| a.len() != 3 || a.iter().any(|v| v.as_f64().is_none()))) {
+                        return Err("offset_faces: explicit numeric face points required".into());
+                    }
+                    commands.push(cmd("solid.offset_face", json!({"name": name,
+                        "faces": faces, "distance": need_num(item, "distance_mm", "offset_faces")?})));
                 }
                 "chamfer" => emit_chamfer(item, &mut commands)?,
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,

@@ -311,7 +311,9 @@
             "rectangular_pattern",
             "circular_pattern",
             "coil",
-            "sheet_flange"
+            "sheet_flange",
+            "combine",
+            "offset_faces"
           ]
         },
         "suppressed": {
@@ -420,6 +422,12 @@
         },
         {
           "$ref": "#/$defs/sheet_flange"
+        },
+        {
+          "$ref": "#/$defs/combine"
+        },
+        {
+          "$ref": "#/$defs/offset_faces"
         }
       ]
     },
@@ -1001,6 +1009,11 @@
               }
             }
           }
+        },
+        "fillet_type": {
+          "enum": [
+            "chord"
+          ]
         }
       },
       "required": [
@@ -1326,6 +1339,67 @@
         }
       },
       "additionalProperties": false
+    },
+    "combine": {
+      "type": "object",
+      "required": [
+        "kind",
+        "target",
+        "tools",
+        "operation",
+        "keep_tools"
+      ],
+      "properties": {
+        "kind": {
+          "const": "combine"
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "operation": {
+          "enum": [
+            "join",
+            "cut",
+            "intersect"
+          ]
+        },
+        "keep_tools": {
+          "type": "boolean"
+        }
+      }
+    },
+    "offset_faces": {
+      "type": "object",
+      "required": [
+        "kind",
+        "distance_mm",
+        "faces"
+      ],
+      "properties": {
+        "kind": {
+          "const": "offset_faces"
+        },
+        "distance_mm": {
+          "type": "number"
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        }
+      }
     }
   }
 }

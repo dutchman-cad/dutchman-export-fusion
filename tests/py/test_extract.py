@@ -237,11 +237,14 @@ def test_modern_extrude_extent_one():
         "type": "distance", "distance_mm": 4.0, "direction": "symmetric"}
 
 
-def test_chord_fillet_refuses_with_reason():
-    fillet = obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet", isChordLength=True)])
-    design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
+def test_chord_fillet_matches_shared_model():
+    fillet = obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet",
+        isChordLength=True, radius=fakes.param(0.1), edges=[obj("BRepEdge", pointOnEdge=pt(2,0,1))])])
+    design, _ = box_design([fakes.timeline_object(fillet, "fillet_chord")])
     model = extract_design(fakes.fake_app(), design)
-    assert "chord-length" in model["timeline"][-1]["reason"]
+    assert model['timeline'][-1]['fillet_type'] == 'chord'
+    assert model['timeline'][-1]['edge_sets'][0]['radius_mm'] == 1
+    validate(model)
 
 
 @pytest.mark.parametrize("kind, reason", [("BaseFeature", "body collection is unavailable"),
@@ -813,8 +816,8 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
 
 @pytest.mark.parametrize('kind, option', [
     ('CoilFeature', 'section shape'),
-    ('LoftFeature', 'rails'), ('CombineFeature', 'target/tool'),
-    ('OffsetFacesFeature', 'signed distance'), ('PressPullFeature', 'resolved'),
+    ('LoftFeature', 'rails'),
+    ('PressPullFeature', 'resolved'),
     ('DraftFeature', 'pull direction'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
     ('EmbossFeature', 'wrapping'), ('RuleFilletFeature', 'rule selection'),
@@ -907,3 +910,41 @@ def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
     assert params['dir1'] == expected
     assert params['extent1' if mode else 'spacing1'] == abs(distance) * 10
     assert params['distance1'] == ('count_extent' if mode else 'count_spacing')
+
+
+@pytest.mark.parametrize('operation', [0, 1, 2])
+@pytest.mark.parametrize('keep', [False, True])
+def test_combine_reader(operation, keep):
+    feature = obj('CombineFeature', targetBody=obj('BRepBody', name='Target'),
+        toolBodies=[obj('BRepBody', name='Tool')], operation=operation, isKeepToolBodies=keep)
+    design, _ = box_design([fakes.timeline_object(feature, 'Combine')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'combine'
+    assert entry['target'] == 'Target' and entry['tools'] == ['Tool']
+    assert entry['operation'] == ['join','cut','intersect'][operation]
+    assert entry['keep_tools'] == keep
+    validate(model)
+
+
+@pytest.mark.parametrize('distance', [-0.1, 0, 0.1])
+def test_offset_faces_reader(distance):
+    feature = obj('OffsetFacesFeature', distance=fakes.param(distance),
+        faces=[obj('BRepFace', pointOnFace=pt(2,1.5,1))])
+    design, _ = box_design([fakes.timeline_object(feature, 'Offset')])
+    model = extract_design(fakes.fake_app(), design)
+    assert model['timeline'][-1]['distance_mm'] == distance * 10
+    assert model['timeline'][-1]['faces'] == [[20,15,10]]
+    validate(model)
+
+
+@pytest.mark.parametrize('kind, attrs, reason', [
+    ('CombineFeature', {}, 'target/tool'),
+    ('CombineFeature', {'isNewComponent': True}, 'new component'),
+    ('OffsetFacesFeature', {}, 'face selections'),
+])
+def test_batch3_invalid_inputs_refuse(kind, attrs, reason):
+    design, _ = box_design([fakes.timeline_object(obj(kind, **attrs), 'Invalid')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
