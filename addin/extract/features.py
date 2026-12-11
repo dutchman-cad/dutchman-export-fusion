@@ -32,7 +32,7 @@ def _operation(feature, ctx, name):
 
 
 def _target_point(definition):
-    target = getattr(definition, "entity", None)
+    target = getattr(definition, "entity", None) or getattr(definition, "toEntity", None)
     if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
         raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
     point = getattr(target, "pointOnFace", None)
@@ -315,7 +315,7 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
-    if type_name(definition) == "ToEntityExtentDefinition":
+    if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
         return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
                 "sketch": sketch_id, "profiles": refs, "axis": axis_model,
                 "to_point_mm": _target_point(definition), "angle_deg": 360,
@@ -413,7 +413,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
 
 def extract_fillet(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isG2", False)):
-        raise Unsupported("curvature (G2) fillet continuity")
+        raise Unsupported("curvature (G2) fillet continuity: Fusion blend shape has no exact SolidCraft quintic mapping")
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
         corners = items(_required(feature, "setbackVertices"))
@@ -445,7 +445,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             options.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
                            start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
         if int(getattr(es, "continuity", 1) or 1) != 1:
-            raise Unsupported("curvature (G2) fillet continuity")
+            raise Unsupported("curvature (G2) fillet continuity: Fusion blend shape has no exact SolidCraft quintic mapping")
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
@@ -789,7 +789,9 @@ def _pattern_selection(feature):
     elif all(type_name(e).endswith('Feature') for e in entities):
         key = 'features'
     else:
-        raise Unsupported('pattern mixed, face, or occurrence selections')
+        raise Unsupported('pattern mixed, face, or occurrence selections: ' +
+                          ', '.join(type_name(e) + ' ' + str(e.name) for e in entities) +
+                          '; SolidCraft requires a homogeneous named feature, body, or component selection')
     if items(getattr(feature, 'suppressedElements', None)):
         raise Unsupported('pattern suppressed elements')
     return {key: [str(e.name) for e in entities], 'join': key == 'features'}

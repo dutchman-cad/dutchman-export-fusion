@@ -107,3 +107,11 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
+accept evaluated face or vertex points, without a surface offset. Symmetric
+revolves use twice Fusion's per-side angle. Rectangular patterns accept homogeneous
+named features or bodies; faces, occurrences, and mixed seed kinds retain named
+refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
+quintic blend shape, so G2 fillets retain a named refusal rather than a shape
+approximation.

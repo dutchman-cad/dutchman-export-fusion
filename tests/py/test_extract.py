@@ -1258,3 +1258,28 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+@pytest.mark.parametrize('extent,field', [('OneSideToExtentDefinition', 'toEntity'),
+                                         ('ToEntityExtentDefinition', 'entity')])
+def test_revolve_to_object_extent_aliases(extent, field):
+    design, sketch = box_design()
+    design.timeline.item(1).entity = obj('RevolveFeature',
+        profile=fakes.profile_for(sketch), operation=3,
+        axis=sketch.sketchCurves.sketchLines[0],
+        extentDefinition=obj(extent, **{field: NS(pointOnFace=pt(0, 1, 1))}))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'revolve'
+    assert entry['to_point_mm'] == [0, 10, 10]
+
+
+@pytest.mark.parametrize('kinds', [('BRepFace',), ('Occurrence',),
+                                  ('ExtrudeFeature', 'BRepFace'),
+                                  ('ExtrudeFeature', 'BRepBody')])
+def test_pattern_refuses_unsupported_seeds_by_name(kinds):
+    from extract.features import _pattern_selection, Unsupported
+    seeds = [obj(kind, name='Seed' + str(i)) for i, kind in enumerate(kinds)]
+    with pytest.raises(Unsupported) as error:
+        _pattern_selection(NS(inputEntities=seeds))
+    for i, kind in enumerate(kinds):
+        assert kind + ' Seed' + str(i) in str(error.value)
