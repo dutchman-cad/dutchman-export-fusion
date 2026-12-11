@@ -319,7 +319,16 @@ fn profiles_param(item: &Value) -> Option<Value> {
 fn validate_region_selection(item: &Value) -> Result<(), String> {
     let profiles = arr_of(item, "profiles");
     let source_count = item.get("source_region_count").and_then(Value::as_u64);
-    let mixed = profiles.iter().any(|p| p.get("point").is_some()) && !uses_points(item);
+    // Mixing loops and points is only exact when every point-picked profile is also one
+    // closed outer loop: then the loop bounds exactly that region and the point can go.
+    let simple_loop = |p: &Value| {
+        let loops = arr_of(p, "loops");
+        loops.len() == 1 && loops[0].get("outer").and_then(Value::as_bool) == Some(true)
+    };
+    let mixed = !uses_points(item)
+        && profiles
+            .iter()
+            .any(|p| p.get("point").is_some() && !simple_loop(p));
     if mixed || source_count.is_some_and(|count| count > profiles.len() as u64) {
         return Err("profile_region_selection_mismatch: source regions cannot become fewer or larger loop selections".into());
     }
