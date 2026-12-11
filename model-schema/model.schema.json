@@ -122,7 +122,11 @@
         "operation"
       ],
       "properties": {
-        "twist_deg": {"type": "number", "minimum": -1440, "maximum": 1440},
+        "twist_deg": {
+          "type": "number",
+          "minimum": -1440,
+          "maximum": 1440
+        },
         "kind": {
           "const": "sweep"
         },
@@ -334,7 +338,10 @@
             "draft",
             "loft",
             "rib",
-            "web"
+            "web",
+            "scale",
+            "replace_face",
+            "move_face"
           ]
         },
         "suppressed": {
@@ -419,8 +426,12 @@
         {
           "$ref": "#/$defs/construction_plane"
         },
-        {"$ref": "#/$defs/construction_axis"},
-        {"$ref": "#/$defs/construction_point"},
+        {
+          "$ref": "#/$defs/construction_axis"
+        },
+        {
+          "$ref": "#/$defs/construction_point"
+        },
         {
           "$ref": "#/$defs/unsupported"
         },
@@ -487,6 +498,15 @@
         },
         {
           "$ref": "#/$defs/web"
+        },
+        {
+          "$ref": "#/$defs/scale"
+        },
+        {
+          "$ref": "#/$defs/replace_face"
+        },
+        {
+          "$ref": "#/$defs/move_face"
         }
       ]
     },
@@ -1312,8 +1332,7 @@
         "tip_angle_deg": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "maximum": 180,
-          "description": "Included drill-point angle; 180 denotes a flat bottom."
+          "maximum": 180
         },
         "counterbore_diameter_mm": {
           "type": "number"
@@ -1326,11 +1345,6 @@
         },
         "countersink_angle_deg": {
           "type": "number"
-        },
-        "tip_angle_deg": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "maximum": 180
         },
         "thread": {
           "type": "object",
@@ -2192,6 +2206,124 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "scale": {
+      "type": "object",
+      "required": [
+        "kind",
+        "bodies",
+        "factors",
+        "origin"
+      ],
+      "properties": {
+        "kind": {
+          "const": "scale"
+        },
+        "bodies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "factors": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "origin": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "replace_face": {
+      "type": "object",
+      "required": [
+        "kind",
+        "faces",
+        "target"
+      ],
+      "properties": {
+        "kind": {
+          "const": "replace_face"
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "origin",
+            "normal"
+          ],
+          "properties": {
+            "origin": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "normal": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          }
+        }
+      }
+    },
+    "move_face": {
+      "type": "object",
+      "required": [
+        "kind",
+        "face",
+        "translate"
+      ],
+      "properties": {
+        "kind": {
+          "const": "move_face"
+        },
+        "face": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "translate": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
         }
       }
     }

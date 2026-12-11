@@ -948,3 +948,8 @@ fn component_replication_assembly_goldens() {
         check(name);
     }
 }
+
+#[test]
+fn direct_edits_match_goldens() {
+    for name in ["scale", "replace_face", "move_face"] { check(name); }
+}

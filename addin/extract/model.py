@@ -28,6 +28,9 @@ _FEATURES = {
     "RectangularPatternFeature": features.extract_rectangular_pattern,
     "CircularPatternFeature": features.extract_circular_pattern,
     "MoveFeature": features.extract_move,
+    "ScaleFeature": features.extract_scale,
+    "ReplaceFaceFeature": features.extract_replace_face,
+    "DeleteFaceFeature": features.refuse_delete_face,
     "SplitBodyFeature": features.extract_split,
     "RemoveFeature": features.extract_remove,
 }
