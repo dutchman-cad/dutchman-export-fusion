@@ -1560,6 +1560,12 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 "fillet" => emit_fillet(item, &mut commands)?,
                 "hole" => emit_hole(item, &mut commands)?,
                 // Sketches carry evaluated frames; no standalone plane command is needed.
+                "construction_axis" => {
+                    need_val(item, "axis", "construction axis")?;
+                }
+                "construction_point" => {
+                    need_val(item, "point", "construction point")?;
+                }
                 "construction_plane" => {
                     need_val(item, "plane", "construction plane")?;
                 }

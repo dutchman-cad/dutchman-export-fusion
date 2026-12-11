@@ -865,3 +865,10 @@ fn extrude_two_tapers_match_golden() {
     check("extrude_two_tapers");
     check("extrude_two_tapers_zero");
 }
+
+
+#[test]
+fn evaluated_construction_axes_and_points_need_no_replay_commands() {
+    check("construction_axis");
+    check("construction_point");
+}

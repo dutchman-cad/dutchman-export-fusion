@@ -212,7 +212,7 @@ def test_timeline_groups_are_skipped_and_features_still_read():
     assert model["timeline"][0]["id"] == "t1"
 
 
-@pytest.mark.parametrize("definition", ["Offset", "Angle", "ThreePoints", "Midplane", "Tangent"])
+@pytest.mark.parametrize("definition", ["Offset", "Angle", "ThreePoints", "Midplane", "Tangent", "ThroughTwoEdges", "AlongPath"])
 def test_evaluated_construction_plane(definition):
     plane = obj("ConstructionPlane", definition=obj(definition + "ConstructionPlaneDefinition"),
                 geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1)))
@@ -1258,3 +1258,31 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+@pytest.mark.parametrize("kind,geometry_value,field,expected", [
+    ("ConstructionAxis", NS(origin=pt(1, 2, 3), direction=pt(0, 0, 2)), "axis",
+     {"origin": [10, 20, 30], "direction": [0, 0, 1]}),
+    ("ConstructionPoint", pt(1, 2, 3), "point", [10, 20, 30]),
+])
+def test_construction_snapshots(kind, geometry_value, field, expected):
+    feature = obj(kind, geometry=geometry_value)
+    design, _ = box_design([fakes.timeline_object(feature, "WorkReference")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry[field] == expected
+    validate(model)
+
+
+@pytest.mark.parametrize("kind,g", [
+    ("ConstructionPlane", None),
+    ("ConstructionPlane", NS(origin=pt(0, 0), normal=pt(0, 0))),
+    ("ConstructionAxis", NS(origin=pt(0, 0), direction=pt(0, 0))),
+    ("ConstructionPoint", pt(float("nan"), 0)),
+])
+def test_unresolvable_construction_refuses_by_name(kind, g):
+    design, _ = box_design([fakes.timeline_object(obj(kind, geometry=g), "BrokenReference")])
+    entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert "BrokenReference" in entry["reason"]
+    assert "construction" in entry["reason"]

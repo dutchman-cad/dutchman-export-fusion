@@ -304,6 +304,8 @@
             "fillet",
             "hole",
             "construction_plane",
+            "construction_axis",
+            "construction_point",
             "mirror",
             "split",
             "move",
@@ -413,6 +415,8 @@
         {
           "$ref": "#/$defs/construction_plane"
         },
+        {"$ref": "#/$defs/construction_axis"},
+        {"$ref": "#/$defs/construction_point"},
         {
           "$ref": "#/$defs/unsupported"
         },
@@ -1349,6 +1353,48 @@
         "diameter_mm",
         "extent"
       ]
+    },
+    "construction_axis": {
+      "description": "Evaluated model-space construction geometry; consumers carry resolved geometry.",
+      "required": [
+        "kind",
+        "axis"
+      ],
+      "properties": {
+        "kind": {
+          "const": "construction_axis"
+        },
+        "axis": {
+          "type": "object",
+          "required": [
+            "origin",
+            "direction"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/point3"
+            },
+            "direction": {
+              "$ref": "#/$defs/point3"
+            }
+          }
+        }
+      }
+    },
+    "construction_point": {
+      "description": "Evaluated model-space construction geometry; consumers carry resolved geometry.",
+      "required": [
+        "kind",
+        "point"
+      ],
+      "properties": {
+        "kind": {
+          "const": "construction_point"
+        },
+        "point": {
+          "$ref": "#/$defs/point3"
+        }
+      }
     },
     "construction_plane": {
       "description": "Evaluated plane; dependent sketches carry their own resolved frame.",
