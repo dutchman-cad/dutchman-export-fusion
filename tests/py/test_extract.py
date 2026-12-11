@@ -724,3 +724,51 @@ def test_profile_curve_refusal_names_untranslated_geometry(kind):
     assert f"Boundary ({kind})" in entry["reason"]
     assert "no exact SolidCraft" in entry["reason"]
     validate(model)
+
+
+@pytest.mark.parametrize('inside,outside,direction', [(0.1, 0, 'inside'), (0, 0.2, 'outside')])
+def test_fusion_shell_matches_shared_model(inside, outside, direction):
+    feature = obj('ShellFeature', insideThickness=fakes.param(inside),
+                  outsideThickness=fakes.param(outside), shellType=0,
+                  inputEntities=[obj('BRepFace', pointOnFace=pt(2, 1.5, 1))])
+    design, _ = box_design([fakes.timeline_object(feature, 'Shell1')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'shell'
+    assert entry['direction'] == direction
+    assert entry['thickness_mm'] == (inside or outside) * 10
+    assert entry['faces'] == [[20, 15, 10]]
+    validate(model)
+
+
+def test_fusion_equal_chamfer_matches_shared_model():
+    feature = obj('ChamferFeature', edgeSets=[obj('EqualDistanceChamferEdgeSet',
+        distance=fakes.param(0.1), edges=[obj('BRepEdge', pointOnEdge=pt(2, 0, 1))])])
+    design, _ = box_design([fakes.timeline_object(feature, 'Chamfer')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'chamfer'
+    assert entry['distance_mm'] == 1
+    assert entry['edges'] == [[20, 0, 10]]
+    validate(model)
+
+
+@pytest.mark.parametrize('feature', [
+    obj('ShellFeature', insideThickness=fakes.param(0.1), outsideThickness=fakes.param(0.1)),
+    obj('ChamferFeature', edgeSets=[obj('TwoDistancesChamferEdgeSet')]),
+    obj('Joint', jointMotion=obj('RevoluteJointMotion')),
+    obj('AsBuiltJoint', jointMotion=obj('RigidJointMotion')),
+])
+def test_new_readers_refuse_unrepresentable_options(feature):
+    design, _ = box_design([fakes.timeline_object(feature, 'NamedEdit')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason']
+
+
+def test_timeline_uses_only_count_and_item():
+    design, _ = box_design()
+    assert not hasattr(design.timeline, 'timelineObjects')
+    marker = design.timeline.markerPosition
+    assert len(extract_design(fakes.fake_app(), design)['timeline']) == 2
+    assert design.timeline.markerPosition == marker
