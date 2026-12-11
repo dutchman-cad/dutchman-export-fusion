@@ -406,8 +406,8 @@ fn emit_sheet_hem(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if edges.is_empty()
         || edges.len() > 1000
         || edges.iter().any(|e| {
-            e.as_array()
-                .is_none_or(|v| v.len() != 3 || v.iter().any(|n| n.as_f64().is_none()))
+            !e.as_array()
+                .is_some_and(|v| v.len() == 3 && v.iter().all(|n| n.as_f64().is_some()))
         })
     {
         return Err("hem: complete edge points required".into());
