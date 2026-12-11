@@ -3,8 +3,14 @@ name: Release
 on:
   push:
     tags: ['v*']
-  # Every pull request exercises release packaging without publishing.
+  # A pull request that changes packaging or the add-in builds and install-checks the package as a dry run; only a tag push publishes.
   pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/package.py'
+      - 'scripts/release-notes.py'
+      - 'scripts/check-installed-addin.py'
+      - 'addin/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -57,7 +63,7 @@ jobs:
         shell: bash
         run: |
           python -m unittest discover -s tests/py -p test_installed_addin.py
-          python scripts/check-installed-addin.py --archive "dist/dutchman-export-fusion-${RELEASE_TAG#v}-${{ matrix.os }}.zip" --scratch .lane/install-check
+          python scripts/check-installed-addin.py --archive "dist/dutchman-export-fusion-${RELEASE_TAG#v}-${{ matrix.os }}.zip" --scratch build/install-check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.os }}
