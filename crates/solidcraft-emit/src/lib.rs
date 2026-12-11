@@ -893,19 +893,29 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     }
     if str_of(item, "fillet_type") == Some("variable") {
         let end = need_num(item, "radius2_mm", &what)?;
-        if end < 0.0 { return Err(format!("{what}: negative end radius")); }
+        if end < 0.0 {
+            return Err(format!("{what}: negative end radius"));
+        }
         let start = need_val(item, "start", &what)?;
-        if start.as_array().map_or(true, |p| p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())) {
+        if start.as_array().map_or(true, |p| {
+            p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
+        }) {
             return Err(format!("{what}: start requires three coordinates"));
         }
         params["radius2"] = json!(end);
         params["start"] = need_val(item, "start", &what)?.clone();
-        if let Some(mid) = item.get("mid") { params["mid"] = mid.clone(); }
-        if let Some(smooth) = item.get("smooth") { params["smooth"] = smooth.clone(); }
+        if let Some(mid) = item.get("mid") {
+            params["mid"] = mid.clone();
+        }
+        if let Some(smooth) = item.get("smooth") {
+            params["smooth"] = smooth.clone();
+        }
     }
     if let Some(corner) = item.get("corner") {
         if sets.len() != 1 || item.get("fillet_type").is_some() {
-            return Err(format!("{what}: corner policy requires one constant radius"));
+            return Err(format!(
+                "{what}: corner policy requires one constant radius"
+            ));
         }
         params["corner"] = corner.clone();
     }
