@@ -630,3 +630,40 @@ def extract_assembly_constraints(feature, tid, name, suppressed, ctx):
     raise Unsupported(
         f"AssemblyConstraintSet {name}: assembly relationships have no exact "
         "SolidCraft translation; occurrence placement alone does not preserve them")
+
+
+def extract_shell(feature, tid, name, suppressed, ctx):
+    inside = param_value(getattr(feature, "insideThickness", None), 0.0)
+    outside = param_value(getattr(feature, "outsideThickness", None), 0.0)
+    if inside < 0 or outside < 0 or (inside > 0) == (outside > 0):
+        raise Unsupported("shell requires one positive inside or outside thickness; two-sided shells are unsupported")
+    selections = items(getattr(feature, "inputEntities", None))
+    if not selections or any(type_name(e) != "BRepFace" for e in selections):
+        raise Unsupported("shell requires explicit removable face selections; closed-body shells are unsupported")
+    if int(getattr(feature, "shellType", 0)) != 0:
+        raise Unsupported("rounded shell offsets are unsupported")
+    return {"id": tid, "name": name, "kind": "shell", "suppressed": suppressed,
+            "thickness_mm": units.cm_to_mm(inside or outside),
+            "direction": "inside" if inside else "outside",
+            "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
+
+
+def extract_chamfer(feature, tid, name, suppressed, ctx):
+    sets = items(getattr(feature, "edgeSets", None))
+    if len(sets) != 1 or type_name(sets[0]) != "EqualDistanceChamferEdgeSet":
+        raise Unsupported("chamfer requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
+    edge_set = sets[0]
+    edges = items(getattr(edge_set, "edges", None))
+    if not edges or any(type_name(e) != "BRepEdge" for e in edges):
+        raise Unsupported("chamfer requires explicit edge selections")
+    distance = param_value(edge_set.distance)
+    if distance <= 0:
+        raise Unsupported("chamfer distance must be positive")
+    return {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed,
+            "distance_mm": units.cm_to_mm(distance),
+            "edges": [units.point3_mm(e.pointOnEdge) for e in edges]}
+
+
+def extract_joint(feature, tid, name, suppressed, ctx):
+    motion = getattr(feature, "jointMotion", None)
+    raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
