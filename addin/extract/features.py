@@ -389,8 +389,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             raise Unsupported(f"{type_name(es)}: variable-radius and rule fillets have no exact neutral translation")
         if int(getattr(es, "continuity", 1) or 1) != 1:
             raise Unsupported("curvature (G2) fillet continuity")
-        if bool(getattr(es, "isChordLength", False)):
-            raise Unsupported("chord-length fillets are not supported")
+        if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
+            raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
         for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
             if not hasattr(edge, "pointOnEdge"):
@@ -404,6 +404,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     return {
         "id": tid, "name": name, "kind": "fillet", "suppressed": suppressed,
         "edge_sets": sets,
+        **({"fillet_type": "chord"} if bool(getattr(items(feature.edgeSets)[0], "isChordLength", False)) else {}),
     }
 
 
@@ -653,7 +654,7 @@ def extract_shell(feature, tid, name, suppressed, ctx):
 def extract_chamfer(feature, tid, name, suppressed, ctx):
     sets = items(getattr(feature, "edgeSets", None))
     if len(sets) != 1 or type_name(sets[0]) != "EqualDistanceChamferEdgeSet":
-        raise Unsupported("chamfer requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
+        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
     edge_set = sets[0]
     edges = items(getattr(edge_set, "edges", None))
     if not edges or any(type_name(e) != "BRepEdge" for e in edges):
@@ -760,8 +761,6 @@ def extract_unmapped_feature(feature, tid, name, suppressed, ctx):
         'PathPatternFeature': 'path placement, orientation and spacing',
         'CoilFeature': 'section shape, taper and end conditions',
         'LoftFeature': 'rails, centerline and end conditions',
-        'CombineFeature': 'target/tool body identities and keep-tool policy',
-        'OffsetFacesFeature': 'offset face topology and signed distance',
         'PressPullFeature': 'resolved offset/extrude operation',
         'DraftFeature': 'neutral plane, pull direction and face orientation',
         'ThickenFeature': 'surface selection and one/two-sided thickness',
@@ -771,3 +770,35 @@ def extract_unmapped_feature(feature, tid, name, suppressed, ctx):
         'RuleFilletFeature': 'rule selection and corner policy',
     }
     raise Unsupported(f'{kind} {name}: {reasons.get(kind, "options")} have no exact neutral translation')
+
+
+def extract_combine(feature, tid, name, suppressed, ctx):
+    if bool(getattr(feature, "isNewComponent", False)):
+        raise Unsupported("Combine new component placement is unsupported")
+    target = getattr(feature, "targetBody", None)
+    tools = items(getattr(feature, "toolBodies", None))
+    bodies = [target] + tools
+    if not tools or any(type_name(b) != "BRepBody" or not getattr(b, "name", None) for b in bodies):
+        raise Unsupported("Combine target/tool body identities require named BRepBody inputs")
+    names = [str(b.name) for b in bodies]
+    if len(set(names)) != len(names):
+        raise Unsupported("Combine target/tool body identities are ambiguous or repeated")
+    op = int(feature.operation)
+    if op not in (0, 1, 2):
+        raise Unsupported(f"Combine operation {op}")
+    return {"id": tid, "name": name, "kind": "combine", "suppressed": suppressed,
+            "target": names[0], "tools": names[1:], "operation": _OPERATIONS[op],
+            "keep_tools": bool(feature.isKeepToolBodies)}
+
+
+def extract_offset_faces(feature, tid, name, suppressed, ctx):
+    import math
+    faces = items(getattr(feature, "faces", None))
+    if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
+        raise Unsupported("OffsetFaces explicit evaluated face selections are required")
+    distance = param_value(getattr(feature, "distance", None))
+    if distance is None or not math.isfinite(distance):
+        raise Unsupported("OffsetFaces signed distance is unavailable or non-finite")
+    return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
+            "distance_mm": units.cm_to_mm(distance),
+            "faces": [units.point3_mm(f.pointOnFace) for f in faces]}

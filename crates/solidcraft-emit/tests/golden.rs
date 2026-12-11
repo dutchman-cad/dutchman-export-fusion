@@ -627,3 +627,10 @@ fn assembly_hidden_occurrence_refuses_by_name() {
 fn assembly_nested_matches_golden() {
     check("assembly_nested");
 }
+
+#[test]
+fn fusion_batch3_matches_goldens() {
+    for name in ["combine_join", "combine_cut", "combine_intersect", "offset_faces", "fillet_chord"] {
+        check(name);
+    }
+}
