@@ -10,6 +10,12 @@ All notable changes to this project are listed here.
   axes and points with Info notes instead of refusing the assembly.
 - Read grounding only for top-level occurrences so nested components export safely.
 - Docs: describe assembly construction geometry and nested grounding in README.md.
+- Export construction planes made in an assembly's root timeline. They now belong to the root component instead of refusing the whole export with "timeline feature has no component owner".
+- Export a Joint Origin as the frame it defines (origin point with its X/Y/Z offsets, axes from its geometry), and no longer refuse Joint Origin timeline entries in a part. A flipped or angled Joint Origin keeps its refusal.
+- Export sliders that slide along X or Y by rotating the joint frame so the slide axis is its Z; custom directions, or X/Y sliders with a joint offset or angle, keep their refusal.
+- Treat a nested occurrence as not grounded (Fusion has no grounded flag there) instead of refusing.
+- Docs: NOTES.md lists what each case does.
+
 ### Formats
 
 - Export exact resolved sketch NURBS for supported fitted splines, control-point
@@ -21,17 +27,20 @@ All notable changes to this project are listed here.
 - Export Fusion single sketch-point hole placements alongside multiple sketch points,
   retaining diameter, extent, drill tip, and counterbore or countersink dimensions.
 - Docs: describe sketch-point hole placement and supported extents in README.md.
+
 ### Formats
 
 - Read Fusion thread input cylindrical faces and accept ANSI Unified designations
   alongside ISO metric threads, preserving class, hand, and modeled mode. Keep
   named refusals for partial lengths and unsupported standards.
 - Docs: describe thread coverage and length limitations in README.md.
+
 ### Formats
 
 - Export sweep chains from missing path sketches and exactly representable model
   edges using auxiliary sketches. Preserve orientation and twist.
 - Docs: describe supported sweep geometry and named option refusals in README.md.
+
 ### Formats
 
 - Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
@@ -39,15 +48,18 @@ All notable changes to this project are listed here.
   height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
   Partial widths, corner overrides, edges that meet at a corner, and other bend positions stop
   with a named reason. Docs: README.md lists what maps and what is refused.
+
 ### History
 
 - Read centered thin extrudes with Fusion's plural wall-location enum.
   Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
 - Docs: describe thin-wall coverage and placement limits in README.md.
+
 ### Formats
 
 - Export Fusion one-sided to-object revolves from evaluated target points; retain symmetric angle support. Name unsupported mixed pattern seeds and explain G2 fillet refusals.
 - Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
+
 ### Formats
 
 - Export Fusion chamfers with two distances and with a distance and an angle. Each distance runs
@@ -69,11 +81,6 @@ All notable changes to this project are listed here.
 
 - Map explicit full-edge single hems to sheet.hem with outer-face length, inner-radius gap, and flip. Refuse rolled, teardrop, double, and partial hems by name.
 - Docs: describe the hem contract and pending Fusion API verification in docs/fusion-hem.md and README.md.
-- Export construction planes, axes and points made in an assembly's root timeline. They now belong to the root component instead of refusing the whole export with "timeline feature has no component owner".
-- Export a Joint Origin as the frame it defines (origin point with its X/Y/Z offsets, axes from its geometry), and no longer refuse Joint Origin timeline entries in a part. A flipped or angled Joint Origin keeps its refusal.
-- Export sliders that slide along X or Y by rotating the joint frame so the slide axis is its Z; custom directions, or X/Y sliders with a joint offset or angle, keep their refusal.
-- Treat a nested occurrence as not grounded (Fusion has no grounded flag there) instead of refusing.
-- Docs: NOTES.md lists what each case does.
 
 ### Command line and install
 
