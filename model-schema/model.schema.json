@@ -797,6 +797,11 @@
     },
     "extrude": {
       "properties": {
+        "body_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The name of the body a new-body extrude creates."
+        },
         "kind": {
           "const": "extrude"
         },
@@ -1042,6 +1047,11 @@
     },
     "fillet": {
       "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The body whose edges the points select."
+        },
         "tangent_chain": {
           "type": "boolean",
           "description": "False selects exactly the evaluated edges, without expanding tangent chains."
