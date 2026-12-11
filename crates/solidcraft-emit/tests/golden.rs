@@ -632,3 +632,40 @@ fn assembly_nested_matches_golden() {
 fn path_pattern_line_matches_golden() {
     check("path_pattern_line");
 }
+
+#[test]
+fn loft_matches_golden() {
+    check("loft");
+}
+
+#[test]
+fn rib_matches_golden() {
+    check("rib");
+}
+
+#[test]
+fn web_matches_golden() {
+    check("web");
+}
+
+#[test]
+fn loft_guides_resolve_timeline_sketch_ids() {
+    let mut model = read(repo_root().join("tests/models/loft.json"));
+    let loft = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    loft["rails"] = json!([{"sketch": "t1", "curves": ["l1"]}]);
+    loft["rail_fit"] = json!("stretch");
+    loft["connectors"] = json!([[{"curve":"l1", "at":0.5}, {"curve":"l1", "at":0.5}]]);
+    let result = emit(&model).unwrap();
+    let params = &result.script["commands"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["params"];
+    assert_eq!(params["rails"][0]["sketch"], "Sketch1");
+    assert_eq!(params["rail_fit"], "stretch");
+    assert_eq!(params["connectors"][0][0]["at"], 0.5);
+}

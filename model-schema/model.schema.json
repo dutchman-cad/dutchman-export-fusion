@@ -311,7 +311,10 @@
             "rectangular_pattern",
             "circular_pattern",
             "coil",
-            "sheet_flange"
+            "sheet_flange",
+            "loft",
+            "rib",
+            "web"
           ]
         },
         "suppressed": {
@@ -420,6 +423,15 @@
         },
         {
           "$ref": "#/$defs/sheet_flange"
+        },
+        {
+          "$ref": "#/$defs/loft"
+        },
+        {
+          "$ref": "#/$defs/rib"
+        },
+        {
+          "$ref": "#/$defs/web"
         }
       ]
     },
@@ -1326,6 +1338,139 @@
         }
       },
       "additionalProperties": false
+    },
+    "loft": {
+      "type": "object",
+      "required": [
+        "sections",
+        "operation"
+      ],
+      "properties": {
+        "kind": {
+          "const": "loft"
+        },
+        "sections": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": [
+              "sketch",
+              "profiles"
+            ],
+            "properties": {
+              "sketch": {
+                "type": "string"
+              },
+              "profiles": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "rib": {
+      "type": "object",
+      "required": [
+        "sketch",
+        "curves",
+        "thickness_mm",
+        "direction",
+        "extend",
+        "flip",
+        "symmetric"
+      ],
+      "properties": {
+        "kind": {
+          "const": "rib"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "thickness_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "depth_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "direction": {
+          "enum": [
+            "in_plane",
+            "normal"
+          ]
+        },
+        "extend": {
+          "type": "boolean"
+        },
+        "flip": {
+          "type": "boolean"
+        },
+        "symmetric": {
+          "type": "boolean"
+        }
+      }
+    },
+    "web": {
+      "type": "object",
+      "required": [
+        "sketch",
+        "curves",
+        "thickness_mm",
+        "direction",
+        "extend",
+        "flip",
+        "symmetric"
+      ],
+      "properties": {
+        "kind": {
+          "const": "web"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "thickness_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "depth_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "direction": {
+          "enum": [
+            "in_plane",
+            "normal"
+          ]
+        },
+        "extend": {
+          "type": "boolean"
+        },
+        "flip": {
+          "type": "boolean"
+        },
+        "symmetric": {
+          "type": "boolean"
+        }
+      }
     }
   }
 }

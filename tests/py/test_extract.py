@@ -907,3 +907,40 @@ def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
     assert params['dir1'] == expected
     assert params['extent1' if mode else 'spacing1'] == abs(distance) * 10
     assert params['distance1'] == ('count_extent' if mode else 'count_spacing')
+
+
+def test_loft_sections_and_named_guide_refusal():
+    from extract.common import Context, token
+    from extract.features import extract_loft, Unsupported
+    sketch = fakes.box_sketch()
+    ctx = Context()
+    ctx.sketch_ids[token(sketch)] = 'section'
+    profile = fakes.profile_for(sketch)
+    for loop in profile.profileLoops:
+        for pc in loop.profileCurves:
+            ctx.entity_ids[token(pc.sketchEntity)] = 'edge'
+    feature = obj('LoftFeature', loftSections=[NS(profile=profile, continuity=0)] * 2,
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
+    assert len(entry['sections']) == 2
+    feature.centerLineOrRails.count = 1
+    with pytest.raises(Unsupported, match='rails/centerline'):
+        extract_loft(feature, 'loft', 'Loft', False, ctx)
+
+
+@pytest.mark.parametrize('kind', ['rib', 'web'])
+def test_wall_curve_and_options(kind):
+    from extract.common import Context, token
+    from extract import features
+    sketch = fakes.box_sketch()
+    curve = obj('SketchLine', parentSketch=sketch)
+    ctx = Context()
+    ctx.sketch_ids[token(sketch)] = 'sketch'
+    ctx.entity_ids[token(curve)] = 'line'
+    feature = obj(kind.title()+'Feature', profile=[curve], thickness=fakes.param(.2),
+                  isSymmetric=True, isDirectionFlipped=True, isNormalDirection=False,
+                  isExtendProfile=True)
+    entry = getattr(features, 'extract_'+kind)(feature, kind, kind, False, ctx)
+    assert entry['thickness_mm'] == 2
+    assert entry['extend'] and entry['symmetric'] and entry['flip']
+    assert entry['curves'] == ['line']

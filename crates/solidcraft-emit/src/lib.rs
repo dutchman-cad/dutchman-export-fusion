@@ -761,6 +761,90 @@ fn emit_sweep(
     Ok(())
 }
 
+// Sketch references in the neutral model are timeline ids, never display names.
+fn emit_loft_wall(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let kind = need_str(item, "kind", "feature")?;
+    let name = need_str(item, "name", kind)?;
+    let resolve = |v: &Value| -> Result<Value, String> {
+        let id = need_str(v, "sketch", name)?;
+        Ok(json!(sketches
+            .get(id)
+            .ok_or_else(|| format!("{name}: unknown sketch {id}"))?))
+    };
+    let mut p = json!({"name": name});
+    if kind == "loft" {
+        let mut sections = Vec::new();
+        for section in arr_of(item, "sections") {
+            let mut section = section.clone();
+            section["sketch"] = resolve(&section)?;
+            if let Some(profiles) = profiles_param(&section) {
+                section["profiles"] = profiles;
+            }
+            sections.push(section);
+        }
+        if !(2..=50).contains(&sections.len()) {
+            return Err(format!("{name}: loft needs 2 to 50 sections"));
+        }
+        p["sections"] = json!(sections);
+        for key in ["rails", "centerline"] {
+            if let Some(value) = item.get(key) {
+                if key == "rails" {
+                    let mut rails = Vec::new();
+                    for rail in value
+                        .as_array()
+                        .ok_or_else(|| format!("{name}: invalid rails"))?
+                    {
+                        let mut r = rail.clone();
+                        r["sketch"] = resolve(rail)?;
+                        rails.push(r);
+                    }
+                    p[key] = json!(rails);
+                } else {
+                    let mut r = value.clone();
+                    r["sketch"] = resolve(value)?;
+                    p[key] = r;
+                }
+            }
+        }
+        for key in [
+            "connectors",
+            "rail_fit",
+            "leave",
+            "continuity",
+            "targets",
+            "body_name",
+        ] {
+            if let Some(v) = item.get(key) {
+                p[key] = v.clone();
+            }
+        }
+        p["operation"] = json!(operation_of(item));
+    } else {
+        p["sketch"] = resolve(item)?;
+        if arr_of(item, "curves").is_empty() {
+            return Err(format!("{name}: empty wall curves"));
+        }
+        if need_num(item, "thickness_mm", name)? <= 0.0 {
+            return Err(format!("{name}: thickness must be positive"));
+        }
+        p["thickness"] = item["thickness_mm"].clone();
+        if let Some(v) = item.get("depth_mm") {
+            p["depth"] = v.clone();
+        }
+        for key in ["curves", "direction", "extend", "symmetric", "flip"] {
+            if let Some(v) = item.get(key) {
+                p[key] = v.clone();
+            }
+        }
+    }
+    out.push(cmd(&format!("solid.{kind}"), p));
+    Ok(())
+}
+
 fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let name = need_str(item, "name", "fillet")?;
     let what = format!("fillet {name}");
@@ -1149,6 +1233,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "coil" => emit_coil(item, &sketches, &mut commands)?,
+                "loft" | "rib" | "web" => emit_loft_wall(item, &sketches, &mut commands)?,
                 "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
                 "hole" => emit_hole(item, &mut commands)?,
