@@ -1424,6 +1424,30 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }
                     }
                 }
+                "scale" | "replace_face" | "move_face" => {
+                    let mut params = Map::new();
+                    let fields: &[&str] = match kind {
+                        "scale" => &["bodies", "factors", "origin"],
+                        "replace_face" => &["faces", "target"],
+                        _ => &["face", "translate"],
+                    };
+                    for field in fields {
+                        params.insert((*field).into(), need_val(item, field, name)?.clone());
+                    }
+                    if kind == "scale" {
+                        let bodies = arr_of(item, "bodies");
+                        if bodies.is_empty() || bodies.iter().any(|b| {
+                            b.as_str().map_or(true, |s| !named_bodies.contains(s))
+                        }) {
+                            return Err(format!("{name}: scale requires known named bodies"));
+                        }
+                    }
+                    commands.push(cmd(match kind {
+                        "scale" => "solid.scale",
+                        "replace_face" => "solid.replace_face",
+                        _ => "solid.transform_face",
+                    }, Value::Object(params)));
+                }
                 "offset_faces" => {
                     let faces = arr_of(item, "faces");
                     if faces.is_empty()

@@ -865,3 +865,8 @@ fn extrude_two_tapers_match_golden() {
     check("extrude_two_tapers");
     check("extrude_two_tapers_zero");
 }
+
+#[test]
+fn direct_edits_match_goldens() {
+    for name in ["scale", "replace_face", "move_face"] { check(name); }
+}

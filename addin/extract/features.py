@@ -638,6 +638,8 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isCopy", False)):
         raise Unsupported("Move/Copy body copy mode has no exact neutral translation")
     entities = items(getattr(feature, "inputEntities", None))
+    if entities and all(type_name(e) == "BRepFace" for e in entities):
+        return extract_move_face(feature, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("move requires body identity mapping for named body inputs")
     definition = getattr(feature, "definition", None)
@@ -1277,3 +1279,60 @@ SHEET_METAL_REFUSALS = {
 def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
     kind = type_name(feature)
     raise Unsupported(f'{kind} {name}: ' + SHEET_METAL_REFUSALS.get(kind, 'sheet metal feature is not mapped'))
+
+
+def refuse_delete_face(feature, tid, name, suppressed, ctx):
+    raise Unsupported("DeleteFaceFeature: SolidCraft has no delete-and-heal or delete-to-surface command")
+
+
+def extract_scale(feature, tid, name, suppressed, ctx):
+    bodies = items(getattr(feature, "inputEntities", None))
+    if not bodies or any(type_name(b) != "BRepBody" or not getattr(b, "name", None) for b in bodies):
+        raise Unsupported("ScaleFeature: named body inputs required; face/component scaling is unsupported")
+    origin = getattr(getattr(feature, "point", None), "geometry", None)
+    if origin is None or not all(hasattr(origin, a) for a in ("x", "y", "z")):
+        raise Unsupported("ScaleFeature: evaluated scale point required")
+    uniform = getattr(feature, "isUniform", None)
+    if uniform is None:
+        raise Unsupported("ScaleFeature: uniform/nonuniform mode unavailable")
+    keys = ["scaleFactor"] * 3 if uniform else ["xScale", "yScale", "zScale"]
+    factors = [param_value(getattr(feature, k, None)) for k in keys]
+    if any(v is None or not math.isfinite(v) or v <= 0 for v in factors):
+        raise Unsupported("ScaleFeature: positive finite scale factors required")
+    return dict(id=tid, name=name, kind="scale", suppressed=suppressed,
+                bodies=[str(b.name) for b in bodies], factors=factors, origin=units.point3_mm(origin))
+
+
+def extract_replace_face(feature, tid, name, suppressed, ctx):
+    faces = items(getattr(feature, "sourceFaces", None))
+    targets = items(getattr(feature, "targetFaces", None))
+    if not faces or len(targets) != 1:
+        raise Unsupported("ReplaceFaceFeature: explicit sources and one planar target required")
+    if bool(getattr(feature, "isTangentChain", False)):
+        raise Unsupported("ReplaceFaceFeature: tangent chain selection is unsupported")
+    plane = getattr(targets[0], "geometry", None)
+    if plane is None or not hasattr(plane, "normal") or any(
+            type_name(f) != "BRepFace" or not hasattr(getattr(f, "geometry", None), "normal") for f in faces):
+        raise Unsupported("ReplaceFaceFeature: curved source or target surfaces are unsupported")
+    return dict(id=tid, name=name, kind="replace_face", suppressed=suppressed,
+                faces=[units.point3_mm(f.pointOnFace) for f in faces],
+                target={"origin": units.point3_mm(plane.origin), "normal": geometry.normalize(units.vector3(plane.normal))})
+
+
+def extract_move_face(feature, tid, name, suppressed, ctx):
+    faces = items(feature.inputEntities)
+    if len(faces) != 1:
+        raise Unsupported("MoveFeature faces: simultaneous multi-face transforms are unsupported")
+    transform = getattr(getattr(feature, "definition", None), "transform", None)
+    if transform is None:
+        transform = getattr(feature, "transform", None)
+    if transform is None:
+        raise Unsupported("MoveFeature face: evaluated translation required")
+    matrix = [[float(transform.getCell(r, c)) for c in range(4)] for r in range(4)]
+    if not all(math.isfinite(v) for row in matrix for v in row) or any(
+            abs(matrix[r][c] - (1 if r == c else 0)) > 1e-9
+            for r in range(4) for c in range(4) if c != 3 or r == 3):
+        raise Unsupported("MoveFeature face: rotation or nonrigid transform is unsupported")
+    return dict(id=tid, name=name, kind="move_face", suppressed=suppressed,
+                face=units.point3_mm(faces[0].pointOnFace),
+                translate=[units.cm_to_mm(matrix[r][3]) for r in range(3)])

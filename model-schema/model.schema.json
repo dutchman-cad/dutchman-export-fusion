@@ -328,7 +328,10 @@
             "draft",
             "loft",
             "rib",
-            "web"
+            "web",
+            "scale",
+            "replace_face",
+            "move_face"
           ]
         },
         "suppressed": {
@@ -467,7 +470,10 @@
         },
         {
           "$ref": "#/$defs/web"
-        }
+        },
+        {"$ref": "#/$defs/scale"},
+        {"$ref": "#/$defs/replace_face"},
+        {"$ref": "#/$defs/move_face"}
       ]
     },
     "plane": {
@@ -1944,6 +1950,124 @@
         }
       },
       "additionalProperties": false
+    },
+    "scale": {
+      "type": "object",
+      "required": [
+        "kind",
+        "bodies",
+        "factors",
+        "origin"
+      ],
+      "properties": {
+        "kind": {
+          "const": "scale"
+        },
+        "bodies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "factors": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "origin": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "replace_face": {
+      "type": "object",
+      "required": [
+        "kind",
+        "faces",
+        "target"
+      ],
+      "properties": {
+        "kind": {
+          "const": "replace_face"
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "origin",
+            "normal"
+          ],
+          "properties": {
+            "origin": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "normal": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          }
+        }
+      }
+    },
+    "move_face": {
+      "type": "object",
+      "required": [
+        "kind",
+        "face",
+        "translate"
+      ],
+      "properties": {
+        "kind": {
+          "const": "move_face"
+        },
+        "face": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "translate": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
     }
   }
 }
