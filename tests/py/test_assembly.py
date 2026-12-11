@@ -139,3 +139,32 @@ def test_joint_one_sided_limit_refuses():
     from extract.joints import limit
     with pytest.raises(ValueError, match='one-sided'):
         limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
+
+
+@pytest.mark.parametrize("failure", ["entity", "parentComponent"])
+def test_timeline_ownership_exception_refuses_only_named_item(failure):
+    design, leaf = assembly_design()
+
+    class Broken:
+        name = 'Unreadable operation'
+        isGroup = False
+        objectType = 'adsk::fusion::ExtrudeFeature'
+
+        def __getattr__(self, attr):
+            if attr == failure:
+                raise RuntimeError('InternalValidationError referenceKey')
+            if attr == 'entity':
+                return self
+            raise AttributeError(attr)
+
+    marker = design.timeline.markerPosition
+    design.timeline._items.append(Broken())
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert len(model['warnings']) == 1
+    assert 'Unreadable operation: timeline item refused' in model['warnings'][0]
+    assert 'InternalValidationError referenceKey' in model['warnings'][0]
+    part = next(iter(model['assembly']['documents'].values()))
+    assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude']
+    assert design.timeline.markerPosition == marker

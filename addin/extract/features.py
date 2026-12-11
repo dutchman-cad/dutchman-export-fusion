@@ -119,7 +119,12 @@ def _dist_mm(defn):
 
 def _body_name(feature):
     bodies = items(getattr(feature, "bodies", None))
-    return str(bodies[0].name) if len(bodies) == 1 and int(feature.operation) in (3, 4) else None
+    if len(bodies) == 1 and int(feature.operation) in (3, 4):
+        name = getattr(bodies[0], "name", None)
+        if not name:
+            raise Unsupported("new body has no readable BRepBody.name for exact identity")
+        return str(name)
+    return None
 
 
 def extract_extrude(feature, tid, name, suppressed, ctx):

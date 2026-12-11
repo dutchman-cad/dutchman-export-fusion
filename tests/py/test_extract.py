@@ -1258,3 +1258,29 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+def test_body_identity_uses_body_name_without_feature_name():
+    from extract.features import _body_name
+    feature = NS(operation=3, bodies=[NS(name='Standalone solid')])
+    assert _body_name(feature) == 'Standalone solid'
+
+
+def test_body_identity_api_exception_refuses_only_feature():
+    design, _ = box_design()
+    original = design.timeline.item(1).entity
+
+    class BrokenBodies:
+        @property
+        def bodies(self):
+            raise RuntimeError('InternalValidationError referenceKey')
+
+        def __getattr__(self, attr):
+            return getattr(original, attr)
+
+    design.timeline.item(1).entity = BrokenBodies()
+    model = extract_design(fakes.fake_app(), design)
+    assert model['timeline'][0]['kind'] == 'sketch'
+    assert model['timeline'][1]['kind'] == 'unsupported'
+    assert any('InternalValidationError referenceKey' in w for w in model['warnings'])
+    assert design.timeline.markerPosition == design.timeline.count

@@ -4,6 +4,11 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Assemblies
+
+- Isolate unreadable timeline ownership to a named item warning and explain missing exact body correspondence.
+- Docs: record API verification and the shared emitter follow-up in NOTES.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

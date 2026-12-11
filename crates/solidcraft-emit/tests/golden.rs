@@ -1142,3 +1142,27 @@ fn spatial_sweep_reuses_cross_sketch_path_model() {
     assert_eq!(params["path"][0]["curve"], "l1");
     assert_eq!(params["path"][1]["sketch"], "Sketch1");
 }
+
+#[test]
+fn assembly_item_ownership_warning_preserves_other_components() {
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    let baseline = emit(&model).unwrap();
+    model["warnings"] = json!(["Unreadable operation: timeline item refused: component ownership is unavailable: InternalValidationError referenceKey"]);
+    let emitted = emit(&model).unwrap();
+    assert_eq!(emitted.script, baseline.script);
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|w| w.contains("Unreadable operation")));
+}
+
+#[test]
+fn remove_without_exact_body_correspondence_refuses_by_name() {
+    let model = json!({"schema":"dutchman-export.model/1", "timeline":[
+        {"id":"t1", "name":"Discard solid", "kind":"remove", "bodies":["Detached solid"]}
+    ]});
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.iter().any(|w| w.contains("Discard solid")
+        && w.contains("Detached solid")
+        && w.contains("no exact exported body identity")));
+}
