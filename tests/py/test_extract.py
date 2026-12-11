@@ -820,7 +820,7 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
     ('PressPullFeature', 'resolved'),
     ('DraftFeature', 'isNeutralPlane'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
-    ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule predicates'),
+    ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule predicates'), ('FlangeFeature', 'sheet metal options'),
 ])
 def test_feature_options_refuse_by_name(kind, option):
     design, _ = box_design([fakes.timeline_object(obj(kind), 'NamedEdit')])
@@ -1182,3 +1182,44 @@ def test_revolve_unknown_extent_refused_even_with_angle():
         angleOne=fakes.param(math.pi / 2), extentDefinition=obj("MysteryExtentDefinition"))
     model = extract_design(fakes.fake_app(), design)
     assert "MysteryExtentDefinition" in str(model["warnings"])
+
+
+def _flange(**change):
+    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 0.2))
+    attrs = dict(edges=[edge], height=fakes.param(1.0), angle=fakes.param(math.pi / 2),
+                 bendRadius=fakes.param(0.2), position='outside', heightDatum='outer',
+                 isDirectionFlipped=False, bendReliefShape='tear')
+    attrs.update(change)
+    return obj('FlangeFeature', **attrs)
+
+
+def test_sheet_flange_maps_to_shared_kind():
+    design, _ = box_design([fakes.timeline_object(_flange(), 'Flange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'sheet_flange'
+    p = entry['parameters']
+    assert (p['type'], p['height'], p['radius'], p['edges']) == ('edge', 10, 2, [[20, 0, 2]])
+    assert abs(p['angle'] - 90) < 1e-9
+    assert (p['position'], p['height_from'], p['flip'], p['bend_relief_shape']) == ('outside', 'outer', False, 'tear')
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'position': 'centered'}, 'position'),
+    ({'bendReliefShape': 'round'}, 'bend relief'),
+    ({'edges': []}, 'no resolved flange edges'),
+    ({'height': fakes.param(0)}, 'invalid'),
+])
+def test_sheet_flange_refuses_unmapped_options(change, reason):
+    design, _ = box_design([fakes.timeline_object(_flange(**change), 'Flange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'FlangeFeature' in entry['reason'] and reason in entry['reason']
+
+
+@pytest.mark.parametrize('kind', ['ContourFlangeFeature', 'BendFeature', 'UnfoldFeature',
+                                  'RefoldFeature', 'FlatPatternFeature', 'SheetMetalRuleFeature'])
+def test_other_sheet_metal_features_refuse_by_name(kind):
+    design, _ = box_design([fakes.timeline_object(obj(kind), 'SheetEdit')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert kind in entry['reason'] and 'SheetEdit' in entry['reason']

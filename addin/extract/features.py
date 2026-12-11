@@ -1207,3 +1207,58 @@ def extract_press_pull(feature, tid, name, suppressed, ctx):
     if reader is None:
         raise Unsupported("PressPullFeature: resolved OffsetFaces/Extrude/Fillet feature unavailable")
     return reader(resolved, tid, name, suppressed, ctx)
+
+
+# Fusion sheet metal. Only the edge flange has a mapping onto the shared
+# sheet_flange kind; the other sheet metal features are refused by name.
+_SHEET_FLANGE_POSITIONS = {'inside': 'inside', 'outside': 'outside', 'material_outside': 'material_outside'}
+_SHEET_HEIGHT_DATUMS = {'outer': 'outer', 'inner': 'inner', 'tangent': 'tangent'}
+
+
+def extract_sheet_flange(feature, tid, name, suppressed, ctx):
+    kind = type_name(feature)
+    required = ('edges', 'height', 'angle', 'bendRadius', 'position', 'heightDatum',
+                'isDirectionFlipped', 'bendReliefShape')
+    missing = [key for key in required if getattr(feature, key, None) is None]
+    if missing:
+        raise Unsupported(f'{kind} {name}: sheet metal options unavailable: ' + ', '.join(missing))
+    position = _SHEET_FLANGE_POSITIONS.get(str(feature.position))
+    datum = _SHEET_HEIGHT_DATUMS.get(str(feature.heightDatum))
+    if position is None or datum is None:
+        raise Unsupported(f'{kind} {name}: flange position {feature.position} or height datum '
+                          f'{feature.heightDatum} is not mapped')
+    if str(feature.bendReliefShape) != 'tear':
+        raise Unsupported(f'{kind} {name}: bend relief {feature.bendReliefShape} is not mapped')
+    edges = items(feature.edges)
+    if not edges:
+        raise Unsupported(f'{kind} {name}: no resolved flange edges')
+    points = []
+    for edge in edges:
+        if type_name(edge) != 'BRepEdge' or getattr(edge, 'pointOnEdge', None) is None:
+            raise Unsupported(f'{kind} {name}: flange edge pick is not a resolved edge')
+        points.append(units.point3_mm(edge.pointOnEdge))
+    height = units.cm_to_mm(param_value(feature.height))
+    angle = units.rad_to_deg(param_value(feature.angle))
+    radius = units.cm_to_mm(param_value(feature.bendRadius))
+    if height <= 0 or angle <= 0 or angle > 180 or radius < 0:
+        raise Unsupported(f'{kind} {name}: invalid height, angle or bend radius')
+    p = dict(type='edge', name=name, edges=points, height=height, angle=angle, radius=radius,
+             position=position, height_from=datum, flip=bool(feature.isDirectionFlipped),
+             bend_relief_shape='tear')
+    return _native_item(tid, name, suppressed, 'sheet_flange', p)
+
+
+# Timeline types with no mapping, and the reason named in the refusal.
+SHEET_METAL_REFUSALS = {
+    'ContourFlangeFeature': 'contour flange profile, distance and attachment are not mapped onto sheet.flange',
+    'BendFeature': 'a sheet metal bend between faces has no SolidCraft counterpart',
+    'UnfoldFeature': 'unfold needs the flattened state; no geometry-preserving translation',
+    'RefoldFeature': 'refold needs the flattened state; no geometry-preserving translation',
+    'FlatPatternFeature': 'the flat pattern is derived geometry and is not a timeline construct',
+    'SheetMetalRuleFeature': 'a sheet metal rule edit (thickness, bend radius, K-factor) changes earlier features and is not mapped',
+}
+
+
+def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
+    kind = type_name(feature)
+    raise Unsupported(f'{kind} {name}: ' + SHEET_METAL_REFUSALS.get(kind, 'sheet metal feature is not mapped'))
