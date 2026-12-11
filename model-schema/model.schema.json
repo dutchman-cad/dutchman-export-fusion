@@ -336,6 +336,7 @@
             "base_wire",
             "base_step",
             "sheet_face",
+            "sheet_contour",
             "chamfer",
             "unsupported",
             "shell",
@@ -427,6 +428,9 @@
         },
         {
           "$ref": "#/$defs/fillet"
+        },
+        {
+          "$ref": "#/$defs/sheet_contour"
         },
         {
           "$ref": "#/$defs/sheet_face"
@@ -1474,19 +1478,50 @@
     },
     "sheet_hem": {
       "type": "object",
-      "required": ["parameters"],
+      "required": [
+        "parameters"
+      ],
       "properties": {
-        "kind": {"const": "sheet_hem"},
+        "kind": {
+          "const": "sheet_hem"
+        },
         "parameters": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["edges", "length", "gap", "flip"],
+          "required": [
+            "edges",
+            "length",
+            "gap",
+            "flip"
+          ],
           "properties": {
-            "edges": {"type": "array", "minItems": 1, "maxItems": 1000, "items": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}}},
-            "length": {"type": "number", "exclusiveMinimum": 0},
-            "gap": {"type": "number", "minimum": 0},
-            "flip": {"type": "boolean"},
-            "name": {"type": "string"}
+            "edges": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1000,
+              "items": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "length": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "gap": {
+              "type": "number",
+              "minimum": 0
+            },
+            "flip": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            }
           }
         }
       }
@@ -2066,6 +2101,45 @@
           },
           "minItems": 3,
           "maxItems": 3
+        }
+      }
+    },
+    "sheet_contour": {
+      "required": [
+        "kind",
+        "sketch",
+        "curves",
+        "distance_mm",
+        "rule",
+        "reverse",
+        "symmetric"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_contour"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "distance_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "rule": {
+          "type": "object"
+        },
+        "reverse": {
+          "type": "boolean"
+        },
+        "symmetric": {
+          "type": "boolean"
         }
       }
     }

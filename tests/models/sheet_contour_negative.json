@@ -1,0 +1,102 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "inventor",
+    "app_version": "2016",
+    "document": "Synthetic open section"
+  },
+  "units": "mm",
+  "parameters": [
+    {
+      "name": "L",
+      "kind": "user",
+      "expression": "40 mm",
+      "unit": "mm",
+      "quantity": "length",
+      "value": 40.0
+    }
+  ],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Open section",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            40,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "l2",
+          "start": [
+            40,
+            0
+          ],
+          "end": [
+            40,
+            30
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Open contour",
+      "kind": "sheet_contour",
+      "suppressed": false,
+      "sketch": "t1",
+      "curves": [
+        "l1",
+        "l2"
+      ],
+      "distance_mm": 37,
+      "rule": {
+        "thickness": 1.7,
+        "bend_radius": 2.3,
+        "k_factor": 0.41,
+        "unfold_method": "k_factor",
+        "bend_relief_shape": "rectangular",
+        "relief_width": 1.7,
+        "relief_depth": 0.85
+      },
+      "reverse": true,
+      "symmetric": false
+    }
+  ],
+  "bodies": [],
+  "warnings": []
+}

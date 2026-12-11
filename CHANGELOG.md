@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Sync the shared emitter and fixtures with Inventor: preserve extractor warnings, support body mirror options, and emit standalone contour flanges.
+- Docs: record shared path synchronization and pending Fusion validation in NOTES.md.
+
 - Preserve base sheet body names and refuse unfold/refold when the input body identity is not established.
 - Docs: record SolidCraft 0.61.0 golden verification in NOTES.md.
 

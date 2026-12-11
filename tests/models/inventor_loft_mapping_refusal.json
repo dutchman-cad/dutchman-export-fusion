@@ -1,0 +1,18 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "inventor"
+  },
+  "warnings": [
+    "Transition: automatic section mapping has no verified exact mapping; mass may differ"
+  ],
+  "timeline": [
+    {
+      "id": "loft",
+      "name": "Transition",
+      "kind": "unsupported",
+      "fusion_type": "LoftFeature",
+      "reason": "section edge count differs; automatic section mapping has no verified exact mapping"
+    }
+  ]
+}
