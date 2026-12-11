@@ -827,7 +827,10 @@ fn modeled_hole_thread_is_refused() {
         "kind":"hole", "name":"Tap1", "thread":{"modeled":true}
     }]});
     let emitted = emit(&model).unwrap();
-    assert!(emitted.warnings.iter().any(|w| w.contains("Tap1") && w.contains("modeled")));
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|w| w.contains("Tap1") && w.contains("modeled")));
 }
 
 #[test]
@@ -848,15 +851,42 @@ fn inventor_hole_variants_match_goldens() {
 }
 
 #[test]
+fn countersink_conical_bottom_is_preserved() {
+    let mut model = read(repo_root().join("tests/models/box_hole_countersink.json"));
+    for angle in [90, 118, 180] {
+        model["timeline"][2]["tip_angle_deg"] = json!(angle);
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let hole = emitted.script["commands"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(hole["command"], "solid.hole");
+        assert_eq!(hole["params"]["type"], "countersink");
+        assert_eq!(hole["params"]["tip_angle"], json!(angle));
+    }
+}
+
+#[test]
 fn unsupported_hole_bottoms_refuse_by_name() {
-    for (kind, angle) in [("counterbore", 118), ("countersink", 90), ("simple", 0), ("simple", 181)] {
+    for (kind, angle) in [("counterbore", 118), ("simple", 0), ("simple", 181)] {
         let model = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "timeline": [{
             "kind": "hole", "name": "BlindHole", "positions": [[0,0,10]],
             "direction": [0,0,-1], "diameter_mm": 6, "hole_type": kind,
             "tip_angle_deg": angle, "extent": {"type": "distance", "distance_mm": 6}
         }]});
-        let err = emit(&model).unwrap_err();
-        assert!(err.contains("BlindHole"), "{err}");
+        let emitted = emit(&model).expect("unsupported holes are skipped with warnings");
+        assert_eq!(emitted.warnings.len(), 1);
+        let warning = &emitted.warnings[0];
+        assert!(warning.contains("BlindHole"), "{warning}");
+        let reason = if kind == "counterbore" {
+            "conical bottom"
+        } else {
+            "invalid tip_angle_deg"
+        };
+        assert!(warning.contains(reason), "{warning}");
+        assert!(emitted.script["commands"].as_array().unwrap().is_empty());
     }
 }
 

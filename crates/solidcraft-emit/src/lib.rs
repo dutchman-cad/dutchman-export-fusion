@@ -981,8 +981,12 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             if !angle.is_finite() || angle <= 0.0 || angle > 180.0 {
                 return Err(format!("{what}: invalid tip_angle_deg {angle}"));
             }
-            if hole_type != "simple" && angle < 180.0 {
-                return Err(format!("{what}: conical bottom for {hole_type} is unsupported"));
+            // SolidCraft honors drill tips on countersinks as well as simple holes.
+            // Counterbores still require a flat bottom.
+            if hole_type == "counterbore" && angle < 180.0 {
+                return Err(format!(
+                    "{what}: conical bottom for {hole_type} is unsupported"
+                ));
             }
             p.insert("tip_angle".into(), json!(angle));
             if hole_type == "simple" && angle < 180.0 {
