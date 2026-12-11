@@ -1,0 +1,73 @@
+{
+  "commands": [
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "L",
+        "expression": "40 mm"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          0,
+          0
+        ],
+        "radius": 10,
+        "id": "c1"
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Sketch1",
+        "name": "Extrude1",
+        "operation": "new",
+        "distance": 10.0,
+        "direction": "positive",
+        "profiles": [
+          {
+            "curves": [
+              "c1"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "command": "solid.thread",
+      "params": {
+        "faces": [
+          {
+            "body": "Body1",
+            "point": [
+              10,
+              0,
+              5
+            ]
+          }
+        ],
+        "designation": "M20",
+        "modeled": true,
+        "length": 5,
+        "from": [
+          10,
+          0,
+          0
+        ]
+      }
+    }
+  ]
+}

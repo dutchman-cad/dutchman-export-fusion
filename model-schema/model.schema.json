@@ -313,7 +313,11 @@
             "coil",
             "sheet_flange",
             "combine",
-            "offset_faces"
+            "offset_faces",
+            "coil_native",
+            "thread",
+            "emboss",
+            "draft"
           ]
         },
         "suppressed": {
@@ -428,6 +432,18 @@
         },
         {
           "$ref": "#/$defs/offset_faces"
+        },
+        {
+          "$ref": "#/$defs/coil_native"
+        },
+        {
+          "$ref": "#/$defs/thread"
+        },
+        {
+          "$ref": "#/$defs/emboss"
+        },
+        {
+          "$ref": "#/$defs/draft"
         }
       ]
     },
@@ -1398,6 +1414,92 @@
           "items": {
             "$ref": "#/$defs/point3"
           }
+        }
+      }
+    },
+    "coil_native": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "coil_native"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "diameter",
+            "section_size",
+            "pitch",
+            "revolutions",
+            "base",
+            "axis"
+          ]
+        }
+      }
+    },
+    "thread": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "thread"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "faces",
+            "designation",
+            "modeled"
+          ]
+        }
+      }
+    },
+    "emboss": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "emboss"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "sketch",
+            "profiles",
+            "face",
+            "depth",
+            "mode"
+          ]
+        }
+      }
+    },
+    "draft": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "draft"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "faces",
+            "neutral",
+            "pull",
+            "angle"
+          ]
         }
       }
     }

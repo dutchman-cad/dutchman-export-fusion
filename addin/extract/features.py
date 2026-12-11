@@ -851,3 +851,89 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
     return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
             "distance_mm": units.cm_to_mm(distance),
             "faces": [units.point3_mm(f.pointOnFace) for f in faces]}
+
+
+def _required(feature, key):
+    value = getattr(feature, key, None)
+    if value is None:
+        raise Unsupported(f'{type_name(feature)} {getattr(feature, "name", "")}: missing {key}')
+    return value
+
+
+def _native_item(tid, name, suppressed, kind, parameters):
+    return dict(id=tid, name=name, suppressed=suppressed, kind=kind, parameters=parameters)
+
+
+def extract_thread(feature, tid, name, suppressed, ctx):
+    info = _required(feature, 'threadInfo')
+    modeled = _required(feature, 'isModeled')
+    if not isinstance(modeled, bool):
+        raise Unsupported(f'ThreadFeature {name}: unknown isModeled')
+    # A catalogue name is not necessarily a SolidCraft series key. Only this
+    # verified common standard is currently translated.
+    standard = str(_required(info, 'threadType'))
+    if standard != 'ISO Metric profile':
+        raise Unsupported(f'ThreadFeature {name}: standard {standard}')
+    faces = items(_required(feature, 'threadedFaces'))
+    if not faces:
+        raise Unsupported(f'ThreadFeature {name}: no threadedFaces')
+    picks = []
+    for face in faces:
+        if type_name(face.geometry) != 'Cylinder':
+            raise Unsupported(f'ThreadFeature {name}: non-cylindrical threaded face')
+        picks.append({'body': str(face.body.name), 'point': units.point3_mm(face.pointOnFace)})
+    p = dict(faces=picks, designation=str(_required(info, 'threadDesignation')),
+             modeled=modeled, hand='right' if _required(info, 'isRightHanded') else 'left')
+    cls = _required(info, 'threadClass')
+    if cls:
+        p['class'] = str(cls)
+    if not _required(feature, 'isFullLength'):
+        p.update(extent='length', length=units.cm_to_mm(param_value(_required(feature, 'threadLength'))),
+                 offset=units.cm_to_mm(param_value(_required(feature, 'threadOffset'))))
+        # API does not expose a reliable start-end pick on all versions.
+        raise Unsupported(f'ThreadFeature {name}: partial length start end is unavailable')
+    return _native_item(tid, name, suppressed, 'thread', p)
+
+
+def extract_coil(feature, tid, name, suppressed, ctx):
+    # Native CoilFeature is not exposed in several Fusion API versions. Do not
+    # derive its placement from a result bounding box.
+    taper = param_value(_required(feature, 'taperAngle'))
+    if taper != 0:
+        raise Unsupported(f'CoilFeature {name}: taperAngle unsupported by solid.coil')
+    raise Unsupported(f'CoilFeature {name}: section shape and axis placement require exposed native coil inputs')
+
+
+def extract_emboss(feature, tid, name, suppressed, ctx):
+    sketch, refs = _profile_refs(_required(feature, 'profiles'), ctx)
+    faces = items(_required(feature, 'faces'))
+    if len(faces) != 1:
+        raise Unsupported(f'EmbossFeature {name}: wrapping across multiple faces')
+    if type_name(faces[0].geometry) != 'Plane':
+        raise Unsupported(f'EmbossFeature {name}: curved surface wrapping alignment unverified')
+    # Alignment/offset options must be read, not silently reset.
+    for key in ('tangentialChain',):
+        if _required(feature, key):
+            raise Unsupported(f'EmbossFeature {name}: {key}')
+    raise Unsupported(f'EmbossFeature {name}: wrapping placement transform unavailable')
+
+
+def extract_draft(feature, tid, name, suppressed, ctx):
+    if not _required(feature, 'isNeutralPlane'):
+        raise Unsupported(f'DraftFeature {name}: parting-line draft')
+    plane = _required(feature, 'neutralPlane')
+    g = getattr(plane, 'geometry', None)
+    if type_name(g) != 'Plane':
+        raise Unsupported(f'DraftFeature {name}: neutral plane geometry unavailable')
+    direction = _required(feature, 'pullDirection')
+    direction = getattr(direction, 'geometry', direction)
+    if not all(hasattr(direction, k) for k in ('x', 'y', 'z')):
+        raise Unsupported(f'DraftFeature {name}: pull direction must be an evaluated vector')
+    faces = items(_required(feature, 'faces'))
+    if not faces:
+        raise Unsupported(f'DraftFeature {name}: no faces')
+    angle = units.rad_to_deg(param_value(_required(feature, 'angle')))
+    return _native_item(tid, name, suppressed, 'draft', dict(
+        faces=[units.point3_mm(f.pointOnFace) for f in faces], angle=angle,
+        neutral=dict(origin=units.point3_mm(g.origin), normal=units.vector3(g.normal)),
+        pull=units.vector3(direction)))

@@ -1197,6 +1197,44 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "coil" => emit_coil(item, &sketches, &mut commands)?,
+                "coil_native" | "thread" | "emboss" | "draft" => {
+                    let name = need_str(item, "name", "feature")?;
+                    let mut p = item
+                        .get("parameters")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .ok_or_else(|| format!("{name}: missing parameters"))?;
+                    let required: &[&str] = match kind {
+                        "coil_native" => &[
+                            "diameter",
+                            "section_size",
+                            "pitch",
+                            "revolutions",
+                            "base",
+                            "axis",
+                        ],
+                        "thread" => &["faces", "designation", "modeled"],
+                        "emboss" => &["sketch", "profiles", "face", "depth", "mode"],
+                        _ => &["faces", "neutral", "pull", "angle"],
+                    };
+                    for key in required {
+                        if !p.contains_key(*key) {
+                            return Err(format!("{name}: missing {key}"));
+                        }
+                    }
+                    if kind == "emboss" {
+                        let id = p
+                            .get("sketch")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| format!("{name}: missing sketch"))?;
+                        let sketch = sketches
+                            .get(id)
+                            .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
+                        p.insert("sketch".into(), json!(sketch));
+                    }
+                    let command = if kind == "coil_native" { "coil" } else { kind };
+                    commands.push(cmd(&format!("solid.{command}"), Value::Object(p)));
+                }
                 "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
                 "hole" => emit_hole(item, &mut commands)?,

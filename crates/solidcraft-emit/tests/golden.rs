@@ -645,3 +645,28 @@ fn fusion_batch3_matches_goldens() {
         check(name);
     }
 }
+
+#[test]
+fn coil_native_matches_golden() {
+    check("coil_native");
+}
+
+#[test]
+fn thread_cosmetic_matches_golden() {
+    check("thread_cosmetic");
+}
+
+#[test]
+fn thread_modeled_matches_golden() {
+    check("thread_modeled");
+}
+
+#[test]
+fn draft_matches_golden() {
+    check("draft");
+}
+
+#[test]
+fn emboss_matches_golden() {
+    check("emboss");
+}

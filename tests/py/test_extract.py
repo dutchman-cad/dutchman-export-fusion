@@ -815,12 +815,12 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
 
 
 @pytest.mark.parametrize('kind, option', [
-    ('CoilFeature', 'section shape'),
+    ('CoilFeature', 'taperAngle'),
     ('LoftFeature', 'rails'),
     ('PressPullFeature', 'resolved'),
-    ('DraftFeature', 'pull direction'), ('ThickenFeature', 'thickness'),
+    ('DraftFeature', 'isNeutralPlane'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
-    ('EmbossFeature', 'wrapping'), ('RuleFilletFeature', 'rule selection'),
+    ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule selection'),
 ])
 def test_feature_options_refuse_by_name(kind, option):
     design, _ = box_design([fakes.timeline_object(obj(kind), 'NamedEdit')])
@@ -835,7 +835,7 @@ def test_thread_cosmetic_and_modeled_are_distinguished(mode):
     design, _ = box_design([fakes.timeline_object(feature, 'Thread1')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
-    assert ('modeled' if mode else 'cosmetic') in entry['reason']
+    assert 'threadInfo' in entry['reason']
 
 
 @pytest.mark.parametrize('change, reason', [
@@ -948,3 +948,30 @@ def test_batch3_invalid_inputs_refuse(kind, attrs, reason):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+@pytest.mark.parametrize('modeled', [False, True])
+def test_iso_thread_reader_preserves_specification(modeled):
+    face = obj('BRepFace', geometry=obj('Cylinder'), body=NS(name='Body1'), pointOnFace=pt(1, 0, 0.1))
+    feature = obj('ThreadFeature', isModeled=modeled, isFullLength=True,
+                  threadedFaces=[face], threadInfo=NS(threadType='ISO Metric profile',
+                  threadDesignation='M20', threadClass='6g', isRightHanded=False))
+    design, _ = box_design([fakes.timeline_object(feature, 'Thread1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'thread'
+    assert entry['parameters'] == dict(faces=[dict(body='Body1', point=[10, 0, 1])],
+                                     designation='M20', modeled=modeled, hand='left', **{'class':'6g'})
+    validate(dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version='test', document='thread'),
+                  units='mm', parameters=[], timeline=[entry], bodies=[], warnings=[]))
+
+
+def test_neutral_plane_draft_reader():
+    feature = obj('DraftFeature', isNeutralPlane=True, angle=fakes.param(math.pi/60),
+                  neutralPlane=NS(geometry=obj('Plane', origin=pt(0,0,0), normal=pt(0,0,1))),
+                  pullDirection=pt(0,0,1), faces=[NS(pointOnFace=pt(0,1.5,.5))])
+    design, _ = box_design([fakes.timeline_object(feature, 'Draft1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'draft'
+    assert entry['parameters']['angle'] == pytest.approx(3)
+    assert entry['parameters']['faces'] == [[0,15,5]]
+    assert entry['parameters']['pull'] == [0,0,1]
