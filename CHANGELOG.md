@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Assemblies
+
+- Skip suppressed joints with an Info note and name unavailable joint API members.
+  Planar root-component endpoints identify the missing root-local frame mapping.
+- Docs: describe planar joint limitations and suppressed joint handling in README.md.
+
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

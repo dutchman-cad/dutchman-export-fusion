@@ -107,3 +107,7 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Planar assembly joints retain their supported endpoint frames and limit channels.
+Root-component endpoints refuse with a named root-local frame limitation.
+Suppressed joints are skipped with an Info note, including as-built joints.

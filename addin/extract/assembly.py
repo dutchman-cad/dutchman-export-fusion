@@ -85,6 +85,7 @@ def extract_assembly(app, design):
 
     inspected = set()
     joints = []
+    notes = []
 
     def inspect(component):
         key = token(component)
@@ -95,6 +96,9 @@ def extract_assembly(app, design):
         for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
                 try:
+                    if getattr(joint, 'isSuppressed', False):
+                        notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
+                        continue
                     if component is not root:
                         raise ValueError('nested-component joint frames require placement context')
                     joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
@@ -137,5 +141,5 @@ def extract_assembly(app, design):
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
-                bodies=[], warnings=[], assembly=dict(documents=documents,
+                bodies=[], warnings=notes, assembly=dict(documents=documents,
                     occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))

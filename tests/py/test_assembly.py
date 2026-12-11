@@ -139,3 +139,43 @@ def test_joint_one_sided_limit_refuses():
     from extract.joints import limit
     with pytest.raises(ValueError, match='one-sided'):
         limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
+
+
+@pytest.mark.parametrize('collection', ['joints', 'asBuiltJoints'])
+@pytest.mark.parametrize('nested', [False, True])
+def test_suppressed_joint_skipped_before_frame_access(collection, nested):
+    design, _ = assembly_design()
+    component = (design.rootComponent.occurrences[0].component
+                 if nested else design.rootComponent)
+    setattr(component, collection, [NS(name='Inactive connection', isSuppressed=True)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert not model['assembly'].get('joints')
+    assert model['warnings'] == [
+        f'Info: {component.name}/Inactive connection: suppressed joint skipped']
+
+
+def test_planar_root_frame_named_refusal():
+    from extract.joints import extract_joint
+    joint = NS(jointMotion=NS(jointType=5), occurrenceOne=None, occurrenceTwo=NS())
+    with pytest.raises(ValueError, match='planar joint root-component endpoint: root-local origin frames are not mapped yet'):
+        extract_joint(joint)
+
+
+@pytest.mark.parametrize('member', ['origin', 'primaryAxisVector', 'secondaryAxisVector'])
+def test_missing_joint_frame_member_named_refusal(member):
+    from extract.joints import origin
+    geometry = joint_geometry()
+    delattr(geometry, member)
+    with pytest.raises(ValueError, match=f'joint API member {member} is unavailable'):
+        origin(geometry, NS(name='Endpoint'))
+
+
+def test_missing_planar_limit_member_named_refusal():
+    from extract.joints import extract_joint
+    joint = NS(jointMotion=NS(jointType=5), occurrenceOne=NS(name='First'),
+               occurrenceTwo=NS(name='Second'), geometryOrOriginOne=joint_geometry(),
+               geometryOrOriginTwo=joint_geometry(), name='Connection')
+    with pytest.raises(ValueError, match='joint API member primarySlideLimits is unavailable'):
+        extract_joint(joint)
