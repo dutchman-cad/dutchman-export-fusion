@@ -56,6 +56,13 @@ All notable changes to this project are listed here.
   edges, and non-positive second distances or angles keep named refusals.
 - Docs: list the chamfer kinds and their face rule in README.md.
 
+### Formats
+
+- Preserve base sheet body names and refuse unfold/refold when the input body identity is not established.
+- Docs: record SolidCraft 0.61.0 golden verification in NOTES.md.
+
+- The shared emitter writes whole-sheet unfold and refold steps, so an exporter can map a sheet-metal unfold that covers every bend.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

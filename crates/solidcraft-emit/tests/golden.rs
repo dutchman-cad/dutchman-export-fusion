@@ -14,7 +14,7 @@ fn read(path: PathBuf) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn check(name: &str) {
+fn check_script(name: &str) -> solidcraft_emit::Emitted {
     let model = read(repo_root().join(format!("tests/models/{name}.json")));
     let golden = read(repo_root().join(format!("tests/golden/{name}.solidcraft.json")));
     let emitted = emit(&model).expect("emit");
@@ -23,6 +23,11 @@ fn check(name: &str) {
         normalize_numbers(&golden),
         "{name}: emitted script differs from the golden"
     );
+    emitted
+}
+
+fn check(name: &str) {
+    let emitted = check_script(name);
     assert!(
         emitted.warnings.is_empty(),
         "{name}: {:?}",
@@ -652,10 +657,10 @@ fn assembly_suppressed_unresolved_reference_is_not_dereferenced() {
 }
 
 #[test]
-fn assembly_hidden_occurrence_refuses_by_name() {
+fn assembly_hidden_occurrence_reports_by_name() {
     let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
     model["assembly"]["occurrences"][0]["visible"] = json!(false);
-    assert!(emit(&model).unwrap_err().contains("block: hidden"));
+    assert!(emit(&model).unwrap().warnings[0].contains("block: hidden"));
 }
 
 #[test]
@@ -1141,4 +1146,110 @@ fn spatial_sweep_reuses_cross_sketch_path_model() {
         .unwrap()["params"];
     assert_eq!(params["path"][0]["curve"], "l1");
     assert_eq!(params["path"][1]["sketch"], "Sketch1");
+}
+
+#[test]
+fn sheet_unfold_refold_all_bends_match_goldens() {
+    check("sheet_unfold");
+    check("sheet_refold");
+}
+
+#[test]
+fn sheet_partial_bends_are_refused_by_name() {
+    for kind in ["sheet_unfold", "sheet_refold"] {
+        let mut model = read(repo_root().join(format!("tests/models/{kind}.json")));
+        model["require_complete_timeline"] = json!(true);
+        model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["all_bends"] = json!(false);
+        let result = emit(&model);
+        // Legacy models may return a named warning; strict models refuse the timeline.
+        let message = match result {
+            Ok(output) => output.warnings.join("\n"),
+            Err(error) => error,
+        };
+        assert!(message.contains("FoldAll"), "{message}");
+        assert!(
+            message.contains("unfold of selected bends: SolidCraft unfolds every bend only"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn assembly_nested_mate_matches_golden() {
+    check("assembly_nested_mate");
+}
+
+#[test]
+fn sheet_hem_matches_golden() {
+    check("sheet_hem");
+}
+
+#[test]
+fn hidden_occurrence_keeps_geometry_and_reports_visibility_loss() {
+    let model = read(repo_root().join("tests/models/assembly_hidden.json"));
+    let expected = read(repo_root().join("tests/golden/assembly_hidden.solidcraft.json"));
+    let result = emit(&model).unwrap();
+    assert_eq!(
+        normalize_numbers(&result.script),
+        normalize_numbers(&expected)
+    );
+    assert_eq!(result.warnings.len(), 1);
+    assert!(result.warnings[0].contains("hidden occurrence placed"));
+}
+
+#[test]
+fn every_model_matches_its_golden() {
+    let mut models: Vec<_> = std::fs::read_dir(repo_root().join("tests/models"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    models.sort();
+    for model in models {
+        // Refusal fixtures intentionally carry warnings; compare their scripts too.
+        check_script(model.file_stem().unwrap().to_str().unwrap());
+    }
+}
+
+#[test]
+fn sheet_unfold_refold_require_established_body_identity() {
+    for kind in ["sheet_unfold", "sheet_refold"] {
+        for strict in [false, true] {
+            for body_name in [None, Some("OtherSheet")] {
+                let mut model = read(repo_root().join(format!("tests/models/{kind}.json")));
+                model["require_complete_timeline"] = json!(strict);
+                let face = model["timeline"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|item| item["kind"] == "sheet_face")
+                    .unwrap();
+                face.as_object_mut().unwrap().remove("body_name");
+                if let Some(body) = body_name {
+                    face["body_name"] = json!(body);
+                }
+                let message = match emit(&model) {
+                    Ok(output) => {
+                        assert!(!output.script["commands"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|c| c["command"] == "sheet.unfold"
+                                || c["command"] == "sheet.refold"));
+                        output.warnings.join("\n")
+                    }
+                    Err(error) => error,
+                };
+                assert!(
+                    message
+                        .contains("FoldAll: unfold/refold: input body identity is not established"),
+                    "{message}"
+                );
+            }
+        }
+    }
 }

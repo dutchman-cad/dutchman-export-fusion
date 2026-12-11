@@ -384,7 +384,42 @@ fn emit_sheet_face(
     if let Some(profiles) = profiles_param(item) {
         p["profiles"] = profiles;
     }
+    if let Some(body) = str_of(item, "body_name") {
+        p["body_name"] = json!(body);
+    }
     out.push(cmd("sheet.flange", p));
+    Ok(())
+}
+
+// Self-contained shared model extension: dimensions are already in mm.
+fn emit_sheet_hem(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let p = item.get("parameters").ok_or("hem: missing parameters")?;
+    let length = need_num(p, "length", "hem")?;
+    let gap = need_num(p, "gap", "hem")?;
+    if length <= 0.0 || gap < 0.0 || p.get("flip").and_then(Value::as_bool).is_none() {
+        return Err("hem: invalid length, gap, or flip".into());
+    }
+    let edges = p
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or("hem: missing edges")?;
+    if edges.is_empty()
+        || edges.len() > 1000
+        || edges.iter().any(|e| {
+            !e.as_array()
+                .is_some_and(|v| v.len() == 3 && v.iter().all(|n| n.as_f64().is_some()))
+        })
+    {
+        return Err("hem: complete edge points required".into());
+    }
+    if p.as_object()
+        .ok_or("hem: parameters must be an object")?
+        .keys()
+        .any(|k| !["edges", "length", "gap", "flip", "name"].contains(&k.as_str()))
+    {
+        return Err("hem: unrecognized parameter override".into());
+    }
+    out.push(cmd("sheet.hem", p.clone()));
     Ok(())
 }
 
@@ -1230,11 +1265,6 @@ fn flatten_placements(
         } else {
             format!("{path}/{name}")
         };
-        if item["visible"].as_bool() != Some(true) {
-            return Err(format!(
-                "{name}: hidden occurrence cannot preserve assembly mass"
-            ));
-        }
         let values = item["matrix_mm"]
             .as_array()
             .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
@@ -1255,12 +1285,14 @@ fn flatten_placements(
             leaf["matrix_mm"] = json!(world);
             leaves.push(leaf);
         } else {
-            leaves.extend(flatten_placements(
-                arr_of(item, "children"),
-                &world,
-                &name,
-                depth + 1,
-            )?);
+            let mut children =
+                flatten_placements(arr_of(item, "children"), &world, &name, depth + 1)?;
+            if item["visible"].as_bool() == Some(false) {
+                for child in &mut children {
+                    child["visible"] = json!(false);
+                }
+            }
+            leaves.extend(children);
         }
     }
     Ok(leaves)
@@ -1315,8 +1347,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                 let component = format!("__inv_component_{id}");
                 let mut occurrence = format!("{component}:1");
                 if !visible {
-                    return Err(format!(
-                        "{name}: hidden occurrence cannot preserve assembly mass with the current visibility mapping; show it in Inventor and export again"
+                    self.warnings.push(format!(
+                        "{name}: hidden occurrence placed; SolidCraft 0.61 has no occurrence visibility command"
                     ));
                 }
                 if let Some(doc) = item["document"].as_str() {
@@ -1682,6 +1714,35 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
+                "sheet_unfold" | "sheet_refold" => {
+                    if item.get("all_bends").and_then(Value::as_bool) != Some(true) {
+                        return Err(format!(
+                            "{name}: unfold of selected bends: SolidCraft unfolds every bend only"
+                        ));
+                    }
+                    let fixed = arr_of(item, "fixed");
+                    if fixed.len() != 3 || fixed.iter().any(|v| v.as_f64().is_none()) {
+                        return Err(format!(
+                            "{name}: unfold/refold requires a stationary face point"
+                        ));
+                    }
+                    let body = need_str(item, "body", "unfold/refold")?;
+                    if !named_bodies.contains(body) {
+                        return Err(format!(
+                            "{name}: unfold/refold: input body identity is not established"
+                        ));
+                    }
+                    commands.push(cmd(
+                        if kind == "sheet_unfold" {
+                            "sheet.unfold"
+                        } else {
+                            "sheet.refold"
+                        },
+                        json!({"name": name, "body": body,
+                            "fixed": fixed}),
+                    ));
+                }
+                "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
                 "shell" => {
                     commands.push(cmd(
                         "solid.shell",
@@ -2222,12 +2283,13 @@ mod nested_placement_tests {
             compose_placement(&ab, &c),
             [-1., 0., 0., 14., 0., 0., 1., 27., 0., 1., 0., 40.]
         );
-        let tree = json!([{"name":"outer", "visible":true, "matrix_mm":a,"children":[
+        let tree = json!([{"name":"outer", "visible":false, "matrix_mm":a,"children":[
             {"name":"middle", "visible":true,"matrix_mm":b,"children":[
                 {"name":"leaf", "visible":true,"grounded":false,"matrix_mm":c,"document":"part"}]}]}]);
         let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
         let leaves = flatten_placements(tree.as_array().unwrap(), &identity, "", 0).unwrap();
         assert_eq!(leaves.len(), 1);
+        assert_eq!(leaves[0]["visible"], json!(false));
         assert_eq!(leaves[0]["name"], "outer/middle/leaf");
         assert_eq!(
             leaves[0]["matrix_mm"],
