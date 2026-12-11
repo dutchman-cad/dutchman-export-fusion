@@ -105,7 +105,7 @@ def _extract_timeline(design, ctx):
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
-            entry["reason"] = str(why)
+            entry["reason"] = f"{ftype} {name}: {why}"
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
@@ -160,3 +160,7 @@ def extract_design(app, design):
         return _extract_part(app, design)
     from .assembly import extract_assembly
     return extract_assembly(app, design)
+
+# Explicit readers supersede the fallback refusal handlers.
+_FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.extract_coil,
+                 EmbossFeature=features.extract_emboss, DraftFeature=features.extract_draft)
