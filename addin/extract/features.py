@@ -779,20 +779,21 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
                 normals.append(normal.z)
             if abs(normals[0] - normals[1]) < 1e-9:
                 raise Unsupported(kind + ": tied upward reference faces")
-            reference = getattr(edge_set, "referenceFace", None)
-            if reference is None or token(reference) not in [token(f) for f in faces]:
-                raise Unsupported(kind + ": evaluated referenceFace unavailable")
-            first = [token(f) for f in faces].index(token(reference))
-            if getattr(edge_set, "isFlipped", False) is True:
-                first = 1 - first
+            # The Fusion API puts the first distance on the first face of edge.faces, and isFlipped moves
+            # it to the second. SolidCraft's flip=false puts it on the face that faces up most.
+            first = 1 if getattr(edge_set, "isFlipped", None) is True else 0
             flips.append(normals[first] < normals[1-first])
         if len(set(flips)) != 1:
             raise Unsupported(kind + ": mixed reference face ordering")
         options["reference_flip"] = flips[0]
         if kind == "TwoDistancesChamferEdgeSet":
             options["distance2_mm"] = units.cm_to_mm(param_value(edge_set.distanceTwo))
+            if options["distance2_mm"] <= 0:
+                raise Unsupported("chamfer second distance must be positive")
         else:
             options["angle_deg"] = units.rad_to_deg(param_value(edge_set.angle))
+            if not 0 < options["angle_deg"] < 180:
+                raise Unsupported("chamfer angle must be between 0 and 180 degrees")
     distance = param_value(getattr(edge_set, "distance", None) or getattr(edge_set, "distanceOne", None))
     if distance <= 0:
         raise Unsupported("chamfer distance must be positive")
