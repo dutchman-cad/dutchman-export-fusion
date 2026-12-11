@@ -1,0 +1,121 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "box"
+  },
+  "units": "mm",
+  "parameters": [
+    {
+      "name": "L",
+      "kind": "user",
+      "expression": "40 mm",
+      "unit": "mm",
+      "quantity": "length",
+      "value": 40.0
+    }
+  ],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [],
+      "arcs": [],
+      "circles": [
+        {
+          "id": "c1",
+          "center": [
+            0,
+            0
+          ],
+          "radius_mm": 10,
+          "construction": false
+        }
+      ],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Extrude1",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "t1",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "c1"
+              ]
+            }
+          ]
+        }
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 10.0,
+        "direction": "positive"
+      },
+      "taper_deg": 0.0
+    },
+    {
+      "id": "native",
+      "name": "thread_cosmetic",
+      "kind": "thread",
+      "suppressed": false,
+      "parameters": {
+        "faces": [
+          {
+            "body": "Body1",
+            "point": [
+              10,
+              0,
+              5
+            ]
+          }
+        ],
+        "designation": "M20",
+        "modeled": false
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "name": "Body1",
+      "volume_mm3": 12000.0,
+      "area_mm2": 3800.0,
+      "center_of_mass_mm": [
+        20.0,
+        15.0,
+        5.0
+      ]
+    }
+  ],
+  "warnings": []
+}

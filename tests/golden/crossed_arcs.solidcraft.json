@@ -1,0 +1,55 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "S"
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          0,
+          0
+        ],
+        "radius": 10,
+        "id": "circle"
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          10,
+          0
+        ],
+        "radius": 10,
+        "id": "second"
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "S",
+        "name": "Cap",
+        "distance": 5,
+        "operation": "new",
+        "profiles": [
+          {
+            "point": [
+              5,
+              0
+            ]
+          }
+        ],
+        "exact_regions": true
+      }
+    }
+  ]
+}

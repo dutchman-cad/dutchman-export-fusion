@@ -35,12 +35,28 @@ class Context:
     """State shared while walking the timeline."""
 
     def __init__(self):
+        self.design = None
         self.warnings = []
         self.step_directory = None
         # sketch entityToken -> timeline id, and entity token -> id within its sketch
         self.sketch_ids = {}
         self.sketch_entries = {}
         self.entity_ids = {}
+        # Base-feature BRepEdge token -> (generated sketch id, curve id).
+        self.base_edge_refs = {}
+
+    def resolve(self, mapping, entity):
+        for candidate in (entity, getattr(entity, "nativeObject", None)):
+            if candidate is None:
+                continue
+            key = token(candidate)
+            if key in mapping:
+                return mapping[key]
+            if self.design is not None and hasattr(self.design, "findEntityByToken") and isinstance(key, str):
+                for saved, value in mapping.items():
+                    if isinstance(saved, str) and candidate in items(self.design.findEntityByToken(saved)):
+                        return value
+        return None
 
     def warn(self, text):
         self.warnings.append(text)

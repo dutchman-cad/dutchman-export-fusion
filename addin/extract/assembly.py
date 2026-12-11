@@ -1,0 +1,141 @@
+"""Fusion native component definitions and parent-local placements in the shared schema."""
+import math
+from types import SimpleNamespace
+
+from .common import items, token, type_name
+
+IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+
+
+def matrix_mm(matrix):
+    values = [float(v) for v in matrix.asArray()]
+    if len(values) != 16 or not all(math.isfinite(v) for v in values):
+        raise ValueError("occurrence transform is not a finite 4x4 matrix")
+    if any(abs(values[i] - v) > 1e-9 for i, v in zip((12, 13, 14, 15), (0, 0, 0, 1))):
+        raise ValueError("occurrence transform is not affine row-major")
+    # SolidCraft placements must be rigid, not scaled or reflected.
+    for i in range(3):
+        for j in range(3):
+            dot = sum(values[k*4+i] * values[k*4+j] for k in range(3))
+            if abs(dot - (1 if i == j else 0)) > 1e-7:
+                raise ValueError("occurrence transform is not rigid")
+    a, b, c, _, d, e, f, _, g, h, i = values[:11]
+    if abs(a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g)-1) > 1e-7:
+        raise ValueError("occurrence transform is reflected")
+    for i in (3, 7, 11):
+        values[i] *= 10
+    return values[:12]
+
+
+class ComponentTimeline:
+    """Filter the design timeline while forwarding rollback to Fusion's real marker."""
+    def __init__(self, timeline, entries):
+        self.timeline, self.entries = timeline, entries
+        self.count = len(entries)
+
+    def item(self, index):
+        return self.entries[index]
+
+    @property
+    def markerPosition(self):
+        return self.timeline.markerPosition
+
+    @markerPosition.setter
+    def markerPosition(self, value):
+        self.timeline.markerPosition = value
+
+
+def extract_assembly(app, design):
+    from .model import _extract_part, MODEL_SCHEMA
+    root = design.rootComponent
+    documents, refusals, definitions = {}, [], {}
+    timeline = design.timeline
+    entries = [timeline.item(i) for i in range(timeline.count)]
+    owned = {}
+    for entry in entries:
+        if getattr(entry, 'isGroup', False):
+            continue
+        try:
+            entity = entry.entity
+            kind = type_name(entity)
+            if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
+                continue
+            owner = getattr(entity, 'parentComponent', None)
+            if owner is None:
+                refusals.append(f"{entry.name}: timeline feature has no component owner")
+                continue
+            owned.setdefault(token(owner), []).append(entry)
+        except Exception as exc:
+            refusals.append(f"{entry.name}: timeline ownership could not be read: {exc}")
+
+    def definition(component):
+        key = token(component)
+        if key in definitions:
+            return definitions[key]
+        did = f"c{len(definitions) + 1}"
+        definitions[key] = did
+        proxy = SimpleNamespace(timeline=ComponentTimeline(timeline, owned.get(key, [])),
+                                allComponents=[component],
+                                userParameters=getattr(design, 'userParameters', []),
+                                allParameters=getattr(design, 'allParameters', []))
+        proxy.findEntityByToken = getattr(design, 'findEntityByToken', lambda _: [])
+        documents[did] = _extract_part(app, proxy)
+        documents[did]['source']['document'] = str(component.name)
+        return did
+
+    inspected = set()
+    joints = []
+
+    def inspect(component):
+        key = token(component)
+        if key in inspected:
+            return
+        inspected.add(key)
+        from .joints import extract_joint
+        for collection in ('joints', 'asBuiltJoints'):
+            for joint in items(getattr(component, collection, None)):
+                try:
+                    if component is not root:
+                        raise ValueError('nested-component joint frames require placement context')
+                    joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
+                except Exception as exc:
+                    refusals.append(f"{component.name}/{joint.name}: origin frames, limits and offsets: {exc}")
+        for joint in items(getattr(component, 'jointOrigins', None)):
+            refusals.append(f"{component.name}/{joint.name}: standalone JointOrigin is not supported")
+
+    def contents(component, ancestry):
+        key = token(component)
+        if key in ancestry:
+            raise ValueError(f"{component.name}: cyclic component hierarchy")
+        inspect(component)
+        rows = []
+        for occurrence in items(getattr(component, 'occurrences', None)):
+            row = dict(name=str(occurrence.name),
+                       suppressed=bool(getattr(occurrence, 'isSuppressed', False)),
+                       visible=bool(occurrence.isLightBulbOn), grounded=bool(occurrence.isGrounded))
+            rows.append(row)
+            try:
+                row['matrix_mm'] = matrix_mm(occurrence.transform2)
+                child = occurrence.component
+                nested = contents(child, ancestry | {key})
+                has_part = bool(owned.get(token(child))) or bool(items(getattr(child, 'bRepBodies', None)))
+                if nested:
+                    row['children'] = nested
+                    if has_part:
+                        row['children'].insert(0, dict(name=str(child.name) + ' geometry',
+                            document=definition(child), matrix_mm=IDENTITY.copy(),
+                            suppressed=False, visible=True, grounded=False))
+                else:
+                    row['document'] = definition(child)
+            except Exception as exc:
+                refusals.append(f"Occurrence {occurrence.name}: {exc}")
+        return rows
+
+    occurrences = contents(root, set())
+    if owned.get(token(root)) or items(getattr(root, 'bRepBodies', None)):
+        occurrences.insert(0, dict(name=str(root.name), document=definition(root),
+            matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
+    return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
+                document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
+                bodies=[], warnings=[], assembly=dict(documents=documents,
+                    occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))

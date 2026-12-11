@@ -9,19 +9,39 @@ from .sketch import extract_sketch
 MODEL_SCHEMA = "dutchman-export.model/1"
 
 _FEATURES = {
+    "AssemblyConstraintSet": features.extract_assembly_constraints,
     "ExtrudeFeature": features.extract_extrude,
     "RevolveFeature": features.extract_revolve,
+    "SweepFeature": features.extract_sweep,
     "FilletFeature": features.extract_fillet,
+    "ShellFeature": features.extract_shell,
+    "ChamferFeature": features.extract_chamfer,
+    "Joint": features.extract_joint,
+    "AsBuiltJoint": features.extract_joint,
     "HoleFeature": features.extract_hole,
     "ConstructionPlane": features.extract_plane,
     "BaseFeature": features.extract_base,
     "Occurrence": features.extract_occurrence,
     "MirrorFeature": features.extract_mirror,
+    "RectangularPatternFeature": features.extract_rectangular_pattern,
+    "CircularPatternFeature": features.extract_circular_pattern,
     "MoveFeature": features.extract_move,
     "SplitBodyFeature": features.extract_split,
     "RemoveFeature": features.extract_remove,
 }
 
+_FEATURES["PathPatternFeature"] = features.extract_path_pattern
+
+_FEATURES["ThickenFeature"] = features.extract_thicken
+_FEATURES["RuleFilletFeature"] = features.extract_rule_fillet
+
+
+_FEATURES.update({"LoftFeature": features.extract_loft,
+                  "RibFeature": features.extract_rib, "WebFeature": features.extract_web})
+
+_FEATURES["FlangeFeature"] = features.extract_sheet_flange
+for _sheet_type in features.SHEET_METAL_REFUSALS:
+    _FEATURES[_sheet_type] = features.refuse_sheet_metal
 
 def _unsupported(tid, name, suppressed, fusion_type):
     return {
@@ -62,13 +82,26 @@ def _extract_timeline(design, ctx):
                 timeline.append(entry)
                 ctx.sketch_entries[tid] = entry
             elif ftype in _FEATURES:
+                if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
+                    from .common import items
+                    for profile in items(getattr(entity, "profile", None)):
+                        parent = getattr(profile, "parentSketch", None)
+                        if parent is not None and ctx.resolve(ctx.sketch_ids, parent) is None:
+                            sid = tid + "_profile"
+                            snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
+                            timeline.append(snapshot)
+                            ctx.sketch_entries[sid] = snapshot
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
-                if "body_name" in entry and entry["body_name"] is None and not suppressed:
+                if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["body_name"] = features._body_name(entity)
+                if entry.get("kind") == "split" and not suppressed:
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    entry["result_bodies"] = features.split_result_bodies(entity)
                 timeline.append(entry)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
@@ -77,7 +110,7 @@ def _extract_timeline(design, ctx):
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
-            entry["reason"] = str(why)
+            entry["reason"] = f"{ftype} {name}: {why}"
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
@@ -96,9 +129,10 @@ def extract_timeline(design, ctx):
         design.timeline.markerPosition = marker
 
 
-def extract_design(app, design):
+def _extract_part(app, design):
     """Return the neutral model of `design` as a dict."""
     ctx = Context()
+    ctx.design = design
     timeline_obj = design.timeline
     try:
         if timeline_obj.markerPosition != timeline_obj.count:
@@ -121,3 +155,22 @@ def extract_design(app, design):
         "bodies": bodies,
         "warnings": ctx.warnings,
     }
+
+
+def extract_design(app, design):
+    """Keep the part path unchanged unless the root contains occurrences."""
+    from .common import items
+    root = getattr(design, "rootComponent", None)
+    if not items(getattr(root, "occurrences", None)):
+        return _extract_part(app, design)
+    from .assembly import extract_assembly
+    return extract_assembly(app, design)
+
+_FEATURES["CombineFeature"] = features.extract_combine
+_FEATURES["OffsetFacesFeature"] = features.extract_offset_faces
+# Explicit readers supersede the fallback refusal handlers.
+_FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.extract_coil,
+                 EmbossFeature=features.extract_emboss, DraftFeature=features.extract_draft)
+
+
+_FEATURES["PressPullFeature"] = features.extract_press_pull

@@ -14,7 +14,119 @@ pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
 #[derive(Debug, Clone)]
 pub struct Emitted {
     pub script: Value,
+    pub sidecars: Vec<Sidecar>,
     pub warnings: Vec<String>,
+}
+
+/// A relative, generated filename and its STEP contents. Writers save these
+/// beside the script and run it with `--script-relative`.
+#[derive(Debug, Clone)]
+pub struct Sidecar {
+    pub path: String,
+    pub text: String,
+    pub body_name: String,
+}
+
+// Only a single explicitly named solid can be mapped without guessing the
+// importer's generated names. Wires, assemblies and unnamed solids refuse.
+fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
+    let bodies = arr_of(item, "step_bodies");
+    if bodies.is_empty() {
+        return Err("base STEP has no payloads".into());
+    }
+    let mut commands = Vec::new();
+    let mut sidecars = Vec::new();
+    for (j, body) in bodies.iter().enumerate() {
+        let name = need_str(body, "name", "base STEP")?;
+        let text = need_str(body, "step_text", name)?;
+        let solids: Vec<_> = text.split("MANIFOLD_SOLID_BREP(").skip(1).collect();
+        let prefix = format!("'{}',", name.replace('\'', "''"));
+        if name.is_empty() || solids.len() != 1 || !solids[0].trim_start().starts_with(&prefix) {
+            return Err(format!("base STEP body {name:?}: requires exactly one MANIFOLD_SOLID_BREP with the Fusion body name; root body identity cannot be certified"));
+        }
+        let path = format!("base-{index}-{j}.step");
+        let component = format!("__fusion_base_{index}_{j}");
+        commands.push(cmd(
+            "file.insert_step",
+            json!({"path":path,"name":component,"link":false,"names":"solid","up":"z"}),
+        ));
+        commands.push(cmd(
+            "component.move_bodies",
+            json!({"bodies":[name],"component":"root"}),
+        ));
+        commands.push(cmd("component.activate", json!({"component":"root"})));
+        sidecars.push(Sidecar {
+            path,
+            text: text.into(),
+            body_name: name.into(),
+        });
+    }
+    Ok((commands, sidecars))
+}
+
+// The planar split in 0.60.1 keeps the positive half-space under the input
+// name. Certify two separated pieces geometrically, never by Fusion collection order.
+fn split_names(item: &Value) -> Result<Vec<String>, String> {
+    let results = arr_of(item, "result_bodies");
+    if results.is_empty() {
+        return Ok(Vec::new());
+    }
+    let vector = |v: &Value| -> Result<Vec<f64>, String> {
+        let a = v.as_array().ok_or("split: expected 3-vector")?;
+        if a.len() != 3 {
+            return Err("split: expected 3-vector".into());
+        }
+        a.iter()
+            .map(|x| {
+                x.as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or("split: invalid coordinate".into())
+            })
+            .collect()
+    };
+    let origin = vector(&item["plane"]["origin"])?;
+    let normal = vector(&item["plane"]["normal"])?;
+    if normal.iter().map(|v| v * v).sum::<f64>() < 1e-12 || results.len() != 2 {
+        return Err("split: requires two geometrically separated result bodies".into());
+    }
+    let mut names = vec![String::new(), String::new()];
+    for result in results {
+        let name = need_str(result, "name", "split result")?;
+        let center = vector(&result["center_of_mass_mm"])?;
+        let lo = vector(&result["bounds_mm"][0])?;
+        let hi = vector(&result["bounds_mm"][1])?;
+        if name.is_empty()
+            || num_of(result, "volume_mm3").map_or(true, |v| !v.is_finite() || v <= 0.0)
+            || (0..3).any(|i| lo[i] > center[i] || center[i] > hi[i])
+        {
+            return Err("split: invalid result mass properties".into());
+        }
+        let dot = (0..3)
+            .map(|i| (center[i] - origin[i]) * normal[i])
+            .sum::<f64>();
+        if dot.abs() < 1e-7 {
+            return Err("split: ambiguous result centroid".into());
+        }
+        let side = if dot > 0.0 { 0 } else { 1 };
+        for mask in 0..8 {
+            let d = (0..3)
+                .map(|i| {
+                    ((if mask & (1 << i) == 0 { lo[i] } else { hi[i] }) - origin[i]) * normal[i]
+                })
+                .sum::<f64>();
+            if (side == 0 && d < -1e-7) || (side == 1 && d > 1e-7) {
+                return Err("split: result bounds cross splitting plane".into());
+            }
+        }
+        if !names[side].is_empty() {
+            return Err("split: ambiguous result correspondence".into());
+        }
+        names[side] = name.into();
+    }
+    if names[0] == names[1] {
+        return Err("split: duplicate result names".into());
+    }
+    Ok(names)
 }
 
 fn cmd(id: &str, params: Value) -> Value {
@@ -150,6 +262,11 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         }
         out.push(cmd("sketch.arc.center_point", Value::Object(p)));
     }
+    for spline in arr_of(item, "splines") {
+        let mut p = spline.as_object().ok_or("invalid spline")?.clone();
+        p.remove("construction");
+        out.push(cmd("sketch.spline.control_knots", Value::Object(p)));
+    }
     for pt in arr_of(item, "points") {
         out.push(cmd(
             "sketch.point",
@@ -199,6 +316,25 @@ fn profiles_param(item: &Value) -> Option<Value> {
     Some(Value::Array(out))
 }
 
+fn validate_region_selection(item: &Value) -> Result<(), String> {
+    let profiles = arr_of(item, "profiles");
+    let source_count = item.get("source_region_count").and_then(Value::as_u64);
+    // Mixing loops and points is only exact when every point-picked profile is also one
+    // closed outer loop: then the loop bounds exactly that region and the point can go.
+    let simple_loop = |p: &Value| {
+        let loops = arr_of(p, "loops");
+        loops.len() == 1 && loops[0].get("outer").and_then(Value::as_bool) == Some(true)
+    };
+    let mixed = !uses_points(item)
+        && profiles
+            .iter()
+            .any(|p| p.get("point").is_some() && !simple_loop(p));
+    if mixed || source_count.is_some_and(|count| count > profiles.len() as u64) {
+        return Err("profile_region_selection_mismatch: source regions cannot become fewer or larger loop selections".into());
+    }
+    Ok(())
+}
+
 /// Whether every profile of the feature is picked by an interior point.
 fn uses_points(item: &Value) -> bool {
     let profiles = arr_of(item, "profiles");
@@ -229,7 +365,7 @@ fn emit_sheet_face(
     let radius = need_num(item, "bend_radius_mm", what)?;
     let k = need_num(item, "k_factor", what)?;
     if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
-        return Err("sheet face: invalid thickness, radius or K-factor".into());
+        return Err("sheet face: invalid thickness, radius, or K-factor".into());
     }
     let flip = item
         .get("flip")
@@ -252,6 +388,62 @@ fn emit_sheet_face(
     Ok(())
 }
 
+// Inventor flange parameters are already converted to mm/degrees by ModelBuilder.
+fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let p = item.get("parameters").ok_or("flange: missing parameters")?;
+    if str_of(p, "type") != Some("edge") {
+        return Err("flange: contour attachment and material side are not mapped".into());
+    }
+    let height = need_num(p, "height", "flange")?;
+    let angle = need_num(p, "angle", "flange")?;
+    let radius = need_num(p, "radius", "flange")?;
+    if height <= 0.0 || angle <= 0.0 || angle > 180.0 || radius < 0.0 {
+        return Err("flange: invalid height, angle, or radius".into());
+    }
+    let edges = arr_of(p, "edges");
+    if edges.is_empty()
+        || edges.iter().any(|v| {
+            v.as_array().map_or(true, |a| {
+                a.len() != 3 || a.iter().any(|n| n.as_f64().is_none())
+            })
+        })
+    {
+        return Err("flange: complete edge points required".into());
+    }
+    if !matches!(
+        str_of(p, "position"),
+        Some("inside" | "outside" | "material_outside")
+    ) || !matches!(
+        str_of(p, "height_from"),
+        Some("outer" | "inner" | "tangent")
+    ) || str_of(p, "bend_relief_shape") != Some("tear")
+        || p.get("flip").and_then(Value::as_bool).is_none()
+    {
+        return Err("flange: unrecognized position, height datum, direction, or relief".into());
+    }
+    let allowed = [
+        "type",
+        "height",
+        "angle",
+        "radius",
+        "edges",
+        "position",
+        "height_from",
+        "bend_relief_shape",
+        "flip",
+        "name",
+    ];
+    if p.as_object()
+        .ok_or("flange: parameters must be an object")?
+        .keys()
+        .any(|k| !allowed.contains(&k.as_str()))
+    {
+        return Err("flange: unrecognized parameter override".into());
+    }
+    out.push(cmd("sheet.flange", p.clone()));
+    Ok(())
+}
+
 fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let distance = need_num(item, "distance_mm", "chamfer")?;
     let edges = arr_of(item, "edges");
@@ -265,14 +457,27 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     {
         return Err("chamfer: positive distance and complete edge points required".into());
     }
-    if item.get("angle_deg").is_some() || item.get("distance2_mm").is_some() {
-        return Err("chamfer: asymmetric reference face is not mapped".into());
+    let mut params = json!({"name":need_str(item,"name","chamfer")?,
+        "edges":edges,"distance":distance,"tangent_chain":false});
+    let two = item.get("distance2_mm").is_some();
+    let angle = item.get("angle_deg").is_some();
+    if two || angle {
+        if two && angle {
+            return Err("chamfer: distance2 and angle are mutually exclusive".into());
+        }
+        let flip = item
+            .get("reference_flip")
+            .and_then(Value::as_bool)
+            .ok_or("chamfer: exact reference face ordering required")?;
+        let key = if two { "distance2_mm" } else { "angle_deg" };
+        let size = need_num(item, key, "chamfer")?;
+        if size <= 0.0 || (angle && size >= 180.0) {
+            return Err("chamfer: invalid second distance or angle".into());
+        }
+        params[if two { "distance2" } else { "angle" }] = json!(size);
+        params["flip"] = json!(flip);
     }
-    out.push(cmd(
-        "solid.chamfer",
-        json!({"name":need_str(item,"name","chamfer")?,
-        "edges":edges,"distance":distance,"tangent_chain":false}),
-    ));
+    out.push(cmd("solid.chamfer", params));
     Ok(())
 }
 
@@ -297,15 +502,48 @@ fn emit_extrude(
         p.insert("body_name".into(), json!(body));
     }
     p.insert("operation".into(), json!(operation_of(item)));
+    if let Some(thin) = item.get("thin") {
+        let thickness = need_num(thin, "thickness_mm", &what)?;
+        if thickness <= 0.0 || str_of(thin, "side") != Some("center") {
+            return Err(format!(
+                "{what}: thin wall requires positive thickness and verified centered side"
+            ));
+        }
+        p.insert("thin".into(), json!(true));
+        p.insert("thickness".into(), json!(thickness));
+        p.insert("side".into(), json!("center"));
+    }
+
     for (source, target) in [("taper_deg", "taper"), ("start_offset_mm", "start_offset")] {
         if let Some(value) = num_of(item, source).filter(|v| *v != 0.0) {
             p.insert(target.into(), json!(value));
         }
     }
+    // Zero is significant: the engine otherwise inherits the first side's taper.
+    if let Some(value) = num_of(item, "taper2_deg") {
+        if str_of(extent, "type") != Some("two_sides") {
+            return Err(format!("{what}: taper2 requires two distance extents"));
+        }
+        p.insert("taper2".into(), json!(value));
+    }
     if !arr_of(item, "targets").is_empty() {
         p.insert("targets".into(), json!(arr_of(item, "targets")));
     }
     match str_of(extent, "type") {
+        Some("to") => {
+            p.insert("to".into(), need_val(extent, "to", &what)?.clone());
+            p.insert(
+                "extend_to_face".into(),
+                json!(extent
+                    .get("extend_to_face")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)),
+            );
+            p.insert(
+                "direction".into(),
+                json!(str_of(extent, "direction").unwrap_or("positive")),
+            );
+        }
         Some("distance") => {
             p.insert(
                 "distance".into(),
@@ -324,6 +562,16 @@ fn emit_extrude(
             p.insert(
                 "distance2".into(),
                 json!(need_num(extent, "distance2_mm", &what)?),
+            );
+        }
+        Some("to_entity") => {
+            p.insert("to".into(), need_val(extent, "point_mm", &what)?.clone());
+            p.insert(
+                "extend_to_face".into(),
+                json!(extent
+                    .get("extend_to_face")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)),
             );
         }
         Some("through_all") => {
@@ -372,7 +620,11 @@ fn emit_revolve(
         p.insert("body_name".into(), json!(body));
     }
     p.insert("axis".into(), axis_param);
-    p.insert("angle".into(), json!(need_num(item, "angle_deg", &what)?));
+    if let Some(point) = item.get("to_point_mm") {
+        p.insert("to".into(), point.clone());
+    } else {
+        p.insert("angle".into(), json!(need_num(item, "angle_deg", &what)?));
+    }
     if let Some(angle) = num_of(item, "angle2_deg").filter(|v| *v != 0.0) {
         p.insert("angle2".into(), json!(angle));
     }
@@ -387,6 +639,228 @@ fn emit_revolve(
         }
     }
     out.push(cmd("solid.revolve", Value::Object(p)));
+    Ok(())
+}
+
+// Inventor's guarded coil and planar sweep readers only produce these exact forms.
+fn emit_coil(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "path feature")?;
+    let kind = need_str(item, "kind", name)?;
+    let sketch_id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{name}: unknown sketch {sketch_id}"))?;
+    let mut p = Map::new();
+    p.insert("name".into(), json!(name));
+    p.insert("sketch".into(), json!(sketch));
+    p.insert("operation".into(), json!(operation_of(item)));
+    let profiles =
+        profiles_param(item).ok_or_else(|| format!("{name}: missing selected profiles"))?;
+    p.insert("profiles".into(), profiles);
+    if uses_points(item) {
+        return Err(format!(
+            "{name}: point-selected path profiles are not supported exactly"
+        ));
+    }
+    if kind == "coil" {
+        p.insert("axis".into(), json!(need_str(item, "axis", name)?));
+        for (src, dst) in [("pitch_mm", "pitch"), ("revolutions", "revolutions")] {
+            let value = need_num(item, src, name)?;
+            if value <= 0.0 {
+                return Err(format!("{name}: {src} must be positive"));
+            }
+            p.insert(dst.into(), json!(value));
+        }
+        for key in ["clockwise", "reversed"] {
+            p.insert(
+                key.into(),
+                json!(item
+                    .get(key)
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| format!("{name}: missing {key}"))?),
+            );
+        }
+        // With a sketch section its plane defines the ends. SolidCraft refuses
+        // end_cut (and built-in section parameters) in this form.
+    }
+    out.push(cmd(&format!("solid.{kind}"), Value::Object(p)));
+    Ok(())
+}
+
+fn emit_sweep(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "sweep")?;
+    let sketch_id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{name}: unknown profile sketch"))?;
+    let orientation = need_str(item, "orientation", name)?;
+    if !matches!(orientation, "perpendicular" | "parallel") {
+        return Err(format!("{name}: unsupported sweep orientation"));
+    }
+    for key in ["taper_deg"] {
+        if num_of(item, key).unwrap_or(0.0) != 0.0 {
+            return Err(format!(
+                "{name}: sweep {key} has no verified exact translation"
+            ));
+        }
+    }
+    if item.get("rails").is_some() {
+        return Err(format!(
+            "{name}: sweep guide rails have no verified exact translation"
+        ));
+    }
+    let twist = match item.get("twist_deg") {
+        None => 0.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|v| v.is_finite() && v.abs() <= 1440.0)
+            .ok_or_else(|| {
+                format!("{name}: unsupported sweep twist_deg (expected +/-1440 degrees)")
+            })?,
+    };
+    let inventor_path = item.get("path_sketch").is_some();
+    if inventor_path && (profiles_param(item).is_none() || uses_points(item)) {
+        return Err(format!(
+            "{name}: point-selected or missing path profiles are not supported exactly"
+        ));
+    }
+    let path = arr_of(item, "path")
+        .iter()
+        .map(|entry| {
+            if inventor_path {
+                return entry
+                    .as_str()
+                    .map(|s| json!(s))
+                    .ok_or_else(|| format!("{name}: invalid path"));
+            }
+            let sid = need_str(entry, "sketch", name)?;
+            let sketch = sketches
+                .get(sid)
+                .ok_or_else(|| format!("{name}: unknown path sketch"))?;
+            Ok(json!({"sketch": sketch, "curve": need_str(entry, "curve", name)?}))
+        })
+        .collect::<Result<Vec<Value>, String>>()?;
+    if path.is_empty() {
+        return Err(format!("{name}: empty sweep path"));
+    }
+    let path_sketch = if inventor_path {
+        let sid = need_str(item, "path_sketch", name)?;
+        json!(sketches
+            .get(sid)
+            .ok_or_else(|| format!("{name}: unknown path sketch {sid}"))?)
+    } else {
+        path[0]["sketch"].clone()
+    };
+    let mut params = json!({"name": name, "sketch": sketch, "path_sketch": path_sketch, "path": path,
+        "orientation": orientation, "operation": operation_of(item)});
+    if let Some(body) = str_of(item, "body_name") {
+        params["body_name"] = json!(body);
+    }
+    if !arr_of(item, "targets").is_empty() {
+        params["targets"] = json!(arr_of(item, "targets"));
+    }
+    if let Some(profiles) = profiles_param(item) {
+        params["profiles"] = profiles;
+        if uses_points(item) {
+            params["exact_regions"] = json!(true);
+        }
+    }
+    if twist != 0.0 {
+        params["twist"] = json!(twist);
+    }
+    out.push(cmd("solid.sweep", params));
+    Ok(())
+}
+
+// Sketch references in the neutral model are timeline ids, never display names.
+fn emit_loft_wall(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let kind = need_str(item, "kind", "feature")?;
+    let name = need_str(item, "name", kind)?;
+    let resolve = |v: &Value| -> Result<Value, String> {
+        let id = need_str(v, "sketch", name)?;
+        Ok(json!(sketches
+            .get(id)
+            .ok_or_else(|| format!("{name}: unknown sketch {id}"))?))
+    };
+    let mut p = json!({"name": name});
+    if kind == "loft" {
+        let mut sections = Vec::new();
+        for section in arr_of(item, "sections") {
+            let mut section = section.clone();
+            section["sketch"] = resolve(&section)?;
+            if let Some(profiles) = profiles_param(&section) {
+                section["profiles"] = profiles;
+            }
+            sections.push(section);
+        }
+        if !(2..=50).contains(&sections.len()) {
+            return Err(format!("{name}: loft needs 2 to 50 sections"));
+        }
+        p["sections"] = json!(sections);
+        for key in ["rails", "centerline"] {
+            if let Some(value) = item.get(key) {
+                if key == "rails" {
+                    let mut rails = Vec::new();
+                    for rail in value
+                        .as_array()
+                        .ok_or_else(|| format!("{name}: invalid rails"))?
+                    {
+                        let mut r = rail.clone();
+                        r["sketch"] = resolve(rail)?;
+                        rails.push(r);
+                    }
+                    p[key] = json!(rails);
+                } else {
+                    let mut r = value.clone();
+                    r["sketch"] = resolve(value)?;
+                    p[key] = r;
+                }
+            }
+        }
+        for key in [
+            "connectors",
+            "rail_fit",
+            "leave",
+            "continuity",
+            "targets",
+            "body_name",
+        ] {
+            if let Some(v) = item.get(key) {
+                p[key] = v.clone();
+            }
+        }
+        p["operation"] = json!(operation_of(item));
+    } else {
+        p["sketch"] = resolve(item)?;
+        if arr_of(item, "curves").is_empty() {
+            return Err(format!("{name}: empty wall curves"));
+        }
+        if need_num(item, "thickness_mm", name)? <= 0.0 {
+            return Err(format!("{name}: thickness must be positive"));
+        }
+        p["thickness"] = item["thickness_mm"].clone();
+        if let Some(v) = item.get("depth_mm") {
+            p["depth"] = v.clone();
+        }
+        for key in ["curves", "direction", "extend", "symmetric", "flip"] {
+            if let Some(v) = item.get(key) {
+                p[key] = v.clone();
+            }
+        }
+    }
+    out.push(cmd(&format!("solid.{kind}"), p));
     Ok(())
 }
 
@@ -428,6 +902,48 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if let Some(chain) = item.get("tangent_chain").and_then(Value::as_bool) {
         params["tangent_chain"] = json!(chain);
     }
+    if let Some(kind) = str_of(item, "fillet_type") {
+        if !["chord", "variable"].contains(&kind) || sets.len() != 1 {
+            return Err(format!(
+                "{what}: unsupported fillet_type or multiple chord edge sets"
+            ));
+        }
+        params["type"] = json!(kind);
+    }
+    if str_of(item, "fillet_type") == Some("variable") {
+        let end = need_num(item, "radius2_mm", &what)?;
+        if end < 0.0 {
+            return Err(format!("{what}: negative end radius"));
+        }
+        let start = need_val(item, "start", &what)?;
+        if start.as_array().map_or(true, |p| {
+            p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
+        }) {
+            return Err(format!("{what}: start requires three coordinates"));
+        }
+        params["radius2"] = json!(end);
+        params["start"] = need_val(item, "start", &what)?.clone();
+        if let Some(mid) = item.get("mid") {
+            params["mid"] = mid.clone();
+        }
+        if let Some(smooth) = item.get("smooth") {
+            params["smooth"] = smooth.clone();
+        }
+    }
+    if let Some(corner) = item.get("corner") {
+        if sets.len() != 1 || item.get("fillet_type").is_some() {
+            return Err(format!(
+                "{what}: corner policy requires one constant radius"
+            ));
+        }
+        params["corner"] = corner.clone();
+    }
+    if let Some(setbacks) = item.get("setbacks") {
+        if sets.len() != 1 || item.get("fillet_type").is_some() {
+            return Err(format!("{what}: setbacks require one constant radius"));
+        }
+        params["setbacks"] = setbacks.clone();
+    }
     if sets.len() > 1 {
         params["edge_radii"] = json!(radii);
         params["tangent_chain"] = json!(false);
@@ -439,6 +955,11 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let name = need_str(item, "name", "hole")?;
     let what = format!("hole {name}");
+    if let Some(thread) = item.get("thread") {
+        if thread.get("modeled").and_then(Value::as_bool) != Some(false) {
+            return Err(format!("{what}: modeled or unknown tapped thread geometry"));
+        }
+    }
     let positions = arr_of(item, "positions");
     if positions.is_empty() {
         return Err(format!("{what}: no positions"));
@@ -457,6 +978,16 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         );
         p.insert("type".into(), json!(hole_type));
         if let Some(angle) = num_of(item, "tip_angle_deg") {
+            if !angle.is_finite() || angle <= 0.0 || angle > 180.0 {
+                return Err(format!("{what}: invalid tip_angle_deg {angle}"));
+            }
+            // SolidCraft honors drill tips on countersinks as well as simple holes.
+            // Counterbores still require a flat bottom.
+            if hole_type == "counterbore" && angle < 180.0 {
+                return Err(format!(
+                    "{what}: conical bottom for {hole_type} is unsupported"
+                ));
+            }
             p.insert("tip_angle".into(), json!(angle));
             if hole_type == "simple" && angle < 180.0 {
                 p.insert("type".into(), json!("drilled"));
@@ -509,6 +1040,264 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 ///
 /// Suppressed timeline items are skipped with warnings. Unsupported or
 /// incomplete active items are skipped with named warnings.
+fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
+    let refusals = arr_of(assembly, "refusals");
+    if !refusals.is_empty() {
+        return Err(format!(
+            "assembly relationships refused: {}",
+            serde_json::to_string(&refusals).unwrap()
+        ));
+    }
+    struct Builder<'a> {
+        documents: &'a Value,
+        definitions: HashMap<String, String>,
+        parameters: HashMap<String, Value>,
+        copies: HashMap<String, u64>,
+        commands: Vec<Value>,
+        warnings: Vec<String>,
+        next: u64,
+        occurrences: HashMap<String, String>,
+    }
+    impl Builder<'_> {
+        fn walk(&mut self, items: &[Value], parent: &str, depth: usize) -> Result<(), String> {
+            if depth > 60 {
+                return Err("assembly nesting exceeds 60".into());
+            }
+            for item in items {
+                let name = need_str(item, "name", "occurrence")?;
+                if item["suppressed"].as_bool() == Some(true) {
+                    continue;
+                }
+                let matrix = item["matrix_mm"]
+                    .as_array()
+                    .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
+                if matrix.len() != 12
+                    || matrix
+                        .iter()
+                        .any(|x| x.as_f64().map_or(true, |n| !n.is_finite()))
+                {
+                    return Err(format!("{name}: expected finite row-major 3x4 matrix"));
+                }
+                let grounded = item["grounded"]
+                    .as_bool()
+                    .ok_or("occurrence missing grounded")?;
+                let visible = item["visible"]
+                    .as_bool()
+                    .ok_or("occurrence missing visible")?;
+                self.next += 1;
+                let id = self.next;
+                let component = format!("__inv_component_{id}");
+                let mut occurrence = format!("{component}:1");
+                if !visible {
+                    return Err(format!(
+                        "{name}: hidden occurrence requires resolved numeric visibility path"
+                    ));
+                }
+                if let Some(doc) = item["document"].as_str() {
+                    if let Some(first) = self.definitions.get(doc) {
+                        let count = self.copies.entry(doc.into()).or_insert(1);
+                        *count += 1;
+                        occurrence = format!("{first}:{count}");
+                        self.commands.push(cmd(
+                            "occurrence.copy",
+                            json!({"component":first,"parent":parent}),
+                        ));
+                    } else {
+                        let source = self
+                            .documents
+                            .get(doc)
+                            .ok_or_else(|| format!("{name}: missing document {doc}"))?;
+                        let emitted = emit(source)?;
+                        if !emitted.sidecars.is_empty() || !emitted.warnings.is_empty() {
+                            return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
+                        }
+                        self.commands.push(cmd(
+                            "component.create",
+                            json!({"name":component,"parent":parent,"grounded":false}),
+                        ));
+                        for command in arr_of(&emitted.script, "commands") {
+                            if command["command"] == "parameters.add" {
+                                let key = command["params"]["name"]
+                                    .as_str()
+                                    .ok_or("parameter missing name")?;
+                                if let Some(previous) = self.parameters.get(key) {
+                                    if previous != &command["params"] {
+                                        return Err(format!(
+                                            "{name}: conflicting assembly parameter {key}"
+                                        ));
+                                    }
+                                    continue;
+                                }
+                                self.parameters
+                                    .insert(key.into(), command["params"].clone());
+                            }
+                            self.commands.push(command.clone());
+                        }
+                        self.definitions.insert(doc.into(), component.clone());
+                    }
+                } else {
+                    self.commands.push(cmd(
+                        "component.create",
+                        json!({"name":component,"parent":parent,"grounded":false}),
+                    ));
+                    self.walk(arr_of(item, "children"), &component, depth + 1)?;
+                }
+
+                if depth == 0
+                    && self
+                        .occurrences
+                        .insert(name.into(), occurrence.clone())
+                        .is_some()
+                {
+                    return Err(format!("{name}: ambiguous occurrence name"));
+                }
+                self.commands.push(cmd(
+                    "occurrence.move",
+                    json!({"occurrence":occurrence,"to_matrix":matrix,"move_grounded":true}),
+                ));
+                self.commands.push(cmd(
+                    "occurrence.ground",
+                    json!({"occurrence":occurrence,"grounded":grounded}),
+                ));
+            }
+            Ok(())
+        }
+    }
+    let mut builder = Builder {
+        documents: &assembly["documents"],
+        definitions: HashMap::new(),
+        parameters: HashMap::new(),
+        copies: HashMap::new(),
+        commands: Vec::new(),
+        warnings: Vec::new(),
+        next: 0,
+        occurrences: HashMap::new(),
+    };
+    builder.walk(arr_of(assembly, "occurrences"), "root", 0)?;
+    builder
+        .commands
+        .push(cmd("component.activate", json!({"component":"root"})));
+    for joint in arr_of(assembly, "joints") {
+        let name = need_str(joint, "name", "joint")?;
+        let kind = need_str(joint, "type", name)?;
+        if ![
+            "rigid",
+            "revolute",
+            "slider",
+            "cylindrical",
+            "pin_slot",
+            "planar",
+            "ball",
+        ]
+        .contains(&kind)
+        {
+            return Err(format!("{name}: unsupported joint type {kind}"));
+        }
+        let mut origins = Vec::new();
+        for side in ["a", "b"] {
+            let mut origin = joint[side].clone();
+            let source = need_str(&origin, "occurrence", name)?;
+            let target = builder
+                .occurrences
+                .get(source)
+                .ok_or_else(|| format!("{name}: missing or suppressed occurrence {source}"))?;
+            for key in ["point", "x", "z"] {
+                let v = origin[key]
+                    .as_array()
+                    .ok_or_else(|| format!("{name}: missing origin {key}"))?;
+                if v.len() != 3
+                    || v.iter()
+                        .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
+                {
+                    return Err(format!("{name}: invalid origin {key}"));
+                }
+            }
+            let x: Vec<f64> = origin["x"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect();
+            let z: Vec<f64> = origin["z"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect();
+            if (x.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
+                || (z.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
+                || x.iter().zip(&z).map(|(a, b)| a * b).sum::<f64>().abs() > 1e-7
+            {
+                return Err(format!("{name}: origin axes must be orthonormal"));
+            }
+            origin["occurrence"] = json!(target);
+            origins.push(origin);
+        }
+        let as_built = joint["as_built"]
+            .as_bool()
+            .ok_or_else(|| format!("{name}: missing as_built"))?;
+        if let Some(limits) = joint.get("limits") {
+            let expected = match kind {
+                "rigid" => 0,
+                "revolute" | "slider" => 1,
+                "cylindrical" | "pin_slot" => 2,
+                _ => 3,
+            };
+            let limits = limits
+                .as_array()
+                .ok_or_else(|| format!("{name}: invalid limits"))?;
+            if limits.len() != expected {
+                return Err(format!("{name}: wrong number of limit channels"));
+            }
+            for bounds in limits {
+                if bounds.is_null() {
+                    continue;
+                }
+                let bounds = bounds
+                    .as_array()
+                    .ok_or_else(|| format!("{name}: invalid limit bounds"))?;
+                if bounds.len() != 2
+                    || bounds
+                        .iter()
+                        .any(|v| v.as_f64().map_or(true, |v| !v.is_finite()))
+                    || bounds[0].as_f64().unwrap() > bounds[1].as_f64().unwrap()
+                {
+                    return Err(format!("{name}: invalid limit bounds"));
+                }
+            }
+        }
+        let mut params = json!({"name":name,"type":kind,"a":origins[0],"b":origins[1]});
+        if as_built {
+            params["a"] = origins[0]["occurrence"].clone();
+            params["b"] = origins[1]["occurrence"].clone();
+            params["at"] = origins[0].clone();
+        }
+        for key in [
+            "limits", "values", "offset", "offset_x", "offset_y", "angle", "flip",
+        ] {
+            if let Some(value) = joint.get(key) {
+                if as_built && key != "limits" {
+                    return Err(format!("{name}: as-built joint cannot carry {key}"));
+                }
+                params[key] = value.clone();
+            }
+        }
+        builder.commands.push(cmd(
+            if as_built {
+                "joint.as_built"
+            } else {
+                "joint.create"
+            },
+            params,
+        ));
+    }
+    Ok(Emitted {
+        script: json!({"commands":builder.commands}),
+        warnings: builder.warnings,
+        sidecars: Vec::new(),
+    })
+}
+
 pub fn emit(model: &Value) -> Result<Emitted, String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
@@ -519,18 +1308,22 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             "unsupported model schema {schema:?}; expected {MODEL_SCHEMA:?}"
         ));
     }
+    if let Some(assembly) = model.get("assembly") {
+        return emit_assembly(assembly);
+    }
     let mut commands: Vec<Value> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut sketches: HashMap<String, String> = HashMap::new();
     // Bodies a command named itself, so a later move or removal resolves to the same body in
-    // SolidCraft. A split leaves its pieces' names to SolidCraft, so the split body leaves the set.
+    // SolidCraft. A split without result geometry invalidates its input identity.
     let mut named_bodies: HashSet<String> = HashSet::new();
 
     for p in arr_of(model, "parameters") {
         emit_parameter(p, &mut commands, &mut warnings);
     }
 
-    for item in arr_of(model, "timeline") {
+    let mut sidecars = Vec::new();
+    for (index, item) in arr_of(model, "timeline").iter().enumerate() {
         let kind = str_of(item, "kind").unwrap_or("");
         let name = str_of(item, "name").unwrap_or("?");
         if item.get("suppressed").and_then(Value::as_bool) == Some(true) {
@@ -538,7 +1331,9 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             continue;
         }
         let checkpoint = commands.len();
+        let body_checkpoint = named_bodies.clone();
         let result = (|| -> Result<(), String> {
+            validate_region_selection(item)?;
             match kind {
                 "sketch" => {
                     emit_sketch(item, &mut commands)?;
@@ -546,9 +1341,122 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         sketches.insert(id.to_string(), name.to_string());
                     }
                 }
+                "thicken" => {
+                    let bodies = arr_of(item, "surface_bodies");
+                    let thickness = need_num(item, "thickness_mm", "thicken")?;
+                    if bodies.is_empty()
+                        || bodies
+                            .iter()
+                            .any(|b| b.as_str().map_or(true, str::is_empty))
+                        || thickness == 0.0
+                    {
+                        return Err(format!(
+                            "thicken {name}: named surface bodies and nonzero thickness required"
+                        ));
+                    }
+                    let symmetric = item
+                        .get("symmetric")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| format!("thicken {name}: symmetric mode required"))?;
+                    let operation = need_str(item, "operation", "thicken")?;
+                    if !["new", "join", "cut", "intersect"].contains(&operation) {
+                        return Err(format!("thicken {name}: unsupported operation"));
+                    }
+                    let mut params = json!({"name": name, "bodies": bodies,
+                        "thickness": thickness, "symmetric": symmetric, "operation": operation});
+                    for key in ["targets", "body_name"] {
+                        if let Some(value) = item.get(key) {
+                            params[key] = value.clone();
+                        }
+                    }
+                    for source in arr_of(item, "source_faces") {
+                        let point = need_val(source, "point", "thicken source face")?;
+                        if point.as_array().map_or(true, |p| {
+                            p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
+                        }) {
+                            return Err(format!("thicken {name}: source face point required"));
+                        }
+                        commands.push(cmd(
+                            "surface.offset",
+                            json!({
+                                "body": need_str(source, "body", "thicken source face")?,
+                                "faces": [point], "distance": 0, "chain": false,
+                                "body_name": need_str(source, "body_name", "thicken source face")?
+                            }),
+                        ));
+                    }
+                    commands.push(cmd("surface.thicken", params));
+                }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
+                "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
+                "shell" => {
+                    commands.push(cmd(
+                        "solid.shell",
+                        json!({
+                            "name": name,
+                            "thickness": need_num(item, "thickness_mm", "shell")?,
+                            "direction": need_str(item, "direction", "shell")?,
+                            "faces": need_val(item, "faces", "shell")?,
+                            "tangent_chain": false,
+                        }),
+                    ));
+                }
+                "combine" => {
+                    let target = need_str(item, "target", "combine")?;
+                    let tools = arr_of(item, "tools");
+                    let operation = need_str(item, "operation", "combine")?;
+                    if !matches!(operation, "join" | "cut" | "intersect")
+                        || tools.is_empty()
+                        || tools
+                            .iter()
+                            .any(|t| t.as_str().map_or(true, |n| n.is_empty() || n == target))
+                    {
+                        return Err("combine: invalid operation or target/tool identities".into());
+                    }
+                    let keep = item
+                        .get("keep_tools")
+                        .and_then(Value::as_bool)
+                        .ok_or("combine: keep_tools must be explicit")?;
+                    commands.push(cmd("solid.combine", json!({"name": name,
+                        "target": target, "tools": tools, "operation": operation, "keep_tools": keep})));
+                    if !keep {
+                        for tool in tools {
+                            if let Some(tool) = tool.as_str() {
+                                named_bodies.remove(tool);
+                            }
+                        }
+                    }
+                }
+                "offset_faces" => {
+                    let faces = arr_of(item, "faces");
+                    if faces.is_empty()
+                        || faces.iter().any(|p| {
+                            p.as_array().map_or(true, |a| {
+                                a.len() != 3 || a.iter().any(|v| v.as_f64().is_none())
+                            })
+                        })
+                    {
+                        return Err("offset_faces: explicit numeric face points required".into());
+                    }
+                    commands.push(cmd("solid.offset_face", json!({"name": name,
+                        "faces": faces, "distance": need_num(item, "distance_mm", "offset_faces")?})));
+                }
                 "chamfer" => emit_chamfer(item, &mut commands)?,
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
+                "rectangular_pattern" | "circular_pattern" => {
+                    let params = need_val(item, "parameters", "pattern")?;
+                    if !params.is_object() {
+                        return Err(format!("pattern {name}: parameters must be an object"));
+                    }
+                    commands.push(cmd(
+                        if kind == "rectangular_pattern" {
+                            "solid.pattern.rectangular"
+                        } else {
+                            "solid.pattern.circular"
+                        },
+                        params.clone(),
+                    ));
+                }
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
                         "bodies"
@@ -565,6 +1473,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "split" => {
                     let body = need_str(item, "body", "split")?;
+                    let names = split_names(item)?;
+                    if !names.is_empty()
+                        && (!named_bodies.contains(body)
+                            || named_bodies.contains(&format!("{body} (1)"))
+                            || names.iter().any(|n| n != body && named_bodies.contains(n)))
+                    {
+                        return Err("split: input or result body identity collision".into());
+                    }
                     commands.push(cmd(
                         "solid.split_body",
                         json!({
@@ -573,8 +1489,77 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }),
                     ));
                     named_bodies.remove(body);
+                    if !names.is_empty() {
+                        // Explicit temporary names prevent swaps from colliding.
+                        let temporary = [
+                            format!("__fusion_split_{index}_0"),
+                            format!("__fusion_split_{index}_1"),
+                        ];
+                        let sources = [body.to_string(), format!("{body} (1)")];
+                        if temporary
+                            .iter()
+                            .any(|n| named_bodies.contains(n) || names.contains(n))
+                        {
+                            return Err("split: temporary name collision".into());
+                        }
+                        for i in 0..2 {
+                            commands.push(cmd(
+                                "body.rename",
+                                json!({"body":sources[i], "name":temporary[i]}),
+                            ));
+                        }
+                        for i in 0..2 {
+                            commands.push(cmd(
+                                "body.rename",
+                                json!({"body":temporary[i], "name":names[i]}),
+                            ));
+                            named_bodies.insert(names[i].clone());
+                        }
+                    }
                 }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
+                "coil" => emit_coil(item, &sketches, &mut commands)?,
+                "coil_native" | "thread" | "emboss" | "draft" => {
+                    let name = need_str(item, "name", "feature")?;
+                    let mut p = item
+                        .get("parameters")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .ok_or_else(|| format!("{name}: missing parameters"))?;
+                    let required: &[&str] = match kind {
+                        "coil_native" => &[
+                            "diameter",
+                            "section_size",
+                            "pitch",
+                            "revolutions",
+                            "base",
+                            "axis",
+                        ],
+                        "thread" => &["faces", "designation", "modeled"],
+                        "emboss" => &["sketch", "profiles", "face", "depth", "mode"],
+                        _ => &["faces", "neutral", "pull", "angle"],
+                    };
+                    for key in required {
+                        if !p.contains_key(*key) {
+                            return Err(format!("{name}: missing {key}"));
+                        }
+                    }
+                    if kind == "emboss" {
+                        let id = p
+                            .get("sketch")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| format!("{name}: missing sketch"))?;
+                        let sketch = sketches
+                            .get(id)
+                            .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
+                        p.insert("sketch".into(), json!(sketch));
+                    }
+                    let command = if kind == "coil_native" { "coil" } else { kind };
+                    commands.push(cmd(&format!("solid.{command}"), Value::Object(p)));
+                }
+
+                "loft" | "rib" | "web" => emit_loft_wall(item, &sketches, &mut commands)?,
+                "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
                 "hole" => emit_hole(item, &mut commands)?,
                 // Sketches carry evaluated frames; no standalone plane command is needed.
@@ -596,7 +1581,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         .find(|b| !named_bodies.contains(*b))
                     {
                         return Err(format!(
-                            "{name}: body {unknown:?} was not named by an exported feature, so SolidCraft may know it by another name"
+                            "{name}: body {unknown:?} was not named by an exported feature, (missing exported body identity or split-piece correspondence)"
                         ));
                     }
                     if kind == "remove" {
@@ -619,9 +1604,28 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         Value::Object(params),
                     ));
                 }
+                "base_wire" => {
+                    for sketch in arr_of(item, "sketches") {
+                        emit_sketch(sketch, &mut commands)?;
+                        sketches.insert(
+                            need_str(sketch, "id", name)?.into(),
+                            need_str(sketch, "name", name)?.into(),
+                        );
+                    }
+                }
+                "base_step" => {
+                    let (steps, files) = base_steps(item, index)?;
+                    for file in &files {
+                        named_bodies.insert(file.body_name.clone());
+                    }
+                    commands.extend(steps);
+                    sidecars.extend(files);
+                }
                 "empty_base" => {}
                 "unsupported" => {
-                    let ty = str_of(item, "fusion_type").unwrap_or("unknown");
+                    let ty = str_of(item, "source_type")
+                        .or_else(|| str_of(item, "fusion_type"))
+                        .unwrap_or("unknown");
                     let reason = str_of(item, "reason").unwrap_or(
                         "Fusion feature has no evaluated geometry translation in this model",
                     );
@@ -637,6 +1641,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         })();
         if let Err(reason) = result {
             commands.truncate(checkpoint);
+            named_bodies = body_checkpoint;
             if reason.contains("two-sided extrusion extents must have opposite directions")
                 || reason.contains("extrude_new_body_result_unverified")
             {
@@ -655,6 +1660,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     Ok(Emitted {
         script: json!({ "commands": commands }),
         warnings,
+        sidecars,
     })
 }
 
@@ -775,8 +1781,39 @@ mod body_name_tests {
 }
 
 #[cfg(test)]
+mod wire_tests {
+    use super::*;
+    #[test]
+    fn exact_wire_spline_command() {
+        let mut out = Vec::new();
+        emit_sketch(
+            &json!({"name":"Path", "plane":{"standard":"XY"},
+            "splines":[{"id":"e1","degree":2,"points":[[0,0],[1,1],[2,0]],
+                "knots":[0,0,0,1,1,1],"weights":[1,0.5,1]}]}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out[1]["command"], "sketch.spline.control_knots");
+        assert_eq!(out[1]["params"]["weights"], json!([1, 0.5, 1]));
+    }
+}
+
+#[cfg(test)]
 mod profile_compatibility_tests {
     use super::*;
+
+    #[test]
+    fn collapsed_and_mixed_region_selections_refuse() {
+        assert!(validate_region_selection(&json!({"source_region_count":2,
+            "profiles":[{"loops":[{"outer":true,"curves":["outer"]}]}]}))
+        .unwrap_err()
+        .starts_with("profile_region_selection_mismatch:"));
+        assert!(
+            validate_region_selection(&json!({"profiles":[{"point":[1,1]},
+            {"loops":[{"outer":true,"curves":["outer"]}]}]}))
+            .is_err()
+        );
+    }
 
     #[test]
     fn crossed_rectangle_cells_use_exact_region_points() {

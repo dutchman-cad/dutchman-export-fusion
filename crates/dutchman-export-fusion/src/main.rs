@@ -79,40 +79,26 @@ fn read_json(path: &Path) -> Result<Value, String> {
 
 // Sidecars belong to the output, never to a temporary extraction directory.
 // Numeric names avoid treating Fusion feature/body names as filesystem paths.
-fn write_step_sidecars(model: &mut Value, output: &Path) -> Result<(), String> {
+
+fn run_emit(model: &Path, output: &Path) -> Result<(), String> {
+    let model = read_json(model)?;
+    let mut emitted = solidcraft_emit::emit(&model)?;
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
     let stem = output
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("output filename is not UTF-8")?;
-    let mut manifest = Vec::new();
-    if let Some(timeline) = model.get_mut("timeline").and_then(Value::as_array_mut) {
-        for (i, feature) in timeline.iter_mut().enumerate() {
-            if let Some(bodies) = feature.get_mut("step_bodies").and_then(Value::as_array_mut) {
-                for (j, body) in bodies.iter_mut().enumerate() {
-                    if let Some(text) = body.get("step_text").and_then(Value::as_str) {
-                        let relative = format!("{stem}.base-{i}-{j}.step");
-                        std::fs::write(parent.join(&relative), text)
-                            .map_err(|e| format!("cannot write STEP sidecar {relative}: {e}"))?;
-                        manifest.push(json!({"path": relative, "body_name": body.get("name")}));
-                        body["step_path"] = json!(relative);
-                    }
-                }
+    for sidecar in &emitted.sidecars {
+        let relative = format!("{stem}.{}", sidecar.path);
+        for command in emitted.script["commands"].as_array_mut().unwrap() {
+            if command["command"] == "file.insert_step" && command["params"]["path"] == sidecar.path
+            {
+                command["params"]["path"] = json!(relative);
             }
         }
+        std::fs::write(parent.join(&relative), &sidecar.text)
+            .map_err(|e| format!("cannot write STEP sidecar {}: {e}", sidecar.path))?;
     }
-    if !manifest.is_empty() {
-        let path = parent.join(format!("{stem}.sidecars.json"));
-        let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn run_emit(model: &Path, output: &Path) -> Result<(), String> {
-    let mut model = read_json(model)?;
-    write_step_sidecars(&mut model, output)?;
-    let emitted = solidcraft_emit::emit(&model)?;
     for w in &emitted.warnings {
         eprintln!("warning: {w}");
     }

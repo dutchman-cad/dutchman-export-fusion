@@ -135,7 +135,8 @@
         "distance_mm": 10.0,
         "direction": "positive"
       },
-      "taper_deg": 0.0
+      "taper_deg": 0.0,
+      "source_region_count": 2
     }
   ],
   "bodies": [

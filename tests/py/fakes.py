@@ -1,3 +1,4 @@
+import itertools
 """Stand-ins for Fusion objects, with the attribute names of the adsk API.
 
 Lengths are in cm, like Fusion's API.
@@ -6,8 +7,12 @@ Lengths are in cm, like Fusion's API.
 from types import SimpleNamespace as NS
 
 
+_TOKENS = itertools.count(1)
+
+
 def obj(type_name, **attrs):
-    return NS(objectType="adsk::fusion::" + type_name, entityToken=attrs.pop("token", None) or str(id(attrs)), **attrs)
+    # A fresh token per object: id() of a temporary dict can repeat once it is freed.
+    return NS(objectType="adsk::fusion::" + type_name, entityToken=attrs.pop("token", None) or f"fake-{next(_TOKENS)}", **attrs)
 
 
 def pt(x, y, z=0.0):

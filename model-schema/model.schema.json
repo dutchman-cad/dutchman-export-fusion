@@ -4,101 +4,532 @@
   "title": "Dutchman neutral CAD model",
   "description": "What a Dutchman exporter reads out of a CAD application's feature history. Every exporter (Fusion, and later Inventor and SolidWorks) writes this shape; solidcraft-emit turns it into a SolidCraft command script. Lengths are millimeters, angles are degrees, and coordinates are in the source application's model space.",
   "type": "object",
-  "required": ["schema", "source", "units", "parameters", "timeline", "bodies", "warnings"],
+  "required": [
+    "schema",
+    "source",
+    "units",
+    "parameters",
+    "timeline",
+    "bodies",
+    "warnings"
+  ],
   "properties": {
-    "schema": { "const": "dutchman-export.model/1" },
+    "schema": {
+      "const": "dutchman-export.model/1"
+    },
     "source": {
       "type": "object",
-      "required": ["app", "app_version", "document"],
+      "required": [
+        "app",
+        "app_version",
+        "document"
+      ],
       "properties": {
-        "app": { "type": "string", "description": "Short application id, such as \"fusion\"." },
-        "app_version": { "type": "string" },
-        "document": { "type": "string", "description": "The document's name." },
-        "up_axis": { "enum": ["X", "Y", "Z"], "description": "The application's up axis, when it says." }
+        "app": {
+          "type": "string",
+          "description": "Short application id, such as \"fusion\"."
+        },
+        "app_version": {
+          "type": "string"
+        },
+        "document": {
+          "type": "string",
+          "description": "The document's name."
+        },
+        "up_axis": {
+          "enum": [
+            "X",
+            "Y",
+            "Z"
+          ],
+          "description": "The application's up axis, when it says."
+        }
       },
       "additionalProperties": true
     },
-    "units": { "const": "mm" },
-    "parameters": { "type": "array", "items": { "$ref": "#/$defs/parameter" } },
-    "timeline": { "type": "array", "items": { "$ref": "#/$defs/timelineItem" } },
-    "bodies": { "type": "array", "items": { "$ref": "#/$defs/body" } },
-    "warnings": { "type": "array", "items": { "type": "string" } }
+    "units": {
+      "const": "mm"
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/parameter"
+      }
+    },
+    "timeline": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/timelineItem"
+      }
+    },
+    "bodies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/body"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assembly": {
+      "type": "object",
+      "required": [
+        "documents",
+        "occurrences",
+        "refusals"
+      ],
+      "properties": {
+        "documents": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#"
+          }
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assemblyOccurrence"
+          }
+        },
+        "refusals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "joints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assemblyJoint"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": true,
   "$defs": {
-    "point2": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
-    "point3": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+    "sweep": {
+      "type": "object",
+      "required": [
+        "sketch",
+        "profiles",
+        "path",
+        "orientation",
+        "operation"
+      ],
+      "properties": {
+        "twist_deg": {"type": "number", "minimum": -1440, "maximum": 1440},
+        "kind": {
+          "const": "sweep"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "profiles": {
+          "type": "array",
+          "minItems": 1
+        },
+        "path": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "sketch",
+                  "curve"
+                ],
+                "properties": {
+                  "sketch": {
+                    "type": "string"
+                  },
+                  "curve": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "orientation": {
+          "enum": [
+            "perpendicular",
+            "parallel"
+          ]
+        },
+        "operation": {
+          "enum": [
+            "new",
+            "join",
+            "cut",
+            "intersect"
+          ]
+        },
+        "path_sketch": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "path": {
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "path_sketch"
+            ]
+          }
+        }
+      ]
+    },
+    "point2": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "point3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
     "parameter": {
       "type": "object",
-      "required": ["name", "kind", "expression", "unit", "quantity", "value"],
+      "required": [
+        "name",
+        "kind",
+        "expression",
+        "unit",
+        "quantity",
+        "value"
+      ],
       "properties": {
-        "name": { "type": "string" },
-        "kind": { "enum": ["user", "model"], "description": "user: made by the person; model: made by a feature." },
-        "expression": { "type": "string" },
-        "unit": { "type": "string", "description": "The unit the expression is shown in; empty when unitless." },
-        "quantity": { "enum": ["length", "angle", "unitless"] },
-        "value": { "type": "number", "description": "Millimeters for a length, degrees for an angle, else the plain number." },
-        "comment": { "type": "string" }
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "user",
+            "model"
+          ],
+          "description": "user: made by the person; model: made by a feature."
+        },
+        "expression": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string",
+          "description": "The unit the expression is shown in; empty when unitless."
+        },
+        "quantity": {
+          "enum": [
+            "length",
+            "angle",
+            "unitless"
+          ]
+        },
+        "value": {
+          "type": "number",
+          "description": "Millimeters for a length, degrees for an angle, else the plain number."
+        },
+        "comment": {
+          "type": "string"
+        }
       }
     },
     "body": {
       "type": "object",
-      "required": ["name", "volume_mm3", "area_mm2", "center_of_mass_mm"],
+      "required": [
+        "name",
+        "volume_mm3",
+        "area_mm2",
+        "center_of_mass_mm"
+      ],
       "properties": {
-        "name": { "type": "string" },
-        "volume_mm3": { "type": "number" },
-        "area_mm2": { "type": "number" },
-        "center_of_mass_mm": { "$ref": "#/$defs/point3" }
+        "name": {
+          "type": "string"
+        },
+        "volume_mm3": {
+          "type": "number"
+        },
+        "area_mm2": {
+          "type": "number"
+        },
+        "center_of_mass_mm": {
+          "$ref": "#/$defs/point3"
+        }
       }
     },
     "timelineItem": {
       "type": "object",
-      "required": ["id", "name", "kind", "suppressed"],
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "suppressed"
+      ],
       "properties": {
-        "id": { "type": "string", "description": "Unique within the model; features refer to sketches by it." },
-        "name": { "type": "string" },
-        "kind": { "enum": ["sketch", "extrude", "revolve", "fillet", "hole", "construction_plane", "mirror", "split", "move", "remove", "empty_base", "sheet_face", "chamfer", "unsupported"] },
-        "suppressed": { "type": "boolean" }
+        "id": {
+          "type": "string",
+          "description": "Unique within the model; features refer to sketches by it."
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "sketch",
+            "extrude",
+            "sweep",
+            "revolve",
+            "fillet",
+            "hole",
+            "construction_plane",
+            "mirror",
+            "split",
+            "move",
+            "remove",
+            "empty_base",
+            "base_wire",
+            "base_step",
+            "sheet_face",
+            "chamfer",
+            "unsupported",
+            "shell",
+            "rectangular_pattern",
+            "circular_pattern",
+            "coil",
+            "sheet_flange",
+            "combine",
+            "offset_faces",
+            "thicken",
+            "coil_native",
+            "thread",
+            "emboss",
+            "draft",
+            "loft",
+            "rib",
+            "web"
+          ]
+        },
+        "suppressed": {
+          "type": "boolean"
+        }
       },
       "oneOf": [
-        { "$ref": "#/$defs/sketch" },
-        { "$ref": "#/$defs/extrude" },
-        { "$ref": "#/$defs/revolve" },
-        { "$ref": "#/$defs/fillet" },
-        { "$ref": "#/$defs/sheet_face" },
-        { "$ref": "#/$defs/chamfer" },
-        { "$ref": "#/$defs/hole" },
-        { "properties": {"kind": {"enum": ["mirror", "split", "move", "remove", "empty_base"]}} },
-        { "$ref": "#/$defs/construction_plane" },
-        { "$ref": "#/$defs/unsupported" }
+        {
+          "type": "object",
+          "required": [
+            "sketches"
+          ],
+          "properties": {
+            "kind": {
+              "const": "base_wire"
+            },
+            "sketches": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/sketch"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "step_bodies"
+          ],
+          "properties": {
+            "kind": {
+              "const": "base_step"
+            },
+            "step_bodies": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "step_text"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "step_text": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/sweep"
+        },
+        {
+          "$ref": "#/$defs/sketch"
+        },
+        {
+          "$ref": "#/$defs/extrude"
+        },
+        {
+          "$ref": "#/$defs/revolve"
+        },
+        {
+          "$ref": "#/$defs/fillet"
+        },
+        {
+          "$ref": "#/$defs/sheet_face"
+        },
+        {
+          "$ref": "#/$defs/chamfer"
+        },
+        {
+          "$ref": "#/$defs/hole"
+        },
+        {
+          "$ref": "#/$defs/construction_plane"
+        },
+        {
+          "$ref": "#/$defs/unsupported"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "mirror",
+                "split",
+                "move",
+                "remove",
+                "empty_base",
+                "shell",
+                "rectangular_pattern",
+                "circular_pattern"
+              ]
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/coil"
+        },
+        {
+          "$ref": "#/$defs/sheet_flange"
+        },
+        {
+          "$ref": "#/$defs/combine"
+        },
+        {
+          "$ref": "#/$defs/offset_faces"
+        },
+        {
+          "$ref": "#/$defs/thicken"
+        },
+        {
+          "$ref": "#/$defs/coil_native"
+        },
+        {
+          "$ref": "#/$defs/thread"
+        },
+        {
+          "$ref": "#/$defs/emboss"
+        },
+        {
+          "$ref": "#/$defs/draft"
+        },
+        {
+          "$ref": "#/$defs/loft"
+        },
+        {
+          "$ref": "#/$defs/rib"
+        },
+        {
+          "$ref": "#/$defs/web"
+        }
       ]
     },
     "plane": {
       "type": "object",
       "description": "Where sketch (x, y) lands. standard names an origin plane whose axes follow SolidCraft's convention: XY has x=+X y=+Y, XZ has x=+X y=-Z, YZ has x=+Y y=+Z; offset_mm then moves it along its normal.",
-      "required": ["origin", "x_dir", "y_dir"],
+      "required": [
+        "origin",
+        "x_dir",
+        "y_dir"
+      ],
       "properties": {
-        "origin": { "$ref": "#/$defs/point3" },
-        "x_dir": { "$ref": "#/$defs/point3" },
-        "y_dir": { "$ref": "#/$defs/point3" },
-        "standard": { "enum": ["XY", "XZ", "YZ"] },
-        "offset_mm": { "type": "number" }
+        "origin": {
+          "$ref": "#/$defs/point3"
+        },
+        "x_dir": {
+          "$ref": "#/$defs/point3"
+        },
+        "y_dir": {
+          "$ref": "#/$defs/point3"
+        },
+        "standard": {
+          "enum": [
+            "XY",
+            "XZ",
+            "YZ"
+          ]
+        },
+        "offset_mm": {
+          "type": "number"
+        }
       }
     },
     "sketch": {
       "properties": {
-        "kind": { "const": "sketch" },
-        "plane": { "$ref": "#/$defs/plane" },
+        "kind": {
+          "const": "sketch"
+        },
+        "plane": {
+          "$ref": "#/$defs/plane"
+        },
         "lines": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "start", "end"],
+            "required": [
+              "id",
+              "start",
+              "end"
+            ],
             "properties": {
-              "id": { "type": "string" },
-              "start": { "$ref": "#/$defs/point2" },
-              "end": { "$ref": "#/$defs/point2" },
-              "construction": { "type": "boolean" }
+              "id": {
+                "type": "string"
+              },
+              "start": {
+                "$ref": "#/$defs/point2"
+              },
+              "end": {
+                "$ref": "#/$defs/point2"
+              },
+              "construction": {
+                "type": "boolean"
+              }
             }
           }
         },
@@ -106,15 +537,37 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "center", "start", "end", "radius_mm", "sweep_deg"],
+            "required": [
+              "id",
+              "center",
+              "start",
+              "end",
+              "radius_mm",
+              "sweep_deg"
+            ],
             "properties": {
-              "id": { "type": "string" },
-              "center": { "$ref": "#/$defs/point2" },
-              "start": { "$ref": "#/$defs/point2" },
-              "end": { "$ref": "#/$defs/point2" },
-              "radius_mm": { "type": "number" },
-              "sweep_deg": { "type": "number", "description": "Counter-clockwise positive, seen along the sketch's own axes, from start to end." },
-              "construction": { "type": "boolean" }
+              "id": {
+                "type": "string"
+              },
+              "center": {
+                "$ref": "#/$defs/point2"
+              },
+              "start": {
+                "$ref": "#/$defs/point2"
+              },
+              "end": {
+                "$ref": "#/$defs/point2"
+              },
+              "radius_mm": {
+                "type": "number"
+              },
+              "sweep_deg": {
+                "type": "number",
+                "description": "Counter-clockwise positive, seen along the sketch's own axes, from start to end."
+              },
+              "construction": {
+                "type": "boolean"
+              }
             }
           }
         },
@@ -122,12 +575,24 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "center", "radius_mm"],
+            "required": [
+              "id",
+              "center",
+              "radius_mm"
+            ],
             "properties": {
-              "id": { "type": "string" },
-              "center": { "$ref": "#/$defs/point2" },
-              "radius_mm": { "type": "number" },
-              "construction": { "type": "boolean" }
+              "id": {
+                "type": "string"
+              },
+              "center": {
+                "$ref": "#/$defs/point2"
+              },
+              "radius_mm": {
+                "type": "number"
+              },
+              "construction": {
+                "type": "boolean"
+              }
             }
           }
         },
@@ -135,8 +600,18 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "position"],
-            "properties": { "id": { "type": "string" }, "position": { "$ref": "#/$defs/point2" } }
+            "required": [
+              "id",
+              "position"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "position": {
+                "$ref": "#/$defs/point2"
+              }
+            }
           }
         },
         "constraints": {
@@ -144,8 +619,21 @@
           "description": "Recorded as read; not yet used when emitting.",
           "items": {
             "type": "object",
-            "required": ["type", "entities"],
-            "properties": { "type": { "type": "string" }, "entities": { "type": "array", "items": { "type": "string" } } }
+            "required": [
+              "type",
+              "entities"
+            ],
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "entities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "dimensions": {
@@ -153,129 +641,487 @@
           "description": "Recorded as read; not yet used when emitting.",
           "items": {
             "type": "object",
-            "required": ["type", "entities"],
+            "required": [
+              "type",
+              "entities"
+            ],
             "properties": {
-              "type": { "type": "string" },
-              "entities": { "type": "array", "items": { "type": "string" } },
-              "value": { "type": "number", "description": "Millimeters or degrees." },
-              "expression": { "type": "string" }
-            }
-          }
-        }
-      },
-      "required": ["kind", "plane", "lines", "arcs", "circles", "points"]
-    },
-    "profileRef": {
-      "type": "object",
-      "description": "One region of a sketch: its outer loop and any inner loops, as lists of sketch entity ids.",
-      "anyOf": [{ "required": ["loops"] }, { "required": ["point"] }],
-      "properties": {
-        "point": { "$ref": "#/$defs/point2", "description": "Interior point for an exact region pick, checked against the trimmed boundary." },
-        "loops": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "required": ["outer", "curves"],
-            "properties": { "outer": { "type": "boolean" }, "curves": { "type": "array", "items": { "type": "string" }, "minItems": 1 } }
-          }
-        }
-      }
-    },
-    "operation": { "enum": ["new", "join", "cut", "intersect"] },
-    "extrude": {
-      "properties": {
-        "kind": { "const": "extrude" },
-        "sketch": { "type": "string", "description": "The id of a sketch earlier in the timeline." },
-        "profiles": { "type": "array", "items": { "$ref": "#/$defs/profileRef" }, "description": "Empty or absent: every region." },
-        "operation": { "$ref": "#/$defs/operation" },
-        "extent": {
-          "oneOf": [
-            {
-              "type": "object",
-              "required": ["type", "distance_mm", "direction"],
-              "properties": {
-                "type": { "const": "distance" },
-                "distance_mm": { "type": "number", "exclusiveMinimum": 0, "description": "For symmetric, the total thickness." },
-                "direction": { "enum": ["positive", "negative", "symmetric"] }
-              }
-            },
-            {
-              "type": "object",
-              "required": ["type", "distance_mm", "distance2_mm"],
-              "properties": {
-                "type": { "const": "two_sides" },
-                "distance_mm": { "type": "number", "exclusiveMinimum": 0 },
-                "distance2_mm": { "type": "number", "exclusiveMinimum": 0 }
-              }
-            },
-            {
-              "type": "object",
-              "required": ["type"],
-              "properties": {
-                "type": { "const": "through_all" },
-                "direction": { "enum": ["positive", "negative", "symmetric"] }
-              }
-            }
-          ]
-        },
-        "taper_deg": { "type": "number", "description": "Only 0 is carried over." }
-      },
-      "required": ["kind", "sketch", "operation", "extent"]
-    },
-    "revolve": {
-      "properties": {
-        "kind": { "const": "revolve" },
-        "sketch": { "type": "string" },
-        "profiles": { "type": "array", "items": { "$ref": "#/$defs/profileRef" } },
-        "axis": {
-          "oneOf": [
-            {
-              "type": "object",
-              "required": ["type", "entity"],
-              "properties": { "type": { "const": "sketch_line" }, "entity": { "type": "string" } }
-            },
-            {
-              "type": "object",
-              "required": ["type", "axis"],
-              "properties": { "type": { "const": "sketch_axis" }, "axis": { "enum": ["x", "y"] } }
-            }
-          ]
-        },
-        "angle_deg": { "type": "number", "minimum": -360, "maximum": 360 },
-        "angle2_deg": { "type": "number", "minimum": -360, "maximum": 360 },
-        "symmetric": { "type": "boolean" },
-        "operation": { "$ref": "#/$defs/operation" }
-      },
-      "required": ["kind", "sketch", "axis", "angle_deg", "operation"]
-    },
-    "fillet": {
-      "properties": {
-        "tangent_chain": { "type": "boolean", "description": "False selects exactly the evaluated edges, without expanding tangent chains." },
-        "kind": { "const": "fillet" },
-        "edge_sets": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "required": ["radius_mm", "edges"],
-            "properties": {
-              "radius_mm": { "type": "number", "exclusiveMinimum": 0 },
-              "edges": {
+              "type": {
+                "type": "string"
+              },
+              "entities": {
                 "type": "array",
-                "minItems": 1,
                 "items": {
-                  "type": "object",
-                  "required": ["point"],
-                  "properties": { "point": { "$ref": "#/$defs/point3" } },
-                  "description": "An edge is referenced by a point on it, in model space."
+                  "type": "string"
+                }
+              },
+              "value": {
+                "type": "number",
+                "description": "Millimeters or degrees."
+              },
+              "expression": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "splines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "points",
+              "degree",
+              "knots"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "points": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "$ref": "#/$defs/point2"
+                }
+              },
+              "degree": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9
+              },
+              "knots": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "weights": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
                 }
               }
             }
           }
         }
       },
-      "required": ["kind", "edge_sets"]
+      "required": [
+        "kind",
+        "plane",
+        "lines",
+        "arcs",
+        "circles",
+        "points"
+      ]
+    },
+    "profileRef": {
+      "type": "object",
+      "description": "One region of a sketch: its outer loop and any inner loops, as lists of sketch entity ids.",
+      "anyOf": [
+        {
+          "required": [
+            "loops"
+          ]
+        },
+        {
+          "required": [
+            "point"
+          ]
+        }
+      ],
+      "properties": {
+        "point": {
+          "$ref": "#/$defs/point2",
+          "description": "Interior point for an exact region pick, checked against the trimmed boundary."
+        },
+        "loops": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "outer",
+              "curves"
+            ],
+            "properties": {
+              "outer": {
+                "type": "boolean"
+              },
+              "curves": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "operation": {
+      "enum": [
+        "new",
+        "join",
+        "cut",
+        "intersect"
+      ]
+    },
+    "extrude": {
+      "properties": {
+        "kind": {
+          "const": "extrude"
+        },
+        "thin": {
+          "type": "object",
+          "required": [
+            "thickness_mm",
+            "side"
+          ],
+          "properties": {
+            "thickness_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "side": {
+              "const": "center"
+            }
+          }
+        },
+        "sketch": {
+          "type": "string",
+          "description": "The id of a sketch earlier in the timeline."
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/profileRef"
+          },
+          "description": "Empty or absent: every region."
+        },
+        "operation": {
+          "$ref": "#/$defs/operation"
+        },
+        "extent": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "distance_mm",
+                "direction"
+              ],
+              "properties": {
+                "type": {
+                  "const": "distance"
+                },
+                "distance_mm": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "For symmetric, the total thickness."
+                },
+                "direction": {
+                  "enum": [
+                    "positive",
+                    "negative",
+                    "symmetric"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "distance_mm",
+                "distance2_mm"
+              ],
+              "properties": {
+                "type": {
+                  "const": "two_sides"
+                },
+                "distance_mm": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "distance2_mm": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "point_mm"
+              ],
+              "properties": {
+                "type": {
+                  "const": "to_entity"
+                },
+                "point_mm": {
+                  "$ref": "#/$defs/point3"
+                },
+                "extend_to_face": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "through_all"
+                },
+                "direction": {
+                  "enum": [
+                    "positive",
+                    "negative",
+                    "symmetric"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "to",
+                "direction"
+              ],
+              "properties": {
+                "type": {
+                  "const": "to"
+                },
+                "to": {
+                  "$ref": "#/$defs/point3"
+                },
+                "direction": {
+                  "enum": [
+                    "positive",
+                    "negative"
+                  ]
+                },
+                "extend_to_face": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "taper2_deg": {
+          "type": "number",
+          "description": "Independent second-side draft in degrees; zero overrides first-side draft."
+        },
+        "taper_deg": {
+          "type": "number",
+          "description": "Only 0 is carried over."
+        },
+        "start_offset_mm": {
+          "type": "number",
+          "description": "Signed start-plane offset along sketch normal, in mm."
+        }
+      },
+      "required": [
+        "kind",
+        "sketch",
+        "operation",
+        "extent"
+      ]
+    },
+    "revolve": {
+      "properties": {
+        "kind": {
+          "const": "revolve"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/profileRef"
+          }
+        },
+        "axis": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "entity"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sketch_line"
+                },
+                "entity": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "axis"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sketch_axis"
+                },
+                "axis": {
+                  "enum": [
+                    "x",
+                    "y"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "to_point_mm": {
+          "$ref": "#/$defs/point3"
+        },
+        "angle_deg": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "angle2_deg": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "symmetric": {
+          "type": "boolean"
+        },
+        "operation": {
+          "$ref": "#/$defs/operation"
+        }
+      },
+      "required": [
+        "kind",
+        "sketch",
+        "axis",
+        "angle_deg",
+        "operation"
+      ]
+    },
+    "fillet": {
+      "properties": {
+        "tangent_chain": {
+          "type": "boolean",
+          "description": "False selects exactly the evaluated edges, without expanding tangent chains."
+        },
+        "kind": {
+          "const": "fillet"
+        },
+        "edge_sets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "radius_mm",
+              "edges"
+            ],
+            "properties": {
+              "radius_mm": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "edges": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "point"
+                  ],
+                  "properties": {
+                    "point": {
+                      "$ref": "#/$defs/point3"
+                    }
+                  },
+                  "description": "An edge is referenced by a point on it, in model space."
+                }
+              }
+            }
+          }
+        },
+        "fillet_type": {
+          "enum": [
+            "chord",
+            "variable"
+          ]
+        },
+        "radius2_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "start": {
+          "$ref": "#/$defs/point3"
+        },
+        "smooth": {
+          "type": "boolean"
+        },
+        "mid": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "number",
+                "minimum": 0
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "corner": {
+          "enum": [
+            "rolling",
+            "g2"
+          ]
+        },
+        "setbacks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "vertex",
+              "distance"
+            ],
+            "properties": {
+              "vertex": {
+                "$ref": "#/$defs/point3"
+              },
+              "distance": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "edge_sets"
+      ]
     },
     "sheet_face": {
       "required": [
@@ -337,48 +1183,767 @@
           "items": {
             "$ref": "#/$defs/point3"
           }
+        },
+        "distance2_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "angle_deg": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 180
+        },
+        "reference_flip": {
+          "type": "boolean",
+          "description": "Exact Face1 ordering: false selects the adjacent face with greater outward normal Z; true selects the other. Ambiguous or mixed ordering is refused."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "distance2_mm"
+                ]
+              },
+              {
+                "required": [
+                  "angle_deg"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "reference_flip"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "distance2_mm",
+              "angle_deg"
+            ]
+          }
+        }
+      ]
     },
     "hole": {
       "properties": {
-        "kind": { "const": "hole" },
-        "hole_type": { "enum": ["simple", "counterbore", "countersink"] },
-        "positions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/point3" }, "description": "Where each hole starts, on its entry face." },
-        "direction": { "$ref": "#/$defs/point3", "description": "Which way the hole drills, into the material." },
-        "diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "kind": {
+          "const": "hole"
+        },
+        "hole_type": {
+          "enum": [
+            "simple",
+            "counterbore",
+            "countersink"
+          ]
+        },
+        "positions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "Where each hole starts, on its entry face."
+        },
+        "direction": {
+          "$ref": "#/$defs/point3",
+          "description": "Which way the hole drills, into the material."
+        },
+        "diameter_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
         "extent": {
           "oneOf": [
-            { "type": "object", "required": ["type"], "properties": { "type": { "const": "through_all" } } },
             {
               "type": "object",
-              "required": ["type", "distance_mm"],
-              "properties": { "type": { "const": "distance" }, "distance_mm": { "type": "number", "exclusiveMinimum": 0 } }
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "through_all"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "distance_mm"
+              ],
+              "properties": {
+                "type": {
+                  "const": "distance"
+                },
+                "distance_mm": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              }
             }
           ]
         },
-        "counterbore_diameter_mm": { "type": "number" },
-        "counterbore_depth_mm": { "type": "number" },
-        "countersink_diameter_mm": { "type": "number" },
-        "countersink_angle_deg": { "type": "number" }
+        "tip_angle_deg": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 180,
+          "description": "Included drill-point angle; 180 denotes a flat bottom."
+        },
+        "counterbore_diameter_mm": {
+          "type": "number"
+        },
+        "counterbore_depth_mm": {
+          "type": "number"
+        },
+        "countersink_diameter_mm": {
+          "type": "number"
+        },
+        "countersink_angle_deg": {
+          "type": "number"
+        },
+        "tip_angle_deg": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 180
+        },
+        "thread": {
+          "type": "object",
+          "description": "Cosmetic tapped-hole catalogue metadata; modeled threads must be refused.",
+          "required": [
+            "modeled",
+            "standard",
+            "designation",
+            "class",
+            "right_handed"
+          ],
+          "properties": {
+            "modeled": {
+              "const": false
+            },
+            "standard": {
+              "type": "string"
+            },
+            "designation": {
+              "type": "string"
+            },
+            "class": {
+              "type": "string"
+            },
+            "right_handed": {
+              "type": "boolean"
+            }
+          }
+        }
       },
-      "required": ["kind", "hole_type", "positions", "direction", "diameter_mm", "extent"]
+      "required": [
+        "kind",
+        "hole_type",
+        "positions",
+        "direction",
+        "diameter_mm",
+        "extent"
+      ]
     },
     "construction_plane": {
       "description": "Evaluated plane; dependent sketches carry their own resolved frame.",
-      "required": ["kind", "plane"],
+      "required": [
+        "kind",
+        "plane"
+      ],
       "properties": {
-        "kind": { "const": "construction_plane" },
-        "plane": { "$ref": "#/$defs/plane" }
+        "kind": {
+          "const": "construction_plane"
+        },
+        "plane": {
+          "$ref": "#/$defs/plane"
+        }
       }
     },
     "unsupported": {
       "properties": {
-        "kind": { "const": "unsupported" },
-        "reason": { "type": "string" },
-        "fusion_type": { "type": "string", "description": "The source application's own type name for the feature." }
+        "kind": {
+          "const": "unsupported"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "fusion_type": {
+          "type": "string",
+          "description": "The source application's own type name for the feature."
+        }
       },
-      "required": ["kind", "fusion_type"]
+      "required": [
+        "kind",
+        "fusion_type"
+      ]
+    },
+    "coil": {
+      "type": "object",
+      "required": [
+        "sketch",
+        "profiles",
+        "axis",
+        "pitch_mm",
+        "revolutions",
+        "clockwise",
+        "reversed"
+      ],
+      "properties": {
+        "kind": {
+          "const": "coil"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "profiles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/profileRef"
+          }
+        },
+        "axis": {
+          "type": "string"
+        },
+        "pitch_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "revolutions": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "clockwise": {
+          "type": "boolean"
+        },
+        "reversed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "sheet_flange": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_flange"
+        },
+        "parameters": {
+          "type": "object"
+        }
+      }
+    },
+    "assemblyOccurrence": {
+      "type": "object",
+      "required": [
+        "name",
+        "suppressed"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "suppressed": {
+          "type": "boolean"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "grounded": {
+          "type": "boolean"
+        },
+        "document": {
+          "type": "string"
+        },
+        "matrix_mm": {
+          "type": "array",
+          "minItems": 12,
+          "maxItems": 12,
+          "items": {
+            "type": "number"
+          },
+          "description": "Row-major 3x4 parent-local rigid placement; translation in mm."
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assemblyOccurrence"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "combine": {
+      "type": "object",
+      "required": [
+        "kind",
+        "target",
+        "tools",
+        "operation",
+        "keep_tools"
+      ],
+      "properties": {
+        "kind": {
+          "const": "combine"
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "operation": {
+          "enum": [
+            "join",
+            "cut",
+            "intersect"
+          ]
+        },
+        "keep_tools": {
+          "type": "boolean"
+        }
+      }
+    },
+    "offset_faces": {
+      "type": "object",
+      "required": [
+        "kind",
+        "distance_mm",
+        "faces"
+      ],
+      "properties": {
+        "kind": {
+          "const": "offset_faces"
+        },
+        "distance_mm": {
+          "type": "number"
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        }
+      }
+    },
+    "coil_native": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "coil_native"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "diameter",
+            "section_size",
+            "pitch",
+            "revolutions",
+            "base",
+            "axis"
+          ]
+        }
+      }
+    },
+    "thread": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "thread"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "faces",
+            "designation",
+            "modeled"
+          ]
+        }
+      }
+    },
+    "emboss": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "emboss"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "sketch",
+            "profiles",
+            "face",
+            "depth",
+            "mode"
+          ]
+        }
+      }
+    },
+    "draft": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "draft"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated SolidCraft command parameters; lengths in mm, angles in degrees.",
+          "required": [
+            "faces",
+            "neutral",
+            "pull",
+            "angle"
+          ]
+        }
+      }
+    },
+    "loft": {
+      "type": "object",
+      "required": [
+        "sections",
+        "operation"
+      ],
+      "properties": {
+        "kind": {
+          "const": "loft"
+        },
+        "sections": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": [
+              "sketch",
+              "profiles"
+            ],
+            "properties": {
+              "sketch": {
+                "type": "string"
+              },
+              "profiles": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "rib": {
+      "type": "object",
+      "required": [
+        "sketch",
+        "curves",
+        "thickness_mm",
+        "direction",
+        "extend",
+        "flip",
+        "symmetric"
+      ],
+      "properties": {
+        "kind": {
+          "const": "rib"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "thickness_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "depth_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "direction": {
+          "enum": [
+            "in_plane",
+            "normal"
+          ]
+        },
+        "extend": {
+          "type": "boolean"
+        },
+        "flip": {
+          "type": "boolean"
+        },
+        "symmetric": {
+          "type": "boolean"
+        }
+      }
+    },
+    "web": {
+      "type": "object",
+      "required": [
+        "sketch",
+        "curves",
+        "thickness_mm",
+        "direction",
+        "extend",
+        "flip",
+        "symmetric"
+      ],
+      "properties": {
+        "kind": {
+          "const": "web"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "thickness_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "depth_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "direction": {
+          "enum": [
+            "in_plane",
+            "normal"
+          ]
+        },
+        "extend": {
+          "type": "boolean"
+        },
+        "flip": {
+          "type": "boolean"
+        },
+        "symmetric": {
+          "type": "boolean"
+        }
+      }
+    },
+    "thicken": {
+      "type": "object",
+      "required": [
+        "surface_bodies",
+        "thickness_mm",
+        "symmetric",
+        "operation"
+      ],
+      "properties": {
+        "kind": {
+          "const": "thicken"
+        },
+        "surface_bodies": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "thickness_mm": {
+          "type": "number",
+          "not": {
+            "const": 0
+          }
+        },
+        "symmetric": {
+          "type": "boolean"
+        },
+        "operation": {
+          "enum": [
+            "new",
+            "join",
+            "cut",
+            "intersect"
+          ]
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_faces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "body",
+              "point",
+              "body_name"
+            ],
+            "properties": {
+              "body": {
+                "type": "string",
+                "minLength": 1
+              },
+              "body_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "point": {
+                "$ref": "#/$defs/point3"
+              }
+            }
+          }
+        }
+      }
+    },
+    "jointOrigin": {
+      "type": "object",
+      "required": [
+        "occurrence",
+        "point",
+        "x",
+        "z"
+      ],
+      "properties": {
+        "occurrence": {
+          "type": "string"
+        },
+        "point": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "x": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "z": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "additionalProperties": false
+    },
+    "assemblyJoint": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "a",
+        "b",
+        "as_built"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "rigid",
+            "revolute",
+            "slider",
+            "cylindrical",
+            "pin_slot",
+            "planar",
+            "ball"
+          ]
+        },
+        "as_built": {
+          "type": "boolean"
+        },
+        "a": {
+          "$ref": "#/$defs/jointOrigin"
+        },
+        "b": {
+          "$ref": "#/$defs/jointOrigin"
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            ]
+          }
+        },
+        "offset": {
+          "type": "number"
+        },
+        "offset_x": {
+          "type": "number"
+        },
+        "offset_y": {
+          "type": "number"
+        },
+        "angle": {
+          "type": "number"
+        },
+        "flip": {
+          "type": "boolean"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

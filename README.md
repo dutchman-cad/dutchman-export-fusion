@@ -3,7 +3,7 @@
 Exports a Fusion design's timeline to a SolidCraft command script, from inside Fusion.
 It is a Dutchman `cad-exporter` module.
 
-Fusion keeps the history of a design: sketches, extrudes, fillets and holes, in order.
+Fusion keeps the history of a design: sketches, extrudes, fillets, and holes, in order.
 This add-in reads that history, writes it as a small neutral JSON model, and the module
 program turns the model into a SolidCraft script (`{"commands":[...]}`). The result is a
 parametric rebuild in SolidCraft, not a mesh.
@@ -45,7 +45,7 @@ Use `--app-dir DIR` to choose another AddIns folder. The command prints
 3. Pick where to save. Next to the chosen file the add-in writes `<design>.model.json`,
    then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
 4. If `solidcraft-cli` is found (`SOLIDCRAFT_CLI` or `PATH`), the add-in also runs `validate`,
-   which builds the script in SolidCraft and compares each body's volume, area and center of
+   which builds the script in SolidCraft and compares each body's volume, area, and center of
    mass with the numbers Fusion reported (relative tolerance 1e-4).
 
 The add-in finds the program through `DUTCHMAN_EXPORT_FUSION` (a full path) or `PATH`.
@@ -55,15 +55,15 @@ Open the script in SolidCraft, or build it with `solidcraft-cli run script.json 
 
 Read from the timeline, in order:
 
-- **Sketch**: plane, lines, arcs, circles and free points. Constraints and dimensions are
+- **Sketch**: plane, lines, arcs, circles, and free points. Constraints and dimensions are
   recorded in the model but not yet used when emitting.
 - **Extrude**: profiles chosen by sketch loop; join, cut, new body, intersect; one side, symmetric,
   two sides, or through all. Taper must be zero.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
-- **Hole**: simple, counterbore and countersink, from sketch points, to a depth or through all.
-- **Parameters**: user and model parameters with expression, value and unit.
-- **Bodies**: volume, area and center of mass from Fusion's physical properties, used to check the rebuild.
+- **Hole**: simple, counterbore, and countersink, from sketch points, to a depth or through all.
+- **Parameters**: user and model parameters with expression, value, and unit.
+- **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 
 Anything else becomes `{"kind":"unsupported","fusion_type":...}` in the model plus a warning, and
 is left out of the script. Suppressed features are left out too.
@@ -89,3 +89,8 @@ to the model's mass properties.
 ## License
 
 Apache-2.0. See `LICENSE`.
+
+Base STEP sidecars are written beside emitted scripts. Run these scripts with
+`solidcraft-cli run script.json --script-relative`. Only an explicitly named
+single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
+payloads produce a named refusal.

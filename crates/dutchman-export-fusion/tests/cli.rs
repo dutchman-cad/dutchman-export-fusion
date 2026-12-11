@@ -117,7 +117,7 @@ fn emitted_scripts_validate_against_solidcraft() {
 }
 
 #[test]
-fn base_payload_writes_relative_sidecar_and_keeps_refusal() {
+fn unsupported_base_keeps_refusal_without_writing_sidecars() {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.json");
     let script = dir.path().join("part.json");
@@ -142,12 +142,5 @@ fn base_payload_writes_relative_sidecar_and_keeps_refusal() {
         .unwrap();
     assert!(result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("identity mapping"));
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("part.json.sidecars.json")).unwrap())
-            .unwrap();
-    assert_eq!(manifest[0]["path"], "part.json.base-0-0.step");
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("part.json.base-0-0.step")).unwrap(),
-        "STEP payload"
-    );
+    assert!(!dir.path().join("base-0-0.step").exists());
 }
