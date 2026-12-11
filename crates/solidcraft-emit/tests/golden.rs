@@ -752,3 +752,10 @@ fn rectangular_pattern_suppressed_matches_golden() { check("rectangular_pattern_
 
 #[test]
 fn circular_pattern_suppressed_matches_golden() { check("circular_pattern_suppressed"); }
+}
+
+#[test]
+fn rule_fillet_and_thicken_goldens() {
+    check("rule_fillet");
+    check("thicken");
+}

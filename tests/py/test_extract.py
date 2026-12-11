@@ -1090,3 +1090,57 @@ def test_loft_chain_preserves_order_and_refuses_unmapped():
     ctx.entity_ids.clear()
     with pytest.raises(Unsupported, match='unmapped'):
         _loft_chain(curves, ctx)
+
+
+def test_rule_fillet_resolved_edges_disable_tangent_expansion():
+    edge = obj('BRepEdge', pointOnEdge=pt(1, 0, 1))
+    feature = obj('RuleFilletFeature', edgeSets=[obj('ConstantRadiusFilletEdgeSet',
+                  edges=[edge], radius=fakes.param(0.1))])
+    design, _ = box_design([fakes.timeline_object(feature, 'RuleRound')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'fillet'
+    assert entry['tangent_chain'] is False
+    assert entry['edge_sets'] == [{'radius_mm': 1, 'edges': [{'point': [10, 0, 10]}]}]
+    validate(model)
+
+
+@pytest.mark.parametrize('thickness,symmetric', [(0.2, False), (-0.2, False), (0.4, True)])
+def test_thicken_whole_surface(thickness, symmetric):
+    surface = obj('BRepBody', name='Surface1', isSolid=False)
+    feature = obj('ThickenFeature', inputFaces=[surface], thickness=fakes.param(thickness),
+                  isSymmetric=symmetric, operation=3)
+    design, _ = box_design([fakes.timeline_object(feature, 'Thicken1')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'thicken'
+    assert entry['surface_bodies'] == ['Surface1']
+    assert entry['thickness_mm'] == thickness * 10
+    assert entry['symmetric'] == symmetric
+    validate(model)
+
+
+def test_thicken_partial_surface_refuses_by_name():
+    surface = obj('BRepBody', name='Surface1', isSolid=False)
+    face = obj('BRepFace', body=surface)
+    surface.faces = [face, obj('BRepFace', body=surface)]
+    feature = obj('ThickenFeature', inputFaces=[face], thickness=fakes.param(0.2))
+    design, _ = box_design([fakes.timeline_object(feature, 'PartialThicken')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'PartialThicken' in entry['reason'] and 'partial surface' in entry['reason']
+
+
+def test_thicken_single_face_copies_exact_selection():
+    body = obj('BRepBody', name='Body1', isSolid=True)
+    face = obj('BRepFace', body=body, pointOnFace=pt(2, 1.5, 1))
+    feature = obj('ThickenFeature', inputFaces=[face], thickness=fakes.param(0.2),
+                  isSymmetric=False, operation=3)
+    design, _ = box_design([fakes.timeline_object(feature, 'FaceThicken')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'thicken'
+    assert entry['source_faces'] == [{'body': 'Body1', 'point': [20, 15, 10],
+                                      'body_name': 't3_thicken_surface'}]
+    assert entry['surface_bodies'] == ['t3_thicken_surface']
+    validate(model)

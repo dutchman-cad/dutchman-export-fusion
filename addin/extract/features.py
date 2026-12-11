@@ -854,13 +854,55 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
             'suppressed': suppressed, 'parameters': params}
 
 
-def extract_unmapped_feature(feature, tid, name, suppressed, ctx):
-    kind = type_name(feature)
-    reasons = {
-        'ThickenFeature': 'surface.thicken requires existing surface bodies; face reconstruction and unequal two-sided thickness are not representable by its single thickness and symmetric parameters',
-        'RuleFilletFeature': 'solid.fillet accepts resolved edges, not source rule predicates or exclusions',
-    }
-    raise Unsupported(f'{kind} {name}: {reasons.get(kind, "options")} have no exact neutral translation')
+def extract_rule_fillet(feature, tid, name, suppressed, ctx):
+    # Only consume evaluated edge sets, never infer a rule from its output faces.
+    if not items(getattr(feature, "edgeSets", None)):
+        raise Unsupported("RuleFilletFeature rule predicates/exclusions: evaluated edgeSets unavailable; solid.fillet requires resolved input edges")
+    entry = extract_fillet(feature, tid, name, suppressed, ctx)
+    entry["tangent_chain"] = False
+    return entry
+
+
+def extract_thicken(feature, tid, name, suppressed, ctx):
+    import math
+    thickness = param_value(getattr(feature, "thickness", None))
+    if thickness is None or not math.isfinite(thickness) or thickness == 0:
+        raise Unsupported("ThickenFeature thickness: a finite nonzero evaluated value is required")
+    # Copy a single selected face exactly; never promote it to its whole body.
+    inputs = items(getattr(feature, "inputFaces", None))
+    bodies = []
+    source_faces = []
+    for entity in inputs:
+        body = entity if type_name(entity) == "BRepBody" else getattr(entity, "body", None)
+        if body is None or not getattr(body, "name", None):
+            raise Unsupported("ThickenFeature inputFaces: requires named input bodies")
+        if type_name(entity) == "BRepFace":
+            if len(inputs) != 1 or not hasattr(entity, "pointOnFace"):
+                raise Unsupported("ThickenFeature inputFaces: partial surface chains require connected-face reconstruction")
+            copied = tid + "_thicken_surface"
+            source_faces.append({"body": str(body.name), "point": units.point3_mm(entity.pointOnFace), "body_name": copied})
+            bodies.append(copied)
+            continue
+        if getattr(body, "isSolid", True):
+            raise Unsupported("ThickenFeature inputFaces: whole solid bodies cannot be thickened")
+        if str(body.name) not in bodies:
+            bodies.append(str(body.name))
+    if not bodies:
+        raise Unsupported("ThickenFeature inputFaces: no exported surface bodies for surface.thicken")
+    if getattr(feature, "isSymmetric", None) is None:
+        raise Unsupported("ThickenFeature isSymmetric: evaluated side mode unavailable")
+    second = param_value(getattr(feature, "thicknessTwo", None), 0.0)
+    if second != 0:
+        raise Unsupported("ThickenFeature thicknessTwo: independent second-side thickness is not represented")
+    if getattr(feature, "isChainSelection", False):
+        raise Unsupported("ThickenFeature tangent face chain: resolved inputFaces required")
+    if int(feature.operation) == 4:
+        raise Unsupported("ThickenFeature new component placement")
+    return {"id": tid, "name": name, "kind": "thicken", "suppressed": suppressed,
+            "surface_bodies": bodies, "source_faces": source_faces, "thickness_mm": units.cm_to_mm(thickness),
+            "symmetric": bool(feature.isSymmetric), "operation": _operation(feature, ctx, name),
+            "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
+            "body_name": _body_name(feature)}
 
 
 def extract_combine(feature, tid, name, suppressed, ctx):
