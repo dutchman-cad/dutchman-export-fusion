@@ -4,6 +4,11 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Assemblies
+
+- Map slider X/Y joint-frame axes and signed travel limits; name unsupported custom directions and non-Z origin adjustments precisely.
+- Docs: describe slider mappings and remaining verification in NOTES.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

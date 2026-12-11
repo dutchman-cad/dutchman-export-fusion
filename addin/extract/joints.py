@@ -40,8 +40,10 @@ def extract_joint(joint, as_built=False):
     kind = int(motion.jointType)
     if kind < 0 or kind >= len(TYPES):
         raise ValueError(f'unsupported Fusion joint type {kind}')
-    # Other axis choices need a frame permutation; never discard the requested axis.
+    # Slider axes are mapped below; other motion types still require Z.
     for attr in ('rotationAxis', 'slideDirection', 'normalDirection'):
+        if kind == 2 and attr == 'slideDirection':
+            continue
         if hasattr(motion, attr) and int(getattr(motion, attr)) != 2:
             raise ValueError(f'custom/non-Z {attr} is not supported')
     a, b = joint.occurrenceOne, joint.occurrenceTwo
@@ -84,4 +86,21 @@ def extract_joint(joint, as_built=False):
             if not math.isfinite(value):
                 raise ValueError(f'nonfinite {source}')
             row[target] = value
+    if kind == 2:
+        direction = getattr(motion, 'slideDirection', None)
+        if direction is None:
+            raise ValueError('slider slideDirection is unavailable')
+        if direction not in (0, 1, 2):
+            raise ValueError('slider custom slide direction coordinate mapping is not supported yet')
+        if direction != 2:
+            # These act in the original joint frame, before the slide-axis change.
+            # Passing them through would instead apply them about/along the slide axis.
+            if not as_built and (row['flip'] or row['offset'] != 0 or row['angle'] != 0):
+                raise ValueError('non-Z slider with flip, origin offset, or angle is not supported yet')
+            for frame in (oa, ob):
+                x, z = frame['x'], frame['z']
+                y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2],
+                     z[0]*x[1]-z[1]*x[0]]
+                # Cyclic permutations preserve handedness and positive travel.
+                frame['x'], frame['z'] = (y, x) if direction == 0 else (z, y)
     return row
