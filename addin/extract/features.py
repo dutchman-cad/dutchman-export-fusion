@@ -271,7 +271,13 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
     if two and extent["type"] != "two_sides" and (taper or taper2):
-        raise Unsupported("extrude: tapered two-sided through-all extent")
+        # SolidCraft 0.61 exposes taper2 only for a distance second side;
+        # through_all2 explicitly refuses draft. Do not replace through-all
+        # with a guessed distance or collapse independent angles to one taper.
+        raise Unsupported(
+            "extrude: independent tapers on two through-all sides are unsupported by "
+            "SolidCraft 0.61 (through_all2 does not support taper2)"
+        )
 
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,

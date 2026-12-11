@@ -1258,3 +1258,27 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+@pytest.mark.parametrize('first, second', [(5, -3), (5, 0), (0, 7)])
+def test_two_through_all_side_tapers_name_engine_limitation(first, second):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('ThroughAllExtentDefinition')
+    ext.extentTwo = obj('ThroughAllExtentDefinition')
+    ext.taperAngleOne = fakes.param(math.radians(first))
+    ext.taperAngleTwo = fakes.param(math.radians(second))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'through_all2 does not support taper2' in entry['reason']
+
+
+def test_two_through_all_sides_without_taper_still_map():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('ThroughAllExtentDefinition')
+    ext.extentTwo = obj('ThroughAllExtentDefinition')
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent'] == {'type': 'through_all', 'direction': 'symmetric'}

@@ -71,7 +71,9 @@ Read from the timeline, in order:
 - **Sketch**: plane, lines, arcs, circles, and free points. Constraints and dimensions are
   recorded in the model but not yet used when emitting.
 - **Extrude**: profiles chosen by sketch loop; join, cut, new body, intersect; one side, symmetric,
-  two sides, or through all. Taper must be zero.
+  two sides, or through all. Distance-based two-sided extrudes preserve each side's taper,
+  including an explicitly zero second taper. Independent tapers on two through-all sides
+  are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
 - **Hole**: simple, counterbore, and countersink, from sketch points, to a depth or through all.

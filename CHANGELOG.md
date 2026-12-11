@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### History
+
+- Name the SolidCraft limitation when refusing independent tapers on two through-all
+  extrusion sides; retain distance-based per-side taper mapping.
+- Docs: clarify supported per-side tapers and the through-all limitation in README.md.
+
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
