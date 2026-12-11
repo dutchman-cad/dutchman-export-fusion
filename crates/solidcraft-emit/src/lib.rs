@@ -350,6 +350,67 @@ fn operation_of(item: &Value) -> &str {
     }
 }
 
+// Standalone open-profile sheets. Attached contours use a different contract.
+fn emit_sheet_contour(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let what = "contour flange";
+    let name = need_str(item, "name", what)?;
+    let sketch_id = need_str(item, "sketch", what)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or("contour flange: unknown sketch")?;
+    let distance = need_num(item, "distance_mm", what)?;
+    let curves = arr_of(item, "curves");
+    if distance <= 0.0 || curves.is_empty() || curves.iter().any(|v| v.as_str().is_none()) {
+        return Err("contour flange: positive distance and curve ids required".into());
+    }
+    let mut rule = item
+        .get("rule")
+        .ok_or("contour flange: missing rule")?
+        .clone();
+    let thickness = need_num(&rule, "thickness", what)?;
+    let radius = need_num(&rule, "bend_radius", what)?;
+    let k = need_num(&rule, "k_factor", what)?;
+    if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
+        return Err("contour flange: invalid rule dimensions".into());
+    }
+    match need_str(&rule, "bend_relief_shape", what)? {
+        "tear" => {}
+        "rectangular" | "obround" => {
+            let w = need_num(&rule, "relief_width", what)?;
+            let d = need_num(&rule, "relief_depth", what)?;
+            if w <= 0.0
+                || d <= 0.0
+                || (str_of(&rule, "bend_relief_shape") == Some("obround") && d < w / 2.0)
+            {
+                return Err("contour flange: invalid relief dimensions".into());
+            }
+        }
+        _ => return Err("contour flange: unsupported relief".into()),
+    }
+    let reverse = item
+        .get("reverse")
+        .and_then(Value::as_bool)
+        .ok_or("contour flange: missing direction")?;
+    let symmetric = item
+        .get("symmetric")
+        .and_then(Value::as_bool)
+        .ok_or("contour flange: missing symmetry")?;
+    let rule_name = format!("Dutchman {name}");
+    rule["name"] = json!(rule_name);
+    out.push(cmd("sheet.manage_rules", rule));
+    out.push(cmd(
+        "sheet.flange",
+        json!({"type":"contour", "name":name, "sketch":sketch,
+        "curves":curves, "distance":if symmetric { distance / 2.0 } else { distance }, "orientation":"side1", "reverse":reverse,
+        "symmetric":symmetric, "rule":rule_name}),
+    ));
+    Ok(())
+}
+
 fn emit_sheet_face(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -1627,7 +1688,13 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         return emit_assembly(assembly);
     }
     let mut commands: Vec<Value> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
+    // Extractor diagnostics describe losses not necessarily encoded in timeline items.
+    // Preserve them in the CLI report instead of reporting a silent conversion.
+    let mut warnings: Vec<String> = arr_of(model, "warnings")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let mut sketches: HashMap<String, String> = HashMap::new();
     // Bodies a command named itself, so a later move or removal resolves to the same body in
     // SolidCraft. A split without result geometry invalidates its input identity.
@@ -1712,6 +1779,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }
                     }
                 }
+                "sheet_contour" => emit_sheet_contour(item, &sketches, &mut commands)?,
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
                 "sheet_unfold" | "sheet_refold" => {
@@ -1823,6 +1891,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         need_val(item, selection, "mirror")?.clone(),
                     );
                     params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
+                    if let Some(combine) = item.get("combine") {
+                        if selection != "bodies" || !combine.is_boolean() {
+                            return Err(
+                                "Mirror_body_options: combine requires bodies and a boolean".into(),
+                            );
+                        }
+                        params.insert("combine".into(), combine.clone());
+                    }
                     commands.push(cmd("solid.mirror", Value::Object(params)));
                 }
                 "split" => {
