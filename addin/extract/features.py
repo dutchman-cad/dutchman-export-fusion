@@ -383,7 +383,17 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         raise Unsupported("curvature (G2) fillet continuity")
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
-        raise Unsupported("setback fillet: Fusion corner edge distances must be resolved; solid.fillet setbacks require one uniform distance per vertex")
+        corners = items(_required(feature, "setbackVertices"))
+        options.update(corner="g2", setbacks=[])
+        for corner in corners:
+            distances = [units.cm_to_mm(param_value(d)) for d in items(_required(corner, "distances"))]
+            if not distances or max(distances) - min(distances) > 1e-9:
+                raise Unsupported("setback fillet: unequal per-edge distances; solid.fillet requires one distance per vertex")
+            options["setbacks"].append(dict(vertex=units.point3_mm(_required(corner, "vertex").geometry), distance=distances[0]))
+        if not corners:
+            raise Unsupported("setback fillet: no evaluated setback vertices")
+    if options and len(items(feature.edgeSets)) != 1:
+        raise Unsupported("setback fillet: multiple radius sets require per-edge radius emission")
     sets = []
     for es in items(feature.edgeSets):
         variable = type_name(es) == "VariableRadiusFilletEdgeSet"
@@ -933,7 +943,29 @@ def extract_coil(feature, tid, name, suppressed, ctx):
     taper = param_value(_required(feature, 'taperAngle'))
     if taper != 0:
         raise Unsupported(f'CoilFeature {name}: taperAngle unsupported by solid.coil')
-    raise Unsupported(f'CoilFeature {name}: section shape and axis placement require exposed native coil inputs')
+    section = str(_required(feature, 'section'))
+    position = str(_required(feature, 'sectionPosition'))
+    if section not in ('circular', 'square', 'triangle'):
+        raise Unsupported(f'CoilFeature {name}: section {section}')
+    if position not in ('inside', 'center', 'outside'):
+        raise Unsupported(f'CoilFeature {name}: sectionPosition {position}')
+    axis = _required(feature, 'axis')
+    axis = getattr(axis, 'geometry', axis)
+    if not hasattr(axis, 'origin') or not hasattr(axis, 'direction'):
+        raise Unsupported(f'CoilFeature {name}: axis origin/direction unavailable')
+    p = dict(diameter=units.cm_to_mm(param_value(_required(feature, 'diameter'))),
+             section_size=units.cm_to_mm(param_value(_required(feature, 'sectionSize'))),
+             pitch=units.cm_to_mm(param_value(_required(feature, 'pitch'))),
+             revolutions=param_value(_required(feature, 'revolutions')),
+             base=units.point3_mm(axis.origin), axis=geometry.normalize(units.vector3(axis.direction)),
+             section=section, section_position=position,
+             clockwise=bool(_required(feature, 'isClockwise')),
+             reversed=bool(_required(feature, 'isDirectionFlipped')),
+             start_angle=units.rad_to_deg(param_value(_required(feature, 'startAngle'))),
+             operation=_operation(feature, ctx, name))
+    if int(feature.operation) == 4:
+        p['operation'] = 'new_component'
+    return _native_item(tid, name, suppressed, 'coil_native', p)
 
 
 def extract_emboss(feature, tid, name, suppressed, ctx):
@@ -947,7 +979,15 @@ def extract_emboss(feature, tid, name, suppressed, ctx):
     for key in ('tangentialChain',):
         if _required(feature, key):
             raise Unsupported(f'EmbossFeature {name}: {key}')
-    raise Unsupported(f'EmbossFeature {name}: wrapping placement transform unavailable')
+    # Require evaluated sketch-local placement rather than infer it from faces.
+    p = dict(sketch=sketch, profiles=refs, face=units.point3_mm(faces[0].pointOnFace),
+             targets=[str(faces[0].body.name)],
+             depth=units.cm_to_mm(param_value(_required(feature, 'depth'))),
+             mode='deboss' if _required(feature, 'isDeboss') else 'emboss',
+             offset_x=units.cm_to_mm(param_value(_required(feature, 'offsetX'))),
+             offset_y=units.cm_to_mm(param_value(_required(feature, 'offsetY'))),
+             angle=units.rad_to_deg(param_value(_required(feature, 'angle'))))
+    return _native_item(tid, name, suppressed, 'emboss', p)
 
 
 def extract_draft(feature, tid, name, suppressed, ctx):
@@ -971,6 +1011,21 @@ def extract_draft(feature, tid, name, suppressed, ctx):
         pull=units.vector3(direction)))
 
 
+def _loft_chain(path, ctx):
+    curves, sid = [], None
+    for entity in items(path):
+        curve = getattr(entity, 'entity', entity)
+        current = ctx.resolve(ctx.sketch_ids, getattr(curve, 'parentSketch', None))
+        eid = ctx.resolve(ctx.entity_ids, curve)
+        if current is None or eid is None or sid not in (None, current):
+            raise Unsupported('LoftFeature rails/centerline: unmapped sketch chain')
+        sid = current
+        curves.append(eid)
+    if not curves:
+        raise Unsupported('LoftFeature rails/centerline: empty chain')
+    return dict(sketch=sid, curves=curves)
+
+
 def extract_loft(feature, tid, name, suppressed, ctx):
     if not hasattr(feature, 'loftSections'):
         raise Unsupported(name + ': LoftFeature sections and rails state unavailable')
@@ -981,24 +1036,49 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     guides = getattr(feature, 'centerLineOrRails', None)
     if guides is None or not hasattr(guides, 'count'):
         raise Unsupported('LoftFeature rails/centerline state unavailable')
+    options = {}
     if guides.count:
-        raise Unsupported('LoftFeature rails/centerline correspondence requires explicit sketch-chain mapping')
+        if not hasattr(guides, 'item') and not hasattr(guides, '__iter__'):
+            raise Unsupported('LoftFeature rails/centerline: collection unavailable')
+        chains = [_loft_chain(_required(g, 'entities'), ctx) for g in items(guides)]
+        center = bool(_required(guides, 'isCenterLine'))
+        if center and len(chains) != 1:
+            raise Unsupported('LoftFeature centerline: expected one chain')
+        options['centerline' if center else 'rails'] = chains[0] if center else chains
     if int(feature.operation) == 4:
         raise Unsupported(name + ': LoftFeature new component ownership')
-    if items(getattr(feature, 'connectors', None)):
-        raise Unsupported(name + ': LoftFeature explicit connectors require parameter mapping')
+    connectors = []
+    for connector in items(getattr(feature, 'connectors', None)):
+        points = []
+        for point in items(connector):
+            curve = ctx.resolve(ctx.entity_ids, _required(point, 'curve'))
+            at = param_value(_required(point, 'parameter'))
+            if curve is None or not 0 <= at <= 1:
+                raise Unsupported(name + ': LoftFeature connector curve/normalized parameter')
+            points.append(dict(curve=curve, at=at))
+        connectors.append(points)
+    if connectors:
+        options['connectors'] = connectors
     sections = []
     for section in items(feature.loftSections):
-        if not hasattr(section, 'continuity') or int(section.continuity) != 0:
+        if not hasattr(section, 'continuity') or int(section.continuity) not in (0, 1, 2):
             raise Unsupported('LoftFeature end continuity/direction requires evaluated section conditions')
         sid, refs = _profile_refs(section.profile, ctx)
         sections.append({'sketch': sid, 'profiles': refs})
+    ends = items(feature.loftSections)
+    continuity = ['g' + str(int(end.continuity)) for end in (ends[0], ends[-1])] if ends else []
+    if any(c != 'g0' for c in continuity):
+        if guides.count or connectors:
+            raise Unsupported('LoftFeature continuity with guides/connectors: solid.loft cannot combine them')
+        options['continuity'] = continuity
+    if connectors and any(len(c) != len(sections) for c in connectors):
+        raise Unsupported('LoftFeature connector must select every section')
     if len(sections) < 2:
         raise Unsupported('LoftFeature needs at least two sections')
     if not hasattr(feature, 'isSolid') or not feature.isSolid:
         raise Unsupported('LoftFeature surface loft')
     return {'id': tid, 'name': name, 'kind': 'loft', 'suppressed': suppressed,
-            'sections': sections, 'operation': _operation(feature, ctx, name),
+            'sections': sections, **options, 'operation': _operation(feature, ctx, name),
             'body_name': _body_name(feature),
             'targets': [str(b.name) for b in items(getattr(feature, 'participantBodies', None))]}
 

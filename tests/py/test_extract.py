@@ -1047,3 +1047,46 @@ def test_press_pull_resolved_offset():
     face = obj('BRepFace', pointOnFace=pt(2,0,1))
     feature = NS(resolvedFeature=obj('OffsetFacesFeature', faces=[face], distance=-0.1))
     assert extract_press_pull(feature, 'p', 'Press', False, None)['distance_mm'] == -1
+
+
+def test_native_coil_evaluated_axis_and_units():
+    from extract.common import Context
+    from extract.features import extract_coil
+    feature = obj('CoilFeature', taperAngle=0, section='circular', sectionPosition='center',
+                  axis=NS(origin=pt(1, 2, 3), direction=pt(0, 0, 1)),
+                  diameter=2, sectionSize=.2, pitch=.5, revolutions=3,
+                  isClockwise=True, isDirectionFlipped=False, startAngle=math.pi / 2, operation=3)
+    entry = extract_coil(feature, 'coil', 'Coil', False, Context())
+    assert entry['kind'] == 'coil_native'
+    assert entry['parameters']['base'] == [10, 20, 30]
+    assert entry['parameters']['start_angle'] == 90
+    assert entry['parameters']['pitch'] == 5
+
+
+def test_setback_equal_distances_and_unequal_refusal():
+    from extract.common import Context
+    from extract.features import extract_fillet, Unsupported
+    corner = NS(vertex=NS(geometry=pt(0, 0, 0)), distances=[.3, .3, .3])
+    edge = NS(pointOnEdge=pt(0, 0, 1))
+    feature = obj('FilletFeature', isRollingBallCorner=False, setbackVertices=[corner],
+                  edgeSets=[obj('ConstantRadiusFilletEdgeSet', radius=.1, edges=[edge])])
+    entry = extract_fillet(feature, 'f', 'Fillet', False, Context())
+    assert entry['setbacks'] == [dict(vertex=[0, 0, 0], distance=3)]
+    corner.distances = [.3, .4, .3]
+    with pytest.raises(Unsupported, match='unequal per-edge'):
+        extract_fillet(feature, 'f', 'Fillet', False, Context())
+
+
+def test_loft_chain_preserves_order_and_refuses_unmapped():
+    from extract.common import Context, token
+    from extract.features import _loft_chain, Unsupported
+    ctx = Context()
+    sketch = NS()
+    curves = [NS(parentSketch=sketch), NS(parentSketch=sketch)]
+    ctx.sketch_ids[token(sketch)] = 's'
+    for i, curve in enumerate(curves):
+        ctx.entity_ids[token(curve)] = str(i)
+    assert _loft_chain(curves, ctx) == dict(sketch='s', curves=['0', '1'])
+    ctx.entity_ids.clear()
+    with pytest.raises(Unsupported, match='unmapped'):
+        _loft_chain(curves, ctx)
