@@ -1177,3 +1177,8 @@ fn sheet_partial_bends_are_refused_by_name() {
 fn assembly_nested_mate_matches_golden() {
     check("assembly_nested_mate");
 }
+
+#[test]
+fn sheet_hem_matches_golden() {
+    check("sheet_hem");
+}
