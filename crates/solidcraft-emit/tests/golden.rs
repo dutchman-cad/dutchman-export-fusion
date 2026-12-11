@@ -865,3 +865,8 @@ fn extrude_two_tapers_match_golden() {
     check("extrude_two_tapers");
     check("extrude_two_tapers_zero");
 }
+
+#[test]
+fn spline_extrude_matches_golden() {
+    check("spline_extrude");
+}

@@ -715,6 +715,70 @@ def test_assembly_constraint_refusal_names_relationship(name):
     validate(model)
 
 
+def _spline_design(spline):
+    design, sketch = box_design()
+    sketch.sketchCurves.sketchFittedSplines = [spline]
+    profile = fakes.profile_for(sketch)
+    profile.profileLoops[0].profileCurves = [NS(sketchEntity=spline)]
+    design.timeline.item(1).entity.profile = profile
+    return design
+
+
+def _closed_cubic(**extra):
+    base = [(-2, 0), (-1, -1.2), (1, -1.2), (2, 0), (1, 1.2), (-1, 1.2)]
+    points = [pt(x, y) for x, y in base + base[:3]]
+    geo = NS(degree=3, controlPoints=points, knots=[float(i) for i in range(13)],
+             isRational=False, weights=[], **extra)
+    return obj("SketchFittedSpline", name="Closed", geometry=geo, isConstruction=False, fitPoints=[])
+
+
+def test_closed_periodic_spline_is_exported_clamped_and_used_by_the_extrude():
+    spline = _closed_cubic()
+    model = extract_design(fakes.fake_app(), _spline_design(spline))
+    sketch = model["timeline"][0]
+    [out] = sketch["splines"]
+    assert out["id"] == "s1" and out["degree"] == 3
+    assert out["knots"][:4] == [3.0] * 4 and out["knots"][-4:] == [9.0] * 4
+    assert len(out["knots"]) == len(out["points"]) + 4
+    assert out["points"][0] == pytest.approx(out["points"][0]) and "weights" not in out
+    extrude = model["timeline"][-1]
+    assert extrude["kind"] == "extrude"
+    assert extrude["profiles"][0]["loops"][0]["curves"] == ["s1"]
+    validate(model)
+
+
+def test_rational_spline_keeps_its_weights():
+    geo = NS(degree=2, controlPoints=[pt(0, 0), pt(1, 1), pt(2, 0)], knots=[0, 0, 0, 1, 1, 1],
+             isRational=True, weights=[1, .5, 1])
+    spline = obj("SketchControlPointSpline", name="Arc", geometry=geo, isConstruction=False)
+    model = extract_design(fakes.fake_app(), _spline_design(spline))
+    assert model["timeline"][0]["splines"][0]["weights"] == [1, .5, 1]
+    assert model["timeline"][0]["splines"][0]["points"] == [[0, 0], [10, 10], [20, 0]]
+    validate(model)
+
+
+def test_unreadable_spline_is_not_exported_and_its_extrude_is_refused():
+    geo = NS(degree=3, controlPoints=[pt(0, 0), pt(1, 1)], knots=[0, 1], isRational=False, weights=[])
+    spline = obj("SketchFittedSpline", name="Bad", geometry=geo, isConstruction=False)
+    model = extract_design(fakes.fake_app(), _spline_design(spline))
+    assert "splines" not in model["timeline"][0]
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported" and "Bad (SketchFittedSpline)" in entry["reason"]
+
+
+def test_clamp_nurbs_preserves_the_curve():
+    from extract import geometry
+    base = [(-2, 0), (-1, -1.2), (1, -1.2), (2, 0), (1, 1.2), (-1, 1.2)]
+    pts = [list(p) for p in base + base[:3]]
+    knots = [float(i) for i in range(13)]
+    out, k, w = geometry.clamp_nurbs(pts, 3, knots)
+    assert w is None and k[:4] == [3.0]*4 and k[-4:] == [9.0]*4
+    assert len(out) == len(k) - 4
+    assert out[0] == pytest.approx(out[-1])  # periodic input gives a closed curve
+    with pytest.raises(ValueError):
+        geometry.clamp_nurbs(pts, 3, knots[:-1])
+
+
 @pytest.mark.parametrize("kind", ["SketchFittedSpline", "SketchControlPointSpline", "SketchEllipse"])
 def test_profile_curve_refusal_names_untranslated_geometry(kind):
     design, sketch = box_design()
