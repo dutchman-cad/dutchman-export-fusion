@@ -352,7 +352,9 @@
             "draft",
             "loft",
             "rib",
-            "web"
+            "web",
+            "sheet_unfold",
+            "sheet_refold"
           ]
         },
         "suppressed": {
@@ -492,6 +494,12 @@
         },
         {
           "$ref": "#/$defs/web"
+        },
+        {
+          "$ref": "#/$defs/sheet_unfold"
+        },
+        {
+          "$ref": "#/$defs/sheet_refold"
         }
       ]
     },
@@ -798,7 +806,10 @@
     "extrude": {
       "properties": {
         "body_name": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 1,
           "description": "The name of the body a new-body extrude creates; null when the source names none."
         },
@@ -1978,6 +1989,62 @@
         }
       },
       "additionalProperties": false
+    },
+    "sheet_unfold": {
+      "type": "object",
+      "required": [
+        "all_bends",
+        "body",
+        "fixed"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_unfold"
+        },
+        "all_bends": {
+          "const": true
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fixed": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "sheet_refold": {
+      "type": "object",
+      "required": [
+        "all_bends",
+        "body",
+        "fixed"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_refold"
+        },
+        "all_bends": {
+          "const": true
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fixed": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
     }
   }
 }

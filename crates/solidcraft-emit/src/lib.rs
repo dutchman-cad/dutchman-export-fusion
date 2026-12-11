@@ -1682,6 +1682,28 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
+                "sheet_unfold" | "sheet_refold" => {
+                    if item.get("all_bends").and_then(Value::as_bool) != Some(true) {
+                        return Err(format!(
+                            "{name}: unfold of selected bends: SolidCraft unfolds every bend only"
+                        ));
+                    }
+                    let fixed = arr_of(item, "fixed");
+                    if fixed.len() != 3 || fixed.iter().any(|v| v.as_f64().is_none()) {
+                        return Err(format!(
+                            "{name}: unfold/refold requires a stationary face point"
+                        ));
+                    }
+                    commands.push(cmd(
+                        if kind == "sheet_unfold" {
+                            "sheet.unfold"
+                        } else {
+                            "sheet.refold"
+                        },
+                        json!({"name": name, "body": need_str(item, "body", "unfold/refold")?,
+                            "fixed": fixed}),
+                    ));
+                }
                 "shell" => {
                     commands.push(cmd(
                         "solid.shell",

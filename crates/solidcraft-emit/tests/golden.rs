@@ -1142,3 +1142,33 @@ fn spatial_sweep_reuses_cross_sketch_path_model() {
     assert_eq!(params["path"][0]["curve"], "l1");
     assert_eq!(params["path"][1]["sketch"], "Sketch1");
 }
+
+#[test]
+fn sheet_unfold_refold_all_bends_match_goldens() {
+    check("sheet_unfold");
+    check("sheet_refold");
+}
+
+#[test]
+fn sheet_partial_bends_are_refused_by_name() {
+    for kind in ["sheet_unfold", "sheet_refold"] {
+        let mut model = read(repo_root().join(format!("tests/models/{kind}.json")));
+        model["require_complete_timeline"] = json!(true);
+        model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["all_bends"] = json!(false);
+        let result = emit(&model);
+        // Legacy models may return a named warning; strict models refuse the timeline.
+        let message = match result {
+            Ok(output) => output.warnings.join("\n"),
+            Err(error) => error,
+        };
+        assert!(message.contains("FoldAll"), "{message}");
+        assert!(
+            message.contains("unfold of selected bends: SolidCraft unfolds every bend only"),
+            "{message}"
+        );
+    }
+}
