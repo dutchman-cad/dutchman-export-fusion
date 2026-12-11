@@ -562,3 +562,37 @@ fn inventor_named_refusals_preserve_only_verified_geometry() {
         );
     }
 }
+
+#[test]
+fn chamfer_reference_faces_match_goldens() {
+    check("chamfer_two_distances");
+    check("chamfer_distance_angle");
+}
+
+#[test]
+fn chamfer_reference_face_refusals() {
+    for patch in [
+        json!({"angle_deg":30}),
+        json!({"distance2_mm":2,"reference_flip":"false"}),
+        json!({"distance2_mm":2,"angle_deg":30,"reference_flip":false}),
+        json!({"angle_deg":180,"reference_flip":true}),
+        json!({"distance2_mm":0,"reference_flip":false}),
+    ] {
+        let mut model = read(repo_root().join("tests/models/inventor_chamfer_reader.json"));
+        let item = model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        item.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let result = emit(&model).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(!result.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["command"] == "solid.chamfer"));
+    }
+}

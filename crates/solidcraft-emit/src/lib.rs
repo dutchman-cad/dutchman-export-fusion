@@ -448,14 +448,27 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     {
         return Err("chamfer: positive distance and complete edge points required".into());
     }
-    if item.get("angle_deg").is_some() || item.get("distance2_mm").is_some() {
-        return Err("chamfer: asymmetric reference face is not mapped".into());
+    let mut params = json!({"name":need_str(item,"name","chamfer")?,
+        "edges":edges,"distance":distance,"tangent_chain":false});
+    let two = item.get("distance2_mm").is_some();
+    let angle = item.get("angle_deg").is_some();
+    if two || angle {
+        if two && angle {
+            return Err("chamfer: distance2 and angle are mutually exclusive".into());
+        }
+        let flip = item
+            .get("reference_flip")
+            .and_then(Value::as_bool)
+            .ok_or("chamfer: exact reference face ordering required")?;
+        let key = if two { "distance2_mm" } else { "angle_deg" };
+        let size = need_num(item, key, "chamfer")?;
+        if size <= 0.0 || (angle && size >= 180.0) {
+            return Err("chamfer: invalid second distance or angle".into());
+        }
+        params[if two { "distance2" } else { "angle" }] = json!(size);
+        params["flip"] = json!(flip);
     }
-    out.push(cmd(
-        "solid.chamfer",
-        json!({"name":need_str(item,"name","chamfer")?,
-        "edges":edges,"distance":distance,"tangent_chain":false}),
-    ));
+    out.push(cmd("solid.chamfer", params));
     Ok(())
 }
 

@@ -1039,8 +1039,52 @@
           "items": {
             "$ref": "#/$defs/point3"
           }
+        },
+        "distance2_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "angle_deg": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 180
+        },
+        "reference_flip": {
+          "type": "boolean",
+          "description": "Exact Face1 ordering: false selects the adjacent face with greater outward normal Z; true selects the other. Ambiguous or mixed ordering is refused."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "distance2_mm"
+                ]
+              },
+              {
+                "required": [
+                  "angle_deg"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "reference_flip"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "distance2_mm",
+              "angle_deg"
+            ]
+          }
+        }
+      ]
     },
     "hole": {
       "properties": {
