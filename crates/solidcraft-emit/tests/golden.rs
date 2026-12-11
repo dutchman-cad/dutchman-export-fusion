@@ -808,3 +808,19 @@ fn joint_invalid_axes_refuse_by_name() {
     let error = emit(&model).unwrap_err();
     assert!(error.contains("joint_rigid") && error.contains("orthonormal"));
 }
+
+#[test]
+fn hole_variants_match_goldens() {
+    check("box_hole_drilled");
+    check("box_hole_countersink");
+    check("box_hole_tapped");
+}
+
+#[test]
+fn modeled_hole_thread_is_refused() {
+    let model = json!({"schema":"dutchman-export.model/1", "timeline":[{
+        "kind":"hole", "name":"Tap1", "thread":{"modeled":true}
+    }]});
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.iter().any(|w| w.contains("Tap1") && w.contains("modeled")));
+}

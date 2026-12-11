@@ -1295,6 +1295,39 @@
         },
         "countersink_angle_deg": {
           "type": "number"
+        },
+        "tip_angle_deg": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 180
+        },
+        "thread": {
+          "type": "object",
+          "description": "Cosmetic tapped-hole catalogue metadata; modeled threads must be refused.",
+          "required": [
+            "modeled",
+            "standard",
+            "designation",
+            "class",
+            "right_handed"
+          ],
+          "properties": {
+            "modeled": {
+              "const": false
+            },
+            "standard": {
+              "type": "string"
+            },
+            "designation": {
+              "type": "string"
+            },
+            "class": {
+              "type": "string"
+            },
+            "right_handed": {
+              "type": "boolean"
+            }
+          }
         }
       },
       "required": [
