@@ -56,12 +56,19 @@ All notable changes to this project are listed here.
   edges, and non-positive second distances or angles keep named refusals.
 - Docs: list the chamfer kinds and their face rule in README.md.
 
+
 ### Formats
 
 - Preserve base sheet body names and refuse unfold/refold when the input body identity is not established.
 - Docs: record SolidCraft 0.61.0 golden verification in NOTES.md.
 
 - The shared emitter writes whole-sheet unfold and refold steps, so an exporter can map a sheet-metal unfold that covers every bend.
+
+
+### History
+
+- Map explicit full-edge single hems to sheet.hem with outer-face length, inner-radius gap, and flip. Refuse rolled, teardrop, double, and partial hems by name.
+- Docs: describe the hem contract and pending Fusion API verification in docs/fusion-hem.md and README.md.
 
 ### Command line and install
 

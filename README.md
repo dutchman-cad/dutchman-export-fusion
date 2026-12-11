@@ -163,6 +163,7 @@ control-point splines, ellipses, elliptical arcs, and conics export through exac
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
 rational degrees, construction splines, and text receive named profile refusals.
 See [NOTES.md](NOTES.md) for contracts, recipe counts, and validation limits.
+
 ## Fusion threads
 
 Full-length ThreadFeature exports use Fusion's input cylindrical faces (body names
@@ -182,3 +183,9 @@ named features or bodies; faces, occurrences, and mixed seed kinds retain named
 refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape
 approximation.
+
+Single full-edge hems with explicit supported options export as `sheet_hem`
+(`sheet.hem`): length reaches the outer face, gap is twice the inner radius,
+and flip preserves direction. Rolled, teardrop, double, and partial hems retain
+named refusals. See [the hem mapping contract](docs/fusion-hem.md), including
+the pending live Fusion API verification.
