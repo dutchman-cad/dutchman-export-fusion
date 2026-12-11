@@ -23,10 +23,17 @@ _FEATURES = {
     "BaseFeature": features.extract_base,
     "Occurrence": features.extract_occurrence,
     "MirrorFeature": features.extract_mirror,
+    "RectangularPatternFeature": features.extract_rectangular_pattern,
+    "CircularPatternFeature": features.extract_circular_pattern,
     "MoveFeature": features.extract_move,
     "SplitBodyFeature": features.extract_split,
     "RemoveFeature": features.extract_remove,
 }
+
+for _kind in ("PathPatternFeature", "ThreadFeature", "CoilFeature", "LoftFeature",
+              "CombineFeature", "OffsetFacesFeature", "PressPullFeature", "DraftFeature",
+              "ThickenFeature", "RibFeature", "WebFeature", "EmbossFeature", "RuleFilletFeature"):
+    _FEATURES[_kind] = features.extract_unmapped_feature
 
 
 def _unsupported(tid, name, suppressed, fusion_type):
