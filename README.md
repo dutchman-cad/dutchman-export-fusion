@@ -8,6 +8,21 @@ This add-in reads that history, writes it as a small neutral JSON model, and the
 program turns the model into a SolidCraft script (`{"commands":[...]}`). The result is a
 parametric rebuild in SolidCraft, not a mesh.
 
+## Sweep paths
+
+Full-length sweep paths can chain curves from multiple exported sketches. Missing
+path sketches are captured before the sweep. Model edges with exact line, circular
+arc, or supported planar clamped spline geometry are captured as auxiliary sketch
+curves; these snapshots do not modify the source body. Spatial spline edges,
+periodic splines, and other unsupported geometry retain named refusals.
+
+SolidCraft 0.61 supports perpendicular and parallel orientation and twist through
+±1440 degrees. The exporter preserves these options. Fusion taper angles are
+refused because SolidCraft's linear end scale is a different operation. Guide
+rails, guide surfaces, partial paths, two-sided paths, and other orientations
+retain named refusals. Synthetic command scripts validate the supported path forms;
+real Fusion fixture reruns are still needed to confirm the affected designs.
+
 ## Parts
 
 | Path | What it is |

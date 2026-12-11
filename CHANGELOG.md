@@ -27,6 +27,11 @@ All notable changes to this project are listed here.
   alongside ISO metric threads, preserving class, hand, and modeled mode. Keep
   named refusals for partial lengths and unsupported standards.
 - Docs: describe thread coverage and length limitations in README.md.
+### Formats
+
+- Export sweep chains from missing path sketches and exactly representable model
+  edges using auxiliary sketches. Preserve orientation and twist.
+- Docs: describe supported sweep geometry and named option refusals in README.md.
 
 ### Command line and install
 
