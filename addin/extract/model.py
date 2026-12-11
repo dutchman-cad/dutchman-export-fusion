@@ -115,7 +115,7 @@ def extract_timeline(design, ctx):
         design.timeline.markerPosition = marker
 
 
-def extract_design(app, design):
+def _extract_part(app, design):
     """Return the neutral model of `design` as a dict."""
     ctx = Context()
     ctx.design = design
@@ -141,3 +141,13 @@ def extract_design(app, design):
         "bodies": bodies,
         "warnings": ctx.warnings,
     }
+
+
+def extract_design(app, design):
+    """Keep the part path unchanged unless the root contains occurrences."""
+    from .common import items
+    root = getattr(design, "rootComponent", None)
+    if not items(getattr(root, "occurrences", None)):
+        return _extract_part(app, design)
+    from .assembly import extract_assembly
+    return extract_assembly(app, design)
