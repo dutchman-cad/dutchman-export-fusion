@@ -343,6 +343,7 @@
             "circular_pattern",
             "coil",
             "sheet_flange",
+            "sheet_hem",
             "combine",
             "offset_faces",
             "thicken",
@@ -352,7 +353,9 @@
             "draft",
             "loft",
             "rib",
-            "web"
+            "web",
+            "sheet_unfold",
+            "sheet_refold"
           ]
         },
         "suppressed": {
@@ -464,6 +467,9 @@
           "$ref": "#/$defs/sheet_flange"
         },
         {
+          "$ref": "#/$defs/sheet_hem"
+        },
+        {
           "$ref": "#/$defs/combine"
         },
         {
@@ -492,6 +498,12 @@
         },
         {
           "$ref": "#/$defs/web"
+        },
+        {
+          "$ref": "#/$defs/sheet_unfold"
+        },
+        {
+          "$ref": "#/$defs/sheet_refold"
         }
       ]
     },
@@ -798,7 +810,10 @@
     "extrude": {
       "properties": {
         "body_name": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 1,
           "description": "The name of the body a new-body extrude creates; null when the source names none."
         },
@@ -1457,6 +1472,25 @@
         }
       }
     },
+    "sheet_hem": {
+      "type": "object",
+      "required": ["parameters"],
+      "properties": {
+        "kind": {"const": "sheet_hem"},
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["edges", "length", "gap", "flip"],
+          "properties": {
+            "edges": {"type": "array", "minItems": 1, "maxItems": 1000, "items": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}}},
+            "length": {"type": "number", "exclusiveMinimum": 0},
+            "gap": {"type": "number", "minimum": 0},
+            "flip": {"type": "boolean"},
+            "name": {"type": "string"}
+          }
+        }
+      }
+    },
     "sheet_flange": {
       "type": "object",
       "required": [
@@ -1978,6 +2012,62 @@
         }
       },
       "additionalProperties": false
+    },
+    "sheet_unfold": {
+      "type": "object",
+      "required": [
+        "all_bends",
+        "body",
+        "fixed"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_unfold"
+        },
+        "all_bends": {
+          "const": true
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fixed": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
+    },
+    "sheet_refold": {
+      "type": "object",
+      "required": [
+        "all_bends",
+        "body",
+        "fixed"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_refold"
+        },
+        "all_bends": {
+          "const": true
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fixed": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      }
     }
   }
 }

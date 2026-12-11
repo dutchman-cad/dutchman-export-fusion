@@ -107,3 +107,9 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Single full-edge hems with explicit supported options export as `sheet_hem`
+(`sheet.hem`): length reaches the outer face, gap is twice the inner radius,
+and flip preserves direction. Rolled, teardrop, double, and partial hems retain
+named refusals. See [the hem mapping contract](docs/fusion-hem.md), including
+the pending live Fusion API verification.

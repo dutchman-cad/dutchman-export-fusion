@@ -388,6 +388,38 @@ fn emit_sheet_face(
     Ok(())
 }
 
+// Self-contained shared model extension: dimensions are already in mm.
+fn emit_sheet_hem(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let p = item.get("parameters").ok_or("hem: missing parameters")?;
+    let length = need_num(p, "length", "hem")?;
+    let gap = need_num(p, "gap", "hem")?;
+    if length <= 0.0 || gap < 0.0 || p.get("flip").and_then(Value::as_bool).is_none() {
+        return Err("hem: invalid length, gap, or flip".into());
+    }
+    let edges = p
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or("hem: missing edges")?;
+    if edges.is_empty()
+        || edges.len() > 1000
+        || edges.iter().any(|e| {
+            e.as_array()
+                .is_none_or(|v| v.len() != 3 || v.iter().any(|n| n.as_f64().is_none()))
+        })
+    {
+        return Err("hem: complete edge points required".into());
+    }
+    if p.as_object()
+        .ok_or("hem: parameters must be an object")?
+        .keys()
+        .any(|k| !["edges", "length", "gap", "flip", "name"].contains(&k.as_str()))
+    {
+        return Err("hem: unrecognized parameter override".into());
+    }
+    out.push(cmd("sheet.hem", p.clone()));
+    Ok(())
+}
+
 // Inventor flange parameters are already converted to mm/degrees by ModelBuilder.
 fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let p = item.get("parameters").ok_or("flange: missing parameters")?;
@@ -1682,6 +1714,29 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 }
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
+                "sheet_unfold" | "sheet_refold" => {
+                    if item.get("all_bends").and_then(Value::as_bool) != Some(true) {
+                        return Err(format!(
+                            "{name}: unfold of selected bends: SolidCraft unfolds every bend only"
+                        ));
+                    }
+                    let fixed = arr_of(item, "fixed");
+                    if fixed.len() != 3 || fixed.iter().any(|v| v.as_f64().is_none()) {
+                        return Err(format!(
+                            "{name}: unfold/refold requires a stationary face point"
+                        ));
+                    }
+                    commands.push(cmd(
+                        if kind == "sheet_unfold" {
+                            "sheet.unfold"
+                        } else {
+                            "sheet.refold"
+                        },
+                        json!({"name": name, "body": need_str(item, "body", "unfold/refold")?,
+                            "fixed": fixed}),
+                    ));
+                }
+                "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
                 "shell" => {
                     commands.push(cmd(
                         "solid.shell",

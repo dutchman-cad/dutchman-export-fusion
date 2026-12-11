@@ -1258,3 +1258,45 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+def _hem(**changes):
+    attrs = dict(hemType='single', isFullLength=True,
+                 edges=[obj('BRepEdge', pointOnEdge=pt(2, 0, .2))],
+                 length=fakes.param(.8), bendRadius=fakes.param(.05),
+                 isDirectionFlipped=False)
+    attrs.update(changes)
+    return obj('HemFeature', **attrs)
+
+
+@pytest.mark.parametrize('flip', [False, True])
+@pytest.mark.parametrize('radius', [0, .05])
+def test_single_full_edge_hem(flip, radius):
+    design, _ = box_design([fakes.timeline_object(
+        _hem(isDirectionFlipped=flip, bendRadius=fakes.param(radius)), 'Hem1')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'sheet_hem'
+    assert entry['parameters'] == dict(name='Hem1', edges=[[20, 0, 2]],
+                                       length=8, gap=20 * radius, flip=flip)
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'hemType': 'rolled'}, 'rolled'),
+    ({'hemType': 'teardrop'}, 'teardrop'),
+    ({'hemType': 'double'}, 'double'),
+    ({'hemType': None}, 'hem type'),
+    ({'isFullLength': False}, 'partial'),
+    ({'isFullLength': None}, 'unavailable'),
+    ({'edges': []}, 'no resolved'),
+    ({'edges': [obj('SketchLine')]}, 'resolved edge'),
+    ({'length': fakes.param(0)}, 'invalid'),
+    ({'bendRadius': fakes.param(-.1)}, 'invalid'),
+    ({'length': fakes.param(float('nan'))}, 'invalid'),
+])
+def test_hem_named_refusals(change, reason):
+    design, _ = box_design([fakes.timeline_object(_hem(**change), 'Hem1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert all(text in entry['reason'] for text in ('HemFeature', 'Hem1', reason))

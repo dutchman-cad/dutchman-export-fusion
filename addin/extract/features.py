@@ -1277,3 +1277,32 @@ SHEET_METAL_REFUSALS = {
 def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
     kind = type_name(feature)
     raise Unsupported(f'{kind} {name}: ' + SHEET_METAL_REFUSALS.get(kind, 'sheet metal feature is not mapped'))
+
+
+def extract_sheet_hem(feature, tid, name, suppressed, ctx):
+    """Map explicit full-edge single hems without inferring missing options."""
+    prefix = f'HemFeature {name}: '
+    hem_type = getattr(feature, 'hemType', None)
+    if str(hem_type) != 'single':
+        raise Unsupported(prefix + f'hem type {hem_type} is not mapped (single only; rolled, teardrop, and double refused)')
+    required = ('edges', 'length', 'bendRadius', 'isDirectionFlipped', 'isFullLength')
+    missing = [key for key in required if getattr(feature, key, None) is None]
+    if missing:
+        raise Unsupported(prefix + 'hem options unavailable: ' + ', '.join(missing))
+    if feature.isFullLength is not True:
+        raise Unsupported(prefix + 'partial hem is not mapped')
+    edges = items(feature.edges)
+    if not edges:
+        raise Unsupported(prefix + 'no resolved hem edges')
+    points = []
+    for edge in edges:
+        if type_name(edge) != 'BRepEdge' or getattr(edge, 'pointOnEdge', None) is None:
+            raise Unsupported(prefix + 'hem edge pick is not a resolved edge')
+        points.append(units.point3_mm(edge.pointOnEdge))
+    length = units.cm_to_mm(param_value(feature.length))
+    radius = units.cm_to_mm(param_value(feature.bendRadius))
+    if not math.isfinite(length) or not math.isfinite(radius) or length <= 0 or radius < 0:
+        raise Unsupported(prefix + 'invalid length or bend radius')
+    return _native_item(tid, name, suppressed, 'sheet_hem',
+                        dict(name=name, edges=points, length=length, gap=2 * radius,
+                             flip=bool(feature.isDirectionFlipped)))
