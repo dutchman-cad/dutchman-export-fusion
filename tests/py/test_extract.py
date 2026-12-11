@@ -1223,3 +1223,38 @@ def test_other_sheet_metal_features_refuse_by_name(kind):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert kind in entry['reason'] and 'SheetEdit' in entry['reason']
+
+
+@pytest.mark.parametrize('second', [0, -3, 7])
+def test_extrude_independent_side_tapers(second):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('DistanceExtentDefinition', distance=fakes.param(.8))
+    ext.extentTwo = obj('DistanceExtentDefinition', distance=fakes.param(.3))
+    ext.taperAngleOne = fakes.param(math.radians(5))
+    ext.taperAngleTwo = fakes.param(math.radians(second))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent'] == {'type': 'two_sides', 'distance_mm': 8, 'distance2_mm': 3}
+    assert entry['taper_deg'] == pytest.approx(5)
+    assert entry['taper2_deg'] == pytest.approx(second)
+    validate(extract_design(fakes.fake_app(), design))
+
+
+def test_extrude_modern_negative_extent_direction():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentOne = obj('DistanceExtentDefinition', distance=fakes.param(.8))
+    ext.extentDirection = 1
+    assert extract_design(fakes.fake_app(), design)['timeline'][1]['extent']['direction'] == 'negative'
+
+
+def test_extrude_mixed_extents_refused_by_both_names():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('DistanceExtentDefinition', distance=fakes.param(.8))
+    ext.extentTwo = obj('ToEntityExtentDefinition')
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']

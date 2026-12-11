@@ -916,6 +916,10 @@
             }
           ]
         },
+        "taper2_deg": {
+          "type": "number",
+          "description": "Independent second-side draft in degrees; zero overrides first-side draft."
+        },
         "taper_deg": {
           "type": "number",
           "description": "Only 0 is carried over."

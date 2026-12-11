@@ -177,7 +177,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         if kind == "DistanceExtentDefinition":
             extent = geometry.extrude_extent(
                 "symmetric" if bool(getattr(feature, "isSymmetric", False)) else "one_side",
-                _dist_mm(defn), symmetric_full_length=True)
+                (-abs(_dist_mm(defn)) if int(getattr(feature, "extentDirection", 0)) == 1
+                 else _dist_mm(defn)), symmetric_full_length=True)
         elif kind == "SymmetricExtentDefinition":
             extent = geometry.extrude_extent(
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
@@ -251,18 +252,32 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 else:
                     raise Unsupported("a through-all cut whose bodies don't reach past its profile")
     if extent is None:
-        raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) + ": no evaluated planar distance available")
+        raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) +
+                          (" / " + type_name(feature.extentTwo) if two else "") +
+                          ": no evaluated planar distance available")
 
-    taper = 0.0
-    try:
-        taper = units.rad_to_deg(param_value(feature.taperAngle, 0.0))
-    except Exception:
-        taper = 0.0
+    # Modern Fusion exposes independent angles. Do not hide failed evaluated
+    # parameters as zero draft: that changes both volume and side faces.
+    def taper_degrees(*attributes):
+        for attribute in attributes:
+            try:
+                value = getattr(feature, attribute, None)
+                if value is not None:
+                    return units.rad_to_deg(param_value(value))
+            except (RuntimeError, ValueError, TypeError):
+                raise Unsupported("extrude " + attribute + ": evaluated taper is unavailable") from None
+        return 0.0
+
+    taper = taper_degrees("taperAngleOne", "taperAngle")
+    taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
+    if two and extent["type"] != "two_sides" and (taper or taper2):
+        raise Unsupported("extrude: tapered two-sided through-all extent")
 
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs, "operation": operation,
         "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
+        **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
         **({"thin": thin} if thin else {}),
         "body_name": _body_name(feature),
         "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],

@@ -519,6 +519,13 @@ fn emit_extrude(
             p.insert(target.into(), json!(value));
         }
     }
+    // Zero is significant: the engine otherwise inherits the first side's taper.
+    if let Some(value) = num_of(item, "taper2_deg") {
+        if str_of(extent, "type") != Some("two_sides") {
+            return Err(format!("{what}: taper2 requires two distance extents"));
+        }
+        p.insert("taper2".into(), json!(value));
+    }
     if !arr_of(item, "targets").is_empty() {
         p.insert("targets".into(), json!(arr_of(item, "targets")));
     }

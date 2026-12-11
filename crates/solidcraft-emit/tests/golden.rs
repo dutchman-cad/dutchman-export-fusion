@@ -859,3 +859,9 @@ fn unsupported_hole_bottoms_refuse_by_name() {
         assert!(err.contains("BlindHole"), "{err}");
     }
 }
+
+#[test]
+fn extrude_two_tapers_match_golden() {
+    check("extrude_two_tapers");
+    check("extrude_two_tapers_zero");
+}
