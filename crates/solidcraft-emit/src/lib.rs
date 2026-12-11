@@ -457,8 +457,12 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     {
         return Err("chamfer: positive distance and complete edge points required".into());
     }
+    let tangent_chain = match item.get("tangent_chain") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("chamfer: invalid tangent_chain")?,
+    };
     let mut params = json!({"name":need_str(item,"name","chamfer")?,
-        "edges":edges,"distance":distance,"tangent_chain":false});
+        "edges":edges,"distance":distance,"tangent_chain":tangent_chain});
     let two = item.get("distance2_mm").is_some();
     let angle = item.get("angle_deg").is_some();
     if two || angle {

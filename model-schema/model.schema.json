@@ -1170,6 +1170,10 @@
         "edges"
       ],
       "properties": {
+        "tangent_chain": {
+          "type": "boolean",
+          "description": "Whether selected edges propagate through tangent chains; default false."
+        },
         "kind": {
           "const": "chamfer"
         },

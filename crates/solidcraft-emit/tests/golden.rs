@@ -865,3 +865,9 @@ fn extrude_two_tapers_match_golden() {
     check("extrude_two_tapers");
     check("extrude_two_tapers_zero");
 }
+
+#[test]
+fn fusion_thread_and_chamfer_options_match_goldens() {
+    check("thread_unified");
+    check("chamfer_tangent_chain");
+}
