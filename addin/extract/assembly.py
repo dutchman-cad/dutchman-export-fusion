@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from .common import items, token, type_name
 
+CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
@@ -61,6 +62,10 @@ def extract_assembly(app, design):
             if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
                 continue
             owner = getattr(entity, 'parentComponent', None)
+            if owner is None and kind in CONSTRUCTION_KINDS:
+                # Fusion reports no parent for construction geometry made in the
+                # root timeline; it belongs to the root component (no occurrence).
+                owner = root
             if owner is None:
                 refusals.append(f"{entry.name}: timeline feature has no component owner")
                 continue

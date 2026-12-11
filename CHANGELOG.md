@@ -4,6 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Assemblies
+
+- Export construction planes, axes and points made in an assembly's root timeline. They now belong to the root component instead of refusing the whole export with "timeline feature has no component owner".
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
