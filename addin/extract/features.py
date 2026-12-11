@@ -789,7 +789,7 @@ def _pattern_selection(feature):
     elif all(type_name(e).endswith('Feature') for e in entities):
         key = 'features'
     else:
-        raise Unsupported('pattern mixed, face or occurrence selections')
+        raise Unsupported('pattern mixed, face, or occurrence selections')
     if items(getattr(feature, 'suppressedElements', None)):
         raise Unsupported('pattern suppressed elements')
     return {key: [str(e.name) for e in entities], 'join': key == 'features'}
@@ -1265,7 +1265,7 @@ def extract_sheet_flange(feature, tid, name, suppressed, ctx):
 
 # Timeline types with no mapping, and the reason named in the refusal.
 SHEET_METAL_REFUSALS = {
-    'ContourFlangeFeature': 'contour flange profile, distance and attachment are not mapped onto sheet.flange',
+    'ContourFlangeFeature': 'contour flange profile, distance, and attachment are not mapped onto sheet.flange',
     'BendFeature': 'a sheet metal bend between faces has no SolidCraft counterpart',
     'UnfoldFeature': 'unfold needs the flattened state; no geometry-preserving translation',
     'RefoldFeature': 'refold needs the flattened state; no geometry-preserving translation',
