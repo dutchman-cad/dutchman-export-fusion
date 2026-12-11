@@ -39,6 +39,11 @@ All notable changes to this project are listed here.
   height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
   Partial widths, corner overrides, edges that meet at a corner, and other bend positions stop
   with a named reason. Docs: README.md lists what maps and what is refused.
+### History
+
+- Read centered thin extrudes with Fusion's plural wall-location enum.
+  Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
+- Docs: describe thin-wall coverage and placement limits in README.md.
 
 ### Command line and install
 

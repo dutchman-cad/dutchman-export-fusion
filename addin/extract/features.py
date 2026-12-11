@@ -131,7 +131,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         # side-one convention has not been verified against profile loop winding.
         try:
             import adsk.fusion
-            centered = adsk.fusion.ThinExtrudeWallLocation.CenterThinExtrudeWallLocation
+            # Fusion exposes the plural enum. Keep the older spelling for
+            # API shims that already exported centered walls successfully.
+            locations = getattr(adsk.fusion, "ThinExtrudeWallLocations", None)
+            if locations is None:
+                locations = adsk.fusion.ThinExtrudeWallLocation
+            centered = locations.CenterThinExtrudeWallLocation
         except (ImportError, AttributeError):
             raise Unsupported("thin extrude: Fusion wall-location enum is unavailable") from None
         if location != centered:
