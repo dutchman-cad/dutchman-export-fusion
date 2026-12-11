@@ -69,6 +69,7 @@ All notable changes to this project are listed here.
 
 - Map explicit full-edge single hems to sheet.hem with outer-face length, inner-radius gap, and flip. Refuse rolled, teardrop, double, and partial hems by name.
 - Docs: describe the hem contract and pending Fusion API verification in docs/fusion-hem.md and README.md.
+- Export construction planes, axes and points made in an assembly's root timeline. They now belong to the root component instead of refusing the whole export with "timeline feature has no component owner".
 
 ### Command line and install
 

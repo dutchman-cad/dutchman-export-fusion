@@ -194,3 +194,72 @@ def test_nested_occurrence_does_not_read_grounded():
     row = model['assembly']['occurrences'][0]
     assert row['grounded'] is True
     assert row['children'][0]['grounded'] is False
+
+
+def plane_assembly(owner):
+    """Block with a part body plus a construction plane; owner is 'root', 'leaf' or None."""
+    plane = fakes.obj('ConstructionPlane', geometry=NS(origin=fakes.pt(0, 0, 2), normal=fakes.pt(0, 0, 1)))
+    design, _ = box_design([fakes.timeline_object(plane, 'Plane1')])
+    leaf = design.allComponents[0]
+    leaf.name, leaf.entityToken, leaf.occurrences = 'Block', 'block', []
+    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
+    for index in range(design.timeline.count - 1):
+        design.timeline.item(index).entity.parentComponent = leaf
+    # Construction geometry names its owner with `component`; Fusion gives it no parentComponent.
+    plane.parentComponent = None
+    plane.component = {'root': root, 'leaf': leaf, None: None}[owner]
+    design.rootComponent = root
+    design.allComponents = [root, leaf]
+    return design, root
+
+
+def test_root_plane_owned_by_its_component():
+    design, root = plane_assembly('root')
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    a = model['assembly']
+    assert a['refusals'] == []
+    root_occ = a['occurrences'][0]
+    assert root_occ['name'] == 'Root' and root_occ['matrix_mm'] == [1,0,0,0, 0,1,0,0, 0,0,1,0]
+    part = a['documents'][root_occ['document']]
+    assert [t['kind'] for t in part['timeline']] == ['construction_plane']
+    assert part['timeline'][0]['plane']['origin'] == [0, 0, 20]
+
+
+def test_plane_with_no_owner_still_refused():
+    design, root = plane_assembly(None)
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('Plane1: timeline feature has no component owner' in r for r in a['refusals'])
+
+
+def test_root_plane_used_by_joint():
+    design, root = plane_assembly('root')
+    leaf = design.allComponents[1]
+    root.occurrences = [occurrence('Block:1', leaf, grounded=True), occurrence('Block:2', leaf, 4)]
+    bounds = NS(isMinimumValueEnabled=False, isMaximumValueEnabled=False, minimumValue=0, maximumValue=0)
+    motion = NS(jointType=0)
+    joint = NS(name='Fix', jointMotion=motion, occurrenceOne=root.occurrences[0],
+               occurrenceTwo=root.occurrences[1], geometry=joint_geometry(),
+               geometryOrOriginOne=joint_geometry(), geometryOrOriginTwo=joint_geometry(),
+               isFlipped=False, offset=NS(value=0), angle=NS(value=0))
+    root.joints, root.asBuiltJoints = [joint], []
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert len(a['joints']) == 1
+    assert a['occurrences'][0]['name'] == 'Root'
+
+
+def test_sub_component_plane_unchanged():
+    design, root = plane_assembly('leaf')
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert a['occurrences'][0]['name'] == 'Block:1'
+    part = a['documents'][a['occurrences'][0]['document']]
+    assert [t['kind'] for t in part['timeline']] == ['sketch', 'extrude', 'construction_plane']
+
+
+def test_unowned_non_construction_feature_still_refused():
+    design, root = plane_assembly('root')
+    design.timeline.item(1).entity.parentComponent = None
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('no component owner' in r for r in a['refusals'])

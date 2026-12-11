@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from .common import items, token, type_name
 
+CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
@@ -65,10 +66,15 @@ def extract_assembly(app, design):
                 notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
                 continue
             owner = getattr(entity, 'parentComponent', None)
-            # Construction planes have evaluated geometry but may have no owner
-            # in Fusion's assembly timeline. Preserve them in the root part.
-            if owner is None and kind == 'ConstructionPlane':
-                owner = root
+            if owner is None and kind in CONSTRUCTION_KINDS:
+                # Construction planes, axes and points name their owner with
+                # `component`, not `parentComponent` as features do.
+                owner = getattr(entity, 'component', None)
+                # Without that attribute at all, a construction plane has evaluated
+                # geometry but no owner in Fusion's assembly timeline: keep it in the
+                # root part. An owner that is present but empty is still refused.
+                if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
+                    owner = root
             if owner is None:
                 refusals.append(f"{entry.name}: timeline feature has no component owner")
                 continue
