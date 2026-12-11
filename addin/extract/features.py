@@ -886,14 +886,20 @@ def extract_shell(feature, tid, name, suppressed, ctx):
 
 
 def extract_chamfer(feature, tid, name, suppressed, ctx):
+    if items(getattr(feature, "setbackVertices", None)):
+        raise Unsupported(f"ChamferFeature {name}: corner setbacks have no exact solid.chamfer translation")
     sets = items(getattr(feature, "edgeSets", None))
     if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
-        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
+        raise Unsupported(f"ChamferFeature {name}: " + ", ".join(type_name(es) for es in sets) + ": requires one supported edge set")
     edge_set = sets[0]
     edges = items(getattr(edge_set, "edges", None))
     if not edges or any(type_name(e) != "BRepEdge" for e in edges):
         raise Unsupported("chamfer requires explicit edge selections")
     options = {}
+    tangent = getattr(edge_set, "isTangentChain", False)
+    if not isinstance(tangent, bool):
+        raise Unsupported(f"ChamferFeature {name}: unknown isTangentChain")
+    options["tangent_chain"] = tangent
     kind = type_name(edge_set)
     if kind != "EqualDistanceChamferEdgeSet":
         flips = []
@@ -923,9 +929,16 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
             options["distance2_mm"] = units.cm_to_mm(param_value(edge_set.distanceTwo))
         else:
             options["angle_deg"] = units.rad_to_deg(param_value(edge_set.angle))
-    distance = param_value(getattr(edge_set, "distance", None) or getattr(edge_set, "distanceOne", None))
-    if distance <= 0:
-        raise Unsupported("chamfer distance must be positive")
+    raw_distance = getattr(edge_set, "distance", None)
+    if raw_distance is None:
+        raw_distance = getattr(edge_set, "distanceOne", None)
+    distance = param_value(raw_distance)
+    if distance is None or not math.isfinite(distance) or distance <= 0:
+        raise Unsupported(f"ChamferFeature {name}: distance must be positive and finite")
+    second = options.get("distance2_mm", 1)
+    angle = options.get("angle_deg", 45)
+    if not math.isfinite(second) or second <= 0 or not math.isfinite(angle) or not 0 < angle < 180:
+        raise Unsupported(f"ChamferFeature {name}: invalid second distance or angle")
     return {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed,
             "distance_mm": units.cm_to_mm(distance), **options,
             "edges": [units.point3_mm(e.pointOnEdge) for e in edges]}
@@ -1166,7 +1179,7 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     # A catalogue name is not necessarily a SolidCraft series key. Only this
     # verified common standard is currently translated.
     standard = str(_required(info, 'threadType'))
-    if standard != 'ISO Metric profile':
+    if standard not in ('ISO Metric profile', 'ANSI Unified Screw Threads'):
         raise Unsupported(f'ThreadFeature {name}: standard {standard}')
     faces = items(_required(feature, 'threadedFaces'))
     if not faces:
@@ -1176,12 +1189,19 @@ def extract_thread(feature, tid, name, suppressed, ctx):
         if type_name(face.geometry) != 'Cylinder':
             raise Unsupported(f'ThreadFeature {name}: non-cylindrical threaded face')
         picks.append({'body': str(face.body.name), 'point': units.point3_mm(face.pointOnFace)})
-    p = dict(faces=picks, designation=str(_required(info, 'threadDesignation')),
-             modeled=modeled, hand='right' if _required(info, 'isRightHanded') else 'left')
+    designation = str(_required(info, 'threadDesignation')).strip()
+    if not designation:
+        raise Unsupported(f'ThreadFeature {name}: empty threadDesignation')
+    right = _required(info, 'isRightHanded')
+    full = _required(feature, 'isFullLength')
+    if not isinstance(right, bool) or not isinstance(full, bool):
+        raise Unsupported(f'ThreadFeature {name}: unknown handedness or full length')
+    p = dict(faces=picks, designation=designation,
+             modeled=modeled, hand='right' if right else 'left')
     cls = _required(info, 'threadClass')
     if cls:
         p['class'] = str(cls)
-    if not _required(feature, 'isFullLength'):
+    if not full:
         p.update(extent='length', length=units.cm_to_mm(param_value(_required(feature, 'threadLength'))),
                  offset=units.cm_to_mm(param_value(_required(feature, 'threadOffset'))))
         # API does not expose a reliable start-end pick on all versions.

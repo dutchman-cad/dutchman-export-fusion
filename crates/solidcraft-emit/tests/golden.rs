@@ -958,3 +958,9 @@ fn direct_edits_match_goldens() {
 fn surface_offset_matches_golden() {
     check("surface_offset");
 }
+
+#[test]
+fn fusion_thread_and_chamfer_options_match_goldens() {
+    check("thread_unified");
+    check("chamfer_tangent_chain");
+}
