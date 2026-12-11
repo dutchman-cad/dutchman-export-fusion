@@ -32,9 +32,7 @@ _FEATURES = {
 
 _FEATURES["PathPatternFeature"] = features.extract_path_pattern
 
-for _kind in ("ThreadFeature", "CoilFeature", "LoftFeature",
-              "PressPullFeature", "DraftFeature",
-              "ThickenFeature", "RibFeature", "WebFeature", "EmbossFeature", "RuleFilletFeature"):
+for _kind in ("ThickenFeature", "RuleFilletFeature"):
     _FEATURES[_kind] = features.extract_unmapped_feature
 
 
@@ -169,3 +167,6 @@ _FEATURES["OffsetFacesFeature"] = features.extract_offset_faces
 # Explicit readers supersede the fallback refusal handlers.
 _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.extract_coil,
                  EmbossFeature=features.extract_emboss, DraftFeature=features.extract_draft)
+
+
+_FEATURES["PressPullFeature"] = features.extract_press_pull

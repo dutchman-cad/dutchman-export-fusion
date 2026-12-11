@@ -707,3 +707,9 @@ fn loft_guides_resolve_timeline_sketch_ids() {
     assert_eq!(params["rail_fit"], "stretch");
     assert_eq!(params["connectors"][0][0]["at"], 0.5);
 }
+
+#[test]
+fn variable_and_setback_fillet_goldens() {
+    check("fillet_variable");
+    check("fillet_setback");
+}

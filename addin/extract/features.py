@@ -381,12 +381,26 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
 def extract_fillet(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isG2", False)):
         raise Unsupported("curvature (G2) fillet continuity")
+    options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
-        raise Unsupported("setback fillet corners")
+        raise Unsupported("setback fillet: Fusion corner edge distances must be resolved; solid.fillet setbacks require one uniform distance per vertex")
     sets = []
     for es in items(feature.edgeSets):
-        if type_name(es) != "ConstantRadiusFilletEdgeSet":
-            raise Unsupported(f"{type_name(es)}: variable-radius and rule fillets have no exact neutral translation")
+        variable = type_name(es) == "VariableRadiusFilletEdgeSet"
+        if type_name(es) not in ("ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"):
+            raise Unsupported(f"{type_name(es)}: unresolved edge selection")
+        if variable:
+            if len(items(feature.edgeSets)) != 1 or options:
+                raise Unsupported("VariableRadiusFilletEdgeSet: multiple sets or setback corner")
+            selected = items(getattr(es, "edges", None) or getattr(es, "entities", None))
+            if len(selected) != 1 or not getattr(selected[0], "startVertex", None):
+                raise Unsupported("VariableRadiusFilletEdgeSet: one oriented open edge required")
+            if items(getattr(es, "midPositions", None)):
+                raise Unsupported("VariableRadiusFilletEdgeSet: intermediate radius interpolation unavailable")
+            if getattr(es, "startRadius", None) is None or getattr(es, "endRadius", None) is None:
+                raise Unsupported("VariableRadiusFilletEdgeSet: evaluated endpoint radii unavailable")
+            options.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
+                           start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
         if int(getattr(es, "continuity", 1) or 1) != 1:
             raise Unsupported("curvature (G2) fillet continuity")
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
@@ -398,12 +412,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             edges.append({"point": units.point3_mm(edge.pointOnEdge)})
         if not edges:
             raise Unsupported("a fillet with no readable edges")
-        sets.append({"radius_mm": units.cm_to_mm(param_value(es.radius)), "edges": edges})
+        sets.append({"radius_mm": units.cm_to_mm(param_value(es.startRadius if variable else es.radius)), "edges": edges})
     if not sets:
         raise Unsupported("a fillet with no edge sets")
     return {
         "id": tid, "name": name, "kind": "fillet", "suppressed": suppressed,
-        "edge_sets": sets,
+        "edge_sets": sets, **options,
         **({"fillet_type": "chord"} if bool(getattr(items(feature.edgeSets)[0], "isChordLength", False)) else {}),
     }
 
@@ -653,17 +667,47 @@ def extract_shell(feature, tid, name, suppressed, ctx):
 
 def extract_chamfer(feature, tid, name, suppressed, ctx):
     sets = items(getattr(feature, "edgeSets", None))
-    if len(sets) != 1 or type_name(sets[0]) != "EqualDistanceChamferEdgeSet":
+    if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
         raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
     edge_set = sets[0]
     edges = items(getattr(edge_set, "edges", None))
     if not edges or any(type_name(e) != "BRepEdge" for e in edges):
         raise Unsupported("chamfer requires explicit edge selections")
-    distance = param_value(edge_set.distance)
+    options = {}
+    kind = type_name(edge_set)
+    if kind != "EqualDistanceChamferEdgeSet":
+        flips = []
+        for edge in edges:
+            faces = items(getattr(edge, "faces", None))
+            if len(faces) != 2:
+                raise Unsupported(kind + ": two adjacent faces required")
+            normals = []
+            for face in faces:
+                ok, normal = face.evaluator.getNormalAtPoint(edge.pointOnEdge)
+                if not ok:
+                    raise Unsupported(kind + ": face normal unavailable")
+                normals.append(normal.z)
+            if abs(normals[0] - normals[1]) < 1e-9:
+                raise Unsupported(kind + ": tied upward reference faces")
+            reference = getattr(edge_set, "referenceFace", None)
+            if reference is None or token(reference) not in [token(f) for f in faces]:
+                raise Unsupported(kind + ": evaluated referenceFace unavailable")
+            first = [token(f) for f in faces].index(token(reference))
+            if bool(getattr(edge_set, "isFlipped", False)):
+                first = 1 - first
+            flips.append(normals[first] < normals[1-first])
+        if len(set(flips)) != 1:
+            raise Unsupported(kind + ": mixed reference face ordering")
+        options["reference_flip"] = flips[0]
+        if kind == "TwoDistancesChamferEdgeSet":
+            options["distance2_mm"] = units.cm_to_mm(param_value(edge_set.distanceTwo))
+        else:
+            options["angle_deg"] = units.rad_to_deg(param_value(edge_set.angle))
+    distance = param_value(getattr(edge_set, "distance", None) or getattr(edge_set, "distanceOne", None))
     if distance <= 0:
         raise Unsupported("chamfer distance must be positive")
     return {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed,
-            "distance_mm": units.cm_to_mm(distance),
+            "distance_mm": units.cm_to_mm(distance), **options,
             "edges": [units.point3_mm(e.pointOnEdge) for e in edges]}
 
 
@@ -802,15 +846,9 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
 
 def extract_unmapped_feature(feature, tid, name, suppressed, ctx):
     kind = type_name(feature)
-    if kind == 'ThreadFeature':
-        flag = getattr(feature, 'isModeled', None)
-        mode = 'unknown isModeled' if flag is None else ('modeled' if flag else 'cosmetic')
-        raise Unsupported(f'ThreadFeature {name}: {mode} thread; thread specification has no exact neutral translation')
     reasons = {
-        'PathPatternFeature': 'path placement, orientation and spacing',
-        'PressPullFeature': 'resolved offset/extrude operation',
-        'ThickenFeature': 'surface selection and one/two-sided thickness',
-        'RuleFilletFeature': 'rule selection and corner policy',
+        'ThickenFeature': 'surface.thicken requires existing surface bodies; face reconstruction and unequal two-sided thickness are not representable by its single thickness and symmetric parameters',
+        'RuleFilletFeature': 'solid.fillet accepts resolved edges, not source rule predicates or exclusions',
     }
     raise Unsupported(f'{kind} {name}: {reasons.get(kind, "options")} have no exact neutral translation')
 
@@ -998,3 +1036,13 @@ def extract_rib(feature, tid, name, suppressed, ctx):
 
 def extract_web(feature, tid, name, suppressed, ctx):
     return _extract_wall(feature, tid, name, suppressed, ctx, 'web')
+
+def extract_press_pull(feature, tid, name, suppressed, ctx):
+    # Fusion normally records resolved Press Pull as OffsetFaces/Extrude/Fillet.
+    resolved = getattr(feature, "resolvedFeature", None)
+    readers = {"OffsetFacesFeature": extract_offset_faces, "ExtrudeFeature": extract_extrude,
+               "FilletFeature": extract_fillet}
+    reader = readers.get(type_name(resolved))
+    if reader is None:
+        raise Unsupported("PressPullFeature: resolved OffsetFaces/Extrude/Fillet feature unavailable")
+    return reader(resolved, tid, name, suppressed, ctx)
