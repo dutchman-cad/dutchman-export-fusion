@@ -742,7 +742,6 @@ fn sheet_flange_reverse_matches_golden() {
 fn inventor_corner_round_matches_golden() {
     check("inventor_corner_round");
 }
-}
 
 #[test]
 fn mirror_bodies_offset_matches_golden() { check("mirror_bodies_offset"); }
@@ -807,4 +806,38 @@ fn joint_invalid_axes_refuse_by_name() {
     model["assembly"]["joints"][0]["a"]["x"] = json!([0, 0, 1]);
     let error = emit(&model).unwrap_err();
     assert!(error.contains("joint_rigid") && error.contains("orthonormal"));
+}
+
+#[test]
+fn split_tool_face_matches_golden() {
+    check("split_tool_face");
+}
+
+#[test]
+fn split_face_matches_golden() {
+    check("split_face");
+}
+
+#[test]
+fn patch_stitch_matches_golden() {
+    check("patch_stitch");
+}
+
+#[test]
+fn boundary_fill_matches_golden() {
+    check("boundary_fill");
+}
+
+#[test]
+fn stitch_of_an_unnamed_body_is_refused() {
+    let mut model = read(repo_root().join("tests/models/patch_stitch.json"));
+    let stitch = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["kind"] == "stitch")
+        .unwrap();
+    stitch["surface_bodies"] = json!(["SurfA", "Unknown"]);
+    let emitted = emit(&model).expect("emit");
+    assert!(emitted.warnings.iter().any(|w| w.contains("stitch Stitch1")));
 }

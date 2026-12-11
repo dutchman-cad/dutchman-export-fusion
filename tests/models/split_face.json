@@ -1,0 +1,222 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "box"
+  },
+  "units": "mm",
+  "parameters": [
+    {
+      "name": "L",
+      "kind": "user",
+      "expression": "40 mm",
+      "unit": "mm",
+      "quantity": "length",
+      "value": 40.0
+    }
+  ],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            40,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "l2",
+          "start": [
+            40,
+            0
+          ],
+          "end": [
+            40,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "l3",
+          "start": [
+            40,
+            30
+          ],
+          "end": [
+            0,
+            30
+          ],
+          "construction": false
+        },
+        {
+          "id": "l4",
+          "start": [
+            0,
+            30
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Extrude1",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "t1",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "l1",
+                "l2",
+                "l3",
+                "l4"
+              ]
+            }
+          ]
+        }
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 10.0,
+        "direction": "positive"
+      },
+      "taper_deg": 0.0,
+      "body_name": "Body1"
+    },
+    {
+      "id": "t3",
+      "name": "Extrude2",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "t1",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "l1",
+                "l2",
+                "l3",
+                "l4"
+              ]
+            }
+          ]
+        }
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 5.0,
+        "direction": "positive"
+      },
+      "taper_deg": 0.0,
+      "body_name": "Body2"
+    },
+    {
+      "kind": "split_face",
+      "name": "SplitFace1",
+      "body": "Body1",
+      "faces": [
+        [
+          20,
+          15,
+          10
+        ]
+      ],
+      "plane": {
+        "origin": [
+          20,
+          0,
+          0
+        ],
+        "normal": [
+          1,
+          0,
+          0
+        ]
+      },
+      "id": "f0",
+      "suppressed": false
+    },
+    {
+      "kind": "split_face",
+      "name": "SplitFace2",
+      "body": "Body1",
+      "faces": [
+        [
+          20,
+          0,
+          7
+        ]
+      ],
+      "tool_face": {
+        "body": "Body2",
+        "point": [
+          20,
+          15,
+          5
+        ]
+      },
+      "id": "f1",
+      "suppressed": false
+    }
+  ],
+  "bodies": [
+    {
+      "name": "Body1",
+      "volume_mm3": 12000.0,
+      "area_mm2": 3800.0,
+      "center_of_mass_mm": [
+        20.0,
+        15.0,
+        5.0
+      ]
+    }
+  ],
+  "warnings": []
+}
