@@ -20,6 +20,8 @@ _FEATURES = {
     "AsBuiltJoint": features.extract_joint,
     "HoleFeature": features.extract_hole,
     "ConstructionPlane": features.extract_plane,
+    "ConstructionAxis": features.extract_axis,
+    "ConstructionPoint": features.extract_point,
     "BaseFeature": features.extract_base,
     "Occurrence": features.extract_occurrence,
     "MirrorFeature": features.extract_mirror,
@@ -78,7 +80,7 @@ def _extract_timeline(design, ctx):
             continue
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
-                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature")
+                before = ftype not in ("Sketch", "ConstructionPlane", "ConstructionAxis", "ConstructionPoint", "BaseFeature")
                 if tobj.rollTo(before) is False:
                     raise RuntimeError("timeline rollback failed")
             if ftype == "Sketch":

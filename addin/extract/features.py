@@ -555,23 +555,54 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     return item
 
 
-def extract_plane(feature, tid, name, suppressed, ctx):
-    """Snapshot the evaluated plane, independent of its construction method.
+def _construction_vector(value, label, point=False):
+    try:
+        v = units.point3_mm(value) if point else units.vector3(value)
+        if len(v) != 3 or not all(math.isfinite(c) for c in v):
+            raise ValueError("non-finite coordinates")
+        if not point and geometry.dot(v, v) < geometry.TOL ** 2:
+            raise ValueError("zero direction")
+        return v if point else geometry.normalize(v)
+    except Exception as exc:
+        raise Unsupported(f"construction {label}: evaluated geometry unavailable or invalid") from exc
 
-    Fusion resolves offset, angle, three-point, midplane and tangent definitions
-    into a Plane geometry. Sketches already carry their own evaluated frame.
-    """
-    plane = feature.geometry
-    normal = geometry.normalize(units.vector3(plane.normal))
-    # Choose a stable perpendicular frame; this frame is not the sketch frame.
+
+def _construction_geometry(feature):
+    try:
+        g = feature.geometry
+        if g is None:
+            raise ValueError("missing geometry")
+        return g
+    except Exception as exc:
+        raise Unsupported("construction definition has no evaluated geometry") from exc
+
+
+def extract_plane(feature, tid, name, suppressed, ctx):
+    """Use Fusion's evaluated plane for every construction definition."""
+    plane = _construction_geometry(feature)
+    origin = _construction_vector(getattr(plane, "origin", None), "plane origin", point=True)
+    normal = _construction_vector(getattr(plane, "normal", None), "plane normal")
     seed = [1.0, 0.0, 0.0] if abs(normal[0]) < 0.9 else [0.0, 1.0, 0.0]
-    def cross(a, b):
-        return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
-    x = geometry.normalize(cross(seed, normal))
-    y = cross(normal, x)
+    x = geometry.normalize(geometry.cross(seed, normal))
+    y = geometry.cross(normal, x)
     return {"id": tid, "name": name, "kind": "construction_plane",
             "suppressed": suppressed,
-            "plane": {"origin": units.point3_mm(plane.origin), "x_dir": x, "y_dir": y}}
+            "plane": {"origin": origin, "x_dir": x, "y_dir": y}}
+
+
+def extract_axis(feature, tid, name, suppressed, ctx):
+    line = _construction_geometry(feature)
+    return {"id": tid, "name": name, "kind": "construction_axis",
+            "suppressed": suppressed,
+            "axis": {
+                "origin": _construction_vector(getattr(line, "origin", None), "axis origin", point=True),
+                "direction": _construction_vector(getattr(line, "direction", None), "axis direction")}}
+
+
+def extract_point(feature, tid, name, suppressed, ctx):
+    return {"id": tid, "name": name, "kind": "construction_point",
+            "suppressed": suppressed,
+            "point": _construction_vector(_construction_geometry(feature), "point", point=True)}
 
 
 def extract_base(feature, tid, name, suppressed, ctx):

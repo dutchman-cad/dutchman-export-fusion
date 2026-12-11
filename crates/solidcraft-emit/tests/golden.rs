@@ -929,3 +929,11 @@ fn stitch_of_an_unnamed_body_is_refused() {
     let emitted = emit(&model).expect("emit");
     assert!(emitted.warnings.iter().any(|w| w.contains("stitch Stitch1")));
 }
+
+#[test]
+
+#[test]
+fn evaluated_construction_axes_and_points_need_no_replay_commands() {
+    check("construction_axis");
+    check("construction_point");
+}
