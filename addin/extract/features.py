@@ -435,14 +435,18 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
 def extract_hole(feature, tid, name, suppressed, ctx):
     hole_type = _HOLE_TYPES.get(int(feature.holeType))
     if hole_type is None:
-        raise Unsupported("this hole type")
+        raise Unsupported(f"HoleFeature {name}: holeType {feature.holeType}")
     pos_def = feature.holePositionDefinition
+    placement = type_name(pos_def)
+    if placement not in ("SketchPointsHolePositionDefinition", "PointHolePositionDefinition",
+                         "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition"):
+        raise Unsupported(f"HoleFeature {name}: placement {placement}")
     positions, direction = [], None
     if type_name(pos_def) != "SketchPointsHolePositionDefinition":
         center = getattr(feature, "position", None)
         vector = getattr(feature, "direction", None)
         if center is None or vector is None:
-            raise Unsupported("edge-referenced hole has no evaluated position/direction")
+            raise Unsupported(f"HoleFeature {name}: {placement} has no evaluated position/direction")
         positions = [units.point3_mm(center)]
         direction = geometry.normalize(units.vector3(vector))
     for sp in items(getattr(pos_def, "sketchPoints", None)):
@@ -453,6 +457,9 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             direction = geometry.negate(geometry.normalize(units.vector3(z_axis)))
     if not positions:
         raise Unsupported("a hole with no position")
+    evaluated_direction = getattr(feature, "direction", None)
+    if evaluated_direction is not None:
+        direction = geometry.normalize(units.vector3(evaluated_direction))
 
     extent_def = feature.extentDefinition
     if type_name(extent_def) == "OneSideToExtentDefinition":
@@ -473,6 +480,8 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         denominator = geometry.dot(direction, normal)
         if abs(denominator) < 1e-9:
             raise Unsupported("to-entity hole direction is parallel to target")
+        if abs(abs(denominator) - 1.0) > 1e-9:
+            raise Unsupported(f"HoleFeature {name}: oblique to-entity termination")
         origin = units.point3_mm(plane.origin)
         distances = [geometry.dot([a-b for a, b in zip(origin, pos)], normal) / denominator
                      for pos in positions]
@@ -489,6 +498,18 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         "diameter_mm": units.cm_to_mm(param_value(feature.holeDiameter)),
         "extent": extent,
     }
+    info = getattr(feature, "tapInfo", None)
+    if info is not None:
+        modeled = getattr(feature, "isModeled", None)
+        if modeled is not False:
+            raise Unsupported(f"HoleFeature {name}: modeled or unknown tapped thread geometry")
+        item["thread"] = {
+            "modeled": False,
+            "standard": str(_required(info, "threadType")),
+            "designation": str(_required(info, "threadDesignation")),
+            "class": str(_required(info, "threadClass")),
+            "right_handed": bool(_required(info, "isRightHanded")),
+        }
     tip = getattr(feature, "tipAngle", None)
     if tip is not None:
         item["tip_angle_deg"] = units.rad_to_deg(param_value(tip))

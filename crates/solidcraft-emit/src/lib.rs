@@ -936,6 +936,11 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
 fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let name = need_str(item, "name", "hole")?;
     let what = format!("hole {name}");
+    if let Some(thread) = item.get("thread") {
+        if thread.get("modeled").and_then(Value::as_bool) != Some(false) {
+            return Err(format!("{what}: modeled or unknown tapped thread geometry"));
+        }
+    }
     let positions = arr_of(item, "positions");
     if positions.is_empty() {
         return Err(format!("{what}: no positions"));
