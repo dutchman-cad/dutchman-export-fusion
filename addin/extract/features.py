@@ -666,6 +666,20 @@ def extract_move(feature, tid, name, suppressed, ctx):
             "bodies": [str(e.name) for e in entities], "matrix": matrix}
 
 
+def extract_split_face(feature, tid, name, suppressed, ctx):
+    """Refuse until tool semantics and pre-split face picks can be preserved."""
+    tool = getattr(feature, "splittingTool", None)
+    if tool is None:
+        raise Unsupported("split face: splittingTool is unavailable; tool type cannot be determined")
+    tool_type = type_name(tool)
+    if not tool_type:
+        raise Unsupported("split face: splittingTool.objectType is unavailable; tool type cannot be determined")
+    raise Unsupported(
+        f"split face with {tool_type} tool: exact tool projection, extension, and "
+        "target-face selection are not supported yet"
+    )
+
+
 def extract_split(feature, tid, name, suppressed, ctx):
     tool = getattr(feature, "splittingTool", None)
     plane = getattr(tool, "geometry", None)

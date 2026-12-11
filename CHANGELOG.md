@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Identify the splitting tool type when refusing split-face features. Report a
+  named reason if the tool type cannot be read.
+- Docs: describe the split-face limitation in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

@@ -107,3 +107,7 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Split-face features currently stop with a named refusal identifying the splitting
+tool's Fusion type. Exact tool projection, extension, and target-face selection
+are not supported yet; the exporter does not approximate the split.

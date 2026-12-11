@@ -1258,3 +1258,30 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+@pytest.mark.parametrize("tool_type", ["Sketch", "ConstructionPlane", "BRepFace", "BRepBody", "SketchLine"])
+def test_split_face_refusal_names_tool(tool_type):
+    feature = obj("SplitFaceFeature", splittingTool=obj(tool_type))
+    design, _ = box_design([fakes.timeline_object(feature, "Face division")])
+    marker = design.timeline.markerPosition
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert f"split face with {tool_type} tool" in entry["reason"]
+    assert "target-face selection are not supported yet" in entry["reason"]
+    assert design.timeline.markerPosition == marker
+
+
+@pytest.mark.parametrize("attrs, reason", [
+    ({}, "splittingTool is unavailable"),
+    ({"splittingTool": NS()}, "splittingTool.objectType is unavailable"),
+])
+def test_split_face_refusal_for_unreadable_tool(attrs, reason):
+    feature = obj("SplitFaceFeature", **attrs)
+    design, _ = box_design([fakes.timeline_object(feature, "Face division")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert reason in entry["reason"]
+    assert "geometry-preserving timeline translation" not in entry["reason"]
