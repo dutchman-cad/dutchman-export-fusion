@@ -121,7 +121,8 @@
       "thickness_mm": 2,
       "bend_radius_mm": 2,
       "k_factor": 0.44,
-      "flip": false
+      "flip": false,
+      "body_name": "Sheet"
     },
     {
       "id": "flange1",

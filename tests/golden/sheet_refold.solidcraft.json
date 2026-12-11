@@ -117,7 +117,8 @@
         ],
         "type": "base",
         "rule": "Dutchman Extrude1",
-        "flip": false
+        "flip": false,
+        "body_name": "Sheet"
       }
     },
     {
