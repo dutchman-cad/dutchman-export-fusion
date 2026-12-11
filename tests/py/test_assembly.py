@@ -151,15 +151,16 @@ def plane_assembly(owner):
     root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
     for index in range(design.timeline.count - 1):
         design.timeline.item(index).entity.parentComponent = leaf
-    plane.parentComponent = {'root': root, 'leaf': leaf, None: None}[owner]
+    # Construction geometry names its owner with `component`; Fusion gives it no parentComponent.
+    plane.parentComponent = None
+    plane.component = {'root': root, 'leaf': leaf, None: None}[owner]
     design.rootComponent = root
     design.allComponents = [root, leaf]
     return design, root
 
 
-def test_root_plane_owned_by_root_without_parent():
-    # Fusion reports no parent for root-timeline construction geometry.
-    design, root = plane_assembly(None)
+def test_root_plane_owned_by_its_component():
+    design, root = plane_assembly('root')
     model = extract_design(fakes.fake_app(), design)
     validate(model)
     a = model['assembly']
@@ -171,15 +172,14 @@ def test_root_plane_owned_by_root_without_parent():
     assert part['timeline'][0]['plane']['origin'] == [0, 0, 20]
 
 
-def test_root_plane_with_explicit_root_parent():
-    design, root = plane_assembly('root')
+def test_plane_with_no_owner_still_refused():
+    design, root = plane_assembly(None)
     a = extract_design(fakes.fake_app(), design)['assembly']
-    assert a['refusals'] == []
-    assert a['documents'][a['occurrences'][0]['document']]['timeline'][0]['kind'] == 'construction_plane'
+    assert any('Plane1: timeline feature has no component owner' in r for r in a['refusals'])
 
 
 def test_root_plane_used_by_joint():
-    design, root = plane_assembly(None)
+    design, root = plane_assembly('root')
     leaf = design.allComponents[1]
     root.occurrences = [occurrence('Block:1', leaf, grounded=True), occurrence('Block:2', leaf, 4)]
     bounds = NS(isMinimumValueEnabled=False, isMaximumValueEnabled=False, minimumValue=0, maximumValue=0)
@@ -205,7 +205,7 @@ def test_sub_component_plane_unchanged():
 
 
 def test_unowned_non_construction_feature_still_refused():
-    design, root = plane_assembly(None)
+    design, root = plane_assembly('root')
     design.timeline.item(1).entity.parentComponent = None
     a = extract_design(fakes.fake_app(), design)['assembly']
     assert any('no component owner' in r for r in a['refusals'])

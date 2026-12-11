@@ -63,9 +63,9 @@ def extract_assembly(app, design):
                 continue
             owner = getattr(entity, 'parentComponent', None)
             if owner is None and kind in CONSTRUCTION_KINDS:
-                # Fusion reports no parent for construction geometry made in the
-                # root timeline; it belongs to the root component (no occurrence).
-                owner = root
+                # Construction planes, axes and points name their owner with
+                # `component`, not `parentComponent` as features do.
+                owner = getattr(entity, 'component', None)
             if owner is None:
                 refusals.append(f"{entry.name}: timeline feature has no component owner")
                 continue
