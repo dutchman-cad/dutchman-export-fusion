@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Read Fusion thread input cylindrical faces and accept ANSI Unified designations
+  alongside ISO metric threads, preserving class, hand, and modeled mode. Keep
+  named refusals for partial lengths and unsupported standards.
+- Docs: describe thread coverage and length limitations in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

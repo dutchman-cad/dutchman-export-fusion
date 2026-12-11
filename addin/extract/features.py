@@ -1007,12 +1007,16 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     modeled = _required(feature, 'isModeled')
     if not isinstance(modeled, bool):
         raise Unsupported(f'ThreadFeature {name}: unknown isModeled')
-    # A catalogue name is not necessarily a SolidCraft series key. Only this
-    # verified common standard is currently translated.
+    # These catalogue families use designations understood by SolidCraft 0.61.
+    # Do not infer another family's profile from its diameter.
     standard = str(_required(info, 'threadType'))
-    if standard != 'ISO Metric profile':
+    if standard not in ('ISO Metric profile', 'ANSI Unified Screw Threads'):
         raise Unsupported(f'ThreadFeature {name}: standard {standard}')
-    faces = items(_required(feature, 'threadedFaces'))
+    # Fusion exposes the source cylinders here; retain older snapshot readers.
+    source_faces = getattr(feature, 'inputCylindricalFaces', None)
+    if source_faces is None:
+        source_faces = _required(feature, 'threadedFaces')
+    faces = items(source_faces)
     if not faces:
         raise Unsupported(f'ThreadFeature {name}: no threadedFaces')
     picks = []

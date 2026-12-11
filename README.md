@@ -107,3 +107,16 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+## Fusion threads
+
+Full-length ThreadFeature exports use Fusion's input cylindrical faces (body names
+and face points in mm). ISO Metric profile and ANSI Unified Screw Threads retain
+the designation, tolerance class, handedness, and cosmetic or modeled mode.
+SolidCraft 0.61 reads size and pitch from the designation; no automatic size is
+substituted. Older snapshots using `threadedFaces` remain supported.
+
+Partial-length threads retain a named refusal: length and offset alone do not
+establish which end Fusion started from. Other catalogue standards and
+non-cylindrical selections also retain named refusals. Real Fusion replay and
+body comparisons remain necessary to validate each exported design.
