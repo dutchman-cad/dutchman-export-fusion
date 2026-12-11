@@ -10,6 +10,12 @@ All notable changes to this project are listed here.
   axes and points with Info notes instead of refusing the assembly.
 - Read grounding only for top-level occurrences so nested components export safely.
 - Docs: describe assembly construction geometry and nested grounding in README.md.
+### Formats
+
+- Export exact resolved sketch NURBS for supported fitted splines, control-point
+  splines, ellipses, elliptical arcs, and conics while preserving profile IDs.
+- Docs: describe profile curve coverage and evidence limits in README.md and NOTES.md.
+
 
 ### Command line and install
 
