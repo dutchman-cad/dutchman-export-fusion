@@ -1,0 +1,50 @@
+# Contributing
+
+Contributions are welcome, including from people who write other Fusion exporters: the neutral
+model is meant to be shared, so if you have a better reader for some feature, or want to emit to a
+different target, open an issue first and we will work out how it fits.
+
+## Setup
+
+- Rust (see `rust-version` in `Cargo.toml`) for the program and `solidcraft-emit`.
+- Python 3.10+ and `pytest` for the add-in tests (`python -m pytest tests/py`).
+- Optional: `solidcraft-cli` from a SolidCraft release, and `SOLIDCRAFT_CLI` pointing at it.
+
+SolidCraft's command ids and parameters come from `solidcraft-cli commands --id <id>` and
+`solidcraft-cli skill solidcraft-modeling reference.md`. Use those, not guesses.
+
+## Adding a feature kind
+
+Say you add `chamfer`. Do these four things in one pull request.
+
+1. **Extract** (`addin/extract/features.py`): read the Fusion feature into a plain dict with
+   `kind`, `id`, `name`, `suppressed` and its own fields. Convert to millimeters and degrees. Raise
+   `Unsupported("one sentence")` for variants you do not handle. Register it in `_FEATURES` in
+   `addin/extract/model.py`. Keep the geometry math in `geometry.py` as plain functions and add a
+   pytest case in `tests/py`, using the stand-in objects in `tests/py/fakes.py`.
+2. **Schema** (`model-schema/model.schema.json`): add the kind to the `kind` enum and add its
+   definition. Keep it CAD-neutral: another application's exporter must be able to write it.
+3. **Emit** (`crates/solidcraft-emit/src/lib.rs`): turn the item into SolidCraft commands.
+4. **Model test**: add `tests/models/<name>.json` with mass properties you computed by hand, and
+   `tests/golden/<name>.solidcraft.json`, the script it must emit. Build the golden with
+   `solidcraft-cli eval` and check its volume, area and center of mass against your numbers. Add the
+   name to `tests/py` only if it needs more than the schema check, and to the `golden.rs` and
+   `cli.rs` lists.
+
+Also add a line to the "What is covered today" list in the README and to `CHANGELOG.md`.
+
+## Before you push
+
+```
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+python -m pytest tests/py
+```
+
+CI runs the same on Linux, Windows and macOS, and builds the goldens with the latest SolidCraft
+release.
+
+## Style
+
+US English. Plain words in commit messages and issues. Keep changes small and say what you tested.

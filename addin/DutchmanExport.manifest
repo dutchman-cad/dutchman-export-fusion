@@ -1,0 +1,13 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "addin",
+  "id": "5d1f0f0e-6a1b-4c3e-9d57-2f1c7b8e4a10",
+  "author": "Dutchman contributors",
+  "description": {
+    "": "Export the design's timeline to a SolidCraft command script."
+  },
+  "version": "0.1.0",
+  "runOnStartup": false,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

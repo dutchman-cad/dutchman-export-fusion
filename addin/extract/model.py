@@ -1,0 +1,123 @@
+"""Walks the timeline and builds the neutral model."""
+
+from . import features
+from .bodies import extract_bodies
+from .common import Context, type_name
+from .parameters import extract_parameters
+from .sketch import extract_sketch
+
+MODEL_SCHEMA = "dutchman-export.model/1"
+
+_FEATURES = {
+    "ExtrudeFeature": features.extract_extrude,
+    "RevolveFeature": features.extract_revolve,
+    "FilletFeature": features.extract_fillet,
+    "HoleFeature": features.extract_hole,
+    "ConstructionPlane": features.extract_plane,
+    "BaseFeature": features.extract_base,
+    "Occurrence": features.extract_occurrence,
+    "MirrorFeature": features.extract_mirror,
+    "MoveFeature": features.extract_move,
+    "SplitBodyFeature": features.extract_split,
+    "RemoveFeature": features.extract_remove,
+}
+
+
+def _unsupported(tid, name, suppressed, fusion_type):
+    return {
+        "id": tid, "name": name, "kind": "unsupported",
+        "suppressed": suppressed, "fusion_type": fusion_type,
+    }
+
+
+def _extract_timeline(design, ctx):
+    timeline = []
+    tl = design.timeline
+    n = 0
+    for i in range(tl.count):
+        tobj = tl.item(i)
+        # A group is a folder in the timeline; its features are listed as items of their own.
+        if bool(getattr(tobj, "isGroup", False)):
+            continue
+        n += 1
+        tid = f"t{n}"
+        name = str(tobj.name)
+        suppressed = bool(getattr(tobj, "isSuspended", False))
+        try:
+            entity = tobj.entity
+            ftype = type_name(entity) or "Unknown"
+        except Exception as exc:
+            entry = _unsupported(tid, name, suppressed, "Unknown")
+            entry["reason"] = "Fusion timeline entity could not be read"
+            timeline.append(entry)
+            ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
+            continue
+        try:
+            if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
+                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature")
+                if tobj.rollTo(before) is False:
+                    raise RuntimeError("timeline rollback failed")
+            if ftype == "Sketch":
+                entry = extract_sketch(entity, tid, name, suppressed, ctx)
+                timeline.append(entry)
+                ctx.sketch_entries[tid] = entry
+            elif ftype in _FEATURES:
+                entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
+                if "body_name" in entry and entry["body_name"] is None and not suppressed:
+                    # Rolled to just before the feature, it has no bodies yet: read the body it
+                    # makes with the marker just after it, so later targets can name that body.
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    entry["body_name"] = features._body_name(entity)
+                timeline.append(entry)
+            else:
+                entry = _unsupported(tid, name, suppressed, ftype)
+                entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
+                timeline.append(entry)
+                ctx.warn(f"{name}: {ftype} is not supported yet")
+        except features.Unsupported as why:
+            entry = _unsupported(tid, name, suppressed, ftype)
+            entry["reason"] = str(why)
+            timeline.append(entry)
+            ctx.warn(f"{name}: {ftype} skipped: {why}")
+        except Exception as exc:  # one bad feature must not lose the rest
+            entry = _unsupported(tid, name, suppressed, ftype)
+            entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
+            timeline.append(entry)
+            ctx.warn(f"{name}: {ftype} could not be read: {exc}")
+    return timeline
+
+
+def extract_timeline(design, ctx):
+    marker = design.timeline.markerPosition
+    try:
+        return _extract_timeline(design, ctx)
+    finally:
+        design.timeline.markerPosition = marker
+
+
+def extract_design(app, design):
+    """Return the neutral model of `design` as a dict."""
+    ctx = Context()
+    timeline_obj = design.timeline
+    try:
+        if timeline_obj.markerPosition != timeline_obj.count:
+            ctx.warn("the timeline marker is not at the end; every feature is read, rolled back or not")
+    except Exception:
+        pass
+    parameters = extract_parameters(design)
+    timeline = extract_timeline(design, ctx)
+    bodies = extract_bodies(design, ctx)
+    try:
+        document = str(app.activeDocument.name)
+    except Exception:
+        document = ""
+    return {
+        "schema": MODEL_SCHEMA,
+        "source": {"app": "fusion", "app_version": str(app.version), "document": document},
+        "units": "mm",
+        "parameters": parameters,
+        "timeline": timeline,
+        "bodies": bodies,
+        "warnings": ctx.warnings,
+    }
