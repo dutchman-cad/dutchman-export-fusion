@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### History
+
+- Clarify the G2 fillet refusal: exact Fusion section and radius mapping to
+  SolidCraft's restricted curvature section is not supported yet. Detect edge-set
+  continuity before reading variable-radius geometry.
+- Docs: explain the G2 mapping limitation in README.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.

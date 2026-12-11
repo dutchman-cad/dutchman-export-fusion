@@ -107,3 +107,11 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+### Curvature-continuous fillets
+
+Fusion curvature-continuous (G2) fillets retain a named refusal. SolidCraft 0.61
+supports a curvature section on straight edges between planar faces, using an
+equivalent circular setback as its radius. An exact mapping of Fusion's section
+and radius to that construction has not been established. The exporter does not
+substitute a circular fillet or a G2 corner patch for that section.

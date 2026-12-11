@@ -412,8 +412,17 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
 
 
 def extract_fillet(feature, tid, name, suppressed, ctx):
+    # SolidCraft's curvature section is restricted to straight edges between
+    # planar faces, with an equivalent circular setback. Fusion section/radius
+    # equivalence has not been established; corner="g2" is a different option.
+    g2_reason = ("curvature (G2) fillet: exact Fusion section and radius mapping "
+                 "to SolidCraft 0.61 curvature fillets is not supported yet "
+                 "(straight edges between planar faces only)")
     if bool(getattr(feature, "isG2", False)):
-        raise Unsupported("curvature (G2) fillet continuity")
+        raise Unsupported(g2_reason)
+    for edge_set in items(feature.edgeSets):
+        if int(getattr(edge_set, "continuity", 1) or 1) != 1:
+            raise Unsupported(g2_reason)
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
         corners = items(_required(feature, "setbackVertices"))
@@ -444,8 +453,6 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                 raise Unsupported("VariableRadiusFilletEdgeSet: evaluated endpoint radii unavailable")
             options.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
                            start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
-        if int(getattr(es, "continuity", 1) or 1) != 1:
-            raise Unsupported("curvature (G2) fillet continuity")
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []

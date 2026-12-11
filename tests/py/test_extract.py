@@ -449,13 +449,17 @@ def test_new_body_name_is_read_after_the_feature():
     assert tl.markerPosition == tl.count
 
 
+@pytest.mark.parametrize("edge_set_type", ["ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"])
 @pytest.mark.parametrize("feature_attrs, set_attrs", [({"isG2": True}, {}), ({}, {"continuity": 2})])
-def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs):
-    es = obj("ConstantRadiusFilletEdgeSet", isChordLength=False, **set_attrs)
+def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs, edge_set_type):
+    es = obj(edge_set_type, isChordLength=False, **set_attrs)
     fillet = obj("FilletFeature", edgeSets=[es], **feature_attrs)
     design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
     model = extract_design(fakes.fake_app(), design)
-    assert "curvature (G2)" in model["timeline"][-1]["reason"]
+    reason = model["timeline"][-1]["reason"]
+    assert "curvature (G2) fillet: exact Fusion section and radius mapping" in reason
+    assert "not supported yet (straight edges between planar faces only)" in reason
+    assert model["timeline"][-1]["kind"] == "unsupported"
 
 
 def test_split_accepts_direct_plane_and_evaluated_body():
