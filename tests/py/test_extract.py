@@ -1424,8 +1424,7 @@ def test_sheet_flange_relief_shape_override_refused_where_sheet_runs_on():
     ({'distance': fakes.param(0)}, 'invalid height or angle'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 1)]}, 'symmetric width'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 2)]}, 'two-sided width'),
-    ({'edge_definitions': [_edge_definition(_plate_edge(), 3)]}, 'two-offsets width'),
-
+    ({'edge_definitions': [_edge_definition(_plate_edge(), 3)]}, 'bend faces do not give one stretch'),
     ({'threeBendCornerOverride': _override(True)}, 'three-bend corner override'),
     ({'bendReliefOverride': _override(True, shape=2)}, None),
     ({'parentComponent': NS(activeSheetMetalRule=None)}, 'rule bend radius is unavailable'),
@@ -2138,3 +2137,88 @@ def test_circular_pattern_mixed_occurrences_name_all_kinds(other):
                                             obj(other, name='Other')]), allow_components=True)
     assert 'Occurrence' in str(error.value)
     assert other in str(error.value)
+
+
+def _width_edge(reverse=False, z=0.2):
+    """The y = 0 edge of the 40 x 30 mm base flange."""
+    a, b = (0, 0, z), (4, 0, z)
+    edge = _edge_of(b, a, normal=(0, -1, 0)) if reverse else _edge_of(a, b, normal=(0, -1, 0))
+    for vertex in (edge.startVertex, edge.endVertex):
+        vertex.edges = [edge, edge, edge]
+    return edge
+
+
+def _bend(lo, hi, radius, axis=(1, 0, 0), y=0.3):
+    return NS(geometry=obj('Cylinder', axis=pt(*axis), radius=radius, origin=pt(lo, y, 0.2 + radius)),
+              vertices=[_vertex(lo, y, 0.2), _vertex(hi, y, 0.2)])
+
+
+def _width_entry(edges, faces, side=0, base=True, **change):
+    sketch, base_feature = _base_flange(side)
+    feature = _flange([_edge_definition(edge, 3) for edge in edges], faces=faces, **change)
+    timeline = [fakes.timeline_object(sketch, 'Sketch2')]
+    if base:
+        timeline.append(fakes.timeline_object(base_feature, 'BaseFlange1'))
+    timeline.append(fakes.timeline_object(feature, 'Flange1'))
+    design, _ = box_design(timeline)
+    return extract_design(fakes.fake_app(), design)['timeline'][-1]
+
+
+def _bends(lo=0.5, hi=2.8):
+    return [_bend(lo, hi, 0.1), _bend(lo, hi, 0.3)]
+
+
+@pytest.mark.parametrize('reverse, side, z, setbacks', [
+    (False, 0, 0.2, (5, 12)),
+    (True, 0, 0.2, (5, 12)),
+    # The base flange grew the other way, so SolidCraft walks the edge from its far end.
+    (False, 1, 0.0, (12, 5)),
+    (True, 1, 0.0, (12, 5)),
+])
+def test_two_offsets_width_is_measured_from_the_bend(reverse, side, z, setbacks):
+    entry = _width_entry([_width_edge(reverse, z)], _bends(), side=side)
+    assert entry['kind'] == 'sheet_flange', entry
+    p = entry['parameters']
+    assert (p['start_setback'], p['end_setback']) == setbacks
+    assert '_width' not in entry
+
+
+def test_two_offsets_width_with_equal_offsets_needs_no_base_flange():
+    p = _width_entry([_width_edge()], _bends(0.7, 3.3), base=False)['parameters']
+    assert (p['start_setback'], p['end_setback']) == (7, 7)
+
+
+@pytest.mark.parametrize('arguments, reason', [
+    (dict(base=False), 'unequal offsets is not supported yet except on the outline of a base flange'),
+    (dict(faces=[]), 'bend faces do not give one stretch'),
+    (dict(faces=[_bend(0.5, 2.8, 0.1)]), 'bend faces do not give one stretch'),
+    (dict(faces=[_bend(0.5, 2.8, 0.1), _bend(0.5, 2.7, 0.3)]), 'bend faces do not give one stretch'),
+    (dict(faces=_bends() + _bends(3.0, 3.5)), 'bend faces do not give one stretch'),
+    (dict(faces=_bends(0.5, 4.5)), 'bend runs past its edge'),
+    (dict(bendReliefOverride=_override(True, shape=2)), 'two-offsets width with bend relief Round'),
+])
+def test_two_offsets_width_refusals(arguments, reason):
+    arguments = dict(arguments)
+    entry = _width_entry([_width_edge()], arguments.pop('faces', _bends()), **arguments)
+    assert entry['kind'] == 'unsupported'
+    assert 'FlangeFeature' in entry['reason'] and reason in entry['reason'], entry['reason']
+
+
+def test_two_offsets_width_off_the_base_plate_refused():
+    entry = _width_entry([_width_edge(z=1.0)], _bends())
+    assert entry['kind'] == 'unsupported' and 'unequal offsets' in entry['reason']
+
+
+def test_two_offsets_width_differing_between_edges_refused():
+    other = _edge_of((0, 3, 0.2), (4, 3, 0.2), normal=(0, 1, 0))
+    for vertex in (other.startVertex, other.endVertex):
+        vertex.edges = [other, other, other]
+    faces = _bends() + [_bend(1.0, 2.0, 0.1, y=2.7), _bend(1.0, 2.0, 0.3, y=2.7)]
+    entry = _width_entry([_width_edge(), other], faces)
+    assert entry['kind'] == 'unsupported' and 'differs between the edges' in entry['reason'], entry['reason']
+
+
+def test_two_offsets_width_at_a_meeting_corner_refused():
+    across = _edge_of((4, 0, 0.2), (4, 3, 0.2), normal=(1, 0, 0))
+    entry = _width_entry([_width_edge(), across], _bends())
+    assert entry['kind'] == 'unsupported' and 'meet at a corner' in entry['reason']

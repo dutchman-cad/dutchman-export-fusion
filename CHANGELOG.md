@@ -9,6 +9,8 @@ All notable changes to this project are listed here.
 - Refuse unreadable Fusion hem types by feature name without calling the type "None".
 - Docs: explain hem type read failures and the unverified recovery path in docs/fusion-hem.md.
 
+- Export Fusion two-offsets width edge flanges as SolidCraft start and end setbacks.
+- Docs: describe the measurement, the setback convention, and the named refusals in docs/fusion-two-offsets-flange.md.
 - Name Fusion corner enums and distinguish rule placements from override placements.
 - Map Fusion rule TrimToBend with placement No to notch size T+R across measured bend angles.
 - Docs: record topology, volume, and corner clearance in docs/fusion-corner-reliefs.md.
