@@ -2096,6 +2096,15 @@ def test_corner_placement_enum_tables(override, placement, label):
         assert f'placement {placement} ({label})' in entry['reason']
 
 
+def test_corner_vertex_round_override_refused():
+    feature = _corner_flange(twoBendCornerOverride=_override(
+        True, shape=0, size=fakes.param(.4), placement=2))
+    entry = _flange_entry(feature)
+    assert entry['kind'] == 'unsupported'
+    assert entry['name'] in entry['reason']
+    assert 'two-bend corner round relief placement 2 (Vertex) is not supported yet' in entry['reason']
+
+
 @pytest.mark.parametrize('shape, label', [(4, 'linear weld'), (5, 'arc weld'), (6, 'laser weld')])
 @pytest.mark.parametrize('override', [False, True])
 def test_corner_weld_names(shape, label, override):

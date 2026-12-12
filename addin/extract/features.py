@@ -1979,7 +1979,8 @@ def _fill_flange_corner(feature, definition, entry, radius):
                   {0: 'No', 1: 'Intersection', 2: 'Tangent', 3: 'Vertex'})
     if placement != 0:
         label = placements.get(placement, 'unavailable')
-        raise Unsupported(prefix + f'relief placement {placement} ({label}) is not mapped')
+        relief = {0: 'round', 2: 'tear', 3: 'trim-to-bend'}[shape]
+        raise Unsupported(prefix + f'{relief} relief placement {placement} ({label}) is not supported yet')
     gap = _rule_mm(rule, 'gap')
     thickness = _rule_mm(rule, 'thickness')
     k = getattr(rule, 'kFactor', None)
