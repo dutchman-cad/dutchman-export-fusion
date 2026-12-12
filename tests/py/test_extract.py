@@ -1554,37 +1554,27 @@ def _hem(**changes):
     return obj('HemFeature', **attrs)
 
 
+@pytest.mark.parametrize('kind', ['single', 'closed', 'open'])
 @pytest.mark.parametrize('flip', [False, True])
 @pytest.mark.parametrize('radius', [0, .05])
-def test_single_full_edge_hem(flip, radius):
+def test_hem_refuses_unverified_length_datum(kind, flip, radius):
     design, _ = box_design([fakes.timeline_object(
-        _hem(isDirectionFlipped=flip, bendRadius=fakes.param(radius)), 'Hem1')])
+        _hem(hemType=kind, isDirectionFlipped=flip,
+             bendRadius=fakes.param(radius)), 'Hem1')])
     model = extract_design(fakes.fake_app(), design)
     entry = model['timeline'][-1]
-    assert entry['kind'] == 'sheet_hem'
-    assert entry['parameters'] == dict(name='Hem1', edges=[[20, 0, 2]],
-                                       length=8, gap=20 * radius, flip=flip)
+    assert entry['kind'] == 'unsupported'
+    assert all(text in entry['reason'] for text in
+               ('HemFeature', 'Hem1', kind, 'length measurement datum', 'outer-face'))
     validate(model)
 
 
-@pytest.mark.parametrize('change, reason', [
-    ({'hemType': 'rolled'}, 'rolled'),
-    ({'hemType': 'teardrop'}, 'teardrop'),
-    ({'hemType': 'double'}, 'double'),
-    ({'hemType': None}, 'hem type'),
-    ({'isFullLength': False}, 'partial'),
-    ({'isFullLength': None}, 'unavailable'),
-    ({'edges': []}, 'no resolved'),
-    ({'edges': [obj('SketchLine')]}, 'resolved edge'),
-    ({'length': fakes.param(0)}, 'invalid'),
-    ({'bendRadius': fakes.param(-.1)}, 'invalid'),
-    ({'length': fakes.param(float('nan'))}, 'invalid'),
-])
-def test_hem_named_refusals(change, reason):
-    design, _ = box_design([fakes.timeline_object(_hem(**change), 'Hem1')])
+@pytest.mark.parametrize('kind', ['rolled', 'teardrop', 'double', None, 123])
+def test_hem_named_type_refusals(kind):
+    design, _ = box_design([fakes.timeline_object(_hem(hemType=kind), 'Hem1')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
-    assert all(text in entry['reason'] for text in ('HemFeature', 'Hem1', reason))
+    assert all(text in entry['reason'] for text in ('HemFeature', 'Hem1', str(kind)))
 
 
 def test_joint_origin_timeline_entry_is_skipped():

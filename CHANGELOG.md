@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### History
+
+- Refuse hem lengths whose Fusion measurement datum cannot be verified.
+- Docs: derive the conditional hem conversion in docs/fusion-hem.md.
+
+
 ### Assemblies
 
 - Preserve ownerless construction planes in the root component and skip construction
