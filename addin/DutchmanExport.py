@@ -11,11 +11,13 @@ import traceback
 
 import adsk.core
 import adsk.fusion
+import adsk.drawing
 
 _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 
+from extract.drawing import extract_drawing
 from extract.runner import extract_preserving_design  # noqa: E402
 from extract.runner import SCRIPT_SUFFIX, export_files  # noqa: E402
 
@@ -40,10 +42,23 @@ def _ask_for_path(ui, design_name):
 
 def _export(app, ui):
     design = adsk.fusion.Design.cast(app.activeProduct)
-    if design is None:
-        ui.messageBox("Open a design first.")
+    drawing_document = adsk.drawing.DrawingDocument.cast(app.activeDocument)
+    if drawing_document is not None:
+        drawing = drawing_document.products.itemByProductType("DrawingProductType")
+
+        def extract_reference(document):
+            product = adsk.fusion.Design.cast(
+                document.products.itemByProductType("DesignProductType"))
+            if product is None:
+                raise ValueError("referenced document has no readable design")
+            return extract_preserving_design(app, product)
+
+        model = extract_drawing(app, drawing_document, drawing, extract_reference, adsk.drawing)
+    elif design is not None:
+        model = extract_preserving_design(app, design)
+    else:
+        ui.messageBox("Open a design or drawing first.")
         return
-    model = extract_preserving_design(app, design)
     path = _ask_for_path(ui, model["source"]["document"])
     if not path:
         return

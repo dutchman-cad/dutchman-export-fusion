@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Read Fusion drawing sheets and base views with referenced design extraction and named refusals for dependent views and dimensions.
+- Docs: describe drawing extraction and reference limits in README.md.
+
 - Add an optional shared drawing contract and emit sheets and base views, with named refusals for unsupported replay.
 - Docs: record SolidCraft 0.61 drawing commands and replay blockers in docs/drawings.md.
 
