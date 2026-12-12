@@ -138,12 +138,13 @@
               "distance_mm": 10.0,
               "direction": "positive"
             },
-            "taper_deg": 0.0
+            "taper_deg": 0.0,
+            "body_name": "Plate"
           }
         ],
         "bodies": [
           {
-            "name": "Body1",
+            "name": "Plate",
             "volume_mm3": 12000.0,
             "area_mm2": 3800.0,
             "center_of_mass_mm": [
@@ -161,7 +162,7 @@
         "name": "block",
         "document": "block",
         "suppressed": false,
-        "visible": false,
+        "visible": true,
         "grounded": true,
         "matrix_mm": [
           1,
@@ -182,7 +183,7 @@
         "name": "block2",
         "document": "block",
         "suppressed": false,
-        "visible": true,
+        "visible": false,
         "grounded": false,
         "matrix_mm": [
           0,

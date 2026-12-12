@@ -16,6 +16,16 @@ pub struct Emitted {
     pub script: Value,
     pub sidecars: Vec<Sidecar>,
     pub warnings: Vec<String>,
+    /// Informational losses that do not prevent geometry emission.
+    pub infos: Vec<String>,
+    /// Emitted names of the solid bodies that a script command created under a
+    /// known name. Only these can be addressed by `browser.visibility`.
+    pub named_bodies: Vec<String>,
+    /// The subset of `named_bodies` that the model records as hidden. The script
+    /// hides them with a trailing `browser.visibility` command.
+    pub hidden_bodies: Vec<String>,
+    /// Whether every solid body of the model is in `named_bodies`.
+    pub all_bodies_named: bool,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -1311,6 +1321,7 @@ fn flatten_placements(
     parent: &[f64; 12],
     path: &str,
     depth: usize,
+    shown: bool,
 ) -> Result<Vec<Value>, String> {
     if depth > 60 {
         return Err("assembly nesting exceeds 60".into());
@@ -1326,6 +1337,10 @@ fn flatten_placements(
         } else {
             format!("{path}/{name}")
         };
+        let shown = shown
+            && item["visible"]
+                .as_bool()
+                .ok_or_else(|| format!("{name}: occurrence missing visible"))?;
         let values = item["matrix_mm"]
             .as_array()
             .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
@@ -1344,16 +1359,18 @@ fn flatten_placements(
             let mut leaf = item.clone();
             leaf["name"] = json!(name);
             leaf["matrix_mm"] = json!(world);
+            // Propagate ancestor visibility through every nesting level, including
+            // visible children of a hidden assembly occurrence.
+            leaf["visible"] = json!(shown);
             leaves.push(leaf);
         } else {
-            let mut children =
-                flatten_placements(arr_of(item, "children"), &world, &name, depth + 1)?;
-            if item["visible"].as_bool() == Some(false) {
-                for child in &mut children {
-                    child["visible"] = json!(false);
-                }
-            }
-            leaves.extend(children);
+            leaves.extend(flatten_placements(
+                arr_of(item, "children"),
+                &world,
+                &name,
+                depth + 1,
+                shown,
+            )?);
         }
     }
     Ok(leaves)
@@ -1367,17 +1384,66 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             serde_json::to_string(&refusals).unwrap()
         ));
     }
+    struct PartBodies {
+        id: u64,
+        named: Vec<String>,
+        hidden: Vec<String>,
+        all_named: bool,
+    }
     struct Builder<'a> {
         documents: &'a Value,
         definitions: HashMap<String, String>,
+        /// Per document: the definition's id and the part's body names, for
+        /// naming bodies in each placement.
+        parts: HashMap<String, PartBodies>,
         parameters: HashMap<String, Value>,
         copies: HashMap<String, u64>,
         commands: Vec<Value>,
         warnings: Vec<String>,
+        infos: Vec<String>,
         next: u64,
         occurrences: HashMap<String, String>,
     }
     impl Builder<'_> {
+        /// Hide a placement's bodies, which SolidCraft addresses by name: the
+        /// part's hidden bodies, or all of them when the placement is hidden.
+        /// A body with no known name stays visible, with an Info note.
+        fn hide(&mut self, name: &str, doc: &str, occurrence: &str, visible: bool) {
+            let Some(part) = self.parts.get(doc) else {
+                return;
+            };
+            let whole = !visible && part.all_named;
+            if !visible && !part.all_named {
+                self.infos.push(format!(
+                    "{name}: hidden occurrence exported visible; its bodies have no known names in the target"
+                ));
+            }
+            let names = if whole { &part.named } else { &part.hidden };
+            if names.is_empty() {
+                return;
+            }
+            let copy = occurrence
+                .rsplit_once(':')
+                .map_or("1", |(_, n)| n)
+                .parse::<u64>()
+                .unwrap_or(1);
+            let items: Vec<String> = names
+                .iter()
+                .map(|body| {
+                    let qualified = format!("{body}__component_{}", part.id);
+                    if copy > 1 {
+                        format!("{qualified} ({occurrence})")
+                    } else {
+                        qualified
+                    }
+                })
+                .collect();
+            self.commands.push(cmd(
+                "browser.visibility",
+                json!({"items": items, "visible": false}),
+            ));
+        }
+
         fn walk(&mut self, items: &[Value], parent: &str, depth: usize) -> Result<(), String> {
             if depth > 60 {
                 return Err("assembly nesting exceeds 60".into());
@@ -1407,11 +1473,6 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                 let id = self.next;
                 let component = format!("__inv_component_{id}");
                 let mut occurrence = format!("{component}:1");
-                if !visible {
-                    self.warnings.push(format!(
-                        "{name}: hidden occurrence placed; SolidCraft 0.61 has no occurrence visibility command"
-                    ));
-                }
                 if let Some(doc) = item["document"].as_str() {
                     if let Some(first) = self.definitions.get(doc) {
                         let count = self.copies.entry(doc.into()).or_insert(1);
@@ -1430,11 +1491,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         if !emitted.sidecars.is_empty() || !emitted.warnings.is_empty() {
                             return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
                         }
+                        self.infos
+                            .extend(emitted.infos.iter().map(|note| format!("{name}: {note}")));
                         self.commands.push(cmd(
                             "component.create",
                             json!({"name":component,"parent":parent,"grounded":false}),
                         ));
                         for command in &qualify_commands(arr_of(&emitted.script, "commands"), id) {
+                            // Hiding is written per placement below.
+                            if command["command"] == "browser.visibility" {
+                                continue;
+                            }
                             if command["command"] == "parameters.add" {
                                 let key = command["params"]["name"]
                                     .as_str()
@@ -1453,6 +1520,15 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             self.commands.push(command.clone());
                         }
                         self.definitions.insert(doc.into(), component.clone());
+                        self.parts.insert(
+                            doc.into(),
+                            PartBodies {
+                                id,
+                                named: emitted.named_bodies.clone(),
+                                hidden: emitted.hidden_bodies.clone(),
+                                all_named: emitted.all_bodies_named,
+                            },
+                        );
                     }
                 } else {
                     self.commands.push(cmd(
@@ -1478,6 +1554,9 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     "occurrence.ground",
                     json!({"occurrence":occurrence,"grounded":grounded}),
                 ));
+                if let Some(doc) = item["document"].as_str() {
+                    self.hide(name, doc, &occurrence, visible);
+                }
             }
             Ok(())
         }
@@ -1485,15 +1564,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     let mut builder = Builder {
         documents: &assembly["documents"],
         definitions: HashMap::new(),
+        parts: HashMap::new(),
         parameters: HashMap::new(),
         copies: HashMap::new(),
         commands: Vec::new(),
         warnings: Vec::new(),
+        infos: Vec::new(),
         next: 0,
         occurrences: HashMap::new(),
     };
     let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-    let leaves = flatten_placements(arr_of(assembly, "occurrences"), &identity, "", 0)?;
+    let leaves = flatten_placements(arr_of(assembly, "occurrences"), &identity, "", 0, true)?;
     builder.walk(&leaves, "root", 0)?;
     builder
         .commands
@@ -1615,7 +1696,11 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     Ok(Emitted {
         script: json!({"commands":builder.commands}),
         warnings: builder.warnings,
+        infos: builder.infos,
         sidecars: Vec::new(),
+        named_bodies: Vec::new(),
+        hidden_bodies: Vec::new(),
+        all_bodies_named: false,
     })
 }
 
@@ -2162,10 +2247,46 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         }
     }
 
+    // Hidden solids are written like visible ones and then hidden, so geometry and
+    // mass match. SolidCraft addresses a body by name, and only bodies that a
+    // command created under a known name have one here; the rest stay visible
+    // with an Info note.
+    let solids = arr_of(model, "bodies");
+    let mut named: Vec<String> = Vec::new();
+    let mut hidden_bodies: Vec<String> = Vec::new();
+    let mut infos = Vec::new();
+    for body in solids {
+        let name = str_of(body, "name").unwrap_or("unnamed body");
+        let known = named_bodies.contains(name);
+        if known {
+            named.push(name.to_string());
+        }
+        if body["visible"].as_bool() == Some(false) {
+            if known {
+                hidden_bodies.push(name.to_string());
+            } else {
+                infos.push(format!(
+                    "{name}: hidden solid body exported visible; its name in the target is not known"
+                ));
+            }
+        }
+    }
+    if !hidden_bodies.is_empty() {
+        commands.push(cmd(
+            "browser.visibility",
+            json!({"items": hidden_bodies, "visible": false}),
+        ));
+    }
+    let all_bodies_named = named.len() == solids.len();
+
     Ok(Emitted {
         script: json!({ "commands": commands }),
         warnings,
+        infos,
         sidecars,
+        named_bodies: named,
+        hidden_bodies,
+        all_bodies_named,
     })
 }
 
@@ -2370,7 +2491,7 @@ mod nested_placement_tests {
             {"name":"middle", "visible":true,"matrix_mm":b,"children":[
                 {"name":"leaf", "visible":true,"grounded":false,"matrix_mm":c,"document":"part"}]}]}]);
         let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-        let leaves = flatten_placements(tree.as_array().unwrap(), &identity, "", 0).unwrap();
+        let leaves = flatten_placements(tree.as_array().unwrap(), &identity, "", 0, true).unwrap();
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0]["visible"], json!(false));
         assert_eq!(leaves[0]["name"], "outer/middle/leaf");

@@ -115,7 +115,8 @@
               "l4"
             ]
           }
-        ]
+        ],
+        "body_name": "Plate__component_1"
       }
     },
     {
@@ -179,6 +180,15 @@
       "params": {
         "occurrence": "__inv_component_1:2",
         "grounded": false
+      }
+    },
+    {
+      "command": "browser.visibility",
+      "params": {
+        "items": [
+          "Plate__component_1 (__inv_component_1:2)"
+        ],
+        "visible": false
       }
     },
     {
