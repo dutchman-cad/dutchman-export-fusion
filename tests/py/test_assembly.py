@@ -381,3 +381,72 @@ def test_non_z_slider_origin_adjustment_refuses(attribute):
         getattr(joint, attribute).value = 0.2
     with pytest.raises(ValueError, match='non-Z slider with flip, origin offset, or angle'):
         extract_joint(joint)
+
+
+@pytest.mark.parametrize('collection', ['joints', 'asBuiltJoints'])
+@pytest.mark.parametrize('nested', [False, True])
+def test_suppressed_joint_skipped_before_frame_access(collection, nested):
+    design, _ = assembly_design()
+    component = (design.rootComponent.occurrences[0].component
+                 if nested else design.rootComponent)
+    setattr(component, collection, [NS(name='Inactive connection', isSuppressed=True)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert not model['assembly'].get('joints')
+    assert model['warnings'] == [
+        f'Info: {component.name}/Inactive connection: suppressed joint skipped']
+
+
+def test_planar_root_frame_named_refusal():
+    from extract.joints import extract_joint
+    joint = NS(jointMotion=NS(jointType=5), occurrenceOne=None, occurrenceTwo=NS())
+    with pytest.raises(ValueError, match='planar joint root-component endpoint: root-local origin frames are not mapped yet'):
+        extract_joint(joint)
+
+
+@pytest.mark.parametrize('member', ['origin', 'primaryAxisVector', 'secondaryAxisVector'])
+def test_missing_joint_frame_member_named_refusal(member):
+    from extract.joints import origin
+    geometry = joint_geometry()
+    delattr(geometry, member)
+    with pytest.raises(ValueError, match=f'joint API member {member} is unavailable'):
+        origin(geometry, NS(name='Endpoint'))
+
+
+def test_missing_planar_limit_member_named_refusal():
+    from extract.joints import extract_joint
+    joint = NS(jointMotion=NS(jointType=5), occurrenceOne=NS(name='First'),
+               occurrenceTwo=NS(name='Second'), geometryOrOriginOne=joint_geometry(),
+               geometryOrOriginTwo=joint_geometry(), name='Connection')
+    with pytest.raises(ValueError, match='joint API member primarySlideLimits is unavailable'):
+        extract_joint(joint)
+
+
+@pytest.mark.parametrize("failure", ["entity", "parentComponent"])
+def test_timeline_ownership_exception_refuses_only_named_item(failure):
+    design, leaf = assembly_design()
+
+    class Broken:
+        name = 'Unreadable operation'
+        isGroup = False
+        objectType = 'adsk::fusion::ExtrudeFeature'
+
+        def __getattr__(self, attr):
+            if attr == failure:
+                raise RuntimeError('InternalValidationError referenceKey')
+            if attr == 'entity':
+                return self
+            raise AttributeError(attr)
+
+    marker = design.timeline.markerPosition
+    design.timeline._items.append(Broken())
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert len(model['warnings']) == 1
+    assert 'Unreadable operation: timeline item refused' in model['warnings'][0]
+    assert 'InternalValidationError referenceKey' in model['warnings'][0]
+    part = next(iter(model['assembly']['documents'].values()))
+    assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude']
+    assert design.timeline.markerPosition == marker

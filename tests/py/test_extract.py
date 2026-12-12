@@ -1431,6 +1431,30 @@ def test_sheet_flange_refuses_edges_that_meet_at_a_corner():
     right = _edge_of((10, 6, 0.2), (10, 0, 0.2))
     entry = _flange_entry(_flange([_edge_definition(left), _edge_definition(right)]))
     assert entry['kind'] == 'unsupported' and 'meet at a corner' in entry['reason']
+    assert 'automatic miter gap and rule corner relief shape and size' in entry['reason']
+
+
+@pytest.mark.parametrize('attribute, label', [
+    ('twoBendCornerOverride', 'two-bend corner'),
+    ('threeBendCornerOverride', 'three-bend corner'),
+])
+@pytest.mark.parametrize('on_definition', [False, True])
+@pytest.mark.parametrize('state', ['active', 'unavailable', 'inactive'])
+def test_sheet_flange_corner_override_state(attribute, label, on_definition, state):
+    feature = _flange()
+    owner = feature.definition if on_definition else feature
+    setattr(owner, attribute, NS() if state == 'unavailable' else _override(state == 'active'))
+    entry = _flange_entry(feature)
+    if state == 'inactive':
+        assert entry['kind'] == 'sheet_flange'
+    else:
+        assert entry['kind'] == 'unsupported'
+        assert label + ' override' in entry['reason']
+        if state == 'unavailable':
+            assert 'state is unavailable' in entry['reason']
+        else:
+            assert 'corner relief shape and size' in entry['reason']
+            assert 'corner_relief_shape and corner_relief' in entry['reason']
 
 
 def test_contour_flange_is_refused_by_name():
@@ -1693,3 +1717,180 @@ def test_curvature_fillet_refuses_with_reason_original(feature_attrs, set_attrs)
     design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
     model = extract_design(fakes.fake_app(), design)
     assert "curvature (G2)" in model["timeline"][-1]["reason"]
+
+
+def test_body_identity_uses_body_name_without_feature_name():
+    from extract.features import _body_name
+    feature = NS(operation=3, bodies=[NS(name='Standalone solid')])
+    assert _body_name(feature) == 'Standalone solid'
+
+
+def test_body_identity_api_exception_refuses_only_feature():
+    design, _ = box_design()
+    original = design.timeline.item(1).entity
+
+    class BrokenBodies:
+        @property
+        def bodies(self):
+            raise RuntimeError('InternalValidationError referenceKey')
+
+        def __getattr__(self, attr):
+            return getattr(original, attr)
+
+    design.timeline.item(1).entity = BrokenBodies()
+    model = extract_design(fakes.fake_app(), design)
+    assert model['timeline'][0]['kind'] == 'sketch'
+    assert model['timeline'][1]['kind'] == 'unsupported'
+    assert any('InternalValidationError referenceKey' in w for w in model['warnings'])
+    assert design.timeline.markerPosition == design.timeline.count
+
+
+@pytest.mark.parametrize('failure', ['area', 'evaluator'])
+def test_base_flange_uses_exact_loops_without_optional_evaluation(failure):
+    sketch, feature = _base_flange()
+    profile = feature.definition.profiles[0]
+
+    def unavailable(*args):
+        raise RuntimeError('profile is not evaluated before the feature')
+
+    if failure == 'area':
+        profile.areaProperties = unavailable
+    else:
+        profile.areaProperties = lambda: NS(centroid=pt(1, 1, 0))
+        for curve in profile.profileLoops[0].profileCurves:
+            curve.geometry = NS(evaluator=NS(getParameterExtents=unavailable))
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    marker = design.timeline.markerPosition
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'sheet_face'
+    assert entry['profiles'] == [{'loops': [{'outer': True, 'curves': ['l1', 'l2', 'l3', 'l4']}]}]
+    assert design.timeline.markerPosition == marker
+
+
+def test_base_flange_rule_is_read_after_feature_without_bodies():
+    sketch, feature = _base_flange()
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+
+    class Component:
+        @property
+        def activeSheetMetalRule(self):
+            assert design.timeline.markerPosition == 4
+            return _rule()
+
+    feature.parentComponent = Component()
+    # No feature bodies or faces are needed by the definition path.
+    assert not hasattr(feature, 'bodies')
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'sheet_face' and entry['thickness_mm'] == 2
+
+
+def test_base_flange_failed_rule_read_has_named_refusal():
+    class Component:
+        @property
+        def activeSheetMetalRule(self):
+            raise RuntimeError('rule not evaluated')
+
+    sketch, feature = _base_flange(parentComponent=Component())
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'sheet metal rule thickness' in entry['reason']
+
+
+def test_base_flange_failed_profile_read_has_named_refusal():
+    class Profile:
+        objectType = 'adsk::fusion::Profile'
+
+        @property
+        def parentSketch(self):
+            raise RuntimeError('profile not evaluated')
+
+    sketch, feature = _base_flange()
+    feature.definition.profiles = [Profile()]
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'profile loops are unavailable' in entry['reason']
+
+
+@pytest.mark.parametrize('value, supported', [(fakes.param(0.44), True), (float('nan'), False)])
+def test_base_flange_rule_parameter_and_nonfinite_values(value, supported):
+    sketch, feature = _base_flange(parentComponent=NS(activeSheetMetalRule=_rule(kFactor=value)))
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert (entry['kind'] == 'sheet_face') == supported
+    if supported:
+        assert entry['k_factor'] == 0.44
+    else:
+        assert 'K-factor' in entry['reason']
+
+
+@pytest.mark.parametrize('direction', [0, 1, 2])
+def test_standalone_contour_distance(direction):
+    lines = [fakes.sketch_line((0, 0), (4, 0), 'cl1'),
+             fakes.sketch_line((4, 0), (4, 3), 'cl2')]
+    sketch = fakes.fake_sketch('contour', lines=lines)
+    for line in lines:
+        line.parentSketch = sketch
+    definition = NS(isEdgeAttached=False, extentType=0, extentDirection=direction,
+                    orientation=0, path=[NS(entity=line) for line in lines], distance=fakes.param(3.7))
+    feature = obj('ContourFlangeFeature', definition=definition,
+                  parentComponent=NS(activeSheetMetalRule=_rule(reliefShape=1)))
+    design, _ = box_design([fakes.timeline_object(sketch, 'Section'),
+                           fakes.timeline_object(feature, 'Contour')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'sheet_contour', entry
+    assert entry['distance_mm'] == 37
+    assert entry['reverse'] == (direction == 1)
+    assert entry['symmetric'] == (direction == 2)
+    assert len(entry['curves']) == 2
+    assert entry['rule']['thickness'] == 2
+    validate(model)
+
+
+def test_edge_attached_contour_refused():
+    feature = obj('ContourFlangeFeature', definition=NS(isEdgeAttached=True))
+    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'edge-attached contour flange' in entry['reason']
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'isEdgeAttached': None}, 'attachment state unavailable'),
+    ({'extentType': 1}, 'distance extent'),
+    ({'extentDirection': None}, 'width direction unavailable'),
+    ({'orientation': 1}, 'thickness orientation'),
+    ({'path': []}, 'empty or repeated'),
+])
+def test_contour_missing_or_unsupported_options(change, reason):
+    attrs = dict(isEdgeAttached=False, extentType=0, extentDirection=0, orientation=0)
+    attrs.update(change)
+    feature = obj('ContourFlangeFeature', definition=NS(**attrs))
+    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+@pytest.mark.parametrize('kind,attrs,key,expected', [
+    ('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'distance2_mm', 2),
+    ('DistanceAndAngleChamferEdgeSet', {'angle': math.pi/4}, 'angle_deg', 45),
+])
+def test_asymmetric_chamfer_reference(kind, attrs, key, expected):
+    from extract.features import extract_chamfer
+    top = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,0,1))))
+    side = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,-1,0))))
+    edge = obj('BRepEdge', pointOnEdge=pt(2,0,1), faces=[top, side])
+    es = obj(kind, distanceOne=0.1, edges=[edge], referenceFace=top, **attrs)
+    result = extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
+    assert result['reference_flip'] is False
+    assert result[key] == pytest.approx(expected)
+    es.isFlipped = True
+    assert extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)['reference_flip'] is True

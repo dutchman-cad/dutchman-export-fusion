@@ -1685,7 +1685,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 return Err(format!("assembly volume mismatch: exported {actual:.6} mm3, Inventor {expected:.6} mm3 (relative tolerance 0.0001)"));
             }
         }
-        return emit_assembly(assembly);
+        let mut emitted = emit_assembly(assembly)?;
+        emitted.warnings.extend(
+            arr_of(model, "warnings")
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        return Ok(emitted);
     }
     let mut commands: Vec<Value> = Vec::new();
     // Extractor diagnostics describe losses not necessarily encoded in timeline items.
@@ -2074,7 +2081,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         .find(|b| !named_bodies.contains(*b))
                     {
                         return Err(format!(
-                            "{name}: body {unknown:?} was not named by an exported feature, (missing exported body identity or split-piece correspondence)"
+                            "{name}: body {unknown:?} has no exact exported body identity: naming the input from the Fusion body alone cannot establish correspondence; exporting its creating feature or split-piece correspondence is not supported yet"
                         ));
                     }
                     if kind == "remove" {

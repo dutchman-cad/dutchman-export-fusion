@@ -14,7 +14,12 @@ Full-length sweep paths can chain curves from multiple exported sketches. Missin
 path sketches are captured before the sweep. Model edges with exact line, circular
 arc, or supported planar clamped spline geometry are captured as auxiliary sketch
 curves; these snapshots do not modify the source body. Spatial spline edges,
-periodic splines, and other unsupported geometry retain named refusals.
+periodic splines, helices, and other unsupported geometry retain named refusals.
+Curves on independent planes can form an exact nonplanar chain. 3D sketches are
+refused before their coordinates can be flattened. SolidCraft 0.61's `solid.sweep`
+schema accepts sketch-curve references or picks on existing body edges; it has no
+direct spatial spline or helix input. Base wire snapshots do not create a body
+whose edges could be picked.
 
 SolidCraft 0.61 supports perpendicular and parallel orientation and twist through
 ±1440 degrees. The exporter preserves these options. Fusion taper angles are
@@ -35,7 +40,8 @@ Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
 These stop with a named reason instead of an approximate shape: a centered base flange, the
 bend positions Outside, Tangent to Side, and Legacy, a height up to an object, partial widths
 (symmetric, two-sided, two offsets), flanges on edges that meet at a corner (Fusion's corner
-treatment is not reproduced), corner overrides, a bend relief other than Tear where the sheet
+automatic miter gap and rule corner relief shape and size have no verified exact mapping),
+corner overrides, a bend relief other than Tear where the sheet
 runs on past the bend, and the contour flange, hems, bends, unfold, refold, flat pattern, and
 rule edits.
 
@@ -171,7 +177,7 @@ arcs plus offset or projected versions retain their resolved geometry. Evaluated
 control-point splines, ellipses, elliptical arcs, and conics export through exact
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
 rational degrees, construction splines, and text receive named profile refusals.
-See [NOTES.md](NOTES.md) for contracts, recipe counts, and validation limits.
+See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, and validation limits.
 
 ## Fusion threads
 
@@ -226,3 +232,12 @@ supports a curvature section on straight edges between planar faces, using an
 equivalent circular setback as its radius. An exact mapping of Fusion's section
 and radius to that construction has not been established. The exporter does not
 substitute a circular fillet or a G2 corner patch for that section.
+
+Planar assembly joints retain their supported endpoint frames and limit channels.
+Root-component endpoints refuse with a named root-local frame limitation.
+Suppressed joints are skipped with an Info note, including as-built joints.
+
+Base flange profiles retain exact sketch loop selections when Fusion cannot evaluate
+an optional centroid or curve evaluator before the feature. Rule values are read
+with the timeline immediately after the flange. No feature bodies are required.
+See docs/fusion-bundle-6.md for the API assumptions that still need a live Fusion check.

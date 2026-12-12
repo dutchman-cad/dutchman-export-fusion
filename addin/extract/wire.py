@@ -42,7 +42,11 @@ def extract_wires(bodies, tid, name, suppressed, ctx):
                     raise Unsupported("base-feature path requires a clamped nonperiodic spline")
                 if any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1])):
                     raise Unsupported("base-feature path has excessive knot multiplicity")
-                plane = frame(points)
+                try:
+                    plane = frame(points)
+                except Unsupported as exc:
+                    raise Unsupported("base-feature path geometry NurbsCurve3D: " + str(exc) +
+                                      "; SolidCraft 0.61 has no direct spatial spline path input") from exc
                 spline = {"id": "e1", "degree": degree, "knots": knots}
                 if curve.isRational:
                     if degree != 2:

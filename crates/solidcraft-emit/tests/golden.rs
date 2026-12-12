@@ -1341,3 +1341,35 @@ fn contour_rejects_invalid_inputs() {
             .any(|c| c["command"] == "sheet.flange"));
     }
 }
+
+#[test]
+fn assembly_item_ownership_warning_preserves_other_components() {
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    let baseline = emit(&model).unwrap();
+    model["warnings"] = json!(["Unreadable operation: timeline item refused: component ownership is unavailable: InternalValidationError referenceKey"]);
+    let emitted = emit(&model).unwrap();
+    assert_eq!(emitted.script, baseline.script);
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|w| w.contains("Unreadable operation")));
+}
+
+#[test]
+fn remove_without_exact_body_correspondence_refuses_by_name() {
+    let model = json!({"schema":"dutchman-export.model/1", "timeline":[
+        {"id":"t1", "name":"Discard solid", "kind":"remove", "bodies":["Detached solid"]}
+    ]});
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.iter().any(|w| w.contains("Discard solid")
+        && w.contains("Detached solid")
+        && w.contains("no exact exported body identity")));
+}
+
+#[test]
+fn assembly_hidden_occurrence_refuses_by_name() {
+    // Retain the earlier regression under the bundled visibility-warning contract.
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    model["assembly"]["occurrences"][0]["visible"] = json!(false);
+    assert!(emit(&model).unwrap().warnings[0].contains("block: hidden"));
+}

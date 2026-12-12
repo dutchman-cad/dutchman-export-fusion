@@ -4,6 +4,19 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export standalone open-line contour flanges with distance widths and sheet rule values; refuse edge attachments by name.
+- Docs: record contour API assumptions and mapping limits in docs/fusion-bundle-6.md.
+
+### Formats
+
+- Name the unverified automatic miter gap and corner relief mapping when meeting
+  edge flanges are refused. Check corner overrides on both the feature and its
+  definition, refusing unreadable override states.
+- Docs: describe the SolidCraft corner contract and Fusion API limits in docs/fusion-bundle-6.md
+  and README.md.
+
 ### Assemblies
 
 - Preserve ownerless construction planes in the root component and skip construction
@@ -14,13 +27,13 @@ All notable changes to this project are listed here.
 - Export a Joint Origin as the frame it defines (origin point with its X/Y/Z offsets, axes from its geometry), and no longer refuse Joint Origin timeline entries in a part. A flipped or angled Joint Origin keeps its refusal.
 - Export sliders that slide along X or Y by rotating the joint frame so the slide axis is its Z; custom directions, or X/Y sliders with a joint offset or angle, keep their refusal.
 - Treat a nested occurrence as not grounded (Fusion has no grounded flag there) instead of refusing.
-- Docs: NOTES.md lists what each case does.
+- Docs: docs/fusion-bundle-6.md lists what each case does.
 
 ### Formats
 
 - Export exact resolved sketch NURBS for supported fitted splines, control-point
   splines, ellipses, elliptical arcs, and conics while preserving profile IDs.
-- Docs: describe profile curve coverage and evidence limits in README.md and NOTES.md.
+- Docs: describe profile curve coverage and evidence limits in README.md and docs/fusion-bundle-6.md.
 
 ### Formats
 
@@ -37,11 +50,19 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Name unsupported spatial spline and helix path geometry; refuse 3D sketches
+  before dropping spatial coordinates. Verify nonplanar chains of planar edges.
+- Docs: explain SolidCraft 0.61 spatial path limits in README.md.
+
 - Export sweep chains from missing path sketches and exactly representable model
   edges using auxiliary sketches. Preserve orientation and twist.
 - Docs: describe supported sweep geometry and named option refusals in README.md.
 
 ### Formats
+
+- Keep exact sketch loop selections for base flanges when optional profile evaluation
+  fails. Unreadable definition or rule values produce named refusals.
+- Docs: README.md describes the fallback; docs/fusion-bundle-6.md lists pending Fusion API checks.
 
 - Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
   angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
@@ -72,7 +93,7 @@ All notable changes to this project are listed here.
 ### Formats
 
 - Preserve base sheet body names and refuse unfold/refold when the input body identity is not established.
-- Docs: record SolidCraft 0.61.0 golden verification in NOTES.md.
+- Docs: record SolidCraft 0.61.0 golden verification in docs/fusion-bundle-6.md.
 
 - The shared emitter writes whole-sheet unfold and refold steps, so an exporter can map a sheet-metal unfold that covers every bend.
 
@@ -90,7 +111,7 @@ All notable changes to this project are listed here.
 
 - Refuse non-free loft end conditions with their section location and required
   evaluation instead of mapping continuity numbers to a different reference.
-- Docs: describe loft end limitations in README.md and API verification in NOTES.md.
+- Docs: describe loft end limitations in README.md and API verification in docs/fusion-bundle-6.md.
 ### Formats
 
 - Give to-object revolve extents a precise surface-termination refusal instead of a generic extent blocker.
@@ -100,7 +121,7 @@ All notable changes to this project are listed here.
 - Distinguish unsupported face, occurrence, and unknown pattern selections.
   Refuse mixed body/feature selections explicitly and preserve feature-only
   and body-only patterns.
-- Docs: document pattern selection boundaries and validation in NOTES.md.
+- Docs: document pattern selection boundaries and validation in docs/fusion-bundle-6.md.
 ### History
 
 - Name the SolidCraft limitation when refusing independent tapers on two through-all
@@ -108,7 +129,7 @@ All notable changes to this project are listed here.
 - Docs: clarify supported per-side tapers and the through-all limitation in README.md.
 
 - Map slider X/Y joint-frame axes and signed travel limits; name unsupported custom directions and non-Z origin adjustments precisely.
-- Docs: describe slider mappings and remaining verification in NOTES.md.
+- Docs: describe slider mappings and remaining verification in docs/fusion-bundle-6.md.
 ### Formats
 
 - Export ANSI Unified thread designations, classes, handedness, and modeled or cosmetic settings.
@@ -120,6 +141,18 @@ All notable changes to this project are listed here.
   SolidCraft's restricted curvature section is not supported yet. Detect edge-set
   continuity before reading variable-radius geometry.
 - Docs: explain the G2 mapping limitation in README.md.
+
+### Assemblies
+
+- Skip suppressed joints with an Info note and name unavailable joint API members.
+  Planar root-component endpoints identify the missing root-local frame mapping.
+- Docs: describe planar joint limitations and suppressed joint handling in README.md.
+
+
+### Assemblies
+
+- Isolate unreadable timeline ownership to a named item warning and explain missing exact body correspondence.
+- Docs: record API verification and the shared emitter follow-up in docs/fusion-bundle-6.md.
 
 ### Command line and install
 

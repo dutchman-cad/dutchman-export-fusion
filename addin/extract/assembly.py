@@ -51,6 +51,7 @@ def extract_assembly(app, design):
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
     notes = []
+    warnings = []
     timeline = design.timeline
     entries = [timeline.item(i) for i in range(timeline.count)]
     owned = {}
@@ -76,11 +77,11 @@ def extract_assembly(app, design):
                 if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
                     owner = root
             if owner is None:
-                refusals.append(f"{entry.name}: timeline feature has no component owner")
+                refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
                 continue
             owned.setdefault(token(owner), []).append(entry)
         except Exception as exc:
-            refusals.append(f"{entry.name}: timeline ownership could not be read: {exc}")
+            warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
 
     def definition(component):
         key = token(component)
@@ -109,6 +110,9 @@ def extract_assembly(app, design):
         for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
                 try:
+                    if getattr(joint, 'isSuppressed', False):
+                        notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
+                        continue
                     if component is not root:
                         raise ValueError('nested-component joint frames require placement context')
                     joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
@@ -159,5 +163,5 @@ def extract_assembly(app, design):
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
-                bodies=[], warnings=notes, assembly=dict(documents=documents,
+                bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
                     occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))
