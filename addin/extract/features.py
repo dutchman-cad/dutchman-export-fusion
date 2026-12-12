@@ -1321,8 +1321,8 @@ def extract_press_pull(feature, tid, name, suppressed, ctx):
 
 # Fusion sheet metal. FlangeFeature covers three definitions (adsk.fusion
 # FlangeFeatureDefinitionTypes). The base flange maps onto the shared sheet_face
-# kind and the edge flange onto sheet_flange; the contour flange and the other
-# sheet metal features are refused by name.
+# kind, the edge flange onto sheet_flange, and standalone contours onto
+# sheet_contour. Unsupported sheet metal features are refused by name.
 _FLANGE_EDGE, _FLANGE_BASE, _FLANGE_CONTOUR = 1, 2, 3
 _FLANGE_NAMES = {_FLANGE_EDGE: 'edge flange', _FLANGE_BASE: 'base flange', _FLANGE_CONTOUR: 'contour flange'}
 # FlangeHeightDatumTypes: inner faces, outer faces, tangent to bend.
@@ -1363,10 +1363,77 @@ def extract_sheet_flange(feature, tid, name, suppressed, ctx):
     dtype = int(dtype)
     if dtype == _FLANGE_BASE:
         return _extract_base_flange(feature, definition, tid, name, suppressed, ctx)
+    if dtype == _FLANGE_CONTOUR:
+        return extract_sheet_contour(feature, tid, name, suppressed, ctx)
     if dtype == _FLANGE_EDGE:
         return _extract_edge_flange(feature, definition, tid, name, suppressed, ctx)
     raise Unsupported(f'{kind} {name}: {_FLANGE_NAMES.get(dtype, "flange type " + str(dtype))} '
                       'is not mapped onto sheet.flange')
+
+
+def extract_sheet_contour(feature, tid, name, suppressed, ctx):
+    """Read only explicit standalone open-path distance definitions."""
+    prefix = f'{type_name(feature)} {name}: contour flange '
+    definition = getattr(feature, 'definition', None)
+    if definition is None:
+        raise Unsupported(prefix + 'definition unavailable')
+    attached = getattr(definition, 'isEdgeAttached', None)
+    if attached is True:
+        raise Unsupported(prefix + 'edge-attached contour flange is not mapped')
+    if attached is not False:
+        raise Unsupported(prefix + 'standalone attachment state unavailable')
+    if getattr(definition, 'extentType', None) != 0:
+        raise Unsupported(prefix + 'requires an explicit distance extent')
+    direction = getattr(definition, 'extentDirection', None)
+    if direction not in (0, 1, 2):
+        raise Unsupported(prefix + 'width direction unavailable')
+    if getattr(definition, 'orientation', None) != 0:
+        raise Unsupported(prefix + 'only side-one thickness orientation is mapped')
+    path = items(getattr(definition, 'path', None))
+    refs, sid, endpoints = [], None, []
+    for entry in path:
+        curve = getattr(entry, 'entity', None)
+        parent = getattr(curve, 'parentSketch', None)
+        current = ctx.sketch_ids.get(token(parent))
+        eid = ctx.entity_ids.get(token(curve))
+        if (current is None or eid is None or type_name(curve) != 'SketchLine'
+                or bool(getattr(curve, 'isConstruction', False))):
+            raise Unsupported(prefix + 'path requires exported nonconstruction sketch lines')
+        if sid is not None and sid != current:
+            raise Unsupported(prefix + 'path spans multiple sketches')
+        sid = current
+        refs.append(eid)
+        ends = [getattr(curve, key, None) for key in ('startSketchPoint', 'endSketchPoint')]
+        if any(e is None for e in ends):
+            raise Unsupported(prefix + 'path endpoints unavailable')
+        endpoints.append([tuple(round(getattr(e.geometry, a), 9) for a in ('x', 'y', 'z')) for e in ends])
+    if not refs or len(set(refs)) != len(refs):
+        raise Unsupported(prefix + 'empty or repeated path curves')
+    # Require the explicit path order; never reorder or silently reverse curves.
+    if any(a[1] != b[0] for a, b in zip(endpoints, endpoints[1:])):
+        raise Unsupported(prefix + 'path is disconnected or reversed')
+    vertices = [pair[0] for pair in endpoints] + [endpoints[-1][1]]
+    if len(set(vertices)) != len(vertices):
+        raise Unsupported(prefix + 'path must be open without repeated vertices')
+    distance = param_value(getattr(definition, 'distance', None), None)
+    if distance is None or not math.isfinite(distance) or distance <= 0:
+        raise Unsupported(prefix + 'positive distance unavailable')
+    return dict(id=tid, name=name, kind='sheet_contour', suppressed=suppressed,
+                sketch=sid, curves=refs, distance_mm=units.cm_to_mm(distance),
+                reverse=direction == 1, symmetric=direction == 2)
+
+
+def fill_sheet_contour_rule(feature, entry):
+    values = {'name': entry['name']}
+    fill_sheet_face_rule(feature, values)
+    rule = _sheet_rule(feature)
+    if getattr(rule, 'reliefShape', None) != _RELIEF_TEAR:
+        raise Unsupported(f"{type_name(feature)} {entry['name']}: contour flange bend relief requires Tear")
+    for key in ('bendReliefOverride', 'twoBendCornerOverride', 'threeBendCornerOverride'):
+        if _overridden(getattr(feature, key, None)):
+            raise Unsupported(f"{type_name(feature)} {entry['name']}: contour flange {key} is not mapped")
+    entry['rule'] = dict(thickness=values['thickness_mm'], bend_radius=values['bend_radius_mm'],
+                         k_factor=values['k_factor'], unfold_method='k_factor', bend_relief_shape='tear')
 
 
 def _extract_base_flange(feature, definition, tid, name, suppressed, ctx):
@@ -1547,7 +1614,6 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
 
 # Timeline types with no mapping, and the reason named in the refusal.
 SHEET_METAL_REFUSALS = {
-    'ContourFlangeFeature': 'contour flange profile, distance, and attachment are not mapped onto sheet.flange',
     'BendFeature': 'a sheet metal bend between faces has no SolidCraft counterpart',
     'UnfoldFeature': 'unfold needs the flattened state; no geometry-preserving translation',
     'RefoldFeature': 'refold needs the flattened state; no geometry-preserving translation',

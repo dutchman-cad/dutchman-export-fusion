@@ -1693,3 +1693,52 @@ def test_curvature_fillet_refuses_with_reason_original(feature_attrs, set_attrs)
     design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
     model = extract_design(fakes.fake_app(), design)
     assert "curvature (G2)" in model["timeline"][-1]["reason"]
+
+
+@pytest.mark.parametrize('direction', [0, 1, 2])
+def test_standalone_contour_distance(direction):
+    lines = [fakes.sketch_line((0, 0), (4, 0), 'cl1'),
+             fakes.sketch_line((4, 0), (4, 3), 'cl2')]
+    sketch = fakes.fake_sketch('contour', lines=lines)
+    for line in lines:
+        line.parentSketch = sketch
+    definition = NS(isEdgeAttached=False, extentType=0, extentDirection=direction,
+                    orientation=0, path=[NS(entity=line) for line in lines], distance=fakes.param(3.7))
+    feature = obj('ContourFlangeFeature', definition=definition,
+                  parentComponent=NS(activeSheetMetalRule=_rule(reliefShape=1)))
+    design, _ = box_design([fakes.timeline_object(sketch, 'Section'),
+                           fakes.timeline_object(feature, 'Contour')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'sheet_contour', entry
+    assert entry['distance_mm'] == 37
+    assert entry['reverse'] == (direction == 1)
+    assert entry['symmetric'] == (direction == 2)
+    assert len(entry['curves']) == 2
+    assert entry['rule']['thickness'] == 2
+    validate(model)
+
+
+def test_edge_attached_contour_refused():
+    feature = obj('ContourFlangeFeature', definition=NS(isEdgeAttached=True))
+    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'edge-attached contour flange' in entry['reason']
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'isEdgeAttached': None}, 'attachment state unavailable'),
+    ({'extentType': 1}, 'distance extent'),
+    ({'extentDirection': None}, 'width direction unavailable'),
+    ({'orientation': 1}, 'thickness orientation'),
+    ({'path': []}, 'empty or repeated'),
+])
+def test_contour_missing_or_unsupported_options(change, reason):
+    attrs = dict(isEdgeAttached=False, extentType=0, extentDirection=0, orientation=0)
+    attrs.update(change)
+    feature = obj('ContourFlangeFeature', definition=NS(**attrs))
+    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']

@@ -41,6 +41,7 @@ _FEATURES.update({"LoftFeature": features.extract_loft,
                   "RibFeature": features.extract_rib, "WebFeature": features.extract_web})
 
 _FEATURES["FlangeFeature"] = features.extract_sheet_flange
+_FEATURES["ContourFlangeFeature"] = features.extract_sheet_contour
 _FEATURES["HemFeature"] = features.extract_sheet_hem
 for _sheet_type in features.SHEET_METAL_REFUSALS:
     _FEATURES[_sheet_type] = features.refuse_sheet_metal
@@ -123,6 +124,10 @@ def _extract_timeline(design, ctx):
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_face_rule(entity, entry)
+                if entry.get("kind") == "sheet_contour" and not suppressed:
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    features.fill_sheet_contour_rule(entity, entry)
                 if entry.get("kind") == "split" and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")

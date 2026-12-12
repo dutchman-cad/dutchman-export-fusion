@@ -4,6 +4,11 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Export standalone open-line contour flanges with distance widths and sheet rule values; refuse edge attachments by name.
+- Docs: record contour API assumptions and mapping limits in NOTES.md.
+
 ### Assemblies
 
 - Preserve ownerless construction planes in the root component and skip construction
