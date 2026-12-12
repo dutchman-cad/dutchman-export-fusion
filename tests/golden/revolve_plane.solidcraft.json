@@ -1,0 +1,126 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "name": "Sketch1",
+        "plane": "XY"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "construction": true,
+        "ids": [
+          "l5"
+        ],
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            20
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "ids": [
+          "l1"
+        ],
+        "points": [
+          [
+            5,
+            0
+          ],
+          [
+            15,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "ids": [
+          "l2"
+        ],
+        "points": [
+          [
+            15,
+            0
+          ],
+          [
+            15,
+            20
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "ids": [
+          "l3"
+        ],
+        "points": [
+          [
+            15,
+            20
+          ],
+          [
+            5,
+            20
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "ids": [
+          "l4"
+        ],
+        "points": [
+          [
+            5,
+            20
+          ],
+          [
+            5,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.revolve",
+      "params": {
+        "angle": 90,
+        "axis": "l5",
+        "name": "Revolve1",
+        "operation": "new",
+        "profiles": [
+          {
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
+            ]
+          }
+        ],
+        "sketch": "Sketch1"
+      }
+    }
+  ]
+}

@@ -16,6 +16,16 @@ pub struct Emitted {
     pub script: Value,
     pub sidecars: Vec<Sidecar>,
     pub warnings: Vec<String>,
+    /// Informational losses that do not prevent geometry emission.
+    pub infos: Vec<String>,
+    /// Emitted names of the solid bodies that a script command created under a
+    /// known name. Only these can be addressed by `browser.visibility`.
+    pub named_bodies: Vec<String>,
+    /// The subset of `named_bodies` that the model records as hidden. The script
+    /// hides them with a trailing `browser.visibility` command.
+    pub hidden_bodies: Vec<String>,
+    /// Whether every solid body of the model is in `named_bodies`.
+    pub all_bodies_named: bool,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -350,6 +360,67 @@ fn operation_of(item: &Value) -> &str {
     }
 }
 
+// Standalone open-profile sheets. Attached contours use a different contract.
+fn emit_sheet_contour(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let what = "contour flange";
+    let name = need_str(item, "name", what)?;
+    let sketch_id = need_str(item, "sketch", what)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or("contour flange: unknown sketch")?;
+    let distance = need_num(item, "distance_mm", what)?;
+    let curves = arr_of(item, "curves");
+    if distance <= 0.0 || curves.is_empty() || curves.iter().any(|v| v.as_str().is_none()) {
+        return Err("contour flange: positive distance and curve ids required".into());
+    }
+    let mut rule = item
+        .get("rule")
+        .ok_or("contour flange: missing rule")?
+        .clone();
+    let thickness = need_num(&rule, "thickness", what)?;
+    let radius = need_num(&rule, "bend_radius", what)?;
+    let k = need_num(&rule, "k_factor", what)?;
+    if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
+        return Err("contour flange: invalid rule dimensions".into());
+    }
+    match need_str(&rule, "bend_relief_shape", what)? {
+        "tear" => {}
+        "rectangular" | "obround" => {
+            let w = need_num(&rule, "relief_width", what)?;
+            let d = need_num(&rule, "relief_depth", what)?;
+            if w <= 0.0
+                || d <= 0.0
+                || (str_of(&rule, "bend_relief_shape") == Some("obround") && d < w / 2.0)
+            {
+                return Err("contour flange: invalid relief dimensions".into());
+            }
+        }
+        _ => return Err("contour flange: unsupported relief".into()),
+    }
+    let reverse = item
+        .get("reverse")
+        .and_then(Value::as_bool)
+        .ok_or("contour flange: missing direction")?;
+    let symmetric = item
+        .get("symmetric")
+        .and_then(Value::as_bool)
+        .ok_or("contour flange: missing symmetry")?;
+    let rule_name = format!("Dutchman {name}");
+    rule["name"] = json!(rule_name);
+    out.push(cmd("sheet.manage_rules", rule));
+    out.push(cmd(
+        "sheet.flange",
+        json!({"type":"contour", "name":name, "sketch":sketch,
+        "curves":curves, "distance":if symmetric { distance / 2.0 } else { distance }, "orientation":"side1", "reverse":reverse,
+        "symmetric":symmetric, "rule":rule_name}),
+    ));
+    Ok(())
+}
+
 fn emit_sheet_face(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -371,20 +442,80 @@ fn emit_sheet_face(
         .get("flip")
         .and_then(Value::as_bool)
         .ok_or("sheet face: missing side")?;
-    if uses_points(item) {
-        return Err("sheet face: point profile picks are not supported".into());
-    }
+    // sheet.flange takes the same profile picks as extrude (points, curves, or loops)
+    // since SolidCraft 0.61; a point inside a region picks exactly that region.
+    validate_region_selection(item)?;
     let rule = format!("Dutchman {name}");
-    out.push(cmd(
-        "sheet.manage_rules",
-        json!({"name":rule, "thickness":thickness,
-        "bend_radius":radius, "k_factor":k, "unfold_method":"k_factor"}),
-    ));
+    let mut settings = json!({"name":rule, "thickness":thickness,
+        "bend_radius":radius, "k_factor":k, "unfold_method":"k_factor"});
+    // Flange corners on this body are closed with this rule's gap, not the flange rule's.
+    if item.get("gap_mm").is_some() {
+        let gap = need_num(item, "gap_mm", what)?;
+        if gap < 0.0 {
+            return Err("sheet face: miter gap must be nonnegative".into());
+        }
+        settings["gap"] = json!(gap);
+    }
+    if item.get("bend_relief_shape").is_some()
+        || item.get("relief_width_mm").is_some()
+        || item.get("relief_depth_mm").is_some()
+    {
+        if str_of(item, "bend_relief_shape") != Some("rectangular") {
+            return Err("sheet face: unsupported bend relief shape".into());
+        }
+        for (input, output) in [
+            ("relief_width_mm", "relief_width"),
+            ("relief_depth_mm", "relief_depth"),
+        ] {
+            let value = need_num(item, input, what)?;
+            if value <= 0.0 {
+                return Err("sheet face: relief dimensions must be positive".into());
+            }
+            settings[output] = json!(value);
+        }
+        settings["bend_relief_shape"] = json!("rectangular");
+    }
+    out.push(cmd("sheet.manage_rules", settings));
     let mut p = json!({"type":"base", "name":name, "sketch":sketch, "rule":rule, "flip":flip});
     if let Some(profiles) = profiles_param(item) {
         p["profiles"] = profiles;
     }
+    if let Some(body) = str_of(item, "body_name") {
+        p["body_name"] = json!(body);
+    }
     out.push(cmd("sheet.flange", p));
+    Ok(())
+}
+
+// Self-contained shared model extension: dimensions are already in mm.
+fn emit_sheet_hem(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let p = item.get("parameters").ok_or("hem: missing parameters")?;
+    let length = need_num(p, "length", "hem")?;
+    let gap = need_num(p, "gap", "hem")?;
+    if length <= 0.0 || gap < 0.0 || p.get("flip").and_then(Value::as_bool).is_none() {
+        return Err("hem: invalid length, gap, or flip".into());
+    }
+    let edges = p
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or("hem: missing edges")?;
+    if edges.is_empty()
+        || edges.len() > 1000
+        || edges.iter().any(|e| {
+            !e.as_array()
+                .is_some_and(|v| v.len() == 3 && v.iter().all(|n| n.as_f64().is_some()))
+        })
+    {
+        return Err("hem: complete edge points required".into());
+    }
+    if p.as_object()
+        .ok_or("hem: parameters must be an object")?
+        .keys()
+        .any(|k| !["edges", "length", "gap", "flip", "name"].contains(&k.as_str()))
+    {
+        return Err("hem: unrecognized parameter override".into());
+    }
+    out.push(cmd("sheet.hem", p.clone()));
     Ok(())
 }
 
@@ -423,6 +554,21 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     {
         return Err("flange: unrecognized position, height datum, direction, or relief".into());
     }
+    if p.get("corner_relief_shape").is_some() || p.get("corner_relief").is_some() {
+        if !matches!(
+            str_of(p, "corner_relief_shape"),
+            Some("round" | "tear" | "notch")
+        ) || need_num(p, "corner_relief", "flange corner")? <= 0.0
+        {
+            return Err("flange corner relief has no exact mapping".into());
+        }
+        let rule = item
+            .get("relief_rule")
+            .ok_or("flange corner requires a miter gap rule")?;
+        if need_num(rule, "gap", "flange miter")? < 0.0 {
+            return Err("flange miter gap must be nonnegative".into());
+        }
+    }
     let allowed = [
         "type",
         "height",
@@ -434,6 +580,10 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         "bend_relief_shape",
         "flip",
         "name",
+        "corner_relief_shape",
+        "corner_relief",
+        "start_setback",
+        "end_setback",
     ];
     if p.as_object()
         .ok_or("flange: parameters must be an object")?
@@ -441,6 +591,14 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         .any(|k| !allowed.contains(&k.as_str()))
     {
         return Err("flange: unrecognized parameter override".into());
+    }
+    let setbacks = [p.get("start_setback"), p.get("end_setback")];
+    if setbacks.iter().any(Option::is_some)
+        && !setbacks
+            .iter()
+            .all(|v| v.and_then(Value::as_f64).is_some_and(|n| n >= 0.0))
+    {
+        return Err("flange: a partial width needs both setbacks, neither negative".into());
     }
     let mut p = p.clone();
     if let Some(rule) = item.get("relief_rule") {
@@ -1215,6 +1373,7 @@ fn flatten_placements(
     parent: &[f64; 12],
     path: &str,
     depth: usize,
+    shown: bool,
 ) -> Result<Vec<Value>, String> {
     if depth > 60 {
         return Err("assembly nesting exceeds 60".into());
@@ -1230,11 +1389,10 @@ fn flatten_placements(
         } else {
             format!("{path}/{name}")
         };
-        if item["visible"].as_bool() != Some(true) {
-            return Err(format!(
-                "{name}: hidden occurrence cannot preserve assembly mass"
-            ));
-        }
+        let shown = shown
+            && item["visible"]
+                .as_bool()
+                .ok_or_else(|| format!("{name}: occurrence missing visible"))?;
         let values = item["matrix_mm"]
             .as_array()
             .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
@@ -1253,6 +1411,9 @@ fn flatten_placements(
             let mut leaf = item.clone();
             leaf["name"] = json!(name);
             leaf["matrix_mm"] = json!(world);
+            // Propagate ancestor visibility through every nesting level, including
+            // visible children of a hidden assembly occurrence.
+            leaf["visible"] = json!(shown);
             leaves.push(leaf);
         } else {
             leaves.extend(flatten_placements(
@@ -1260,6 +1421,7 @@ fn flatten_placements(
                 &world,
                 &name,
                 depth + 1,
+                shown,
             )?);
         }
     }
@@ -1274,17 +1436,66 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             serde_json::to_string(&refusals).unwrap()
         ));
     }
+    struct PartBodies {
+        id: u64,
+        named: Vec<String>,
+        hidden: Vec<String>,
+        all_named: bool,
+    }
     struct Builder<'a> {
         documents: &'a Value,
         definitions: HashMap<String, String>,
+        /// Per document: the definition's id and the part's body names, for
+        /// naming bodies in each placement.
+        parts: HashMap<String, PartBodies>,
         parameters: HashMap<String, Value>,
         copies: HashMap<String, u64>,
         commands: Vec<Value>,
         warnings: Vec<String>,
+        infos: Vec<String>,
         next: u64,
         occurrences: HashMap<String, String>,
     }
     impl Builder<'_> {
+        /// Hide a placement's bodies, which SolidCraft addresses by name: the
+        /// part's hidden bodies, or all of them when the placement is hidden.
+        /// A body with no known name stays visible, with an Info note.
+        fn hide(&mut self, name: &str, doc: &str, occurrence: &str, visible: bool) {
+            let Some(part) = self.parts.get(doc) else {
+                return;
+            };
+            let whole = !visible && part.all_named;
+            if !visible && !part.all_named {
+                self.infos.push(format!(
+                    "{name}: hidden occurrence exported visible; its bodies have no known names in the target"
+                ));
+            }
+            let names = if whole { &part.named } else { &part.hidden };
+            if names.is_empty() {
+                return;
+            }
+            let copy = occurrence
+                .rsplit_once(':')
+                .map_or("1", |(_, n)| n)
+                .parse::<u64>()
+                .unwrap_or(1);
+            let items: Vec<String> = names
+                .iter()
+                .map(|body| {
+                    let qualified = format!("{body}__component_{}", part.id);
+                    if copy > 1 {
+                        format!("{qualified} ({occurrence})")
+                    } else {
+                        qualified
+                    }
+                })
+                .collect();
+            self.commands.push(cmd(
+                "browser.visibility",
+                json!({"items": items, "visible": false}),
+            ));
+        }
+
         fn walk(&mut self, items: &[Value], parent: &str, depth: usize) -> Result<(), String> {
             if depth > 60 {
                 return Err("assembly nesting exceeds 60".into());
@@ -1314,11 +1525,6 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                 let id = self.next;
                 let component = format!("__inv_component_{id}");
                 let mut occurrence = format!("{component}:1");
-                if !visible {
-                    return Err(format!(
-                        "{name}: hidden occurrence cannot preserve assembly mass with the current visibility mapping; show it in Inventor and export again"
-                    ));
-                }
                 if let Some(doc) = item["document"].as_str() {
                     if let Some(first) = self.definitions.get(doc) {
                         let count = self.copies.entry(doc.into()).or_insert(1);
@@ -1337,11 +1543,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         if !emitted.sidecars.is_empty() || !emitted.warnings.is_empty() {
                             return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
                         }
+                        self.infos
+                            .extend(emitted.infos.iter().map(|note| format!("{name}: {note}")));
                         self.commands.push(cmd(
                             "component.create",
                             json!({"name":component,"parent":parent,"grounded":false}),
                         ));
                         for command in &qualify_commands(arr_of(&emitted.script, "commands"), id) {
+                            // Hiding is written per placement below.
+                            if command["command"] == "browser.visibility" {
+                                continue;
+                            }
                             if command["command"] == "parameters.add" {
                                 let key = command["params"]["name"]
                                     .as_str()
@@ -1360,6 +1572,15 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             self.commands.push(command.clone());
                         }
                         self.definitions.insert(doc.into(), component.clone());
+                        self.parts.insert(
+                            doc.into(),
+                            PartBodies {
+                                id,
+                                named: emitted.named_bodies.clone(),
+                                hidden: emitted.hidden_bodies.clone(),
+                                all_named: emitted.all_bodies_named,
+                            },
+                        );
                     }
                 } else {
                     self.commands.push(cmd(
@@ -1385,6 +1606,9 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     "occurrence.ground",
                     json!({"occurrence":occurrence,"grounded":grounded}),
                 ));
+                if let Some(doc) = item["document"].as_str() {
+                    self.hide(name, doc, &occurrence, visible);
+                }
             }
             Ok(())
         }
@@ -1392,15 +1616,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     let mut builder = Builder {
         documents: &assembly["documents"],
         definitions: HashMap::new(),
+        parts: HashMap::new(),
         parameters: HashMap::new(),
         copies: HashMap::new(),
         commands: Vec::new(),
         warnings: Vec::new(),
+        infos: Vec::new(),
         next: 0,
         occurrences: HashMap::new(),
     };
     let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-    let leaves = flatten_placements(arr_of(assembly, "occurrences"), &identity, "", 0)?;
+    let leaves = flatten_placements(arr_of(assembly, "occurrences"), &identity, "", 0, true)?;
     builder.walk(&leaves, "root", 0)?;
     builder
         .commands
@@ -1522,7 +1748,11 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     Ok(Emitted {
         script: json!({"commands":builder.commands}),
         warnings: builder.warnings,
+        infos: builder.infos,
         sidecars: Vec::new(),
+        named_bodies: Vec::new(),
+        hidden_bodies: Vec::new(),
+        all_bodies_named: false,
     })
 }
 
@@ -1592,10 +1822,23 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 return Err(format!("assembly volume mismatch: exported {actual:.6} mm3, Inventor {expected:.6} mm3 (relative tolerance 0.0001)"));
             }
         }
-        return emit_assembly(assembly);
+        let mut emitted = emit_assembly(assembly)?;
+        emitted.warnings.extend(
+            arr_of(model, "warnings")
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        return Ok(emitted);
     }
     let mut commands: Vec<Value> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
+    // Extractor diagnostics describe losses not necessarily encoded in timeline items.
+    // Preserve them in the CLI report instead of reporting a silent conversion.
+    let mut warnings: Vec<String> = arr_of(model, "warnings")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let mut sketches: HashMap<String, String> = HashMap::new();
     // Bodies a command named itself, so a later move or removal resolves to the same body in
     // SolidCraft. A split without result geometry invalidates its input identity.
@@ -1680,8 +1923,38 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }
                     }
                 }
+                "sheet_contour" => emit_sheet_contour(item, &sketches, &mut commands)?,
                 "sheet_face" => emit_sheet_face(item, &sketches, &mut commands)?,
                 "sheet_flange" => emit_sheet_flange(item, &mut commands)?,
+                "sheet_unfold" | "sheet_refold" => {
+                    if item.get("all_bends").and_then(Value::as_bool) != Some(true) {
+                        return Err(format!(
+                            "{name}: unfold of selected bends: SolidCraft unfolds every bend only"
+                        ));
+                    }
+                    let fixed = arr_of(item, "fixed");
+                    if fixed.len() != 3 || fixed.iter().any(|v| v.as_f64().is_none()) {
+                        return Err(format!(
+                            "{name}: unfold/refold requires a stationary face point"
+                        ));
+                    }
+                    let body = need_str(item, "body", "unfold/refold")?;
+                    if !named_bodies.contains(body) {
+                        return Err(format!(
+                            "{name}: unfold/refold: input body identity is not established"
+                        ));
+                    }
+                    commands.push(cmd(
+                        if kind == "sheet_unfold" {
+                            "sheet.unfold"
+                        } else {
+                            "sheet.refold"
+                        },
+                        json!({"name": name, "body": body,
+                            "fixed": fixed}),
+                    ));
+                }
+                "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
                 "shell" => {
                     commands.push(cmd(
                         "solid.shell",
@@ -1762,6 +2035,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         need_val(item, selection, "mirror")?.clone(),
                     );
                     params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
+                    if let Some(combine) = item.get("combine") {
+                        if selection != "bodies" || !combine.is_boolean() {
+                            return Err(
+                                "Mirror_body_options: combine requires bodies and a boolean".into(),
+                            );
+                        }
+                        params.insert("combine".into(), combine.clone());
+                    }
                     commands.push(cmd("solid.mirror", Value::Object(params)));
                 }
                 "split" => {
@@ -1937,7 +2218,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         .find(|b| !named_bodies.contains(*b))
                     {
                         return Err(format!(
-                            "{name}: body {unknown:?} was not named by an exported feature, (missing exported body identity or split-piece correspondence)"
+                            "{name}: body {unknown:?} was not named by an exported creating feature or exact split-piece correspondence, so it has no exact exported body identity: naming the input from the Fusion body alone cannot establish correspondence; exporting its creating feature or split-piece correspondence is not supported yet"
                         ));
                     }
                     if kind == "remove" {
@@ -2018,10 +2299,46 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         }
     }
 
+    // Hidden solids are written like visible ones and then hidden, so geometry and
+    // mass match. SolidCraft addresses a body by name, and only bodies that a
+    // command created under a known name have one here; the rest stay visible
+    // with an Info note.
+    let solids = arr_of(model, "bodies");
+    let mut named: Vec<String> = Vec::new();
+    let mut hidden_bodies: Vec<String> = Vec::new();
+    let mut infos = Vec::new();
+    for body in solids {
+        let name = str_of(body, "name").unwrap_or("unnamed body");
+        let known = named_bodies.contains(name);
+        if known {
+            named.push(name.to_string());
+        }
+        if body["visible"].as_bool() == Some(false) {
+            if known {
+                hidden_bodies.push(name.to_string());
+            } else {
+                infos.push(format!(
+                    "{name}: hidden solid body exported visible; its name in the target is not known"
+                ));
+            }
+        }
+    }
+    if !hidden_bodies.is_empty() {
+        commands.push(cmd(
+            "browser.visibility",
+            json!({"items": hidden_bodies, "visible": false}),
+        ));
+    }
+    let all_bodies_named = named.len() == solids.len();
+
     Ok(Emitted {
         script: json!({ "commands": commands }),
         warnings,
+        infos,
         sidecars,
+        named_bodies: named,
+        hidden_bodies,
+        all_bodies_named,
     })
 }
 
@@ -2222,12 +2539,13 @@ mod nested_placement_tests {
             compose_placement(&ab, &c),
             [-1., 0., 0., 14., 0., 0., 1., 27., 0., 1., 0., 40.]
         );
-        let tree = json!([{"name":"outer", "visible":true, "matrix_mm":a,"children":[
+        let tree = json!([{"name":"outer", "visible":false, "matrix_mm":a,"children":[
             {"name":"middle", "visible":true,"matrix_mm":b,"children":[
                 {"name":"leaf", "visible":true,"grounded":false,"matrix_mm":c,"document":"part"}]}]}]);
         let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-        let leaves = flatten_placements(tree.as_array().unwrap(), &identity, "", 0).unwrap();
+        let leaves = flatten_placements(tree.as_array().unwrap(), &identity, "", 0, true).unwrap();
         assert_eq!(leaves.len(), 1);
+        assert_eq!(leaves[0]["visible"], json!(false));
         assert_eq!(leaves[0]["name"], "outer/middle/leaf");
         assert_eq!(
             leaves[0]["matrix_mm"],

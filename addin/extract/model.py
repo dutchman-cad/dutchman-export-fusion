@@ -27,6 +27,7 @@ _FEATURES = {
     "CircularPatternFeature": features.extract_circular_pattern,
     "MoveFeature": features.extract_move,
     "SplitBodyFeature": features.extract_split,
+    "SplitFaceFeature": features.extract_split_face,
     "RemoveFeature": features.extract_remove,
 }
 
@@ -40,6 +41,8 @@ _FEATURES.update({"LoftFeature": features.extract_loft,
                   "RibFeature": features.extract_rib, "WebFeature": features.extract_web})
 
 _FEATURES["FlangeFeature"] = features.extract_sheet_flange
+_FEATURES["ContourFlangeFeature"] = features.extract_sheet_contour
+_FEATURES["HemFeature"] = features.extract_sheet_hem
 for _sheet_type in features.SHEET_METAL_REFUSALS:
     _FEATURES[_sheet_type] = features.refuse_sheet_metal
 
@@ -50,14 +53,19 @@ def _unsupported(tid, name, suppressed, fusion_type):
     }
 
 
-def _extract_timeline(design, ctx):
+def _extract_timeline(design, ctx, marker):
     timeline = []
     tl = design.timeline
     n = 0
+    rolled_back = 0
     for i in range(tl.count):
         tobj = tl.item(i)
         # A group is a folder in the timeline; its features are listed as items of their own.
         if bool(getattr(tobj, "isGroup", False)):
+            continue
+        if i >= marker:
+            rolled_back += 1
+            ctx.warn(f"{tobj.name}: rolled back past the timeline marker; not part of the current body")
             continue
         n += 1
         tid = f"t{n}"
@@ -81,6 +89,11 @@ def _extract_timeline(design, ctx):
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
                 timeline.append(entry)
                 ctx.sketch_entries[tid] = entry
+            elif ftype == "JointOrigin":
+                # A joint origin only defines a frame for joints (read where a joint uses it);
+                # it makes no geometry, so the part path has nothing to translate.
+                n -= 1
+                continue
             elif ftype in _FEATURES:
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
                     from .common import items
@@ -116,6 +129,20 @@ def _extract_timeline(design, ctx):
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_face_rule(entity, entry)
+                    ctx.sheet_bases.append(entry)
+                    if not hasattr(ctx, 'sheet_rule_records'):
+                        ctx.sheet_rule_records = {}
+                    ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
+                if entry.get("kind") == "sheet_contour" and not suppressed:
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    features.fill_sheet_contour_rule(entity, entry)
+                if "_width" in entry and not suppressed:
+                    # The bend the width is measured from only exists after the feature.
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    features.fill_sheet_flange_width(entity, entry, ctx)
+                entry.pop("_width", None)
                 if entry.get("kind") == "split" and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
@@ -128,7 +155,9 @@ def _extract_timeline(design, ctx):
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
-            entry["reason"] = f"{ftype} {name}: {why}"
+            # Most refusals already start with "<type> <name>: "; never repeat it.
+            reason, lead = str(why), f"{ftype} {name}: "
+            entry["reason"] = reason if reason.startswith(lead) else lead + reason
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
@@ -136,13 +165,17 @@ def _extract_timeline(design, ctx):
             entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
+    if rolled_back:
+        ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
     return timeline
 
 
 def extract_timeline(design, ctx):
     marker = design.timeline.markerPosition
     try:
-        return _extract_timeline(design, ctx)
+        if marker == 0:
+            raise ValueError("timeline marker is at the very start: nothing to export")
+        return _extract_timeline(design, ctx, marker)
     finally:
         design.timeline.markerPosition = marker
 
@@ -151,12 +184,6 @@ def _extract_part(app, design):
     """Return the neutral model of `design` as a dict."""
     ctx = Context()
     ctx.design = design
-    timeline_obj = design.timeline
-    try:
-        if timeline_obj.markerPosition != timeline_obj.count:
-            ctx.warn("the timeline marker is not at the end; every feature is read, rolled back or not")
-    except Exception:
-        pass
     parameters = extract_parameters(design)
     timeline = extract_timeline(design, ctx)
     bodies = extract_bodies(design, ctx)

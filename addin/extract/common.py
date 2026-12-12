@@ -44,6 +44,8 @@ class Context:
         self.entity_ids = {}
         # Base-feature BRepEdge token -> (generated sketch id, curve id).
         self.base_edge_refs = {}
+        # Exported base flange entries, in timeline order.
+        self.sheet_bases = []
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):

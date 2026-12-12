@@ -1,0 +1,88 @@
+{
+  "commands": [
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "L",
+        "expression": "40 mm"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Open section"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            30
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "sheet.manage_rules",
+      "params": {
+        "thickness": 1.7,
+        "bend_radius": 2.3,
+        "k_factor": 0.41,
+        "unfold_method": "k_factor",
+        "bend_relief_shape": "rectangular",
+        "relief_width": 1.7,
+        "relief_depth": 0.85,
+        "name": "Dutchman Open contour"
+      }
+    },
+    {
+      "command": "sheet.flange",
+      "params": {
+        "type": "contour",
+        "name": "Open contour",
+        "sketch": "Open section",
+        "curves": [
+          "l1",
+          "l2"
+        ],
+        "distance": 37,
+        "orientation": "side1",
+        "reverse": true,
+        "symmetric": false,
+        "rule": "Dutchman Open contour"
+      }
+    }
+  ]
+}

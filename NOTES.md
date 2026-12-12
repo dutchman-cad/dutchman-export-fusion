@@ -1,0 +1,49 @@
+# Notes
+
+## Shared files changed (mirror to the other exporter)
+
+- `crates/solidcraft-emit/src/lib.rs`: `sheet_flange` accepts `start_setback` and `end_setback`
+  (both together, neither negative) and passes them to `sheet.flange`.
+- `crates/solidcraft-emit/tests/golden.rs`: tests for the two parameters. No golden or model file changed.
+
+## Fusion square corner relief lane
+
+No additional shared emitter, model-schema, tests/golden, or tests/models
+changes were required. The prior setback changes listed above still need
+mirroring to Inventor. Square relief changes are confined to the Fusion
+extractor, fake-object tests, the measurement script, and documentation.
+Both CLI releases match the parameterized shared emitter golden; a fresh
+Rust emitter replay remains pending because the buildq build exited 130.
+## Round corner relief
+
+No shared emitter, model-schema, tests/golden, or tests/models files changed
+(the emitter already accepts `round`). Changes are confined to the Fusion
+extractor, fake-object tests, the measurement script, and documentation.
+
+## Pattern spacing and base body identity
+
+- Correct the Fusion PatternDistanceType mapping in the extractor (Extent = 0, Spacing = 1), including straight path patterns.
+- Read base flange body identity after the feature; refuse missing or ambiguous results by feature name.
+- No shared emitter, schema, golden, or model files changed for this correction. The existing sheet face emitter already forwards `body_name`.
+- Diagnostic script corrections evaluate successfully with SolidCraft 0.60.1; both mass-shift cases match recorded Fusion volume, area, and centre of mass.
+- Python regression execution remains for GitHub CI: buildq refused the public-code job under its CI policy.
+
+## Base rule miter gap
+
+- `crates/solidcraft-emit/src/lib.rs`: `sheet_face` accepts an optional `gap_mm` (not negative) and sets
+  it as `gap` on the base flange's sheet rule. SolidCraft closes corners with that rule's gap, so an
+  exporter that maps flange corners needs it.
+- `model-schema/model.schema.json`: `sheet_face.gap_mm`.
+- `crates/solidcraft-emit/tests/golden.rs`: a test for `gap_mm`. No golden or model file changed.
+
+## Straight relief body rule
+
+Shared files requiring byte-identical mirroring into the Inventor exporter:
+
+- crates/solidcraft-emit/src/lib.rs
+- crates/solidcraft-emit/tests/golden.rs
+- model-schema/model.schema.json
+
+Added validated optional rectangular relief fields to sheet_face. Also mirror tests/models/sheet_face_straight.json and
+tests/golden/sheet_face_straight.solidcraft.json. A golden-harness assertion checks the emitted base rule.
+Measurement rerun awaits the freshly built shared emitter; no new CLI result is claimed.

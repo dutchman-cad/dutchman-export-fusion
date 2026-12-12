@@ -43,6 +43,104 @@ def _target_point(definition):
     return units.point3_mm(point)
 
 
+def _revolve_target_point(definition):
+    """Read point targets without substituting a plane's arbitrary origin."""
+    extent = type_name(definition)
+    try:
+        target = getattr(definition, "entity", None)
+        if target is None:
+            target = getattr(definition, "toEntity", None)
+    except RuntimeError:
+        raise Unsupported(f"revolve extent {extent}: target entity is unavailable before the feature") from None
+    kind = type_name(target) or ("missing target" if target is None else "unknown target kind")
+    prefix = f"revolve extent {extent}: target {kind}"
+    try:
+        return _target_point(definition)
+    except RuntimeError:
+        raise Unsupported(prefix + ": evaluated geometry is unavailable before the feature") from None
+    except Unsupported as exc:
+        if "offset" in str(exc):
+            raise Unsupported(prefix + ": " + str(exc)) from None
+        raise Unsupported(
+            prefix + ": to-object face or plane termination has no evaluated point for the "
+            "SolidCraft point-target mapping; planes require a plane through the revolve axis"
+        ) from None
+
+
+def _revolve_plane_angle(definition, sketch, refs, axis_model):
+    """Solve n·(a + R(axis, theta)(p-a) - origin) = 0 exactly.
+
+    Linear profile boundaries attain extrema at vertices. Only a unique
+    contact angle is accepted; curved boundaries need a separate solver.
+    """
+    target = getattr(definition, "entity", None) or getattr(definition, "toEntity", None)
+    if type_name(target) != "ConstructionPlane":
+        return None
+    prefix = "revolve target ConstructionPlane: "
+    def refuse(reason):
+        raise Unsupported(prefix + reason)
+    try:
+        plane = target.geometry
+        origin = units.point3_mm(plane.origin)
+        normal = geometry.normalize(units.vector3(plane.normal))
+    except (AttributeError, RuntimeError, ValueError):
+        refuse("evaluated plane is unavailable")
+    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+        refuse("offset termination is unsupported")
+    if getattr(definition, "matchShape", False):
+        refuse("matchShape termination is unsupported")
+    lines = {line["id"]: line for line in sketch["lines"]}
+    axis = lines[axis_model["entity"]]
+    frame = sketch["plane"]
+    def world(p):
+        return [frame["origin"][i] + p[0]*frame["x_dir"][i] + p[1]*frame["y_dir"][i] for i in range(3)]
+    dot = lambda a, b: sum(x*y for x, y in zip(a, b))
+    sub = lambda a, b: [x-y for x, y in zip(a, b)]
+    a = world(axis["start"])
+    direction = geometry.normalize(sub(world(axis["end"]), a))
+    distance = dot(normal, sub(a, origin))
+    if abs(dot(normal, direction)) < 1e-9 and abs(distance) < 1e-7:
+        refuse("target plane contains the axis")
+    roots = []
+    initial = []
+    for ref in refs:
+        for loop in ref["loops"]:
+            for cid in loop["curves"]:
+                if cid not in lines:
+                    refuse("curved profile requires an exact plane-contact solver")
+                for endpoint in ("start", "end"):
+                    v = sub(world(lines[cid][endpoint]), a)
+                    axial = dot(v, direction)
+                    radial = [v[i]-axial*direction[i] for i in range(3)]
+                    cross = [direction[1]*radial[2]-direction[2]*radial[1],
+                             direction[2]*radial[0]-direction[0]*radial[2],
+                             direction[0]*radial[1]-direction[1]*radial[0]]
+                    c = distance + axial*dot(normal, direction)
+                    x, y = dot(normal, radial), dot(normal, cross)
+                    initial.append(c+x)
+                    radius = math.hypot(x, y)
+                    if radius < 1e-10:
+                        if abs(c) < 1e-7:
+                            refuse("profile touches the plane at every angle")
+                        continue
+                    ratio = -c/radius
+                    if abs(ratio) > 1+1e-10:
+                        continue
+                    phase = math.atan2(y, x)
+                    delta = math.acos(max(-1, min(1, ratio)))
+                    for root in (phase+delta, phase-delta):
+                        angle = math.degrees(root) % 360
+                        if not any(abs(angle-other) < 1e-7 for other in roots):
+                            roots.append(angle)
+    if initial and min(initial) <= 1e-7 and max(initial) >= -1e-7:
+        refuse("profile already intersects the target plane")
+    if not roots:
+        refuse("target plane is never reached by the swept profile")
+    if len(roots) != 1:
+        refuse("profile meets the target plane at multiple ambiguous angles")
+    return roots[0]
+
+
 def _profile_refs(profile_or_collection, ctx):
     """Return (sketch timeline id, [profile refs]) for one or more profiles."""
     profiles = items(profile_or_collection)
@@ -81,9 +179,16 @@ def _profile_refs(profile_or_collection, ctx):
         # A centroid is an exact region pick only when it is inside that profile.
         # Fusion provides the centroid in sketch coordinates. Keep loop picks for
         # holes and other regions whose centroid can lie outside the material.
-        if len(loops) == 1 and hasattr(prof, "areaProperties") and _centroid_inside(prof):
-            center = prof.areaProperties().centroid
-            ref["point"] = [units.cm_to_mm(center.x), units.cm_to_mm(center.y)]
+        if len(loops) == 1:
+            try:
+                if _centroid_inside(prof):
+                    center = prof.areaProperties().centroid
+                    ref["point"] = [units.cm_to_mm(center.x), units.cm_to_mm(center.y)]
+            except Exception:
+                # Area properties and curve evaluators are optional. The exact
+                # loop references above already identify the region, including
+                # while Fusion cannot evaluate a rolled-back profile.
+                pass
         refs.append(ref)
     return sketch_id, refs
 
@@ -119,7 +224,12 @@ def _dist_mm(defn):
 
 def _body_name(feature):
     bodies = items(getattr(feature, "bodies", None))
-    return str(bodies[0].name) if len(bodies) == 1 and int(feature.operation) in (3, 4) else None
+    if len(bodies) == 1 and int(feature.operation) in (3, 4):
+        name = getattr(bodies[0], "name", None)
+        if not name:
+            raise Unsupported("new body has no readable BRepBody.name for exact identity")
+        return str(name)
+    return None
 
 
 def extract_extrude(feature, tid, name, suppressed, ctx):
@@ -127,25 +237,37 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isThinExtrude", False)):
         thickness = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessOne", None), 0.0))
         location = getattr(feature, "thinExtrudeWallLocationOne", None)
-        # Only centered walls have orientation-independent equivalence. Fusion's
-        # side-one convention has not been verified against profile loop winding.
+        if location is None:
+            raise Unsupported("thin extrude: evaluated wall location one is unavailable")
+        # Read the feature's evaluated properties, not an input or extent
+        # definition. Do not infer enum values from their integer ordinals.
         try:
             import adsk.fusion
-            # Fusion exposes the plural enum. Keep the older spelling for
-            # API shims that already exported centered walls successfully.
-            locations = getattr(adsk.fusion, "ThinExtrudeWallLocations", None)
-            if locations is None:
-                locations = adsk.fusion.ThinExtrudeWallLocation
-            centered = locations.CenterThinExtrudeWallLocation
-        except (ImportError, AttributeError):
+        except ImportError:
             raise Unsupported("thin extrude: Fusion wall-location enum is unavailable") from None
-        if location != centered:
-            raise Unsupported("thin extrude: one-sided wall orientation versus profile loop winding is unverified")
+        values = {}
+        for enum_name in ("ThinExtrudeWallLocation", "ThinExtrudeWallLocations"):
+            enum = getattr(adsk.fusion, enum_name, None)
+            for side, members in (
+                ("center", ("Center", "CenterThinExtrudeWallLocation")),
+                ("side_one", ("Side1", "Side1ThinExtrudeWallLocation")),
+                ("side_two", ("Side2", "Side2ThinExtrudeWallLocation")),
+            ):
+                for member in members:
+                    value = getattr(enum, member, None)
+                    if value is not None:
+                        values.setdefault(side, []).append(value)
+        if not values:
+            raise Unsupported("thin extrude: Fusion wall-location enum is unavailable")
+        if location not in values.get("center", []):
+            if any(location in values.get(side, []) for side in ("side_one", "side_two")):
+                raise Unsupported("thin extrude: one-sided wall orientation versus profile loop winding is unverified")
+            raise Unsupported("thin extrude: evaluated wall location one is not a recognized Fusion enum value")
         if thickness <= 0:
             raise Unsupported("thin extrude: evaluated wall thickness is missing or nonpositive")
         if bool(getattr(feature, "hasTwoExtents", False)):
             second = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessTwo", None), 0.0))
-            if second != thickness or getattr(feature, "thinExtrudeWallLocationTwo", None) != centered:
+            if second != thickness or getattr(feature, "thinExtrudeWallLocationTwo", None) not in values.get("center", []):
                 raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
         thin = {"thickness_mm": thickness, "side": "center"}
     sketch_id, refs = _profile_refs(feature.profile, ctx)
@@ -276,7 +398,13 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
     if two and extent["type"] != "two_sides" and (taper or taper2):
-        raise Unsupported("extrude: tapered two-sided through-all extent")
+        # SolidCraft 0.61 exposes taper2 only for a distance second side;
+        # through_all2 explicitly refuses draft. Do not replace through-all
+        # with a guessed distance or collapse independent angles to one taper.
+        raise Unsupported(
+            "extrude: independent tapers on two through-all sides are unsupported by "
+            "SolidCraft 0.61 (through_all2 does not support taper2)"
+        )
 
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
@@ -321,9 +449,11 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
+        angle = _revolve_plane_angle(definition, ctx.sketch_entries[sketch_id], refs, axis_model)
+        extent = ({"angle_deg": angle} if angle is not None else
+                  {"to_point_mm": _revolve_target_point(definition), "angle_deg": 360})
         return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
-                "sketch": sketch_id, "profiles": refs, "axis": axis_model,
-                "to_point_mm": _target_point(definition), "angle_deg": 360,
+                "sketch": sketch_id, "profiles": refs, "axis": axis_model, **extent,
                 "operation": operation, "body_name": _body_name(feature)}
     extent_name = type_name(definition)
     if extent_name and extent_name not in (
@@ -397,6 +527,9 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     for index, entry in enumerate(items(feature.path)):
         curve = getattr(entry, "entity", None)
         parent = getattr(curve, "parentSketch", None)
+        if parent is not None and bool(getattr(parent, "is3D", False)):
+            raise Unsupported("sweep path 3D sketch curve " + type_name(curve) +
+                              " has no exact SolidCraft 0.61 sketch mapping")
         sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
         eid = ctx.entity_ids.get(token(curve))
         ref = getattr(ctx, "base_edge_refs", {}).get(token(curve))
@@ -431,8 +564,17 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
 
 
 def extract_fillet(feature, tid, name, suppressed, ctx):
+    # SolidCraft's curvature section is restricted to straight edges between
+    # planar faces, with an equivalent circular setback. Fusion section/radius
+    # equivalence has not been established; corner="g2" is a different option.
+    g2_reason = ("curvature (G2) fillet: exact Fusion section and radius mapping "
+                 "to SolidCraft 0.61 curvature fillets is not supported yet "
+                 "(straight edges between planar faces only); Fusion blend shape has no exact SolidCraft quintic mapping")
     if bool(getattr(feature, "isG2", False)):
-        raise Unsupported("curvature (G2) fillet continuity: Fusion blend shape has no exact SolidCraft quintic mapping")
+        raise Unsupported(g2_reason)
+    for edge_set in items(feature.edgeSets):
+        if int(getattr(edge_set, "continuity", 1) or 1) != 1:
+            raise Unsupported(g2_reason)
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
         corners = items(_required(feature, "setbackVertices"))
@@ -463,8 +605,6 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                 raise Unsupported("VariableRadiusFilletEdgeSet: evaluated endpoint radii unavailable")
             options.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
                            start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
-        if int(getattr(es, "continuity", 1) or 1) != 1:
-            raise Unsupported("curvature (G2) fillet continuity: Fusion blend shape has no exact SolidCraft quintic mapping")
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
@@ -692,6 +832,20 @@ def extract_move(feature, tid, name, suppressed, ctx):
             "bodies": [str(e.name) for e in entities], "matrix": matrix}
 
 
+def extract_split_face(feature, tid, name, suppressed, ctx):
+    """Refuse until tool semantics and pre-split face picks can be preserved."""
+    tool = getattr(feature, "splittingTool", None)
+    if tool is None:
+        raise Unsupported("split face: splittingTool is unavailable; tool type cannot be determined")
+    tool_type = type_name(tool)
+    if not tool_type:
+        raise Unsupported("split face: splittingTool.objectType is unavailable; tool type cannot be determined")
+    raise Unsupported(
+        f"split face with {tool_type} tool: exact tool projection, extension, and "
+        "target-face selection are not supported yet"
+    )
+
+
 def extract_split(feature, tid, name, suppressed, ctx):
     tool = getattr(feature, "splittingTool", None)
     plane = getattr(tool, "geometry", None)
@@ -807,18 +961,36 @@ def extract_joint(feature, tid, name, suppressed, ctx):
     raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
 
 
-def _pattern_selection(feature):
-    entities = items(feature.inputEntities)
-    if not entities or any(not getattr(e, 'name', None) for e in entities):
+def _pattern_selection(feature, allow_components=False):
+    selections = getattr(feature, 'inputEntities', None)
+    if selections is None:
+        raise Unsupported('pattern inputEntities unavailable')
+    entities = items(selections)
+    kinds = [type_name(e) for e in entities]
+    # Refuse geometry and assembly selections before requiring seed names:
+    # faces need not have names, and occurrences cannot map to body copies.
+    refused = []
+    if 'BRepFace' in kinds:
+        refused.append('face')
+    if 'Occurrence' in kinds and not (allow_components and all(k == 'Occurrence' for k in kinds)):
+        refused.append('occurrence')
+    if refused:
+        raise Unsupported('pattern ' + ' and '.join(refused) + ' selections are not supported (mixed or unsupported kinds: ' + ', '.join(sorted(set(kinds))) + '); ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
+    if not entities:
         raise Unsupported('pattern requires named seed selections')
-    if all(type_name(e) == 'BRepBody' for e in entities):
+    if allow_components and all(kind == 'Occurrence' for kind in kinds):
+        key = 'components'
+    elif all(kind == 'BRepBody' for kind in kinds):
         key = 'bodies'
-    elif all(type_name(e).endswith('Feature') for e in entities):
+    elif all(kind.endswith('Feature') for kind in kinds):
         key = 'features'
+    elif all(kind == 'BRepBody' or kind.endswith('Feature') for kind in kinds):
+        raise Unsupported('pattern mixed body and feature selections are not supported; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
     else:
-        raise Unsupported('pattern mixed, face, or occurrence selections: ' +
-                          ', '.join(type_name(e) + ' ' + str(e.name) for e in entities) +
-                          '; SolidCraft requires a homogeneous named feature, body, or component selection')
+        raise Unsupported('pattern unsupported selection types: ' + ', '.join(sorted(set(kinds))) +
+                          '; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
+    if any(not getattr(e, 'name', None) for e in entities):
+        raise Unsupported('pattern requires named seed selections')
     if items(getattr(feature, 'suppressedElements', None)):
         raise Unsupported('pattern suppressed elements')
     return {key: [str(e.name) for e in entities], 'join': key == 'features'}
@@ -843,10 +1015,16 @@ def _pattern_axis(entity):
     return direction, origin
 
 
+# adsk.fusion.PatternDistanceType
+_PATTERN_EXTENT = 0
+_PATTERN_SPACING = 1
+
+
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
     params = _pattern_selection(feature)
+    # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
-    if distance_type not in (0, 1):
+    if distance_type not in (_PATTERN_EXTENT, _PATTERN_SPACING):
         raise Unsupported('rectangular pattern unknown distance mode')
     for suffix, index in [('One', 1), ('Two', 2)]:
         count = _pattern_count(getattr(feature, 'quantity' + suffix, 1))
@@ -864,8 +1042,9 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
         if distance < 0:
             direction = geometry.negate(direction)
         params.update({f'dir{index}': direction, f'count{index}': count,
-                       f'distance{index}': 'count_spacing' if distance_type == 0 else 'count_extent',
-                       ('spacing' if distance_type == 0 else 'extent') + str(index): units.cm_to_mm(abs(distance))})
+                       f'distance{index}': 'count_spacing' if distance_type == _PATTERN_SPACING else 'count_extent',
+                       ('spacing' if distance_type == _PATTERN_SPACING else 'extent') + str(index):
+                           units.cm_to_mm(abs(distance))})
     params['name'] = name
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
             'suppressed': suppressed, 'parameters': params}
@@ -873,7 +1052,7 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
 
 def extract_circular_pattern(feature, tid, name, suppressed, ctx):
     import math
-    params = _pattern_selection(feature)
+    params = _pattern_selection(feature, allow_components=True)
     if bool(getattr(feature, 'isSymmetric', False)):
         raise Unsupported('circular pattern symmetric distribution')
     direction, origin = _pattern_axis(feature.axis)
@@ -920,18 +1099,19 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
         delta = [-v for v in delta]
     distance = param_value(getattr(feature, 'distance', None))
     mode = getattr(feature, 'patternDistanceType', None)
-    if mode not in (0, 1):
+    if mode not in (_PATTERN_EXTENT, _PATTERN_SPACING):
         raise Unsupported('PathPatternFeature patternDistanceType')
     if distance is None or not math.isfinite(distance):
         raise Unsupported('PathPatternFeature distance: missing or non-finite')
     count = _pattern_count(feature.quantity)
-    extent = abs(distance) * (count - 1) if mode == 0 else abs(distance)
+    extent = abs(distance) * (count - 1) if mode == _PATTERN_SPACING else abs(distance)
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
     params = _pattern_selection(feature)
     params.update({'dir1': [v / length * (-1 if distance < 0 else 1) for v in delta],
-                   'count1': count, 'distance1': 'count_spacing' if mode == 0 else 'count_extent',
-                   ('spacing1' if mode == 0 else 'extent1'): units.cm_to_mm(abs(distance)),
+                   'count1': count,
+                   'distance1': 'count_spacing' if mode == _PATTERN_SPACING else 'count_extent',
+                   ('spacing1' if mode == _PATTERN_SPACING else 'extent1'): units.cm_to_mm(abs(distance)),
                    'name': name})
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
             'suppressed': suppressed, 'parameters': params}
@@ -1036,18 +1216,20 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     modeled = _required(feature, 'isModeled')
     if not isinstance(modeled, bool):
         raise Unsupported(f'ThreadFeature {name}: unknown isModeled')
-    # These catalogue families use designations understood by SolidCraft 0.61.
-    # Do not infer another family's profile from its diameter.
+    # These catalogues use designations accepted by solid.thread; do not
+    # convert inch sizes to metric or infer a series from the face diameter.
     standard = str(_required(info, 'threadType'))
     if standard not in ('ISO Metric profile', 'ANSI Unified Screw Threads'):
         raise Unsupported(f'ThreadFeature {name}: standard {standard}')
-    # Fusion exposes the source cylinders here; retain older snapshot readers.
-    source_faces = getattr(feature, 'inputCylindricalFaces', None)
-    if source_faces is None:
-        source_faces = _required(feature, 'threadedFaces')
-    faces = items(source_faces)
+    faces_value = getattr(feature, 'inputCylindricalFaces', None)
+    if faces_value is None:
+        faces_value = getattr(feature, 'threadedFaces', None)
+    if faces_value is None:
+        raise Unsupported(f'ThreadFeature {name}: cylindrical face selection unavailable '
+                          '(missing inputCylindricalFaces and threadedFaces)')
+    faces = items(faces_value)
     if not faces:
-        raise Unsupported(f'ThreadFeature {name}: no threadedFaces')
+        raise Unsupported(f'ThreadFeature {name}: no threadedFaces (empty cylindrical face selection)')
     picks = []
     for face in faces:
         if type_name(face.geometry) != 'Cylinder':
@@ -1189,17 +1371,26 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     if connectors:
         options['connectors'] = connectors
     sections = []
-    for section in items(feature.loftSections):
-        if not hasattr(section, 'continuity') or int(section.continuity) not in (0, 1, 2):
-            raise Unsupported('LoftFeature end continuity/direction requires evaluated section conditions')
+    ends = items(feature.loftSections)
+    for index, section in enumerate(ends):
+        location = ('start' if index == 0 else
+                    'end' if index == len(ends) - 1 else 'interior')
+        continuity = getattr(section, 'continuity', None)
+        if continuity is None:
+            raise Unsupported(f'LoftFeature {location} condition unavailable: '
+                              'LoftSection.continuity is not exposed; '
+                              'cannot establish a free end')
+        # SolidCraft g1/g2 are relative to an extrusion normal to the
+        # section plane. A Fusion enum alone does not establish that reference
+        # or its direction/weight; passing its integer through would change
+        # the shape. Only the free (0) condition has an exact mapping here.
+        if continuity != 0:
+            raise Unsupported(f'LoftFeature {location} condition {continuity}: '
+                              'non-free continuity/direction is not supported; '
+                              'requires evaluated reference geometry, direction, '
+                              'and weight for solid.loft continuity or leave')
         sid, refs = _profile_refs(section.profile, ctx)
         sections.append({'sketch': sid, 'profiles': refs})
-    ends = items(feature.loftSections)
-    continuity = ['g' + str(int(end.continuity)) for end in (ends[0], ends[-1])] if ends else []
-    if any(c != 'g0' for c in continuity):
-        if guides.count or connectors:
-            raise Unsupported('LoftFeature continuity with guides/connectors: solid.loft cannot combine them')
-        options['continuity'] = continuity
     if connectors and any(len(c) != len(sections) for c in connectors):
         raise Unsupported('LoftFeature connector must select every section')
     if len(sections) < 2:
@@ -1259,8 +1450,8 @@ def extract_press_pull(feature, tid, name, suppressed, ctx):
 
 # Fusion sheet metal. FlangeFeature covers three definitions (adsk.fusion
 # FlangeFeatureDefinitionTypes). The base flange maps onto the shared sheet_face
-# kind and the edge flange onto sheet_flange; the contour flange and the other
-# sheet metal features are refused by name.
+# kind, the edge flange onto sheet_flange, and standalone contours onto
+# sheet_contour. Unsupported sheet metal features are refused by name.
 _FLANGE_EDGE, _FLANGE_BASE, _FLANGE_CONTOUR = 1, 2, 3
 _FLANGE_NAMES = {_FLANGE_EDGE: 'edge flange', _FLANGE_BASE: 'base flange', _FLANGE_CONTOUR: 'contour flange'}
 # FlangeHeightDatumTypes: inner faces, outer faces, tangent to bend.
@@ -1268,10 +1459,13 @@ _FLANGE_DATUMS = {0: 'inner', 1: 'outer', 2: 'tangent'}
 # BendPositionTypes. Only the two positions whose volume and extents were
 # checked against Fusion's own bodies are mapped: Inside is SolidCraft's
 # default (outer virtual sharp on the edge) and Start Edge is the bend starting
-# at the edge. Outside, Tangent to Side and the legacy position stay refused.
-_FLANGE_POSITIONS = {2: 'inside', 3: 'outside'}
+# at the edge. Outside is SolidCraft's material_outside: Fusion bodies at 60, 90 and 120
+# degrees match its volume and bounding box. Tangent to Side (differs at 60 degrees) and the
+# legacy position (matches no SolidCraft position) stay refused (docs/fusion-bend-positions.md).
+_FLANGE_POSITIONS = {1: 'material_outside', 2: 'inside', 3: 'outside'}
 _FLANGE_POSITION_NAMES = {0: 'Legacy', 1: 'Outside', 2: 'Inside', 3: 'Start Edge', 4: 'Tangent to Side'}
 _FLANGE_WIDTH_NAMES = {1: 'symmetric', 2: 'two-sided', 3: 'two-offsets'}
+_FLANGE_FULL, _FLANGE_TWO_OFFSETS = 0, 3
 # BendReliefShapes, with names for the refusal text.
 _RELIEF_TEAR = 1
 _RELIEF_NAMES = {0: 'Straight', 1: 'Tear', 2: 'Round'}
@@ -1294,17 +1488,96 @@ def _rule_mm(rule, key):
 
 def extract_sheet_flange(feature, tid, name, suppressed, ctx):
     kind = type_name(feature)
-    definition = getattr(feature, 'definition', None)
-    dtype = getattr(feature, 'definitionType', None)
-    if definition is None or dtype is None:
-        raise Unsupported(f'{kind} {name}: flange definition unavailable')
-    dtype = int(dtype)
+    try:
+        definition = getattr(feature, 'definition', None)
+        dtype = getattr(feature, 'definitionType', None)
+        if definition is None or dtype is None:
+            raise Unsupported(f'{kind} {name}: flange definition unavailable')
+        dtype = int(dtype)
+    except Unsupported:
+        raise
+    except Exception:
+        raise Unsupported(f'{kind} {name}: flange definition could not be read') from None
     if dtype == _FLANGE_BASE:
-        return _extract_base_flange(feature, definition, tid, name, suppressed, ctx)
+        try:
+            return _extract_base_flange(feature, definition, tid, name, suppressed, ctx)
+        except Unsupported:
+            raise
+        except Exception:
+            raise Unsupported('base flange definition orientation or profile loops are unavailable') from None
+    if dtype == _FLANGE_CONTOUR:
+        return extract_sheet_contour(feature, tid, name, suppressed, ctx)
     if dtype == _FLANGE_EDGE:
         return _extract_edge_flange(feature, definition, tid, name, suppressed, ctx)
     raise Unsupported(f'{kind} {name}: {_FLANGE_NAMES.get(dtype, "flange type " + str(dtype))} '
                       'is not mapped onto sheet.flange')
+
+
+def extract_sheet_contour(feature, tid, name, suppressed, ctx):
+    """Read only explicit standalone open-path distance definitions."""
+    prefix = f'{type_name(feature)} {name}: contour flange '
+    definition = getattr(feature, 'definition', None)
+    if definition is None:
+        raise Unsupported(prefix + 'definition unavailable')
+    attached = getattr(definition, 'isEdgeAttached', None)
+    if attached is True:
+        raise Unsupported(prefix + 'edge-attached contour flange is not mapped')
+    if attached is not False:
+        raise Unsupported(prefix + 'standalone attachment state unavailable')
+    if getattr(definition, 'extentType', None) != 0:
+        raise Unsupported(prefix + 'requires an explicit distance extent')
+    direction = getattr(definition, 'extentDirection', None)
+    if direction not in (0, 1, 2):
+        raise Unsupported(prefix + 'width direction unavailable')
+    if getattr(definition, 'orientation', None) != 0:
+        raise Unsupported(prefix + 'only side-one thickness orientation is mapped')
+    path = items(getattr(definition, 'path', None))
+    refs, sid, endpoints = [], None, []
+    for entry in path:
+        curve = getattr(entry, 'entity', None)
+        parent = getattr(curve, 'parentSketch', None)
+        current = ctx.sketch_ids.get(token(parent))
+        eid = ctx.entity_ids.get(token(curve))
+        if (current is None or eid is None or type_name(curve) != 'SketchLine'
+                or bool(getattr(curve, 'isConstruction', False))):
+            raise Unsupported(prefix + 'path requires exported nonconstruction sketch lines')
+        if sid is not None and sid != current:
+            raise Unsupported(prefix + 'path spans multiple sketches')
+        sid = current
+        refs.append(eid)
+        ends = [getattr(curve, key, None) for key in ('startSketchPoint', 'endSketchPoint')]
+        if any(e is None for e in ends):
+            raise Unsupported(prefix + 'path endpoints unavailable')
+        endpoints.append([tuple(round(getattr(e.geometry, a), 9) for a in ('x', 'y', 'z')) for e in ends])
+    if not refs or len(set(refs)) != len(refs):
+        raise Unsupported(prefix + 'empty or repeated path curves')
+    # Require the explicit path order; never reorder or silently reverse curves.
+    if any(a[1] != b[0] for a, b in zip(endpoints, endpoints[1:])):
+        raise Unsupported(prefix + 'path is disconnected or reversed')
+    vertices = [pair[0] for pair in endpoints] + [endpoints[-1][1]]
+    if len(set(vertices)) != len(vertices):
+        raise Unsupported(prefix + 'path must be open without repeated vertices')
+    distance = param_value(getattr(definition, 'distance', None), None)
+    if distance is None or not math.isfinite(distance) or distance <= 0:
+        raise Unsupported(prefix + 'positive distance unavailable')
+    return dict(id=tid, name=name, kind='sheet_contour', suppressed=suppressed,
+                sketch=sid, curves=refs, distance_mm=units.cm_to_mm(distance),
+                reverse=direction == 1, symmetric=direction == 2)
+
+
+def fill_sheet_contour_rule(feature, entry):
+    values = {'name': entry['name']}
+    fill_sheet_face_rule(feature, values)
+    rule = _sheet_rule(feature)
+    if getattr(rule, 'reliefShape', None) != _RELIEF_TEAR:
+        raise Unsupported(f"{type_name(feature)} {entry['name']}: contour flange bend relief requires Tear")
+    for key in ('bendReliefOverride', 'twoBendCornerOverride', 'threeBendCornerOverride'):
+        if _overridden(getattr(feature, key, None)):
+            raise Unsupported(f"{type_name(feature)} {entry['name']}: contour flange {key} is not mapped")
+    entry['rule'] = dict(thickness=values['thickness_mm'], bend_radius=values['bend_radius_mm'],
+                         k_factor=values['k_factor'], unfold_method='k_factor', bend_relief_shape='tear')
+    if 'gap_mm' in values:
+        entry['rule']['gap'] = values['gap_mm']
 
 
 def _extract_base_flange(feature, definition, tid, name, suppressed, ctx):
@@ -1323,20 +1596,71 @@ def _extract_base_flange(feature, definition, tid, name, suppressed, ctx):
 
 
 def fill_sheet_face_rule(feature, entry):
+    """Read rule properties defensively; they may not evaluate after rollback."""
+    try:
+        _fill_sheet_face_rule(feature, entry)
+    except Unsupported:
+        raise
+    except Exception as error:
+        reason = str(error).strip().splitlines()[0][:160] if str(error).strip() else ''
+        detail = f'{type(error).__name__}: {reason}' if reason else type(error).__name__
+        raise Unsupported('base flange sheet metal rule thickness, bend radius, or K-factor '
+                          f'could not be read (Fusion reported {detail})') from None
+
+
+def _fill_sheet_face_rule(feature, entry):
     """Set the base flange's thickness, bend radius and K-factor from the active rule."""
     kind, name = type_name(feature), entry['name']
     rule = _sheet_rule(feature)
     if rule is None:
         raise Unsupported(f'{kind} {name}: the sheet metal rule is unavailable')
-    override = getattr(getattr(feature, 'definition', None), 'bendRadiusOverride', None)
     thickness = _rule_mm(rule, 'thickness')
     radius = _rule_mm(rule, 'bendRadius')
-    k = getattr(rule, 'kFactor', None)
-    if thickness is None or radius is None or k is None or thickness <= 0 or radius < 0 or not 0 <= float(k) <= 1:
+    k = param_value(getattr(rule, 'kFactor', None))
+    if thickness is None or radius is None or k is None or not math.isfinite(thickness) or not math.isfinite(radius) or thickness <= 0 or radius < 0 or not 0 <= float(k) <= 1:
         raise Unsupported(f'{kind} {name}: the sheet metal rule thickness, bend radius, or K-factor is unavailable')
-    if _overridden(getattr(feature, 'bendRadiusOverride', None)) or _overridden(override):
+    if _base_override(feature) or _base_override(getattr(feature, 'definition', None)):
         raise Unsupported(f'{kind} {name}: a bend radius override on a base flange is not mapped')
-    entry.update(thickness_mm=thickness, bend_radius_mm=radius, k_factor=float(k))
+    bodies = items(getattr(feature, 'bodies', None))
+    if len(bodies) != 1 or not getattr(bodies[0], 'name', None):
+        raise Unsupported(f'{kind} {name}: base flange body identity not supported yet; '
+                          'expected one named result body')
+    entry.update(thickness_mm=thickness, bend_radius_mm=radius, k_factor=float(k),
+                 body_name=str(bodies[0].name))
+    # SolidCraft closes flange corners with the gap of the rule the base was made with,
+    # not the flange's, and uses its own default when the base rule names none.
+    gap = _rule_mm(rule, 'gap')
+    if gap is not None and math.isfinite(gap) and gap >= 0:
+        entry['gap_mm'] = gap
+    if getattr(rule, 'reliefShape', None) == 0:
+        width, depth = (_rule_mm(rule, key) for key in ('reliefWidth', 'reliefDepth'))
+        if any(v is None or not math.isfinite(v) or v <= 0 for v in (width, depth)):
+            raise Unsupported(f'{kind} {name}: bend relief Straight dimensions are not supported yet')
+        entry.update(bend_relief_shape='rectangular', relief_width_mm=width, relief_depth_mm=depth)
+
+
+def _rule_signature(rule):
+    if rule is None:
+        return None
+    return (getattr(rule, 'id', None) or getattr(rule, 'name', None),
+            _rule_mm(rule, 'thickness'), _rule_mm(rule, 'bendRadius'),
+            param_value(getattr(rule, 'kFactor', None)),
+            getattr(rule, 'reliefShape', None), _rule_mm(rule, 'reliefWidth'),
+            _rule_mm(rule, 'reliefDepth'), _rule_mm(rule, 'gap'))
+
+
+def _base_override(owner):
+    """True when a base flange reports an active bend radius override.
+
+    Fusion raises on base flanges instead of returning an override ("Base flanges do not
+    support sheet metal rule overrides"), so a failed read means there is no override.
+    """
+    if owner is None:
+        return False
+    try:
+        return _overridden(getattr(owner, 'bendRadiusOverride', None))
+    except Exception:
+        return False
 
 
 def _overridden(override):
@@ -1412,23 +1736,37 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     position = _FLANGE_POSITIONS.get(int(definition.bendPositionType))
     if position is None:
         label = _FLANGE_POSITION_NAMES.get(int(definition.bendPositionType), str(definition.bendPositionType))
-        raise Unsupported(f'{kind} {name}: bend position {label} is not mapped')
+        raise Unsupported(f'{kind} {name}: bend position {label} is not supported yet')
     datum = _FLANGE_DATUMS.get(int(definition.heightDatumType))
     if datum is None:
         raise Unsupported(f'{kind} {name}: height datum {definition.heightDatumType} is not mapped')
     for label, override in (('two-bend corner', 'twoBendCornerOverride'),
                             ('three-bend corner', 'threeBendCornerOverride')):
-        if _overridden(getattr(feature, override, None)):
-            raise Unsupported(f'{kind} {name}: a {label} override is not mapped')
+        # Some API versions expose overrides on the definition. Never treat an
+        # override object with an unreadable state as an inactive override.
+        for owner in (feature, definition):
+            value = getattr(owner, override, None)
+            if value is None:
+                continue
+            active = getattr(value, 'isOverridden', None)
+            if active is None:
+                raise Unsupported(f'{kind} {name}: {label} override state is unavailable')
+            if bool(active) and override == 'threeBendCornerOverride':
+                raise Unsupported(
+                    f'{kind} {name}: a {label} override is not mapped; '
+                    f"shape { {0: 'no replacement', 1: 'intersection', 2: 'full round', 3: 'round with radius'}.get(getattr(value, 'shape', None), 'unavailable') }; "
+                    'its corner relief shape and size have no verified exact mapping to '
+                    'SolidCraft corner_relief_shape and corner_relief')
     edge_defs = items(definition.edgeDefinitions)
     if not edge_defs:
         raise Unsupported(f'{kind} {name}: no resolved flange edges')
-    points, ends, edges = [], [], []
+    points, ends, edges, widths = [], [], [], []
     for edge_def in edge_defs:
         width = int(getattr(edge_def, 'widthType', -1))
-        if width != 0:
+        if width not in (_FLANGE_FULL, _FLANGE_TWO_OFFSETS):
             raise Unsupported(f'{kind} {name}: a {_FLANGE_WIDTH_NAMES.get(width, "partial")} width flange '
-                              'is not mapped; only the full edge width is')
+                              'is not supported yet; only the full edge and two-offsets widths are')
+        widths.append(width)
         edge = getattr(edge_def, 'edge', None)
         if edge is None or type_name(edge) != 'BRepEdge' or getattr(edge, 'pointOnEdge', None) is None:
             raise Unsupported(f'{kind} {name}: flange edge pick is not a resolved edge')
@@ -1439,11 +1777,11 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
         ends.append(edge_ends)
         edges.append(edge)
     seen = set()
+    meeting = False
     for pair in ends:
         for key in pair:
             if key in seen:
-                raise Unsupported(f'{kind} {name}: flanges on edges that meet at a corner are not mapped; '
-                                  'the corner treatment is not reproduced exactly')
+                meeting = True
             seen.add(key)
     height = units.cm_to_mm(param_value(definition.distance))
     angle = units.rad_to_deg(param_value(definition.angle))
@@ -1467,7 +1805,30 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     else:
         rule = _sheet_rule(feature)
         shape = int(getattr(rule, 'reliefShape', -1)) if rule is not None else -1
-    if shape != _RELIEF_TEAR:
+    partial = _FLANGE_TWO_OFFSETS in widths
+    if partial and meeting:
+        raise Unsupported(f'{kind} {name}: a two-offsets width on flange edges that meet at a corner '
+                          'is not supported yet')
+    if partial and shape not in (_RELIEF_TEAR, 0):
+        raise Unsupported(f'{kind} {name}: a two-offsets width with bend relief '
+                          f'{_RELIEF_NAMES.get(shape, "shape " + str(shape))} is not supported yet; only Tear is')
+    straight = partial and shape == 0
+    if straight:
+        rule = _sheet_rule(feature)
+        signature = _rule_signature(rule)
+        body_names = {getattr(getattr(edge, 'body', None), 'name', None) for edge in edges}
+        candidates = [base for base in ctx.sheet_bases
+                      if base.get('body_name') in body_names]
+        records = getattr(ctx, 'sheet_rule_records', {})
+        if (_overridden(relief_override) or len(candidates) != 1
+                or signature[0] is None
+                or records.get(candidates[0]['id']) != signature):
+            raise Unsupported(f'{kind} {name}: a two-offsets width with bend relief Straight '
+                              'is not supported yet with a different or unverified base rule or override')
+        width, depth = signature[5:7]
+        if any(v is None or not math.isfinite(v) or v <= 0 for v in (width, depth)):
+            raise Unsupported(f'{kind} {name}: bend relief Straight dimensions are not supported yet')
+    if shape != _RELIEF_TEAR and not straight:
         # A relief is only cut where the sheet runs on past the bend's end. With the
         # flange on a full edge ending at free corners of the sheet there is none,
         # so the shape cannot change the body. Anything else is refused.
@@ -1480,12 +1841,243 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     p = dict(type='edge', name=name, edges=points, height=height, angle=angle, radius=radius,
              position=position, height_from=datum, flip=bool(definition.isFlipped),
              bend_relief_shape='tear')
-    return _native_item(tid, name, suppressed, 'sheet_flange', p)
+    entry = _native_item(tid, name, suppressed, 'sheet_flange', p)
+    if straight:
+        entry['parameters']['bend_relief_shape'] = 'rectangular'
+        entry['relief_rule'] = dict(thickness=signature[1], bend_radius=signature[2],
+                                    k_factor=signature[3], unfold_method='k_factor',
+                                    bend_relief_shape='rectangular', relief_width=width, relief_depth=depth)
+    if partial:
+        entry['_width'] = _flange_width_picks(f'{kind} {name}: a two-offsets width', feature, edges, radius)
+    if meeting:
+        _fill_flange_corner(feature, definition, entry, radius)
+    return entry
+
+
+def _xyz_mm(point):
+    return [units.cm_to_mm(getattr(point, axis)) for axis in ('x', 'y', 'z')]
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _sub(a, b):
+    return [x - y for x, y in zip(a, b)]
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _flange_width_picks(prefix, feature, edges, radius):
+    """What a partial width needs from the model as it stands before the flange."""
+    rule = _sheet_rule(feature)
+    thickness = _rule_mm(rule, 'thickness') if rule is not None else None
+    if thickness is None or thickness <= 0:
+        raise Unsupported(f'{prefix} is not supported yet without the sheet metal rule thickness')
+    picks = []
+    for edge in edges:
+        start, end = _xyz_mm(edge.startVertex.geometry), _xyz_mm(edge.endVertex.geometry)
+        # The wall face is the thin one at the edge; the other face is the sheet's plate face.
+        wall = _wall_normal(edge)
+        plate = None
+        faces = items(getattr(edge, 'faces', None))
+        if wall is not None:
+            face = max(faces, key=lambda f: f.area)
+            evaluator = getattr(face, 'evaluator', None)
+            if evaluator is not None:
+                ok, normal = evaluator.getNormalAtPoint(edge.pointOnEdge)
+                plate = [normal.x, normal.y, normal.z] if ok else None
+        picks.append(dict(start=start, end=end, wall=wall, plate=plate))
+    return dict(picks=picks, radius=radius, thickness=thickness)
+
+
+def _bend_span(prefix, faces, picks, index, radius, thickness):
+    """The stretch of one edge the new bend covers, in mm from the edge's start."""
+    def axis_distance(point, pick):
+        along = _sub(pick['end'], pick['start'])
+        offset = _sub(point, pick['start'])
+        t = _dot(offset, along) / _dot(along, along)
+        foot = _sub(offset, [t * c for c in along])
+        return math.sqrt(_dot(foot, foot))
+
+    pick = picks[index]
+    along = _sub(pick['end'], pick['start'])
+    length = math.sqrt(_dot(along, along))
+    along = [c / length for c in along]
+    wanted = [r for r in (radius, radius + thickness) if r > 1e-6]
+    spans = {r: [] for r in wanted}
+    for face in faces:
+        surface = getattr(face, 'geometry', None)
+        if surface is None or type_name(surface) != 'Cylinder':
+            continue
+        axis = [surface.axis.x, surface.axis.y, surface.axis.z]
+        if math.sqrt(_dot(_cross(axis, along), _cross(axis, along))) > 1e-6:
+            continue
+        match = [r for r in wanted if abs(units.cm_to_mm(surface.radius) - r) < 1e-4]
+        origin = _xyz_mm(surface.origin)
+        if not match or min(range(len(picks)), key=lambda i: axis_distance(origin, picks[i])) != index:
+            continue
+        stations = [_dot(_sub(_xyz_mm(v.geometry), pick['start']), along) for v in items(face.vertices)]
+        if stations:
+            spans[match[0]].append((min(stations), max(stations)))
+    found = [span for r in wanted for span in spans[r]]
+    if not all(spans.values()) or any(abs(a - b) > 1e-3 for span in found for a, b in zip(span, found[0])):
+        raise Unsupported(f'{prefix} is not supported yet where the bend faces do not give one stretch of the edge')
+    low, high = found[0]
+    if low < -1e-3 or high > length + 1e-3 or high - low <= 1e-3:
+        raise Unsupported(f'{prefix} is not supported yet where the bend runs past its edge')
+    return [round(max(low, 0.0), 6), round(max(length - high, 0.0), 6)]
+
+
+def _starts_at_edge_start(prefix, pick, thickness, ctx):
+    """True when SolidCraft's start of this edge is Fusion's start vertex.
+
+    SolidCraft measures start_setback from the end met first walking along the edge with
+    the sheet on the left, seen from the side the base flange's thickness grew to.
+    """
+    refused = f'{prefix} with unequal offsets is not supported yet except on the outline of a base flange'
+    if pick['wall'] is None or pick['plate'] is None:
+        raise Unsupported(refused)
+    found = set()
+    for base in ctx.sheet_bases:
+        sketch = ctx.sketch_entries.get(base['sketch'])
+        if sketch is None or abs(base['thickness_mm'] - thickness) > 1e-6:
+            continue
+        plane = sketch['plane']
+        x, y = plane['x_dir'], plane['y_dir']
+        normal = _cross(x, y)
+        flat = []
+        for key in ('start', 'end'):
+            offset = _sub(pick[key], plane['origin'])
+            flat.append((_dot(offset, x), _dot(offset, y), _dot(offset, normal)))
+        height = flat[0][2]
+        facing = _dot(pick['plate'], normal)
+        if abs(flat[1][2] - height) > 1e-3 or abs(abs(facing) - 1) > 1e-6:
+            continue
+        # An edge on the sketch plane has its plate face looking away from the growth
+        # direction; an edge a thickness away has it looking along it.
+        if abs(height) <= 1e-3:
+            up = -1 if facing > 0 else 1
+        elif abs(abs(height) - thickness) <= 1e-3 and (height > 0) == (facing > 0):
+            up = 1 if facing > 0 else -1
+        else:
+            continue
+        if not any(_on_segment(flat, line) for line in sketch['lines'] if not line['construction']):
+            continue
+        inward = [-c for c in pick['wall']]
+        walk = _dot(_cross(inward, [up * c for c in normal]), _sub(pick['end'], pick['start']))
+        if abs(walk) > 1e-6:
+            found.add(walk > 0)
+    if len(found) != 1:
+        raise Unsupported(refused)
+    return found.pop()
+
+
+def _on_segment(points, line):
+    a, b = line['start'], line['end']
+    along = [b[0] - a[0], b[1] - a[1]]
+    length = math.hypot(*along)
+    if length <= 1e-6:
+        return False
+    for point in points:
+        offset = [point[0] - a[0], point[1] - a[1]]
+        station = (offset[0] * along[0] + offset[1] * along[1]) / length
+        across = (offset[0] * along[1] - offset[1] * along[0]) / length
+        if abs(across) > 1e-3 or station < -1e-3 or station > length + 1e-3:
+            return False
+    return True
+
+
+def fill_sheet_flange_width(feature, entry, ctx):
+    """Read a two-offsets width from the bend Fusion built, just after the feature.
+
+    Measuring the bend faces gives the two setbacks in geometric terms, so they do not
+    depend on how the Fusion definition names or signs its offsets.
+    """
+    data = entry.pop('_width')
+    prefix = f"{type_name(feature)} {entry['name']}: a two-offsets width"
+    picks, radius, thickness = data['picks'], data['radius'], data['thickness']
+    faces = items(getattr(feature, 'faces', None))
+    setbacks = []
+    for index, pick in enumerate(picks):
+        near, far = _bend_span(prefix, faces, picks, index, radius, thickness)
+        if abs(near - far) > 1e-4 and not _starts_at_edge_start(prefix, pick, thickness, ctx):
+            near, far = far, near
+        setbacks.append((near, far))
+    if any(abs(a - b) > 1e-4 for pair in setbacks for a, b in zip(pair, setbacks[0])):
+        raise Unsupported(f'{prefix} that differs between the edges of one flange is not supported yet')
+    entry['parameters'].update(start_setback=setbacks[0][0], end_setback=setbacks[0][1])
+
+
+def _fill_flange_corner(feature, definition, entry, radius):
+    prefix = f"{type_name(feature)} {entry['name']}: two-bend corner "
+    miter = getattr(definition, 'isMiteredCorners', None)
+    if miter is not True:
+        raise Unsupported(prefix + f'isMiteredCorners {miter} is not mapped')
+    rule = _sheet_rule(feature)
+    override = getattr(feature, 'twoBendCornerOverride', None)
+    state = getattr(override, 'isOverridden', None)
+    if state is None:
+        raise Unsupported(prefix + 'override state is unavailable')
+    owner = override if state else rule
+    shape = getattr(owner, 'shape' if state else 'twoBendReliefShape', None)
+    placement = getattr(owner, 'placement' if state else 'twoBendReliefPlacement', None)
+    if shape not in (0, 1, 2, 3) or (shape in (1, 3) and state):
+        label = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend',
+                 4: 'linear weld', 5: 'arc weld', 6: 'laser weld'}.get(shape, 'unavailable')
+        raise Unsupported(prefix + ('trim-to-bend corner relief is not mapped yet; ' if shape == 3 else '')
+                          + f'relief shape {shape} ({label}) is not supported yet: '
+                          'exact relief cut geometry has not been verified')
+    # These are distinct Fusion enums: zero is No for rules, Tangent for overrides.
+    placements = ({0: 'Tangent', 1: 'Intersection', 2: 'Vertex'} if state else
+                  {0: 'No', 1: 'Intersection', 2: 'Tangent', 3: 'Vertex'})
+    if placement != (1 if shape == 1 or (shape == 0 and not state) else 0) or (shape == 0 and state):
+        label = placements.get(placement, 'unavailable')
+        relief = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend'}[shape]
+        source = ' as a corner override' if state and placement == 1 else ''
+        raise Unsupported(prefix + f'{relief} relief placement {placement} ({label}){source} is not supported yet')
+    if shape == 2:
+        # SolidCraft's tear leaves the two bends with a different miter than Fusion's.
+        raise Unsupported(prefix + 'tear relief shape 2 is not supported yet: '
+                          "SolidCraft's bends at the corner differ from Fusion's")
+    gap = _rule_mm(rule, 'gap')
+    thickness = _rule_mm(rule, 'thickness')
+    k = getattr(rule, 'kFactor', None)
+    if shape == 3:
+        # Notch size is T+R; SolidCraft applies the angle-dependent base trim.
+        size = thickness + radius if thickness is not None else None
+    else:
+        size = _rule_mm(owner, 'size' if state else 'twoBendReliefSize')
+    for label, value, positive in (('gap', gap, False), ('thickness', thickness, True),
+                                   ('relief size', size, True)):
+        if value is None or not math.isfinite(value) or (value <= 0 if positive else value < 0):
+            raise Unsupported(prefix + f'{label} {value} is unavailable or invalid')
+    if k is None or not math.isfinite(k) or not 0 <= k <= 1:
+        raise Unsupported(prefix + f'kFactor {k} is unavailable or invalid')
+    if entry['parameters'].get('position') == 'material_outside':
+        # Corner reliefs were measured with Inside and Start Edge bends only.
+        raise Unsupported(prefix + 'a corner relief with bend position Outside is not supported yet')
+    if shape in (0, 1):
+        relief = 'round' if shape == 0 else 'square'
+        if (entry['parameters'].get('position') != 'inside'
+                or entry['parameters'].get('height_from') != 'outer'):
+            raise Unsupported(prefix + f'{relief} relief requires Inside bends and Outer Faces height; not supported yet')
+    if shape == 1 and size < thickness + radius:
+        raise Unsupported(prefix + 'square relief smaller than the bend zone is not supported yet')
+    # The round size is a diameter; nothing smaller than 2(T+R) has a Fusion measurement.
+    if shape == 0 and size < 2 * (thickness + radius) - 1e-6:
+        raise Unsupported(prefix + 'round relief size smaller than twice the thickness plus bend radius '
+                          'is not supported yet')
+    entry['parameters'].update(corner_relief_shape={0: 'round', 1: 'rectangular', 2: 'tear', 3: 'notch'}[shape],
+                               corner_relief=size)
+    entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
+                                unfold_method='k_factor', bend_relief_shape='tear', gap=gap)
 
 
 # Timeline types with no mapping, and the reason named in the refusal.
 SHEET_METAL_REFUSALS = {
-    'ContourFlangeFeature': 'contour flange profile, distance, and attachment are not mapped onto sheet.flange',
     'BendFeature': 'a sheet metal bend between faces has no SolidCraft counterpart',
     'UnfoldFeature': 'unfold needs the flattened state; no geometry-preserving translation',
     'RefoldFeature': 'refold needs the flattened state; no geometry-preserving translation',
@@ -1497,3 +2089,51 @@ SHEET_METAL_REFUSALS = {
 def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
     kind = type_name(feature)
     raise Unsupported(f'{kind} {name}: ' + SHEET_METAL_REFUSALS.get(kind, 'sheet metal feature is not mapped'))
+
+
+def extract_sheet_hem(feature, tid, name, suppressed, ctx):
+    """Convert Fusion's outer-apex dimension to the return leg's flat length."""
+    prefix = f'HemFeature {name}: '
+    # A missing/failed API read is not a hem kind. In particular, length and
+    # gap on the definition do not prove that this is a single hem.
+    try:
+        hem_type = getattr(feature, 'hemType', None)
+    except Exception:
+        hem_type = None
+    if hem_type is None:
+        raise Unsupported(prefix + 'hem type could not be read; not supported yet')
+    if str(hem_type) != 'single':
+        raise Unsupported(prefix + f'hem type {hem_type} is not supported yet; only single hems are supported')
+    if getattr(feature, 'isFullLength', None) is not True:
+        raise Unsupported(prefix + 'partial or unavailable hem width is not mapped')
+    definition = getattr(feature, 'definition', None)
+    if definition is None:
+        raise Unsupported(prefix + 'definition is unavailable')
+    values = [param_value(getattr(definition, key, None), None) for key in ('length', 'gap')]
+    if any(value is None for value in values):
+        raise Unsupported(prefix + 'definition length or gap is unavailable')
+    length, gap = [units.cm_to_mm(value) for value in values]
+    rule = _sheet_rule(feature)
+    thickness = _rule_mm(rule, 'thickness') if rule is not None else None
+    if (thickness is None or not all(math.isfinite(v) for v in (length, gap, thickness))
+            or thickness <= 0 or gap < 0):
+        raise Unsupported(prefix + 'invalid or unavailable sheet thickness or hem gap')
+    length -= thickness + gap / 2
+    if length <= 0:
+        raise Unsupported(prefix + 'length is at or below the outer bend radius')
+    flip = getattr(definition, 'isFlipped', None)
+    if flip is None:
+        raise Unsupported(prefix + 'definition.isFlipped is unavailable')
+    edges = items(getattr(feature, 'edges', None))
+    if not edges:
+        raise Unsupported(prefix + 'resolved hem edges are unavailable')
+    points = []
+    for edge in edges:
+        if type_name(edge) != 'BRepEdge' or getattr(edge, 'pointOnEdge', None) is None:
+            raise Unsupported(prefix + 'hem edge is not a resolved BRepEdge')
+        geometry = getattr(edge, 'geometry', None)
+        if type_name(geometry) != 'Line3D':
+            raise Unsupported(prefix + 'curved or unavailable hem edge geometry is not mapped')
+        points.append(units.point3_mm(edge.pointOnEdge))
+    return _native_item(tid, name, suppressed, 'sheet_hem',
+                        dict(name=name, edges=points, length=length, gap=gap, flip=bool(flip)))
