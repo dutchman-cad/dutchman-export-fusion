@@ -16,7 +16,7 @@ paper width and height preserve orientation. Base views retain orientation and
 scale and reference the extracted design as `current`. The referenced document
 must expose a readable Fusion design. Missing references and multiple source
 designs receive named refusals; Fusion file names are never used as SolidCraft paths.
-Projected views, section views and dimensions receive the emitter's named
+Projected views, section views, and dimensions receive the emitter's named
 refusals because their replay requires generated view IDs. Custom orientations
 and invalid geometry also stop drawing emission. Live Fusion drawing validation
 is still required; fake-object tests cover the extraction contract.
