@@ -142,3 +142,58 @@ For each row, run the parameterized probe above with the corresponding
 both inner-edge clearances. Logs and results stay in `.lane/`.
 The extractor regression tests cover all six rule variants. The emitter and
 shared golden files are unchanged.
+
+## Vertex round relief override
+
+Fusion 2707.1.23, the same synthetic 100 × 60 mm part with two inside edge
+flanges. `TwoBendCornerOverride` has shape Round (0), placement Vertex (2),
+and size 4 mm (the diameter). The rule gap is 0.5 mm. Each result has 24 faces.
+
+| Variant | T mm | R mm | Height mm | Angle ° | Fusion mm³ |
+| --- | --- | --- | --- | --- | --- |
+| v0 | 2 | 1 | 20 | 90 | 17300.397 |
+| v1 | 2 | 2 | 20 | 90 | 17157.641 |
+| v2 | 3 | 1 | 20 | 90 | 25271.752 |
+| v3 | 2 | 1 | 30 | 120 | 18499.219 |
+
+No SolidCraft 0.62.0 construction tried matches all four, so these overrides
+stay refused. A match needs a relative volume error of at most 1e-4 and 24
+kernel faces. Each cell below is `relative volume error / kernel faces`, for
+relief size 4 mm, bend position inside, and K 0.44.
+
+| Relief shape | v0 | v1 | v2 | v3 |
+| --- | --- | --- | --- | --- |
+| round | 3.76e-05 / 31 | 2.16e-04 / 24 | 1.48e-04 / 29 | 1.41e-04 / 29 |
+| notch | 2.99e-04 / 24 | 2.16e-04 / 24 | 1.98e-04 / 24 | 1.44e-04 / 24 |
+| rectangular | 2.55e-04 / 28 | 2.16e-04 / 24 | 5.98e-06 / 28 | 1.12e-04 / 28 |
+| tear | 6.33e-04 / 22 | 9.89e-04 / 22 | 6.27e-04 / 22 | 6.33e-04 / 22 |
+
+The other choices in the command schema do not close the difference:
+
+- **Size:** 0.5, 1, 2, 3, 4, 5, 6, and 8 mm in all four shapes. Only two cases
+  are within the volume tolerance: round 4 mm on v0 (31 faces) and rectangular
+  4 mm on v2 (28 faces).
+- **Bend position:** for round, tangent equals inside on v0 to v2. Outside,
+  middle, and material_outside (and tangent on v3) are off by more than 3%.
+- **Corner join:** butt leaves the round results unchanged, and full_overlap is off
+  by about 4e-3 or more. The partial_overlap choice is refused.
+- **K factor:** the Fusion probe did not record it, so round was run at every K
+  from 0 to 1 in steps of 0.01. v1 never comes within tolerance. The volume
+  ranges for v0 (0.37 to 0.48), v2 (0.31 to 0.40), and v3 (0.24 to 0.37) have no
+  common value, and none of those runs has 24 faces.
+
+The v0 relief surfaces also differ. Fusion has two 2 mm cylinders whose axes
+pass through (y 58.414, z 1.461) and, mirrored, (x 98.414, z 1.461).
+SolidCraft round at K 0.44 puts its 2 mm relief axes through
+(y 58.4765, z 1.5235) and (x 98.4765, z 1.5235).
+
+The relief placement is not an option in the SolidCraft schema. Reproduce the
+results with:
+
+```sh
+python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --cylinders
+python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --sizes 0.5,1,2,3,4,5,6,8
+python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --shapes round --positions inside,outside,middle,tangent,material_outside
+python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --joins
+python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --sweep-k
+```
