@@ -26,21 +26,15 @@ def extract(feature):
     return extract_thread(feature, 't', 'Thread1', False, Context())
 
 
-@pytest.mark.parametrize('modeled', [True])
-@pytest.mark.parametrize('right', [False, True])
 @pytest.mark.parametrize('standard,designation,cls', [
-    ('ISO Metric profile', 'M20x2.5', '6g'),
+    ('ISO Metric profile', 'M10x1.5', '6g'),
     ('ANSI Unified Screw Threads', '3/4-10 UNC', '2A'),
 ])
-def test_source_faces_and_specification(modeled, right, standard, designation, cls):
+def test_full_modeled_shape_refused(standard, designation, cls):
     info = NS(threadType=standard, threadDesignation=designation,
-              threadClass=cls, isRightHanded=right)
-    result = extract(thread(isModeled=modeled, threadInfo=info,
-                            inputCylindricalFaces=[face(), face('Shaft2')]))
-    assert result['parameters'] == dict(
-        faces=[dict(body=n, point=[10, 0, 1]) for n in ('Shaft', 'Shaft2')],
-        designation=designation, modeled=modeled,
-        hand='right' if right else 'left', **{'class': cls})
+              threadClass=cls, isRightHanded=True)
+    with pytest.raises(Unsupported, match='ThreadFeature Thread1: modeled full-length thread shape is unverified'):
+        extract(thread(isModeled=True, threadInfo=info))
 
 
 def test_legacy_faces_still_export():
@@ -223,3 +217,31 @@ def test_measured_m20_and_other_nominal_diameter():
     from extract.thread_table import major_diameter
     assert major_diameter('ISO Metric profile', 'M20x2.5', '6g') == pytest.approx(19.7905)
     assert major_diameter('ISO Metric profile', 'M21x2.5', '6g') == pytest.approx(20.7905)
+
+
+@pytest.mark.parametrize('nominal,designation,cls,radius,volume', [
+    (6, 'M6x1', '6g', 2.942000, 1087.6651),
+    (10, 'M10x1.5', '6g', 4.925000, 3048.0517),
+    (12, 'M12x1.75', '4g6g', 5.916750, 4399.2263),
+    (20, 'M20x2.5', '6g', 9.895250, 12304.4840),
+])
+def test_live_fusion_full_cosmetic_probes(nominal, designation, cls, radius, volume):
+    import math
+    cylinder = face()
+    cylinder.geometry.radius = nominal / 20  # Fusion uses cm.
+    info = NS(threadType='ISO Metric profile', threadDesignation=designation,
+              threadClass=cls, isRightHanded=True)
+    item = extract(thread(threadInfo=info, inputCylindricalFaces=[cylinder]))
+    assert item['kind'] == 'offset_faces'
+    actual_radius = nominal / 2 + item['distance_mm']
+    assert actual_radius == pytest.approx(radius, abs=.0000005)
+    assert math.pi * actual_radius ** 2 * 40 == pytest.approx(volume, abs=.0001)
+
+
+def test_two_part_class_uses_major_diameter_second():
+    from extract.thread_table import major_diameter
+    assert major_diameter('ISO Metric profile', 'M12x1.75', '4g6g') == pytest.approx(11.8335)
+    assert major_diameter('ISO Metric profile', 'M12x1.75', '4g6g') == major_diameter(
+        'ISO Metric profile', 'M12x1.75', '6g')
+    assert major_diameter('ISO Metric profile', 'M12x1.75', '6g4g') == major_diameter(
+        'ISO Metric profile', 'M12x1.75', '4g')

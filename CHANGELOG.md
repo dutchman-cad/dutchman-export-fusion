@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Refuse full-length modeled threads as unverified geometry; check four live Fusion cosmetic diameter probes and use the second tolerance class part for major diameter.
+- Docs: record probe radii, volumes, and modeled shape limits in docs/fusion-partial-thread.md.
+
 - Generalize cosmetic external metric diameters using ISO 965-1 tolerance-zone midpoints for grades 4/6/8 and positions e/f/g/h.
 - Docs: explain tolerance calculations and named refusals in docs/fusion-partial-thread.md.
 

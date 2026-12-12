@@ -36,7 +36,8 @@ def major_diameter(standard, designation, thread_class):
         return None
     match = re.fullmatch(r'M([0-9]+(?:\.[0-9]+)?)\s*[x×]\s*([0-9]+(?:\.[0-9]+)?)',
                          designation)
-    cls = re.fullmatch(r'([468])([efgh])', thread_class)
+    # A two-part class lists pitch diameter first and major diameter second.
+    cls = re.fullmatch(r'(?:[0-9]+[efgh])?([468])([efgh])', thread_class)
     if match is None or cls is None:
         return None
     diameter, pitch = map(float, match.groups())

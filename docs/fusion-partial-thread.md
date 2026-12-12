@@ -27,7 +27,18 @@ For M20x2.5 6g, es = −42 µm and Td = 335 µm give limits 19.958 and
 19.623 mm. Their midpoint is 19.7905 mm (radius 9.89525 mm, displayed by
 Fusion as 9.8953 mm), matching the supplied live probe. Table regression
 expectations cover pitches 0.5 through 3 mm. Other dimensions use the same
-system; they do not claim additional live Fusion measurements.
+system. The full-length live Fusion probes below use nominal-diameter cylinders
+40 mm long. Regression tests check the resized radius and cylinder volume.
+
+| Designation | Class | Face radius (mm) | Body volume (mm³) |
+| --- | --- | --- | --- |
+| M6x1 | 6g | 2.942000 | 1087.6651 |
+| M10x1.5 | 6g | 4.925000 | 3048.0517 |
+| M12x1.75 | 4g6g | 5.916750 | 4399.2263 |
+| M20x2.5 | 6g | 9.895250 | 12304.4840 |
+
+In a two-part class such as `4g6g`, the first part controls pitch diameter.
+The second part controls major diameter: `6g` gives 11.8335 mm for M12x1.75.
 
 Only explicit metric designations containing nominal diameter and pitch are
 parsed, for example `M20x2.5`. Unsupported standards, classes outside external
@@ -42,9 +53,11 @@ The separate short cosmetic probe reported 1524.026 versus 1570.796 mm³ and
 area 771.30 versus 785.40 mm². Its designation and class dimensions are not
 specified here, so it does not establish another supported table row.
 
-## Modeled partial threads
+## Modeled threads
 
-These remain a named refusal: `modeled partial thread shape is unverified`.
+Both extents receive named refusals: `modeled partial thread shape is unverified`
+and `modeled full-length thread shape is unverified`. The full-length M10x1.5 6g
+live comparison found SolidCraft volume +0.63% and area −2.3% versus Fusion.
 Changing face counting or verification tolerances cannot establish equivalence:
 there is also a volume and mass distribution difference.
 
@@ -59,9 +72,7 @@ Partial centre of mass Z is 19.5742 / 20.4258 mm in Fusion versus
 are ±9.8953 mm radially. SolidCraft builds its own helical groove rather than
 replaying Fusion's surfaces. The available measurements do not prove which
 surface construction causes the extra faces or an exact replacement. The
-refusal prevents exporting that different shape silently. Full modeled threads
-retain their existing path; the full and short probes do not prove general
-shape equivalence.
+refusal prevents exporting that different shape silently. Full modeled threads are also refused until real modeled geometry is proven.
 
 `scripts/measure-partial-thread.py` reproduces the old direct `solid.thread`
 comparison with released CLI binaries. It is a diagnostic, not the corrected

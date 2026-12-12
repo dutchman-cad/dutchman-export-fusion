@@ -1009,18 +1009,16 @@ def test_batch3_invalid_inputs_refuse(kind, attrs, reason):
 
 
 @pytest.mark.parametrize('modeled', [False, True])
-def test_iso_thread_reader_preserves_specification(modeled):
+def test_iso_thread_reader_refuses_unverified_geometry(modeled):
     face = obj('BRepFace', geometry=obj('Cylinder'), body=NS(name='Body1'), pointOnFace=pt(1, 0, 0.1))
     feature = obj('ThreadFeature', isModeled=modeled, isFullLength=True,
                   threadedFaces=[face], threadInfo=NS(threadType='ISO Metric profile',
                   threadDesignation='M20', threadClass='6g', isRightHanded=False))
     design, _ = box_design([fakes.timeline_object(feature, 'Thread1')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'thread'
-    assert entry['parameters'] == dict(faces=[dict(body='Body1', point=[10, 0, 1])],
-                                     designation='M20', modeled=modeled, hand='left', **{'class':'6g'})
-    validate(dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version='test', document='thread'),
-                  units='mm', parameters=[], timeline=[entry], bodies=[], warnings=[]))
+    assert entry['kind'] == 'unsupported'
+    assert ('modeled full-length thread shape is unverified' if modeled else
+            'cosmetic thread designation/class') in entry['reason']
 
 
 def test_neutral_plane_draft_reader():
@@ -1864,7 +1862,7 @@ def test_two_through_all_sides_without_taper_still_map():
 @pytest.mark.parametrize('modeled', [False, True])
 @pytest.mark.parametrize('cls', ['2A', '2B'])
 @pytest.mark.parametrize('member', ['inputCylindricalFaces', 'threadedFaces'])
-def test_unified_thread_preserves_inch_specification(modeled, cls, member):
+def test_unified_thread_refuses_unverified_geometry(modeled, cls, member):
     face = obj('BRepFace', geometry=obj('Cylinder'), body=NS(name='Body1'),
                pointOnFace=pt(1, 0, 0.1))
     feature = obj('ThreadFeature', isModeled=modeled, isFullLength=True,
@@ -1873,10 +1871,9 @@ def test_unified_thread_preserves_inch_specification(modeled, cls, member):
                                 isRightHanded=True), **{member: [face]})
     design, _ = box_design([fakes.timeline_object(feature, 'UnifiedThread')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'thread'
-    assert entry['parameters'] == dict(faces=[dict(body='Body1', point=[10, 0, 1])],
-                                     designation='5/16-24 UNF', modeled=modeled,
-                                     hand='right', **{'class': cls})
+    assert entry['kind'] == 'unsupported'
+    assert ('modeled full-length thread shape is unverified' if modeled else
+            'cosmetic thread designation/class') in entry['reason']
 
 
 @pytest.mark.parametrize('selection, reason', [

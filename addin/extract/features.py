@@ -1303,7 +1303,8 @@ def extract_thread(feature, tid, name, suppressed, ctx):
             raise Unsupported(f'ThreadFeature {name}: modeled partial thread shape is unverified '
                               '(Fusion has 8 faces; SolidCraft has 24)')
     if modeled:
-        return _native_item(tid, name, suppressed, 'thread', p)
+        raise Unsupported(f'ThreadFeature {name}: modeled full-length thread shape is unverified '
+                          '(M10x1.5 6g volume +0.63%; area -2.3% versus Fusion)')
 
     # Cosmetic solid.thread is metadata only. Fusion resizes the entire cylinder,
     # even for a partial thread. Use the verified class diameter, never nominal.
