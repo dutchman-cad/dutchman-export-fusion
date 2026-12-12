@@ -817,7 +817,7 @@ def test_fusion_rectangular_pattern(selection, mode):
     axis = obj('ConstructionAxis', geometry=NS(direction=pt(1, 0, 0), origin=pt(0, 0, 0)))
     feature = obj('RectangularPatternFeature', inputEntities=[obj(selection, name='Seed')],
                   patternDistanceType=mode, quantityOne=fakes.param(3), quantityTwo=fakes.param(1),
-                  directionOneEntity=axis, distanceOne=fakes.param(2 if mode == 1 else 1))
+                  directionOneEntity=axis, distanceOne=fakes.param(2 if mode == 0 else 1))
     design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
     model = extract_design(fakes.fake_app(), design)
     entry = model['timeline'][-1]
@@ -826,10 +826,10 @@ def test_fusion_rectangular_pattern(selection, mode):
     assert params['bodies' if selection == 'BRepBody' else 'features'] == ['Seed']
     assert params['dir1'] == [1, 0, 0]
     assert params['count1'] == 3
-    assert params['spacing1' if mode == 0 else 'extent1'] == (10 if mode == 0 else 20)
-    assert params['distance1'] == ('count_spacing' if mode == 0 else 'count_extent')
+    assert params['spacing1' if mode == 1 else 'extent1'] == (10 if mode == 1 else 20)
+    assert params['distance1'] == ('count_spacing' if mode == 1 else 'count_extent')
     if selection == 'ExtrudeFeature':
-        filename = 'rectangular_pattern.json' if mode == 1 else 'rectangular_pattern_spacing.json'
+        filename = 'rectangular_pattern.json' if mode == 0 else 'rectangular_pattern_spacing.json'
         with open(os.path.join(os.path.dirname(__file__), '..', 'models', filename)) as f:
             assert params == json.load(f)['timeline'][-1]['parameters']
     validate(model)
@@ -917,7 +917,7 @@ def test_rectangular_pattern_unsupported_options(change, reason):
 def path_pattern_feature(**changes):
     values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')],
                   orientation=0, startPoint=fakes.param(0), quantity=fakes.param(3),
-                  distance=fakes.param(1), patternDistanceType=0,
+                  distance=fakes.param(1), patternDistanceType=1,
                   path=[NS(entity=obj('SketchLine', worldGeometry=obj(
                       'Line3D', startPoint=pt(0, 0, 0), endPoint=pt(10, 0, 0))),
                            isOpposedToEntity=False)])
@@ -954,9 +954,9 @@ def test_path_pattern_refuses_options(changes, option):
 
 
 @pytest.mark.parametrize('distance, mode, opposed, expected', [
-    (2, 1, False, [1, 0, 0]),
-    (-1, 0, False, [-1, 0, 0]),
-    (1, 0, True, [-1, 0, 0]),
+    (2, 0, False, [1, 0, 0]),
+    (-1, 1, False, [-1, 0, 0]),
+    (1, 1, True, [-1, 0, 0]),
 ])
 def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
     feature = path_pattern_feature(distance=fakes.param(distance), patternDistanceType=mode)
@@ -966,8 +966,8 @@ def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
     assert entry['kind'] == 'rectangular_pattern'
     params = entry['parameters']
     assert params['dir1'] == expected
-    assert params['extent1' if mode else 'spacing1'] == abs(distance) * 10
-    assert params['distance1'] == ('count_extent' if mode else 'count_spacing')
+    assert params['spacing1' if mode else 'extent1'] == abs(distance) * 10
+    assert params['distance1'] == ('count_spacing' if mode else 'count_extent')
 
 
 @pytest.mark.parametrize('operation', [0, 1, 2])
@@ -1445,7 +1445,7 @@ def test_sheet_flange_refuses_unmapped_options(change, reason):
     assert 'FlangeFeature' in entry['reason'] and reason in entry['reason']
 
 
-def _corner_flange(shape=0, placement=0, **changes):
+def _corner_flange(shape=3, placement=0, **changes):
     left = _edge_of((0, 6, 0.2), (10, 6, 0.2))
     right = _edge_of((10, 6, 0.2), (10, 0, 0.2))
     feature = _flange([_edge_definition(left), _edge_definition(right)],
@@ -1457,22 +1457,26 @@ def _corner_flange(shape=0, placement=0, **changes):
     return feature
 
 
-@pytest.mark.parametrize('shape, label, size', [(0, 'round', 4), (2, 'tear', 2)])
-def test_sheet_flange_corner_rule(shape, label, size):
-    entry = _flange_entry(_corner_flange(shape))
+def test_sheet_flange_corner_rule():
+    entry = _flange_entry(_corner_flange())
     assert entry['kind'] == 'sheet_flange'
-    assert entry['parameters']['corner_relief_shape'] == label
-    assert entry['parameters']['corner_relief'] == size
+    assert entry['parameters']['corner_relief_shape'] == 'notch'
+    assert entry['parameters']['corner_relief'] == 3
     assert entry['relief_rule']['gap'] == pytest.approx(.7)
 
 
-def test_sheet_flange_corner_override():
-    entry = _flange_entry(_corner_flange(3, 1, twoBendCornerOverride=_override(
-        True, shape=0, size=fakes.param(.6), placement=0)))
-    assert entry['parameters']['corner_relief'] == 6
-    entry = _flange_entry(_corner_flange(twoBendCornerOverride=_override(
-        True, shape=2, size=None, placement=0)))
-    assert entry['parameters']['corner_relief_shape'] == 'tear'
+@pytest.mark.parametrize('shape, reason', [
+    (0, 'round relief shape 0 is not supported yet'),
+    (2, 'tear relief shape 2 is not supported yet')])
+@pytest.mark.parametrize('override', [False, True])
+def test_sheet_flange_corner_round_and_tear_refused(shape, reason, override):
+    feature = _corner_flange(shape)
+    if override:
+        feature.twoBendCornerOverride = _override(True, shape=shape, size=fakes.param(.6),
+                                                  placement=0)
+    entry = _flange_entry(feature)
+    assert entry['kind'] == 'unsupported'
+    assert entry['name'] in entry['reason'] and reason in entry['reason']
 
 
 @pytest.mark.parametrize('shape, placement, reason', [
@@ -1503,8 +1507,6 @@ def test_sheet_flange_corner_requires_miter(miter):
 
 @pytest.mark.parametrize('member, value, reason', [
     ('gap', None, 'gap None'), ('gap', fakes.param(-.1), 'gap -1'),
-    ('twoBendReliefSize', None, 'relief size None'),
-    ('twoBendReliefSize', fakes.param(0), 'relief size 0'),
     ('twoBendReliefPlacement', None, 'placement None'),
     ('twoBendReliefShape', None, 'shape None'),
     ('thickness', fakes.param(0), 'thickness 0'),
@@ -1562,6 +1564,36 @@ def test_base_flange_maps_to_sheet_face_with_rule_values(side, flip):
     assert entry['kind'] == 'sheet_face'
     assert (entry['thickness_mm'], entry['bend_radius_mm'], entry['k_factor'], entry['flip']) == (2, 1, 0.44, flip)
     assert entry['sketch'] == 't3' and entry['profiles']
+
+
+@pytest.mark.parametrize('gap, expected', [(fakes.param(.07), .7), (fakes.param(0), 0),
+                                           (None, None), (fakes.param(-.1), None)])
+def test_base_flange_carries_the_rule_gap(gap, expected):
+    rule = _rule(gap=gap)
+    sketch, feature = _base_flange(parentComponent=NS(activeSheetMetalRule=rule))
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'sheet_face'
+    assert entry.get('gap_mm') == (None if expected is None else pytest.approx(expected))
+    validate(model)
+
+
+@pytest.mark.parametrize('gap, expected', [(fakes.param(.07), .7), (None, None)])
+def test_contour_flange_rule_carries_the_rule_gap(gap, expected):
+    from extract.features import fill_sheet_contour_rule
+    _, feature = _base_flange(parentComponent=NS(activeSheetMetalRule=_rule(gap=gap)))
+    entry = {'name': 'Contour1'}
+    fill_sheet_contour_rule(feature, entry)
+    assert entry['rule'].get('gap') == (None if expected is None else pytest.approx(expected))
+
+
+def test_base_flange_keeps_its_body_name():
+    sketch, feature = _base_flange(bodies=[NS(name='Plate')])
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])
+    model = extract_design(fakes.fake_app(), design)
+    assert model['timeline'][-1]['body_name'] == 'Plate'
+    validate(model)
 
 
 @pytest.mark.parametrize('change, reason', [
@@ -2089,8 +2121,10 @@ def test_corner_placement_enum_tables(override, placement, label):
         feature.twoBendCornerOverride = _override(True, shape=0, size=fakes.param(.4),
                                                  placement=placement)
     entry = _flange_entry(feature)
-    if placement == 0:
+    if placement == 0 and not override:
         assert entry['kind'] == 'sheet_flange'
+    elif placement == 0:
+        assert 'round relief shape 0 is not supported yet' in entry['reason']
     else:
         assert entry['kind'] == 'unsupported'
         assert f'placement {placement} ({label})' in entry['reason']

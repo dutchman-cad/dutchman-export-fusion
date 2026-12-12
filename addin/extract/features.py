@@ -1015,10 +1015,15 @@ def _pattern_axis(entity):
     return direction, origin
 
 
+# adsk.fusion.PatternDistanceType
+_PATTERN_EXTENT = 0
+_PATTERN_SPACING = 1
+
+
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
     params = _pattern_selection(feature)
     distance_type = int(feature.patternDistanceType)
-    if distance_type not in (0, 1):
+    if distance_type not in (_PATTERN_EXTENT, _PATTERN_SPACING):
         raise Unsupported('rectangular pattern unknown distance mode')
     for suffix, index in [('One', 1), ('Two', 2)]:
         count = _pattern_count(getattr(feature, 'quantity' + suffix, 1))
@@ -1036,8 +1041,9 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
         if distance < 0:
             direction = geometry.negate(direction)
         params.update({f'dir{index}': direction, f'count{index}': count,
-                       f'distance{index}': 'count_spacing' if distance_type == 0 else 'count_extent',
-                       ('spacing' if distance_type == 0 else 'extent') + str(index): units.cm_to_mm(abs(distance))})
+                       f'distance{index}': 'count_spacing' if distance_type == _PATTERN_SPACING else 'count_extent',
+                       ('spacing' if distance_type == _PATTERN_SPACING else 'extent') + str(index):
+                           units.cm_to_mm(abs(distance))})
     params['name'] = name
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
             'suppressed': suppressed, 'parameters': params}
@@ -1092,18 +1098,19 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
         delta = [-v for v in delta]
     distance = param_value(getattr(feature, 'distance', None))
     mode = getattr(feature, 'patternDistanceType', None)
-    if mode not in (0, 1):
+    if mode not in (_PATTERN_EXTENT, _PATTERN_SPACING):
         raise Unsupported('PathPatternFeature patternDistanceType')
     if distance is None or not math.isfinite(distance):
         raise Unsupported('PathPatternFeature distance: missing or non-finite')
     count = _pattern_count(feature.quantity)
-    extent = abs(distance) * (count - 1) if mode == 0 else abs(distance)
+    extent = abs(distance) * (count - 1) if mode == _PATTERN_SPACING else abs(distance)
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
     params = _pattern_selection(feature)
     params.update({'dir1': [v / length * (-1 if distance < 0 else 1) for v in delta],
-                   'count1': count, 'distance1': 'count_spacing' if mode == 0 else 'count_extent',
-                   ('spacing1' if mode == 0 else 'extent1'): units.cm_to_mm(abs(distance)),
+                   'count1': count,
+                   'distance1': 'count_spacing' if mode == _PATTERN_SPACING else 'count_extent',
+                   ('spacing1' if mode == _PATTERN_SPACING else 'extent1'): units.cm_to_mm(abs(distance)),
                    'name': name})
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
             'suppressed': suppressed, 'parameters': params}
@@ -1568,6 +1575,8 @@ def fill_sheet_contour_rule(feature, entry):
             raise Unsupported(f"{type_name(feature)} {entry['name']}: contour flange {key} is not mapped")
     entry['rule'] = dict(thickness=values['thickness_mm'], bend_radius=values['bend_radius_mm'],
                          k_factor=values['k_factor'], unfold_method='k_factor', bend_relief_shape='tear')
+    if 'gap_mm' in values:
+        entry['rule']['gap'] = values['gap_mm']
 
 
 def _extract_base_flange(feature, definition, tid, name, suppressed, ctx):
@@ -1612,6 +1621,15 @@ def _fill_sheet_face_rule(feature, entry):
     if _base_override(feature) or _base_override(getattr(feature, 'definition', None)):
         raise Unsupported(f'{kind} {name}: a bend radius override on a base flange is not mapped')
     entry.update(thickness_mm=thickness, bend_radius_mm=radius, k_factor=float(k))
+    # Later features target the body by its Fusion name.
+    bodies = items(getattr(feature, 'bodies', None))
+    if len(bodies) == 1 and getattr(bodies[0], 'name', None):
+        entry['body_name'] = str(bodies[0].name)
+    # SolidCraft closes flange corners with the gap of the rule the base was made with,
+    # not the flange's, and uses its own default when the base rule names none.
+    gap = _rule_mm(rule, 'gap')
+    if gap is not None and math.isfinite(gap) and gap >= 0:
+        entry['gap_mm'] = gap
 
 
 def _base_override(owner):
@@ -1972,7 +1990,7 @@ def _fill_flange_corner(feature, definition, entry, radius):
         label = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend',
                  4: 'linear weld', 5: 'arc weld', 6: 'laser weld'}.get(shape, 'unavailable')
         raise Unsupported(prefix + ('trim-to-bend corner relief is not mapped yet; ' if shape == 3 else '')
-                          + f'relief shape {shape} ({label}) is not mapped: '
+                          + f'relief shape {shape} ({label}) is not supported yet: '
                           'exact relief cut geometry has not been verified')
     # These are distinct Fusion enums: zero is No for rules, Tangent for overrides.
     placements = ({0: 'Tangent', 1: 'Intersection', 2: 'Vertex'} if state else
@@ -1981,18 +1999,18 @@ def _fill_flange_corner(feature, definition, entry, radius):
         label = placements.get(placement, 'unavailable')
         relief = {0: 'round', 2: 'tear', 3: 'trim-to-bend'}[shape]
         raise Unsupported(prefix + f'{relief} relief placement {placement} ({label}) is not supported yet')
+    if shape == 2:
+        # SolidCraft's tear leaves the two bends with a different miter than Fusion's.
+        raise Unsupported(prefix + 'tear relief shape 2 is not supported yet: '
+                          "SolidCraft's bends at the corner differ from Fusion's")
+    if shape == 0:
+        raise Unsupported(prefix + 'round relief shape 0 is not supported yet: '
+                          'exact relief cut geometry has not been verified')
     gap = _rule_mm(rule, 'gap')
     thickness = _rule_mm(rule, 'thickness')
     k = getattr(rule, 'kFactor', None)
-    # Tear has no size in Fusion. The positive carrier required by the shared
-    # model is unused by SolidCraft's tear relief.
-    if shape == 3:
-        # Notch size is T+R; SolidCraft applies the angle-dependent base trim.
-        size = thickness + radius if thickness is not None else None
-    elif shape == 2:
-        size = thickness
-    else:
-        size = _rule_mm(owner, 'size' if state else 'twoBendReliefSize')
+    # Notch size is T+R; SolidCraft applies the angle-dependent base trim.
+    size = thickness + radius if thickness is not None else None
     for label, value, positive in (('gap', gap, False), ('thickness', thickness, True),
                                    ('relief size', size, True)):
         if value is None or not math.isfinite(value) or (value <= 0 if positive else value < 0):
@@ -2002,8 +2020,7 @@ def _fill_flange_corner(feature, definition, entry, radius):
     if entry['parameters'].get('position') == 'material_outside':
         # Corner reliefs were measured with Inside and Start Edge bends only.
         raise Unsupported(prefix + 'a corner relief with bend position Outside is not supported yet')
-    entry['parameters'].update(corner_relief_shape={0: 'round', 2: 'tear', 3: 'notch'}[shape],
-                               corner_relief=size)
+    entry['parameters'].update(corner_relief_shape='notch', corner_relief=size)
     entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
                                 unfold_method='k_factor', bend_relief_shape='tear', gap=gap)
 

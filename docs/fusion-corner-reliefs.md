@@ -50,8 +50,26 @@ and laser weld (6). Three-bend shapes are no replacement (0), intersection
 (1), full round (2), and round with radius (3); these remain unmapped.
 Rule placements are No=0, Intersection=1, Tangent=2, Vertex=3.
 Override placements are Tangent=0, Intersection=1, Vertex=2. The extractor
-uses separate tables; only the previously accepted zero values are supported.
-The emitter consumes the normalized relief fields, not Fusion placement enums.
+uses separate tables. Only the rule's trim-to-bend relief at placement No is
+supported. The emitter consumes the normalized relief fields, not Fusion
+placement enums.
+
+## The miter gap belongs to the base flange's rule
+
+SolidCraft closes a corner with the `gap` of the sheet rule the base flange was
+made with. The gap on the edge flange's own rule does not change the corner.
+A base rule without `gap` takes SolidCraft's default, which removes too much
+material: on the trim-to-bend probe below, 17233.444 mm³ instead of Fusion's
+17305.569 mm³. The exporter therefore sets the Fusion rule's gap on the base
+flange's rule (`gap_mm` on a base flange, `gap` on a contour flange rule).
+
+## Tear and round stay refused
+
+With the gap on the base rule, SolidCraft's tear relief still differs from
+Fusion's. The faces that differ are the bends at the corner, which SolidCraft
+miters differently. No relief shape, size, or corner join tried reproduces them, so
+Fusion's tear is not supported yet. Fusion's round relief has no measurement
+to compare with, so it is not supported yet either.
 
 ## Trim-to-bend synthetic comparison
 
@@ -197,3 +215,12 @@ python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --shapes round 
 python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --joins
 python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --sweep-k
 ```
+
+## Export regression verification
+
+Released CLI 0.60.1 replay confirms that setting the base rule gap corrects
+F08c and F09a to the supplied Fusion volume within 0.001 mm³. The base
+command prefix evaluates successfully; the corner difference appears at
+the edge flange. F08h still differs after the gap correction and is refused
+by feature name and tear relief option. Private command streams stay outside
+the repository; regression tests use synthetic objects.

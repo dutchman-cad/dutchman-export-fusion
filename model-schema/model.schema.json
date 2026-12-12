@@ -1212,6 +1212,10 @@
           "minimum": 0,
           "maximum": 1
         },
+        "gap_mm": {
+          "type": "number",
+          "minimum": 0
+        },
         "flip": {
           "type": "boolean"
         }
