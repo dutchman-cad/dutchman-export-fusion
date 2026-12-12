@@ -41,6 +41,13 @@ All notable changes to this project are listed here.
   unknown wall locations precisely while preserving centered thickness.
 - Docs: explain thin-wall API assumptions and exact mapping limits in NOTES.md.
 
+- Export Fusion chamfers with two distances and with a distance and an angle. Each distance runs
+  along the face Fusion names (the first face of the edge, or the second when flipped), as the
+  matching SolidCraft chamfer's `flip` setting. Edges that disagree about the order, vertical
+  edges, and non-positive second distances or angles keep named refusals.
+- Docs: list the chamfer kinds and their face rule in README.md.
+- Export Fusion one-sided to-object revolves from evaluated target points; retain symmetric angle support. Name unsupported mixed pattern seeds and explain G2 fillet refusals.
+- Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
 ### History
 
 - Map single hems using the verified Fusion outer-apex length datum.

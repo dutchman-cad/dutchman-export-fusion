@@ -117,6 +117,12 @@ Read from the timeline, in order:
   are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
+- **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
+  on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
+  Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
+  (the one facing up most) and sets its flip to match. Edges that disagree, two faces that face up
+  equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
+  degrees) are refused by name.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
 - **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
   on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
