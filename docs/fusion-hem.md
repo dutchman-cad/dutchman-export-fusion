@@ -29,10 +29,9 @@ See NOTES.md for the remaining unverified API boundary.
 The former unknown-datum refusal test now asserts exact conversion for zero
 and positive gaps in both directions. New boundary cases refuse L <= R;
 closed and open types join the existing named kind refusal tests.
-The synthetic sheet_hem model and golden change only length, from 8 to 5.5 mm:
-a synthetic 8 mm apex dimension minus 2 mm thickness and half a 1 mm gap.
+The shared sheet_hem model and golden are unchanged: they already hold a
+SolidCraft length, which is what the converted value feeds.
 No private recipe identifiers or dimensions are used as fixtures.
 
-The updated golden replayed with SolidCraft CLI 0.61.0: exit 0.
 The shared Rust emitter is unchanged. Its input already accepts the converted
 length, so no Inventor mirror change is required.
