@@ -81,6 +81,45 @@ All notable changes to this project are listed here.
 
 - Map explicit full-edge single hems to sheet.hem with outer-face length, inner-radius gap, and flip. Refuse rolled, teardrop, double, and partial hems by name.
 - Docs: describe the hem contract and pending Fusion API verification in docs/fusion-hem.md and README.md.
+### Formats
+
+- Identify the splitting tool type when refusing split-face features. Report a
+  named reason if the tool type cannot be read.
+- Docs: describe the split-face limitation in README.md.
+### Formats
+
+- Refuse non-free loft end conditions with their section location and required
+  evaluation instead of mapping continuity numbers to a different reference.
+- Docs: describe loft end limitations in README.md and API verification in NOTES.md.
+### Formats
+
+- Give to-object revolve extents a precise surface-termination refusal instead of a generic extent blocker.
+- Docs: describe supported revolve extents and the to-object limitation in README.md.
+### History
+
+- Distinguish unsupported face, occurrence, and unknown pattern selections.
+  Refuse mixed body/feature selections explicitly and preserve feature-only
+  and body-only patterns.
+- Docs: document pattern selection boundaries and validation in NOTES.md.
+### History
+
+- Name the SolidCraft limitation when refusing independent tapers on two through-all
+  extrusion sides; retain distance-based per-side taper mapping.
+- Docs: clarify supported per-side tapers and the through-all limitation in README.md.
+
+- Map slider X/Y joint-frame axes and signed travel limits; name unsupported custom directions and non-Z origin adjustments precisely.
+- Docs: describe slider mappings and remaining verification in NOTES.md.
+### Formats
+
+- Export ANSI Unified thread designations, classes, handedness, and modeled or cosmetic settings.
+- Read cylindrical thread face selections defensively and name unavailable selections.
+- Docs: describe thread coverage and live Fusion verification limits in README.md.
+### History
+
+- Clarify the G2 fillet refusal: exact Fusion section and radius mapping to
+  SolidCraft's restricted curvature section is not supported yet. Detect edge-set
+  continuity before reading variable-radius geometry.
+- Docs: explain the G2 mapping limitation in README.md.
 
 ### Command line and install
 

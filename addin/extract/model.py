@@ -27,6 +27,7 @@ _FEATURES = {
     "CircularPatternFeature": features.extract_circular_pattern,
     "MoveFeature": features.extract_move,
     "SplitBodyFeature": features.extract_split,
+    "SplitFaceFeature": features.extract_split_face,
     "RemoveFeature": features.extract_remove,
 }
 

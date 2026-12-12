@@ -449,13 +449,17 @@ def test_new_body_name_is_read_after_the_feature():
     assert tl.markerPosition == tl.count
 
 
+@pytest.mark.parametrize("edge_set_type", ["ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"])
 @pytest.mark.parametrize("feature_attrs, set_attrs", [({"isG2": True}, {}), ({}, {"continuity": 2})])
-def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs):
-    es = obj("ConstantRadiusFilletEdgeSet", isChordLength=False, **set_attrs)
+def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs, edge_set_type):
+    es = obj(edge_set_type, isChordLength=False, **set_attrs)
     fillet = obj("FilletFeature", edgeSets=[es], **feature_attrs)
     design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
     model = extract_design(fakes.fake_app(), design)
-    assert "curvature (G2)" in model["timeline"][-1]["reason"]
+    reason = model["timeline"][-1]["reason"]
+    assert "curvature (G2) fillet: exact Fusion section and radius mapping" in reason
+    assert "not supported yet (straight edges between planar faces only)" in reason
+    assert model["timeline"][-1]["kind"] == "unsupported"
 
 
 def test_split_accepts_direct_plane_and_evaluated_body():
@@ -817,6 +821,22 @@ def test_fusion_rectangular_pattern(selection, mode):
     validate(model)
 
 
+@pytest.mark.parametrize('selection, key', [('BRepBody', 'bodies'), ('ExtrudeFeature', 'features')])
+def test_rectangular_pattern_multiple_seeds(selection, key):
+    seeds = [obj(selection, name='SeedA'), obj(selection, name='SeedB')]
+    feature = obj('RectangularPatternFeature', inputEntities=NS(count=2, item=lambda i: seeds[i]),
+                  patternDistanceType=0, quantityOne=fakes.param(3),
+                  distanceOne=fakes.param(1), directionOneEntity=obj(
+                      'ConstructionAxis', geometry=NS(direction=pt(1, 0, 0))))
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'rectangular_pattern'
+    assert entry['parameters'][key] == ['SeedA', 'SeedB']
+    assert entry['parameters']['join'] == (key == 'features')
+    validate(model)
+
+
 def test_fusion_circular_pattern_matches_shared_golden_input():
     axis = obj('ConstructionAxis', geometry=NS(direction=pt(0, 0, 1), origin=pt(0, 0, 0)))
     feature = obj('CircularPatternFeature', inputEntities=[obj('BRepBody', name='Seed')],
@@ -859,6 +879,14 @@ def test_thread_cosmetic_and_modeled_are_distinguished(mode):
     ({'suppressedElements': [1]}, 'suppressed elements'),
     ({'quantityOne': fakes.param(2.5)}, 'integer'),
     ({'inputEntities': [obj('BRepFace', name='Face')]}, 'face'),
+    ({'inputEntities': [obj('BRepFace')]}, 'pattern face selections'),
+    ({'inputEntities': [obj('Occurrence', name='Instance')]}, 'pattern occurrence selections'),
+    ({'inputEntities': [obj('BRepFace'), obj('Occurrence')]}, 'pattern face and occurrence selections'),
+    ({'inputEntities': [obj('BRepBody', name='Solid'), obj('ExtrudeFeature', name='Seed')]},
+     'pattern mixed body and feature selections'),
+    ({'inputEntities': [obj('Sketch', name='Sketch')]}, 'unsupported selection types: Sketch'),
+    ({'inputEntities': None}, 'inputEntities unavailable'),
+    ({'inputEntities': []}, 'named seed selections'),
     ({'directionOneEntity': obj('SketchArc')}, 'straight line'),
 ])
 def test_rectangular_pattern_unsupported_options(change, reason):
@@ -1010,6 +1038,30 @@ def test_loft_sections_and_named_guide_refusal():
     feature.centerLineOrRails.count = 1
     with pytest.raises(Unsupported, match='rails/centerline'):
         extract_loft(feature, 'loft', 'Loft', False, ctx)
+
+
+@pytest.mark.parametrize('position', [0, 1, 2])
+@pytest.mark.parametrize('condition', [None, 1, 2, 3, 99])
+def test_loft_nonfree_or_unavailable_conditions_are_named(position, condition):
+    from extract.common import Context
+    from extract.features import extract_loft, Unsupported
+    # Empty profiles are sufficient: the non-free condition must be refused
+    # before any attempt to approximate it or resolve its geometry.
+    sections = [NS(continuity=0, profile=None) for _ in range(3)]
+    if condition is None:
+        del sections[position].continuity
+    else:
+        sections[position].continuity = condition
+    feature = obj('LoftFeature', loftSections=sections,
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    # Supply valid earlier sections without depending on Fusion geometry.
+    from unittest.mock import patch
+    with patch('extract.features._profile_refs', return_value=('section', [])):
+        location = ['start', 'interior', 'end'][position]
+        reason = ('condition unavailable' if condition is None else
+                  f'condition {condition}: non-free continuity/direction is not supported')
+        with pytest.raises(Unsupported, match=f'LoftFeature {location} {reason}'):
+            extract_loft(feature, 'loft', 'Loft', False, Context())
 
 
 @pytest.mark.parametrize('kind', ['rib', 'web'])
@@ -1542,3 +1594,102 @@ def test_joint_origin_timeline_entry_is_skipped():
     entry.entity = fakes.obj('JointOrigin', name='Joint Origin1')
     model = extract_design(fakes.fake_app(), design)
     assert not [t for t in model['timeline'] if t.get('fusion_type') == 'JointOrigin']
+@pytest.mark.parametrize("tool_type", ["Sketch", "ConstructionPlane", "BRepFace", "BRepBody", "SketchLine"])
+def test_split_face_refusal_names_tool(tool_type):
+    feature = obj("SplitFaceFeature", splittingTool=obj(tool_type))
+    design, _ = box_design([fakes.timeline_object(feature, "Face division")])
+    marker = design.timeline.markerPosition
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert f"split face with {tool_type} tool" in entry["reason"]
+    assert "target-face selection are not supported yet" in entry["reason"]
+    assert design.timeline.markerPosition == marker
+
+
+@pytest.mark.parametrize("attrs, reason", [
+    ({}, "splittingTool is unavailable"),
+    ({"splittingTool": NS()}, "splittingTool.objectType is unavailable"),
+])
+def test_split_face_refusal_for_unreadable_tool(attrs, reason):
+    feature = obj("SplitFaceFeature", **attrs)
+    design, _ = box_design([fakes.timeline_object(feature, "Face division")])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert reason in entry["reason"]
+    assert "geometry-preserving timeline translation" not in entry["reason"]
+@pytest.mark.parametrize('target', [None, NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))])
+def test_revolve_one_side_to_object_has_precise_refusal(target):
+    design, sketch = box_design()
+    definition = obj('OneSideToExtentDefinition')
+    if target is not None:
+        definition.toEntity = target
+    design.timeline.item(1).entity = obj('RevolveFeature', operation=3,
+        profile=fakes.profile_for(sketch), axis=sketch.sketchCurves.sketchLines[0],
+        angleOne=fakes.param(math.pi / 3), extentDefinition=definition)
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'OneSideToExtentDefinition: to-object face or plane termination' in entry['reason']
+    assert 'SolidCraft point-target mapping' in entry['reason']
+    assert 'angle_deg' not in entry
+@pytest.mark.parametrize('first, second', [(5, -3), (5, 0), (0, 7)])
+def test_two_through_all_side_tapers_name_engine_limitation(first, second):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('ThroughAllExtentDefinition')
+    ext.extentTwo = obj('ThroughAllExtentDefinition')
+    ext.taperAngleOne = fakes.param(math.radians(first))
+    ext.taperAngleTwo = fakes.param(math.radians(second))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'through_all2 does not support taper2' in entry['reason']
+
+
+def test_two_through_all_sides_without_taper_still_map():
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('ThroughAllExtentDefinition')
+    ext.extentTwo = obj('ThroughAllExtentDefinition')
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent'] == {'type': 'through_all', 'direction': 'symmetric'}
+@pytest.mark.parametrize('modeled', [False, True])
+@pytest.mark.parametrize('cls', ['2A', '2B'])
+@pytest.mark.parametrize('member', ['inputCylindricalFaces', 'threadedFaces'])
+def test_unified_thread_preserves_inch_specification(modeled, cls, member):
+    face = obj('BRepFace', geometry=obj('Cylinder'), body=NS(name='Body1'),
+               pointOnFace=pt(1, 0, 0.1))
+    feature = obj('ThreadFeature', isModeled=modeled, isFullLength=True,
+                  threadInfo=NS(threadType='ANSI Unified Screw Threads',
+                                threadDesignation='5/16-24 UNF', threadClass=cls,
+                                isRightHanded=True), **{member: [face]})
+    design, _ = box_design([fakes.timeline_object(feature, 'UnifiedThread')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'thread'
+    assert entry['parameters'] == dict(faces=[dict(body='Body1', point=[10, 0, 1])],
+                                     designation='5/16-24 UNF', modeled=modeled,
+                                     hand='right', **{'class': cls})
+
+
+@pytest.mark.parametrize('selection, reason', [
+    ({}, 'missing inputCylindricalFaces and threadedFaces'),
+    ({'inputCylindricalFaces': []}, 'empty cylindrical face selection'),
+])
+def test_thread_missing_selection_is_named(selection, reason):
+    feature = obj('ThreadFeature', isModeled=False, isFullLength=True,
+                  threadInfo=NS(threadType='ANSI Unified Screw Threads'), **selection)
+    design, _ = box_design([fakes.timeline_object(feature, 'MissingSelection')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+@pytest.mark.parametrize("feature_attrs, set_attrs", [({"isG2": True}, {}), ({}, {"continuity": 2})])
+def test_curvature_fillet_refuses_with_reason_original(feature_attrs, set_attrs):
+    es = obj("ConstantRadiusFilletEdgeSet", isChordLength=False, **set_attrs)
+    fillet = obj("FilletFeature", edgeSets=[es], **feature_attrs)
+    design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
+    model = extract_design(fakes.fake_app(), design)
+    assert "curvature (G2)" in model["timeline"][-1]["reason"]

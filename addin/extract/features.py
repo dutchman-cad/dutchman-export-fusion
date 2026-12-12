@@ -276,7 +276,13 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
     if two and extent["type"] != "two_sides" and (taper or taper2):
-        raise Unsupported("extrude: tapered two-sided through-all extent")
+        # SolidCraft 0.61 exposes taper2 only for a distance second side;
+        # through_all2 explicitly refuses draft. Do not replace through-all
+        # with a guessed distance or collapse independent angles to one taper.
+        raise Unsupported(
+            "extrude: independent tapers on two through-all sides are unsupported by "
+            "SolidCraft 0.61 (through_all2 does not support taper2)"
+        )
 
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
@@ -320,6 +326,14 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
+    if type_name(definition) == "OneSideToExtentDefinition":
+        try:
+            _target_point(definition)
+        except Unsupported:
+            raise Unsupported(
+                "revolve extent OneSideToExtentDefinition: to-object face or plane "
+                "termination is not supported by the SolidCraft point-target mapping"
+            )
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
         return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
                 "sketch": sketch_id, "profiles": refs, "axis": axis_model,
@@ -431,8 +445,17 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
 
 
 def extract_fillet(feature, tid, name, suppressed, ctx):
+    # SolidCraft's curvature section is restricted to straight edges between
+    # planar faces, with an equivalent circular setback. Fusion section/radius
+    # equivalence has not been established; corner="g2" is a different option.
+    g2_reason = ("curvature (G2) fillet: exact Fusion section and radius mapping "
+                 "to SolidCraft 0.61 curvature fillets is not supported yet "
+                 "(straight edges between planar faces only); Fusion blend shape has no exact SolidCraft quintic mapping")
     if bool(getattr(feature, "isG2", False)):
-        raise Unsupported("curvature (G2) fillet continuity: Fusion blend shape has no exact SolidCraft quintic mapping")
+        raise Unsupported(g2_reason)
+    for edge_set in items(feature.edgeSets):
+        if int(getattr(edge_set, "continuity", 1) or 1) != 1:
+            raise Unsupported(g2_reason)
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
         corners = items(_required(feature, "setbackVertices"))
@@ -463,8 +486,6 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                 raise Unsupported("VariableRadiusFilletEdgeSet: evaluated endpoint radii unavailable")
             options.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
                            start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
-        if int(getattr(es, "continuity", 1) or 1) != 1:
-            raise Unsupported("curvature (G2) fillet continuity: Fusion blend shape has no exact SolidCraft quintic mapping")
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
@@ -692,6 +713,20 @@ def extract_move(feature, tid, name, suppressed, ctx):
             "bodies": [str(e.name) for e in entities], "matrix": matrix}
 
 
+def extract_split_face(feature, tid, name, suppressed, ctx):
+    """Refuse until tool semantics and pre-split face picks can be preserved."""
+    tool = getattr(feature, "splittingTool", None)
+    if tool is None:
+        raise Unsupported("split face: splittingTool is unavailable; tool type cannot be determined")
+    tool_type = type_name(tool)
+    if not tool_type:
+        raise Unsupported("split face: splittingTool.objectType is unavailable; tool type cannot be determined")
+    raise Unsupported(
+        f"split face with {tool_type} tool: exact tool projection, extension, and "
+        "target-face selection are not supported yet"
+    )
+
+
 def extract_split(feature, tid, name, suppressed, ctx):
     tool = getattr(feature, "splittingTool", None)
     plane = getattr(tool, "geometry", None)
@@ -808,17 +843,33 @@ def extract_joint(feature, tid, name, suppressed, ctx):
 
 
 def _pattern_selection(feature):
-    entities = items(feature.inputEntities)
-    if not entities or any(not getattr(e, 'name', None) for e in entities):
+    selections = getattr(feature, 'inputEntities', None)
+    if selections is None:
+        raise Unsupported('pattern inputEntities unavailable')
+    entities = items(selections)
+    kinds = [type_name(e) for e in entities]
+    # Refuse geometry and assembly selections before requiring seed names:
+    # faces need not have names, and occurrences cannot map to body copies.
+    refused = []
+    if 'BRepFace' in kinds:
+        refused.append('face')
+    if 'Occurrence' in kinds:
+        refused.append('occurrence')
+    if refused:
+        raise Unsupported('pattern ' + ' and '.join(refused) + ' selections are not supported; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
+    if not entities:
         raise Unsupported('pattern requires named seed selections')
-    if all(type_name(e) == 'BRepBody' for e in entities):
+    if all(kind == 'BRepBody' for kind in kinds):
         key = 'bodies'
-    elif all(type_name(e).endswith('Feature') for e in entities):
+    elif all(kind.endswith('Feature') for kind in kinds):
         key = 'features'
+    elif all(kind == 'BRepBody' or kind.endswith('Feature') for kind in kinds):
+        raise Unsupported('pattern mixed body and feature selections are not supported; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
     else:
-        raise Unsupported('pattern mixed, face, or occurrence selections: ' +
-                          ', '.join(type_name(e) + ' ' + str(e.name) for e in entities) +
-                          '; SolidCraft requires a homogeneous named feature, body, or component selection')
+        raise Unsupported('pattern unsupported selection types: ' + ', '.join(sorted(set(kinds))) +
+                          '; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
+    if any(not getattr(e, 'name', None) for e in entities):
+        raise Unsupported('pattern requires named seed selections')
     if items(getattr(feature, 'suppressedElements', None)):
         raise Unsupported('pattern suppressed elements')
     return {key: [str(e.name) for e in entities], 'join': key == 'features'}
@@ -1036,18 +1087,20 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     modeled = _required(feature, 'isModeled')
     if not isinstance(modeled, bool):
         raise Unsupported(f'ThreadFeature {name}: unknown isModeled')
-    # These catalogue families use designations understood by SolidCraft 0.61.
-    # Do not infer another family's profile from its diameter.
+    # These catalogues use designations accepted by solid.thread; do not
+    # convert inch sizes to metric or infer a series from the face diameter.
     standard = str(_required(info, 'threadType'))
     if standard not in ('ISO Metric profile', 'ANSI Unified Screw Threads'):
         raise Unsupported(f'ThreadFeature {name}: standard {standard}')
-    # Fusion exposes the source cylinders here; retain older snapshot readers.
-    source_faces = getattr(feature, 'inputCylindricalFaces', None)
-    if source_faces is None:
-        source_faces = _required(feature, 'threadedFaces')
-    faces = items(source_faces)
+    faces_value = getattr(feature, 'inputCylindricalFaces', None)
+    if faces_value is None:
+        faces_value = getattr(feature, 'threadedFaces', None)
+    if faces_value is None:
+        raise Unsupported(f'ThreadFeature {name}: cylindrical face selection unavailable '
+                          '(missing inputCylindricalFaces and threadedFaces)')
+    faces = items(faces_value)
     if not faces:
-        raise Unsupported(f'ThreadFeature {name}: no threadedFaces')
+        raise Unsupported(f'ThreadFeature {name}: empty cylindrical face selection')
     picks = []
     for face in faces:
         if type_name(face.geometry) != 'Cylinder':
@@ -1189,17 +1242,26 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     if connectors:
         options['connectors'] = connectors
     sections = []
-    for section in items(feature.loftSections):
-        if not hasattr(section, 'continuity') or int(section.continuity) not in (0, 1, 2):
-            raise Unsupported('LoftFeature end continuity/direction requires evaluated section conditions')
+    ends = items(feature.loftSections)
+    for index, section in enumerate(ends):
+        location = ('start' if index == 0 else
+                    'end' if index == len(ends) - 1 else 'interior')
+        continuity = getattr(section, 'continuity', None)
+        if continuity is None:
+            raise Unsupported(f'LoftFeature {location} condition unavailable: '
+                              'LoftSection.continuity is not exposed; '
+                              'cannot establish a free end')
+        # SolidCraft g1/g2 are relative to an extrusion normal to the
+        # section plane. A Fusion enum alone does not establish that reference
+        # or its direction/weight; passing its integer through would change
+        # the shape. Only the free (0) condition has an exact mapping here.
+        if continuity != 0:
+            raise Unsupported(f'LoftFeature {location} condition {continuity}: '
+                              'non-free continuity/direction is not supported; '
+                              'requires evaluated reference geometry, direction, '
+                              'and weight for solid.loft continuity or leave')
         sid, refs = _profile_refs(section.profile, ctx)
         sections.append({'sketch': sid, 'profiles': refs})
-    ends = items(feature.loftSections)
-    continuity = ['g' + str(int(end.continuity)) for end in (ends[0], ends[-1])] if ends else []
-    if any(c != 'g0' for c in continuity):
-        if guides.count or connectors:
-            raise Unsupported('LoftFeature continuity with guides/connectors: solid.loft cannot combine them')
-        options['continuity'] = continuity
     if connectors and any(len(c) != len(sections) for c in connectors):
         raise Unsupported('LoftFeature connector must select every section')
     if len(sections) < 2:

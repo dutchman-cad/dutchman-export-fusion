@@ -104,7 +104,10 @@ Read from the timeline, in order:
 - **Extrude**: profiles chosen by sketch loop; join, cut, new body, intersect; one side, symmetric,
   two sides, or through all. Centered thin walls preserve their total thickness and
   wall placement; unequal walls on two extents and unverified one-sided wall orientations
-  retain named refusals. Both Fusion wall-location enum spellings are accepted. Taper must be zero.
+  retain named refusals. Both Fusion wall-location enum spellings are accepted.
+  Distance-based two-sided extrudes preserve each side's taper,
+  including an explicitly zero second taper. Independent tapers on two through-all sides
+  are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
@@ -123,6 +126,12 @@ is left out of the script. Suppressed features are left out too.
 
 This is a first version. It has been exercised against hand-written models and recorded
 inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
+
+Full-length ISO metric and ANSI Unified thread features preserve their designation,
+tolerance class, handedness, and modeled or cosmetic setting in `solid.thread`. Inch
+designations stay in inches. A missing cylindrical face selection or an unavailable
+partial-length start end produces a named refusal. Fusion API face selection still
+needs verification in a live Fusion session.
 
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
@@ -189,3 +198,31 @@ Single full-edge hems with explicit supported options export as `sheet_hem`
 and flip preserves direction. Rolled, teardrop, double, and partial hems retain
 named refusals. See [the hem mapping contract](docs/fusion-hem.md), including
 the pending live Fusion API verification.
+
+Split-face features currently stop with a named refusal identifying the splitting
+tool's Fusion type. Exact tool projection, extension, and target-face selection
+are not supported yet; the exporter does not approximate the split.
+
+Loft end conditions export exactly only when every section reports free continuity.
+Missing condition state and non-free conditions produce a named refusal identifying
+whether the start, end, or an interior section needs evaluation. SolidCraft's end
+continuity uses the normal extrusion of the section as its reference; a Fusion
+continuity value alone cannot establish that reference or its direction and weight.
+
+## Revolve extents
+
+Angle extents map to `solid.revolve` angles in degrees. Symmetric angle extents
+use the combined angle and symmetric direction; two-sided angles retain both
+angles. Full extents use a full turn. Fusion's `OneSideToExtentDefinition`
+to-object face or plane termination without an evaluated target point retains a
+named refusal: the exporter's
+SolidCraft point-target mapping does not represent surface termination exactly.
+An inactive angle is never substituted for that extent.
+
+### Curvature-continuous fillets
+
+Fusion curvature-continuous (G2) fillets retain a named refusal. SolidCraft 0.61
+supports a curvature section on straight edges between planar faces, using an
+equivalent circular setback as its radius. An exact mapping of Fusion's section
+and radius to that construction has not been established. The exporter does not
+substitute a circular fillet or a G2 corner patch for that section.
