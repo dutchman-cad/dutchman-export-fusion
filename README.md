@@ -87,6 +87,15 @@ inputs, and it still needs more runs on real Fusion designs. Expect gaps and ple
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
 
+## Assembly construction geometry
+
+Assembly timelines preserve construction planes, including planes with no component
+owner (exported in the root component). Construction axes and points have no model
+schema item, so they are skipped with an Info note. Joint frames still use Fusion's
+evaluated geometry, including frames referencing construction planes.
+Grounding is read only for top-level occurrences; nested occurrences export as
+not grounded. Supported joint types are unchanged.
+
 ## Build and test
 
 ```
