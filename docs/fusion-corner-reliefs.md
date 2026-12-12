@@ -83,7 +83,7 @@ and both measured bend angle kinds. Rule TrimToBend with placement No maps to
 notch size T+R. SolidCraft applies the angle-dependent base setback
 (T+R) tan(angle/2); the notch size itself stays T+R. There are no exact dimension
 gates. Override TrimToBend remains refused because override placement Tangent
-was not measured. Square and weld reliefs remain refused.
+was not measured. Weld reliefs remain refused; rule Intersection square relief is validated below.
 
 ## Size and angle observations
 
@@ -197,3 +197,52 @@ python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --shapes round 
 python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --joins
 python3 scripts/measure-vertex-corner.py /path/to/solidcraft-cli --sweep-k
 ```
+
+## Intersection square relief (F08g)
+
+Rule Square (shape 1) at Intersection (placement 1) now maps to rectangular
+for Inside bends with Outer Faces height. Overrides and other placements
+remain named refusals. Sizes below T+R remain refused: although a4 matches
+notch, the transition to the fallback has not been measured independently.
+No small square is silently substituted with another cut.
+
+For bend angle θ in radians, the square centre's distance inward from the
+original outer faces is
+
+`d = (T + R) tan(θ/2) − θ (R + K T)/2`.
+
+This is the outer setback minus half the neutral-axis bend allowance.
+The flat square's inner edge is `100 − d − size/2` (and `60 − d − size/2`
+on the other axis). At K=0.44 the offset d is 1.523451453 for both a0 and a3;
+1.738053289 for a1, 2.177876261 for a2, and 3.227421026 for a5.
+These reproduce every supplied flat-edge coordinate to 0.0001 mm. Gap is
+0.5 mm throughout; these data do not establish a separate gap term.
+
+The owner's synthetic F08g measurements use a 100 × 60 mm sheet and two
+adjacent flanges. Both released Linux CLIs (0.61.0 and 0.62.0) give identical
+results through the shared emitter golden stream with the fixture parameters
+changed. All runs produce one closed body.
+
+| Variant | T | R | Size | Height / angle | Fusion mm³ | SolidCraft mm³ | Kernel faces |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| a0 | 2 | 1 | 8 | 20 / 90 | 17229.1263 | 17229.126330467 | 28 |
+| a1 | 2 | 2 | 8 | 20 / 90 | 17091.6059 | 17091.605877095 | 28 |
+| a2 | 3 | 1 | 12 | 20 / 90 | 25005.0313 | 25005.031302550 | 28 |
+| a3 | 2 | 1 | 6 | 20 / 90 | 17268.5599 | 17268.559904952 | 28 |
+| a4 | 2 | 1 | 2 | 20 / 90 | 17305.5689 | 17305.568906602 | 24 |
+| a5 | 2 | 1 | 8 | 30 / 120 | 18443.0605 | 18443.060544879 | 28 |
+
+All absolute volume differences are below 0.001 mm³. The a5 XY bounding box
+is 97.803847577 × 57.803847577 mm, within 0.001 mm of Fusion's
+97.8038 × 57.8038 mm. Other runs have XY bounds 100 × 60 mm; no independent
+Fusion bbox measurements were supplied for a0–a4. For a4 the rectangular size 2
+and notch size 2 options both produce the same volume and 24 faces.
+
+Reproduce with `python3 scripts/measure-square-corner.py /path/to/solidcraft-cli`.
+Use `--emitter /path/to/dutchman-export-fusion` to regenerate each candidate
+through the shared Rust emitter instead of the checked-in emitter golden.
+The script writes models, streams, results, and logs under `.lane/square-corner/`,
+checks absolute volume error, topology, closure, and the supplied a5 bbox,
+and exits 1 on a mismatch. The attempted buildq emitter build exited 130;
+a fresh emitter replay remains for CI or a build machine. No shared emitter,
+schema, model, or golden files changed.

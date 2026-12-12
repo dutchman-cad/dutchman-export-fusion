@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Export verified Fusion Intersection square corner reliefs as rectangular cuts; retain named refusals for small sizes and unmeasured options.
+- Docs: record the square centre formula and both CLI comparisons in docs/fusion-corner-reliefs.md.
+
 - Export Fusion parts at the timeline marker, report excluded features with names plus a count, and refuse an empty start position.
 - Docs: explain marker restoration and rolled-back entries in docs/fusion-timeline-marker.md.
 
