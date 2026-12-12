@@ -68,8 +68,8 @@ flange's rule (`gap_mm` on a base flange, `gap` on a contour flange rule).
 With the gap on the base rule, SolidCraft's tear relief still differs from
 Fusion's. The faces that differ are the bends at the corner, which SolidCraft
 miters differently. No relief shape, size, or corner join tried reproduces them, so
-Fusion's tear is not supported yet. Fusion's round relief has no measurement
-to compare with, so it is not supported yet either.
+Fusion's tear is not supported yet. Fusion's rule round relief is mapped only at
+Intersection, as described in the last section.
 
 ## Trim-to-bend synthetic comparison
 
@@ -101,7 +101,7 @@ and both measured bend angle kinds. Rule TrimToBend with placement No maps to
 notch size T+R. SolidCraft applies the angle-dependent base setback
 (T+R) tan(angle/2); the notch size itself stays T+R. There are no exact dimension
 gates. Override TrimToBend remains refused because override placement Tangent
-was not measured. Weld reliefs remain refused; rule Intersection square relief is validated below.
+was not measured. Weld reliefs remain refused; rule Intersection square and round reliefs are validated below.
 
 ## Size and angle observations
 
@@ -273,3 +273,47 @@ command prefix evaluates successfully; the corner difference appears at
 the edge flange. F08h still differs after the gap correction and is refused
 by feature name and tear relief option. Private command streams stay outside
 the repository; regression tests use synthetic objects.
+
+## Intersection round relief (F08g)
+
+Rule Round (shape 0) at Intersection (placement 1) maps to
+`corner_relief_shape` `round` for Inside bends with Outer Faces height. The
+Fusion rule size is the diameter and is passed unchanged as `corner_relief`.
+The relief centre is the square relief centre above, `d` inward from both
+outer faces, so no conversion is needed: at T=2, R=1 and 90° the cylinder axis
+is at (98.4765, 58.4765) with wall cuts centred at z=1.5235.
+
+The same synthetic part as the square measurements, with the rule shape set to
+Round. SolidCraft 0.61.0 and 0.62.0 give identical results, each with one closed
+body. Every volume is within 0.001 mm³ of Fusion, and SolidCraft's kernel faces
+match Fusion's BRep faces.
+
+| Variant | T | R | Size | Height / angle | Fusion mm³ | SolidCraft mm³ | Faces |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| r0 | 2 | 1 | 8 | 20 / 90 | 17249.7021 | 17249.702114144 | 25 |
+| r1 | 2 | 2 | 8 | 20 / 90 | 17112.3381 | 17112.338146948 | 25 |
+| r2 | 3 | 1 | 12 | 20 / 90 | 25074.4486 | 25074.448572641 | 25 |
+| r3 | 2 | 1 | 6 | 20 / 90 | 17280.1148 | 17280.114760939 | 25 |
+| r5 | 2 | 1 | 8 | 30 / 120 | 18461.6801 | 18461.680071794 | 25 |
+
+The r5 bounding box is 97.8038 × 57.8038 × 25.9808 mm in both, within 0.001 mm.
+No Fusion bounding boxes were supplied for the other variants.
+
+Other cases stay refused by feature name:
+
+- **Small size (r4):** Fusion itself refuses size 2 mm at T=2, R=1
+  (`SM_FLANGE_RELIEF_INVALID`). The smallest measured size for any thickness and
+  radius is 2(T+R), so smaller sizes are not supported yet. The range between
+  Fusion's own limit and 2(T+R) is unmeasured.
+- **Tangent (r6):** Fusion refuses Round at this placement.
+- **Vertex (r7):** Fusion reports 17309.6307 mm³ and 22 faces with no relief
+  cylinder, the same volume as its tear case, which SolidCraft does not
+  reproduce. It is not supported yet.
+- **No, overrides, and other bend positions or height datums:** unmeasured or
+  (for Vertex overrides, above) not reproduced, so not supported yet.
+
+Reproduce with `python3 scripts/measure-round-corner.py /path/to/solidcraft-cli`.
+`--emitter /path/to/dutchman-export-fusion` regenerates each stream through the
+shared Rust emitter instead of the checked-in emitter golden. Artifacts stay
+under `.lane/round-corner/`. No shared emitter, schema, model, or golden files
+changed.

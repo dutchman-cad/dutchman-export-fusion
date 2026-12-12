@@ -1466,7 +1466,7 @@ def test_sheet_flange_corner_rule():
 
 
 @pytest.mark.parametrize('shape, reason', [
-    (0, 'round relief shape 0 is not supported yet'),
+    (0, 'round relief placement 0'),
     (2, 'tear relief shape 2 is not supported yet')])
 @pytest.mark.parametrize('override', [False, True])
 def test_sheet_flange_corner_round_and_tear_refused(shape, reason, override):
@@ -1481,7 +1481,8 @@ def test_sheet_flange_corner_round_and_tear_refused(shape, reason, override):
 
 @pytest.mark.parametrize('shape, placement, reason', [
     (1, 0, 'square relief placement 0 (No)'), (3, 1, 'placement 1'),
-    (0, 1, 'placement 1'), (2, 2, 'placement 2')])
+    (0, 2, 'round relief placement 2 (Tangent)'), (0, 3, 'round relief placement 3 (Vertex)'),
+    (2, 2, 'placement 2')])
 def test_sheet_flange_corner_refusal(shape, placement, reason):
     entry = _flange_entry(_corner_flange(shape, placement))
     assert entry['kind'] == 'unsupported' and reason in entry['reason']
@@ -2131,7 +2132,7 @@ def test_corner_placement_enum_tables(override, placement, label):
     if placement == 0 and not override:
         assert entry['kind'] == 'sheet_flange'
     elif placement == 0:
-        assert 'round relief shape 0 is not supported yet' in entry['reason']
+        assert 'round relief placement 0 (Tangent) is not supported yet' in entry['reason']
     else:
         assert entry['kind'] == 'unsupported'
         assert f'placement {placement} ({label})' in entry['reason']

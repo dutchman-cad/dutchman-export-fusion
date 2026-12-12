@@ -14,6 +14,12 @@ mirroring to Inventor. Square relief changes are confined to the Fusion
 extractor, fake-object tests, the measurement script, and documentation.
 Both CLI releases match the parameterized shared emitter golden; a fresh
 Rust emitter replay remains pending because the buildq build exited 130.
+## Round corner relief
+
+No shared emitter, model-schema, tests/golden, or tests/models files changed
+(the emitter already accepts `round`). Changes are confined to the Fusion
+extractor, fake-object tests, the measurement script, and documentation.
+
 ## Pattern spacing and base body identity
 
 - Correct the Fusion PatternDistanceType mapping in the extractor (Extent = 0, Spacing = 1), including straight path patterns.
