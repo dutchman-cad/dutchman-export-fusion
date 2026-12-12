@@ -115,3 +115,49 @@ projected, section, detail, auxiliary, and broken views; dimensions; duplicate
 sheets; source mismatches; linked source views; malformed positions; unsupported fields; invalid
 scales; and unsupported orientations. The targeted Rust test was refused by
 buildq's public-code CI policy and remains for GitHub CI.
+
+## SolidCraft 0.62 replay investigation
+
+Rechecked with the released 0.62.0 CLI. No verified way to assign a base view
+an ID or bind its result inside a single command script was found. Dependent
+views and dimensions remain refused. No emitter changes are warranted.
+
+```sh
+SC=/var/home/ray/builds/solidcraft-releases/0.62.0/solidcraft-0.62.0-linux-x86_64/bin/solidcraft-cli
+"$SC" --help > .lane/cli-062-help.txt
+"$SC" commands drawing --schemas > .lane/drawing-062-registry.json
+"$SC" run .lane/control.json --results --param-check strict
+```
+
+To reproduce, copy the first ten commands of
+`tests/golden/drawing_base.solidcraft.json` into `.lane/control.json`, keeping
+the `commands` envelope. This ends with the Main sheet's base view. The
+control exits 0 and returns a generated `view` ID with its sheet and scale.
+Each probe below starts from that control independently and runs with the
+same flags. Inputs and captured output are retained under `.lane/`.
+
+| Probe | Change to control | Result (exit 1) |
+| --- | --- | --- |
+| Explicit ID | Add `"id":"front"` to base params | unknown key `id` |
+| Explicit name | Add `"name":"front"` to base params | unknown key `name` |
+| Name reference | Append `drawing.view.projected` with `{"parent":"front","side":"right"}` | `parent` must be a view's id |
+| Fixed ID | Use parent `0000000000001` | the drawing has no view 0000000000001 |
+| Expressions | Use parent `$front`, `${front.view}` or `{{front.view}}` | `parent` must be a view's id |
+| Step bindings | Add `"bind":"front"`, `"result":"front"`, `"output":"front"` or `"as":"front"` to the base command object; append projected with parent `$front.view` | `parent` must be a view's id |
+| Section name | Append `drawing.view.section` with `{"parent":"front","line":{"kind":"full","points":[[0,-20],[0,20]],"arrows":"right"}}` | `parent` must be a view's id |
+| Dimension name | Append `drawing.dimension.add` with `{"view":"front","kind":{"linear":{"a":[0,0,0],"b":[40,0,0]}}}` | `view` must be a view's id |
+
+The tested step-binding fields were accepted as extra envelope fields but
+performed no substitution. They are probes, not documented runner features.
+`run --results` exposes output to the caller; its usage documents no binding
+or interpolation syntax. The 0.62 base input schema has neither `id` nor
+`name`. Projected and section `parent` and dimension `view` still require a
+13-character lowercase Crockford base32 ID. A valid ID alone does not create
+or identify a view.
+
+What is missing is a caller-assigned view identity or a documented runner
+binding that substitutes the returned `view` into later parameters. An
+external caller collecting results between separate invocations is not the
+shared emitter's single static script. Projected views, sections and linear,
+radial or angular dimensions therefore remain blocked. The existing 0.61
+schema snapshot remains version-specific and was not replaced with 0.62 data.

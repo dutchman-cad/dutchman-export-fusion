@@ -34,3 +34,14 @@ whitespace checks pass. The Oxford comma check reports zero missing commas.
 The targeted Rust command `cargo test -p solidcraft-emit drawing` was submitted
 through buildq; buildq refused it under the public-code CI policy. Rust tests
 remain for the draft's GitHub CI. No job is queued or running.
+
+## Projected-view follow-up (0.62)
+
+Changed shared file to mirror: `docs/drawings.md`.
+Other changed files for this follow-up: `CHANGELOG.md` and `NOTES.md`.
+The 0.62 control script passes. Thirteen negative probes reject explicit base
+IDs and names, downstream names, a nonexistent ID and tested binding forms.
+Sections and linear dimensions also reject names. No verified static-script
+binding was found, completing the brief's blocker branch. Dependent-view
+emission and goldens remain blocked by the CLI limitation. No Rust code
+changed and no buildq job was started.

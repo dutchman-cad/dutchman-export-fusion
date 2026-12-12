@@ -6,6 +6,8 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Docs: record SolidCraft 0.62 view identity and binding probes in docs/drawings.md.
+
 - Add an optional shared drawing contract and emit sheets and base views, with named refusals for unsupported replay.
 - Docs: record SolidCraft 0.61 drawing commands and replay blockers in docs/drawings.md.
 
