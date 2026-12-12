@@ -39,5 +39,21 @@ Each of these is not supported yet and is reported with the feature's name:
 - different offsets on different edges of one flange feature (`sheet.flange` has one pair of
   setbacks for all its edges);
 - a two-offsets width on edges that meet at a corner;
-- a bend relief other than Tear;
+- a bend relief other than Tear or the matching body rule’s Straight relief;
 - bend faces that do not give a single stretch within the edge.
+
+## Straight relief: body rule
+
+Two-offsets flanges with Straight relief map to rectangular relief when the edge's
+body has an exported base flange with the same named sheet metal rule and values.
+The base rule carries `relief_width_mm` and `relief_depth_mm`; SolidCraft applies
+that rule's relief to the body. Fusion depth D maps directly to SolidCraft depth,
+without adding the bend zone. Overrides, different rules, missing rule
+identity, and unverified body identity remain named “not supported yet” refusals.
+
+The earlier lane's F54c base-rule measurements matched all five variants on
+0.61.0 and 0.62.0 within 0.001 mm³: W/D of 2/1, 3/1, 2/3, 3/4, and 1/0.5.
+This lane has not yet rerun those measurements through the updated emitter.
+Run `python3 scripts/measure-straight-relief.py /path/to/solidcraft-cli
+--emitter /path/to/dutchman-export-fusion` for each release. Artifacts stay in `.lane/`.
+The script now supplies the dimensions in the shared model's base rule directly.

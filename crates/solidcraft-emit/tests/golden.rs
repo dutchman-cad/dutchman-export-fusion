@@ -1699,3 +1699,31 @@ fn sheet_flange_corner_refuses_incomplete_mapping() {
             .any(|c| c["command"] == "sheet.flange" && c["params"]["type"] == "edge"));
     }
 }
+
+#[test]
+fn sheet_face_straight_relief_is_validated() {
+    let mut model = read(repo_root().join("tests/models/sheet_face.json"));
+    let index = model["timeline"].as_array().unwrap().len() - 1;
+    model["timeline"][index]["bend_relief_shape"] = json!("rectangular");
+    model["timeline"][index]["relief_width_mm"] = json!(3);
+    model["timeline"][index]["relief_depth_mm"] = json!(4);
+    let result = emit(&model).unwrap();
+    assert!(result.warnings.is_empty());
+    let rule = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "sheet.manage_rules")
+        .unwrap();
+    assert_eq!(rule["params"]["relief_width"], json!(3.0));
+    assert_eq!(rule["params"]["relief_depth"], json!(4.0));
+    for bad in [json!(0), json!(-1), json!("4"), json!(null)] {
+        model["timeline"][index]["relief_depth_mm"] = bad;
+        assert_eq!(emit(&model).unwrap().warnings.len(), 1);
+    }
+}
+
+#[test]
+fn sheet_face_straight_matches_golden() {
+    check("sheet_face_straight");
+}

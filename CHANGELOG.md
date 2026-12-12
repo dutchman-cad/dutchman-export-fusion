@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Map two-offsets Straight bend relief through the matching named body rule; refuse overrides and unverified rules.
+- Docs: explain the body rule mapping in docs/fusion-two-offsets-flange.md.
+
 - Export verified Fusion Intersection square corner reliefs as rectangular cuts; retain named refusals for small sizes and unmeasured options.
 - Docs: record the square centre formula and both CLI comparisons in docs/fusion-corner-reliefs.md.
 
