@@ -1571,6 +1571,23 @@ def test_base_flange_refuses_unmapped_rule_state(change, reason):
     assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
+def test_base_flange_reads_the_rule_when_fusion_refuses_the_override_read():
+    """Fusion raises on a base flange's bendRadiusOverride; that means no override."""
+    class RefusesOverride(NS):
+        @property
+        def bendRadiusOverride(self):
+            raise RuntimeError('3 : Base flanges do not support sheet metal rule overrides')
+
+    sketch, plain = _base_flange()
+    definition = RefusesOverride(profiles=plain.definition.profiles, orientation=0)
+    feature = RefusesOverride(objectType=plain.objectType, entityToken=plain.entityToken, definitionType=2,
+                              definition=definition, parentComponent=plain.parentComponent)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'sheet_face'
+    assert (entry['thickness_mm'], entry['bend_radius_mm'], entry['k_factor']) == (2, 1, 0.44)
+
+
 def test_base_flange_centered_is_refused():
     sketch, feature = _base_flange(2)
     design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])

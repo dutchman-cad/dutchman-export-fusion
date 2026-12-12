@@ -1601,15 +1601,28 @@ def _fill_sheet_face_rule(feature, entry):
     rule = _sheet_rule(feature)
     if rule is None:
         raise Unsupported(f'{kind} {name}: the sheet metal rule is unavailable')
-    override = getattr(getattr(feature, 'definition', None), 'bendRadiusOverride', None)
     thickness = _rule_mm(rule, 'thickness')
     radius = _rule_mm(rule, 'bendRadius')
     k = param_value(getattr(rule, 'kFactor', None))
     if thickness is None or radius is None or k is None or not math.isfinite(thickness) or not math.isfinite(radius) or thickness <= 0 or radius < 0 or not 0 <= float(k) <= 1:
         raise Unsupported(f'{kind} {name}: the sheet metal rule thickness, bend radius, or K-factor is unavailable')
-    if _overridden(getattr(feature, 'bendRadiusOverride', None)) or _overridden(override):
+    if _base_override(feature) or _base_override(getattr(feature, 'definition', None)):
         raise Unsupported(f'{kind} {name}: a bend radius override on a base flange is not mapped')
     entry.update(thickness_mm=thickness, bend_radius_mm=radius, k_factor=float(k))
+
+
+def _base_override(owner):
+    """True when a base flange reports an active bend radius override.
+
+    Fusion raises on base flanges instead of returning an override ("Base flanges do not
+    support sheet metal rule overrides"), so a failed read means there is no override.
+    """
+    if owner is None:
+        return False
+    try:
+        return _overridden(getattr(owner, 'bendRadiusOverride', None))
+    except Exception:
+        return False
 
 
 def _overridden(override):
