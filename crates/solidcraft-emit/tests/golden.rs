@@ -326,6 +326,32 @@ fn sheet_face_passes_point_profile_picks_through() {
 }
 
 #[test]
+fn sheet_face_sets_the_miter_gap_on_the_base_rule() {
+    let mut model = read(repo_root().join("tests/models/sheet_face.json"));
+    let index = model["timeline"].as_array().unwrap().len() - 1;
+    model["timeline"][index]["gap_mm"] = json!(0.7);
+    let result = emit(&model).unwrap();
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let rule = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "sheet.manage_rules")
+        .unwrap();
+    assert_eq!(rule["params"]["gap"], json!(0.7));
+    for bad in [json!(-0.1), json!("0.7")] {
+        model["timeline"][index]["gap_mm"] = bad;
+        let result = emit(&model).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(!result.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["command"] == "sheet.manage_rules"));
+    }
+}
+
+#[test]
 fn chamfer_matches_golden() {
     check("chamfer");
 }

@@ -44,8 +44,9 @@ Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
 These stop with a named reason instead of an approximate shape: a centered base flange, the
 bend positions other than Inside, Start Edge, and Outside
 ([why](docs/fusion-bend-positions.md)), a height up to an object, symmetric/two-sided
-widths (not supported yet), flanges on edges that meet at a corner (Fusion's corner
-automatic miter gap and rule corner relief shape and size have no verified exact mapping),
+widths (not supported yet), a corner relief other than the rule's trim-to-bend at placement No
+where flange edges meet (round, square, tear, and weld reliefs are not supported yet;
+[why](docs/fusion-corner-reliefs.md)),
 corner overrides, a bend relief other than Tear where the sheet
 runs on past the bend, and the contour flange, hems, bends, unfold, refold, flat pattern, and
 rule edits.
@@ -190,7 +191,8 @@ non-cylindrical selections also retain named refusals. Real Fusion replay and
 body comparisons remain necessary to validate each exported design.
 Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
 accept evaluated face or vertex points, without a surface offset. Symmetric
-revolves use twice Fusion's per-side angle. Rectangular patterns accept homogeneous
+revolves use twice Fusion's per-side angle. Rectangular patterns keep Fusion's
+distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), and accept homogeneous
 named features or bodies; faces, occurrences, and mixed seed kinds retain named
 refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape

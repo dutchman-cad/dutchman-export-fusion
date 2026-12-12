@@ -14,6 +14,8 @@ All notable changes to this project are listed here.
 - Preserve Fusion pattern spacing and extent modes and name base flange result bodies for later cuts; refuse unverified base body identity.
 - Docs: explain placement and body identity in docs/fusion-pattern-spacing.md.
 
+- Set Fusion's miter gap on the base flange's rule, so flange corners no longer lose extra material.
+- Say that Fusion's tear and round corner reliefs are not supported yet.
 - Say that a Fusion corner relief at an unsupported placement, such as a round relief at the Vertex, is not supported yet. The message names the feature, relief shape, and placement.
 - Docs: compare the Fusion Vertex round relief with SolidCraft in docs/fusion-corner-reliefs.md.
 - Say that the Fusion edge flange bend positions Outside, Tangent to Side, and Legacy are not supported yet. The message names the feature and position.
@@ -34,7 +36,7 @@ All notable changes to this project are listed here.
 
 ### Formats
 
-- Map mitered Fusion edge flange corners with rule gaps and round or tear relief; name unsupported shapes and placements.
+- Map mitered Fusion edge flange corners with rule gaps; name unsupported shapes and placements.
 - Docs: record the corner API contract and validation in NOTES.md.
 
 - Map unique construction-plane revolve contacts to exact angle extents.

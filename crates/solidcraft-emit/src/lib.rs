@@ -446,11 +446,17 @@ fn emit_sheet_face(
     // since SolidCraft 0.61; a point inside a region picks exactly that region.
     validate_region_selection(item)?;
     let rule = format!("Dutchman {name}");
-    out.push(cmd(
-        "sheet.manage_rules",
-        json!({"name":rule, "thickness":thickness,
-        "bend_radius":radius, "k_factor":k, "unfold_method":"k_factor"}),
-    ));
+    let mut settings = json!({"name":rule, "thickness":thickness,
+        "bend_radius":radius, "k_factor":k, "unfold_method":"k_factor"});
+    // Flange corners on this body are closed with this rule's gap, not the flange rule's.
+    if item.get("gap_mm").is_some() {
+        let gap = need_num(item, "gap_mm", what)?;
+        if gap < 0.0 {
+            return Err("sheet face: miter gap must be nonnegative".into());
+        }
+        settings["gap"] = json!(gap);
+    }
+    out.push(cmd("sheet.manage_rules", settings));
     let mut p = json!({"type":"base", "name":name, "sketch":sketch, "rule":rule, "flip":flip});
     if let Some(profiles) = profiles_param(item) {
         p["profiles"] = profiles;

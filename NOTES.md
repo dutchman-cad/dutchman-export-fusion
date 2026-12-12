@@ -21,3 +21,11 @@ Rust emitter replay remains pending because the buildq build exited 130.
 - No shared emitter, schema, golden, or model files changed for this correction. The existing sheet face emitter already forwards `body_name`.
 - Diagnostic script corrections evaluate successfully with SolidCraft 0.60.1; both mass-shift cases match recorded Fusion volume, area, and centre of mass.
 - Python regression execution remains for GitHub CI: buildq refused the public-code job under its CI policy.
+
+## Base rule miter gap
+
+- `crates/solidcraft-emit/src/lib.rs`: `sheet_face` accepts an optional `gap_mm` (not negative) and sets
+  it as `gap` on the base flange's sheet rule. SolidCraft closes corners with that rule's gap, so an
+  exporter that maps flange corners needs it.
+- `model-schema/model.schema.json`: `sheet_face.gap_mm`.
+- `crates/solidcraft-emit/tests/golden.rs`: a test for `gap_mm`. No golden or model file changed.
