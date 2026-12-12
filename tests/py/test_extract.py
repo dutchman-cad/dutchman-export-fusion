@@ -2327,3 +2327,21 @@ def test_rectangular_pattern_two_signed_directions(mode, field):
     assert params['dir1'] == [1, 0, 0]
     assert params['dir2'] == [-1, 0, 0]
     assert params['distance1'] == params['distance2'] == 'count_' + field
+
+
+@pytest.mark.parametrize('width, depth', [(2, 1), (3, 1), (2, 3), (3, 4), (1, .5)])
+def test_two_offsets_straight_rule_relief_is_named_refusal(width, depth):
+    rule = _rule(reliefShape=0, reliefWidth=fakes.param(width / 10),
+                 reliefDepth=fakes.param(depth / 10))
+    entry = _width_entry([_width_edge()], _bends(),
+                         parentComponent=NS(activeSheetMetalRule=rule))
+    assert entry['kind'] == 'unsupported'
+    assert 'FlangeFeature' in entry['reason']
+    assert 'two-offsets width with bend relief Straight is not supported yet' in entry['reason']
+
+
+def test_two_offsets_straight_override_is_named_refusal():
+    entry = _width_entry([_width_edge()], _bends(),
+                         bendReliefOverride=_override(True, shape=0))
+    assert entry['kind'] == 'unsupported'
+    assert 'two-offsets width with bend relief Straight is not supported yet' in entry['reason']

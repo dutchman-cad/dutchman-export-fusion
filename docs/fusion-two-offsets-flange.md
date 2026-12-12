@@ -41,3 +41,53 @@ Each of these is not supported yet and is reported with the feature's name:
 - a two-offsets width on edges that meet at a corner;
 - a bend relief other than Tear;
 - bend faces that do not give a single stretch within the edge.
+
+## Straight relief: F54c comparison (0.61.0 and 0.62.0)
+
+Straight (`reliefShape=0`) remains **not supported yet** for a two-offsets
+flange. The refusal names the feature and Straight option. It covers rules and
+feature overrides. No approximation is exported.
+
+Our F54c recipe uses a 100 x 60 x 2 base, R=1, an Inside 90-degree bend,
+Outer Faces height 20, and a flange spanning x=20..70 on y=60. Fusion makes
+two rectangular through-slots outside that span: x=20-W..20 and
+x=70..70+W, y=60-(T+R)-D..60. Each removes W*(T+R+D)*T.
+
+Both released CLI schemas list rectangular, obround, and tear bend reliefs
+with `relief_width` and `relief_depth` on `sheet.manage_rules`. `sheet.flange`
+explicitly refuses these dimensions as direct parameters. The schema calls
+depth only “Bend relief depth”; it does not specify its datum. The diagnostic
+base-rule control establishes the datum for this recipe:
+
+`SolidCraft depth = Fusion D = total slot reach - (T + R)`.
+
+Thus adding T+R to D double-counts the bend zone. In the control the planar wall
+areas and centroids for W2/D1 locate the slots at x=18..20 and x=70..72,
+y=56..60, through z=0..2; the two cylinders have radii 1 and 3 and span
+x=20..70. This control changes the base rule as well as the flange rule;
+it is not the shared emitter's export path.
+
+The fresh shared Rust emitter assigns the requested relief dimensions to a
+new edge-flange rule, leaving the previously emitted base rule alone. Both
+CLI releases then produce the same W2/D1-sized relief for every variant:
+
+| W | D | Fusion volume | Shared emitter volume, both releases | Difference |
+|---|---|---|---|---|
+| 2 | 1 | 13682.1593 | 13682.1592653 | -0.0000347 |
+| 3 | 1 | 13666.1593 | 13682.1592653 | +15.9999653 |
+| 2 | 3 | 13666.1593 | 13682.1592653 | +15.9999653 |
+| 3 | 4 | 13630.1593 | 13682.1592653 | +51.9999653 |
+| 1 | 0.5 | 13700.1593 | 13682.1592653 | -18.0000347 |
+
+All have 22 kernel faces and bbox (0,0,0)..(100,60,20) within 0.001.
+These counts and bounds alone do not establish equality. With the base-rule
+control, all five volumes match within 0.001 on both releases. Changing a
+base rule for a later feature could change earlier bends, so that workaround
+is not enabled. The gap is honoring the edge-flange rule dimensions without
+changing earlier geometry.
+
+Reproduce with `python3 scripts/measure-straight-relief.py /path/to/solidcraft-cli
+--emitter /path/to/dutchman-export-fusion`. Repeat for each release. Exit 1
+records the expected mismatch; add `--base-rule-control` for the diagnostic
+control (exit 0). The script emits each model through the shared emitter,
+checks volume, face count, closure, and bbox, and saves artifacts in `.lane/`.

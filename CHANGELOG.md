@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Retain named refusals for Fusion two-offsets Straight bend relief after comparing five variants on SolidCraft 0.61 and 0.62.
+- Docs: record the depth datum and shared emitter rule gap in docs/fusion-two-offsets-flange.md.
+
 - Export verified Fusion Intersection square corner reliefs as rectangular cuts; retain named refusals for small sizes and unmeasured options.
 - Docs: record the square centre formula and both CLI comparisons in docs/fusion-corner-reliefs.md.
 
