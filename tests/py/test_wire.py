@@ -67,3 +67,59 @@ def test_line_and_arc_are_analytic():
     assert item['sketches'][0]['lines'][0]['end'] == [20,0]
     assert item['sketches'][1]['arcs'][0]['radius_mm'] == 10
     assert item['sketches'][1]['plane']['origin'] == [0,0,10]
+
+
+def test_sweep_snapshots_model_edge_chain(monkeypatch):
+    from extract import features
+    monkeypatch.setattr(features, '_profile_refs', lambda *_: ('profile', []))
+    edges = [obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0,0,0), endPoint=pt(0,0,1))),
+             obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0,0,1), endPoint=pt(0,0,2)))]
+    ctx = NS(sketch_ids={}, entity_ids={})
+    feature = NS(profile=None, path=[NS(entity=e) for e in edges], orientation=1, operation=3)
+    item = extract_sweep(feature, 's', 'Sweep', False, ctx)
+    assert item['orientation'] == 'parallel'
+    assert item['path'] == [{'sketch': f's-path-{i}-edge-1', 'curve': 'e1'} for i in (1,2)]
+    assert len(item['_path_sketches']) == 2
+    assert item['_path_sketches'][1]['plane']['origin'] == [0,0,10]
+    assert not hasattr(ctx, 'base_edge_refs')
+
+
+def test_sweep_unknown_edge_geometry_refused_by_name(monkeypatch):
+    from extract import features
+    monkeypatch.setattr(features, '_profile_refs', lambda *_: ('profile', []))
+    feature = NS(profile=None, path=[NS(entity=obj('BRepEdge', geometry=obj('Ellipse3D')))],
+                 orientation=0, operation=3)
+    with pytest.raises(Unsupported, match='base-feature path geometry Ellipse3D'):
+        extract_sweep(feature, 's', 'Sweep', False, NS(sketch_ids={}, entity_ids={}))
+
+
+@pytest.mark.parametrize('field,value,reason', [('taperAngle', .1, 'taper'),
+    ('orientation', 2, 'orientation'), ('distanceOne', .5, 'partial'),
+    ('guideRail', NS(), 'guide rails')])
+def test_sweep_options_remain_named_refusals(field, value, reason):
+    feature = NS(orientation=0)
+    setattr(feature, field, value)
+    with pytest.raises(Unsupported, match=reason):
+        extract_sweep(feature, 's', 'Sweep', False, NS())
+
+
+@pytest.mark.parametrize('model_edge', [False, True])
+def test_sweep_timeline_inserts_path_snapshots(model_edge):
+    import fakes
+    from extract import extract_design
+    profile = fakes.box_sketch()
+    if model_edge:
+        curve = obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0,0,0), endPoint=pt(0,0,1)))
+    else:
+        curve = fakes.sketch_line((0,0), (0,1), 'pathline')
+        parent = fakes.fake_sketch('path', lines=[curve], plane='XZ')
+        parent.name = 'Path'
+        curve.parentSketch = parent
+    feature = obj('SweepFeature', profile=fakes.profile_for(profile),
+                  path=[NS(entity=curve)], orientation=0, operation=3)
+    design = fakes.fake_design([fakes.timeline_object(profile, 'Profile'),
+                                fakes.timeline_object(feature, 'Sweep')])
+    timeline = extract_design(fakes.fake_app(), design)['timeline']
+    assert [e['kind'] for e in timeline] == ['sketch', 'sketch', 'sweep']
+    assert timeline[-1]['path'][0]['sketch'] == timeline[1]['id']
+    assert '_path_sketches' not in timeline[-1]

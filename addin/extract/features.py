@@ -388,7 +388,8 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
         raise Unsupported("sweep orientation " + str(orientation))
     sketch_id, refs = _profile_refs(feature.profile, ctx)
     path = []
-    for entry in items(feature.path):
+    path_sketches = []
+    for index, entry in enumerate(items(feature.path)):
         curve = getattr(entry, "entity", None)
         parent = getattr(curve, "parentSketch", None)
         sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
@@ -398,13 +399,26 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
             ref = getattr(ctx, "base_edge_refs", {}).get(token(getattr(curve, "nativeObject", None)))
         if ref is not None:
             sid, eid = ref
+        if (sid is None or eid is None) and type_name(curve) == "BRepEdge":
+            # Capture evaluated geometry before the sweep, without changing the body.
+            # Independent planes let a chain of planar curves form a spatial path.
+            from types import SimpleNamespace
+            from .wire import extract_wires
+            local = SimpleNamespace()
+            wire = extract_wires([SimpleNamespace(edges=[curve])],
+                                 f"{tid}-path-{index + 1}",
+                                 f"{name} path {index + 1}", False, local)
+            path_sketches.extend(wire["sketches"])
+            sid, eid = local.base_edge_refs[token(curve)]
         if sid is None or eid is None:
-            raise Unsupported("sweep path is not an earlier exported sketch curve")
+            raise Unsupported("sweep path entity " + type_name(curve) +
+                              " is not an exported sketch curve or an exactly representable model edge")
         path.append({"sketch": sid, "curve": eid})
     if not path:
         raise Unsupported("sweep has no path curves")
     return {"id": tid, "name": name, "kind": "sweep", "suppressed": suppressed,
             "sketch": sketch_id, "profiles": refs, "path": path,
+            "_path_sketches": path_sketches,
             "orientation": "perpendicular" if orientation == 0 else "parallel",
             "twist_deg": twist,
             "operation": _operation(feature, ctx, name), "body_name": _body_name(feature),
