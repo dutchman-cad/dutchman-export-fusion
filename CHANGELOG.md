@@ -25,6 +25,9 @@ All notable changes to this project are listed here.
   definition, refusing unreadable override states.
 - Docs: describe the SolidCraft corner contract and Fusion API limits in docs/fusion-bundle-6.md
   and README.md.
+- Accept short Fusion thin-extrude wall enum members and report missing or
+  unknown wall locations precisely while preserving centered thickness.
+- Docs: explain thin-wall API assumptions and exact mapping limits in NOTES.md.
 
 ### Assemblies
 
