@@ -1968,18 +1968,18 @@ def _fill_flange_corner(feature, definition, entry, radius):
     owner = override if state else rule
     shape = getattr(owner, 'shape' if state else 'twoBendReliefShape', None)
     placement = getattr(owner, 'placement' if state else 'twoBendReliefPlacement', None)
-    if shape not in (0, 2, 3) or (shape == 3 and state):
+    if shape not in (0, 1, 2, 3) or (shape in (1, 3) and state):
         label = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend',
                  4: 'linear weld', 5: 'arc weld', 6: 'laser weld'}.get(shape, 'unavailable')
         raise Unsupported(prefix + ('trim-to-bend corner relief is not mapped yet; ' if shape == 3 else '')
-                          + f'relief shape {shape} ({label}) is not mapped: '
+                          + f'relief shape {shape} ({label}) is not supported yet: '
                           'exact relief cut geometry has not been verified')
     # These are distinct Fusion enums: zero is No for rules, Tangent for overrides.
     placements = ({0: 'Tangent', 1: 'Intersection', 2: 'Vertex'} if state else
                   {0: 'No', 1: 'Intersection', 2: 'Tangent', 3: 'Vertex'})
-    if placement != 0:
+    if placement != (1 if shape == 1 else 0):
         label = placements.get(placement, 'unavailable')
-        relief = {0: 'round', 2: 'tear', 3: 'trim-to-bend'}[shape]
+        relief = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend'}[shape]
         raise Unsupported(prefix + f'{relief} relief placement {placement} ({label}) is not supported yet')
     gap = _rule_mm(rule, 'gap')
     thickness = _rule_mm(rule, 'thickness')
@@ -2002,7 +2002,13 @@ def _fill_flange_corner(feature, definition, entry, radius):
     if entry['parameters'].get('position') == 'material_outside':
         # Corner reliefs were measured with Inside and Start Edge bends only.
         raise Unsupported(prefix + 'a corner relief with bend position Outside is not supported yet')
-    entry['parameters'].update(corner_relief_shape={0: 'round', 2: 'tear', 3: 'notch'}[shape],
+    if shape == 1:
+        if (entry['parameters'].get('position') != 'inside'
+                or entry['parameters'].get('height_from') != 'outer'):
+            raise Unsupported(prefix + 'square relief requires Inside bends and Outer Faces height; not supported yet')
+        if size < thickness + radius:
+            raise Unsupported(prefix + 'square relief smaller than the bend zone is not supported yet')
+    entry['parameters'].update(corner_relief_shape={0: 'round', 1: 'rectangular', 2: 'tear', 3: 'notch'}[shape],
                                corner_relief=size)
     entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
                                 unfold_method='k_factor', bend_relief_shape='tear', gap=gap)

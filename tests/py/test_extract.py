@@ -1476,7 +1476,7 @@ def test_sheet_flange_corner_override():
 
 
 @pytest.mark.parametrize('shape, placement, reason', [
-    (1, 0, 'shape 1 (square)'), (3, 1, 'placement 1'),
+    (1, 0, 'square relief placement 0 (No)'), (3, 1, 'placement 1'),
     (0, 1, 'placement 1'), (2, 2, 'placement 2')])
 def test_sheet_flange_corner_refusal(shape, placement, reason):
     entry = _flange_entry(_corner_flange(shape, placement))
