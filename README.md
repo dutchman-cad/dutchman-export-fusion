@@ -116,3 +116,10 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
+arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
+control-point splines, ellipses, elliptical arcs, and conics export through exact
+clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
+rational degrees, construction splines, and text receive named profile refusals.
+See [NOTES.md](NOTES.md) for contracts, recipe counts, and validation limits.

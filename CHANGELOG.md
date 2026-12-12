@@ -4,8 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-### Assemblies
+### Formats
 
+- Export exact resolved sketch NURBS for supported fitted splines, control-point
+  splines, ellipses, elliptical arcs, and conics while preserving profile IDs.
+- Docs: describe profile curve coverage and evidence limits in README.md and NOTES.md.
+
+### Assemblies
 - Preserve ownerless construction planes in the root component and skip construction
   axes and points with Info notes instead of refusing the assembly.
 - Read grounding only for top-level occurrences so nested components export safely.
