@@ -47,3 +47,15 @@ Shared files requiring byte-identical mirroring into the Inventor exporter:
 Added validated optional rectangular relief fields to sheet_face. Also mirror tests/models/sheet_face_straight.json and
 tests/golden/sheet_face_straight.solidcraft.json. A golden-harness assertion checks the emitted base rule.
 Measurement rerun awaits the freshly built shared emitter; no new CLI result is claimed.
+
+## Partial-length threads
+
+No shared emitter, model-schema, tests/golden, or tests/models files changed.
+The existing shared offset_faces path supplies the cosmetic resize. All changes
+are in the Fusion reader, Fusion tests, and documentation; the shared-file list
+above remains untouched. No Inventor checkout was accessed.
+
+The supplied live probe verifies the end mapping and the M20x2.5 6g midpoint.
+Cosmetic external ISO metric diameters now use ISO 965-1 tolerance calculations
+for grades 4/6/8 and positions e/f/g/h. No shared paths changed in this update.
+Modeled partial geometry remains a named refusal.

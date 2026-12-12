@@ -1211,6 +1211,62 @@ def _native_item(tid, name, suppressed, kind, parameters):
     return dict(id=tid, name=name, suppressed=suppressed, kind=kind, parameters=parameters)
 
 
+def _partial_thread(feature, name, faces):
+    """Length, offset, and start point of a thread over part of a cylinder.
+
+    Fusion's high end is taken to be the one further along the cylinder's axis.
+    """
+    def refuse(why):
+        raise Unsupported(f'ThreadFeature {name}: partial length {why}')
+
+    # solid.thread takes one start point, so it cannot name one for every face.
+    if len(faces) != 1:
+        refuse('on several faces')
+    length = units.cm_to_mm(param_value(_required(feature, 'threadLength')))
+    offset = units.cm_to_mm(param_value(_required(feature, 'threadOffset')))
+    if not (math.isfinite(length) and math.isfinite(offset) and length > 0 and offset >= 0):
+        refuse('needs a positive length and an offset of zero or more')
+    location = getattr(feature, 'threadLocation', None)
+    if location is None:
+        refuse('start end is unavailable')
+    try:
+        import adsk.fusion
+    except ImportError:
+        refuse('start end enum is unavailable')
+    enum = getattr(adsk.fusion, 'ThreadLocations', None)
+    ends = [high for member, high in (('HighEndThreadLocation', True), ('LowEndThreadLocation', False))
+            if getattr(enum, member, None) == location]
+    if len(ends) != 1:
+        refuse('start end is not a recognized Fusion enum value')
+
+    cylinder = faces[0].geometry
+    origin, axis = cylinder.origin, cylinder.axis
+    norm = math.hypot(axis.x, axis.y, axis.z)
+    if not norm > 0:
+        refuse('cylinder axis is unavailable')
+    unit = (axis.x / norm, axis.y / norm, axis.z / norm)
+    rims = []
+    for edge in items(getattr(faces[0], 'edges', None)):
+        curve = getattr(edge, 'geometry', None)
+        if type_name(curve) not in ('Circle3D', 'Arc3D'):
+            continue
+        delta = (curve.center.x - origin.x, curve.center.y - origin.y, curve.center.z - origin.z)
+        along = sum(d * u for d, u in zip(delta, unit))
+        # Only circles around the axis at the cylinder's radius bound its ends (cm).
+        if (math.dist(delta, [along * u for u in unit]) <= 1e-5
+                and abs(curve.radius - cylinder.radius) <= 1e-5):
+            rims.append((along, edge))
+    positions = [along for along, _ in rims]
+    if not rims or max(positions) - min(positions) <= 1e-5 or any(
+            min(along - min(positions), max(positions) - along) > 1e-5 for along in positions):
+        refuse('needs a cylinder with two circular ends')
+    edge = (max if ends[0] else min)(rims, key=lambda rim: rim[0])[1]
+    point = getattr(edge, 'pointOnEdge', None)
+    if point is None:
+        refuse('start edge point is unavailable')
+    return {'extent': 'length', 'length': length, 'offset': offset, 'from': units.point3_mm(point)}
+
+
 def extract_thread(feature, tid, name, suppressed, ctx):
     info = _required(feature, 'threadInfo')
     modeled = _required(feature, 'isModeled')
@@ -1240,12 +1296,38 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     cls = _required(info, 'threadClass')
     if cls:
         p['class'] = str(cls)
-    if not _required(feature, 'isFullLength'):
-        p.update(extent='length', length=units.cm_to_mm(param_value(_required(feature, 'threadLength'))),
-                 offset=units.cm_to_mm(param_value(_required(feature, 'threadOffset'))))
-        # API does not expose a reliable start-end pick on all versions.
-        raise Unsupported(f'ThreadFeature {name}: partial length start end is unavailable')
-    return _native_item(tid, name, suppressed, 'thread', p)
+    full = _required(feature, 'isFullLength')
+    if not full:
+        p.update(_partial_thread(feature, name, faces))
+        if modeled:
+            raise Unsupported(f'ThreadFeature {name}: modeled partial thread shape is unverified '
+                              '(Fusion has 8 faces; SolidCraft has 24)')
+    if modeled:
+        raise Unsupported(f'ThreadFeature {name}: modeled full-length thread shape is unverified '
+                          '(M10x1.5 6g volume +0.63%; area -2.3% versus Fusion)')
+
+    # Cosmetic solid.thread is metadata only. Fusion resizes the entire cylinder,
+    # even for a partial thread. Use the verified class diameter, never nominal.
+    from .thread_table import major_diameter
+    diameter = major_diameter(standard, p['designation'], str(cls))
+    if diameter is None:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic thread designation/class is not in '
+                          f'the supported ISO 965-1 external major-diameter system: {p["designation"]} / {cls}')
+    if len(faces) != 1:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs one cylindrical face')
+    face = faces[0]
+    if getattr(face, 'isParamReversed', None) is not False:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs a verified external cylinder')
+    import math
+    try:
+        radius = units.cm_to_mm(face.geometry.radius)
+    except (AttributeError, TypeError, ValueError):
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
+    if not math.isfinite(radius) or radius <= 0:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
+    return dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
+                faces=[picks[0]['point']], distance_mm=diameter / 2 - radius)
+
 
 
 def extract_coil(feature, tid, name, suppressed, ctx):
