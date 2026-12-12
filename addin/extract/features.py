@@ -1782,7 +1782,7 @@ def _fill_flange_corner(feature, definition, entry, radius):
     owner = override if state else rule
     shape = getattr(owner, 'shape' if state else 'twoBendReliefShape', None)
     placement = getattr(owner, 'placement' if state else 'twoBendReliefPlacement', None)
-    if shape not in (0, 2):
+    if shape not in (0, 2, 3) or (shape == 3 and state):
         label = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend',
                  4: 'linear weld', 5: 'arc weld', 6: 'laser weld'}.get(shape, 'unavailable')
         raise Unsupported(prefix + ('trim-to-bend corner relief is not mapped yet; ' if shape == 3 else '')
@@ -1799,14 +1799,20 @@ def _fill_flange_corner(feature, definition, entry, radius):
     k = getattr(rule, 'kFactor', None)
     # Tear has no size in Fusion. The positive carrier required by the shared
     # model is unused by SolidCraft's tear relief.
-    size = thickness if shape == 2 else _rule_mm(owner, 'size' if state else 'twoBendReliefSize')
+    if shape == 3:
+        # Notch size is T+R; SolidCraft applies the angle-dependent base trim.
+        size = thickness + radius if thickness is not None else None
+    elif shape == 2:
+        size = thickness
+    else:
+        size = _rule_mm(owner, 'size' if state else 'twoBendReliefSize')
     for label, value, positive in (('gap', gap, False), ('thickness', thickness, True),
                                    ('relief size', size, True)):
         if value is None or not math.isfinite(value) or (value <= 0 if positive else value < 0):
             raise Unsupported(prefix + f'{label} {value} is unavailable or invalid')
     if k is None or not math.isfinite(k) or not 0 <= k <= 1:
         raise Unsupported(prefix + f'kFactor {k} is unavailable or invalid')
-    entry['parameters'].update(corner_relief_shape='round' if shape == 0 else 'tear',
+    entry['parameters'].update(corner_relief_shape={0: 'round', 2: 'tear', 3: 'notch'}[shape],
                                corner_relief=size)
     entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
                                 unfold_method='k_factor', bend_relief_shape='tear', gap=gap)

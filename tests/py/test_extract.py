@@ -1471,7 +1471,7 @@ def test_sheet_flange_corner_override():
 
 
 @pytest.mark.parametrize('shape, placement, reason', [
-    (1, 0, 'shape 1 (square)'), (3, 0, 'shape 3 (trim-to-bend)'),
+    (1, 0, 'shape 1 (square)'), (3, 1, 'placement 1'),
     (0, 1, 'placement 1'), (2, 2, 'placement 2')])
 def test_sheet_flange_corner_refusal(shape, placement, reason):
     entry = _flange_entry(_corner_flange(shape, placement))
@@ -2061,7 +2061,7 @@ def test_corner_weld_names(shape, label, override):
     assert f'({label})' in entry['reason']
 
 
-@pytest.mark.parametrize('override', [False, True])
+@pytest.mark.parametrize('override', [True])
 def test_trim_to_bend_measured_configuration_refused(override):
     feature = _corner_flange(3)
     rule = feature.parentComponent.activeSheetMetalRule

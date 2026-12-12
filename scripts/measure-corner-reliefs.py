@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -12,6 +13,7 @@ parser.add_argument('--R', '--radius', dest='radius', type=float, default=1)
 parser.add_argument('--gap', type=float, default=.5)
 parser.add_argument('--height', type=float, default=20)
 parser.add_argument('--angle', type=float, default=90)
+parser.add_argument('--fusion-volume', type=float, help='Assert volume, topology and inner-edge clearance')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 out = root / '.lane' / 'corner-measurements'
@@ -90,6 +92,31 @@ if args.thickness is not None:
     faces = {f['name']: f for f in results[-1]['faces']}
     clearance_x = 100 - faces['F3:end1:F2:side:l3']['centroid'][0]
     clearance_y = 60 - faces['F3:end0:F2:side:l2']['centroid'][1]
+    # Intersect each miter cap with its own inner wall at the cap centroid's
+    # height, then compare with the opposite inner wall at that same height.
+    # A cap centroid alone includes half the sheet thickness at non-90 bends.
+    clearances = []
+    for cap_name, axis, own, other in (
+            ('F3:end1:F2:side:l3', 0, 'l3', 'l2'),
+            ('F3:end0:F2:side:l2', 1, 'l2', 'l3')):
+        cap = faces[cap_name]
+        z = cap['centroid'][2]
+        def plane_constant(face):
+            return sum(n * c for n, c in zip(face['plane_normal'], face['centroid']))
+        def inner_at(edge, coordinate):
+            face = faces['F3:top:F2:side:' + edge]
+            normal = face['plane_normal']
+            return (plane_constant(face) - normal[2] * z) / normal[coordinate]
+        normal = cap['plane_normal']
+        end = (plane_constant(cap) - normal[1-axis] * inner_at(own, 1-axis)
+               - normal[2] * z) / normal[axis]
+        clearances.append(inner_at(other, axis) - end)
+    if args.fusion_volume is not None:
+        assert abs(body['volume_mm3'] / args.fusion_volume - 1) <= 1e-4
+        assert body['kernel']['faces'] == 24
+        assert all(abs(c - args.gap / math.sqrt(2)) <= 1e-7 for c in clearances)
+    print('inner_edge_clearance_x_mm,inner_edge_clearance_y_mm')
+    print(','.join(f'{c:.9f}' for c in clearances))
     print('T,R,gap,height,angle,volume_mm3,kernel_faces,reported_faces,clearance_x_mm,clearance_y_mm')
     print(f"{args.thickness},{args.radius},{args.gap},{args.height},{args.angle},"
           f"{body['volume_mm3']:.9f},{body['kernel']['faces']},{body['faces']},"

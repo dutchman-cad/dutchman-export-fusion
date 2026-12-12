@@ -78,12 +78,12 @@ The wall extension is R − gap/√2 = 0.646446609 mm, which rounds to
 0.65 mm. The square corner gap is T + gap/√2 = 2.353553391 mm,
 which rounds to 2.35 mm. The extra 0.146446609 over the rule gap is
 R − gap(1 + 1/√2); it is a diagonal miter clearance, not a K allowance.
-These observations establish the measured configuration, not a general
-formula across arbitrary bend angles or rule dimensions.
-
-Trim-to-bend corner relief is refused until the relation is shown across sizes.
-Square and weld reliefs remain refused. Existing round and tear mappings remain
-unchanged. The F08c measurements above do not establish a general mapping.
+The six-variant comparison below establishes the relation across rule dimensions
+and both measured bend angle kinds. Rule TrimToBend with placement No maps to
+notch size T+R. SolidCraft applies the angle-dependent base setback
+(T+R) tan(angle/2); the notch size itself stays T+R. There are no exact dimension
+gates. Override TrimToBend remains refused because override placement Tangent
+was not measured. Square and weld reliefs remain refused.
 
 ## Size and angle observations
 
@@ -95,7 +95,7 @@ python3 scripts/measure-corner-reliefs.py /path/to/solidcraft-cli --T 2 --R 2 --
 
 Without `--T` the script retains the original four-shape comparison mode.
 The following SolidCraft 0.61.0 replays all exit 0 with one closed body.
-They await comparison with the corresponding Fusion variants.
+The corresponding Fusion comparison is recorded below.
 Wall-end clearance is measured in the base XY plane from the original
 x=100 or y=60 boundary to the corresponding named wall-end face centroid.
 Both clearances agree in these symmetric fixtures. At 120° this projected
@@ -113,3 +113,32 @@ faces are 20 in every row. Artifacts stay under `.lane/corner-measurements/`.
 | 2.0 | 1.0 | 1.0 | 20.0 | 120.0 | 15864.377276840 | 8.738195695 |
 | 2.0 | 1.0 | 0.5 | 30.0 | 90.0 | 20411.426770962 | 2.353553391 |
 | 2.0 | 1.0 | 0.5 | 30.0 | 120.0 | 18501.888910927 | 10.884642304 |
+
+## Six-variant mapping validation
+
+Fusion 2707.1.23 measurements come from `fusion-corner-variants.txt` (F08c).
+Volumes below use the full probe precision rather than the rounded summary.
+All six fresh SolidCraft 0.61.0 replays exit 0 with one closed body and 24
+kernel faces, matching Fusion's 24 BRep faces. Notch size is T+R throughout.
+
+| Variant | T | R | Gap | Height | Angle | Fusion mm³ | SolidCraft mm³ | Relative error | Inner-edge clearance mm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 2 | 1 | 0.5 | 20 | 90 | 17305.569000 | 17305.568906602 | 5.40e-09 | 0.353553391 |
+| 1 | 2 | 2 | 0.5 | 20 | 90 | 17153.939000 | 17153.938832961 | 9.74e-09 | 0.353553391 |
+| 2 | 3 | 1 | 0.5 | 20 | 90 | 25276.767000 | 25276.766686935 | 1.24e-08 | 0.353553391 |
+| 3 | 2 | 1 | 1.0 | 20 | 90 | 17281.527000 | 17281.527276082 | 1.60e-08 | 0.707106781 |
+| 4 | 2 | 1 | 0.5 | 30 | 90 | 20411.427000 | 20411.426770962 | 1.12e-08 | 0.353553391 |
+| 5 | 2 | 1 | 0.5 | 30 | 120 | 18501.889000 | 18501.888910927 | 4.81e-09 | 0.353553391 |
+
+Every relative volume error is below 1e-4. Inner-edge clearances in both
+plan directions match gap/√2 within 1e-7 mm. The probe intersects each named
+wall-end cap plane with its own inner wall plane at a fixed height, then
+compares that edge with the opposite inner wall at the same height. This
+also checks the tilted 120° cap without confusing its centroid with its inner
+edge. The earlier centroid-clearance column is a different measurement.
+
+For each row, run the parameterized probe above with the corresponding
+`--fusion-volume` value to assert the volume tolerance, 24 kernel faces, and
+both inner-edge clearances. Logs and results stay in `.lane/`.
+The extractor regression tests cover all six rule variants. The emitter and
+shared golden files are unchanged.
