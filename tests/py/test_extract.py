@@ -1411,7 +1411,7 @@ def test_sheet_flange_relief_shape_override_refused_where_sheet_runs_on():
     ({'edge_definitions': [_edge_definition(_plate_edge(), 1)]}, 'symmetric width'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 2)]}, 'two-sided width'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 3)]}, 'two-offsets width'),
-    ({'twoBendCornerOverride': _override(True)}, 'two-bend corner override'),
+
     ({'threeBendCornerOverride': _override(True)}, 'three-bend corner override'),
     ({'bendReliefOverride': _override(True, shape=2)}, None),
     ({'parentComponent': NS(activeSheetMetalRule=None)}, 'rule bend radius is unavailable'),
@@ -1426,12 +1426,66 @@ def test_sheet_flange_refuses_unmapped_options(change, reason):
     assert 'FlangeFeature' in entry['reason'] and reason in entry['reason']
 
 
-def test_sheet_flange_refuses_edges_that_meet_at_a_corner():
+def _corner_flange(shape=0, placement=0, **changes):
     left = _edge_of((0, 6, 0.2), (10, 6, 0.2))
     right = _edge_of((10, 6, 0.2), (10, 0, 0.2))
-    entry = _flange_entry(_flange([_edge_definition(left), _edge_definition(right)]))
-    assert entry['kind'] == 'unsupported' and 'meet at a corner' in entry['reason']
-    assert 'automatic miter gap and rule corner relief shape and size' in entry['reason']
+    feature = _flange([_edge_definition(left), _edge_definition(right)],
+                      parentComponent=NS(activeSheetMetalRule=_rule(
+                          gap=fakes.param(.07), twoBendReliefShape=shape,
+                          twoBendReliefSize=fakes.param(.4), twoBendReliefPlacement=placement)),
+                      **changes)
+    feature.definition.isMiteredCorners = True
+    return feature
+
+
+@pytest.mark.parametrize('shape, label, size', [(0, 'round', 4), (2, 'tear', 2)])
+def test_sheet_flange_corner_rule(shape, label, size):
+    entry = _flange_entry(_corner_flange(shape))
+    assert entry['kind'] == 'sheet_flange'
+    assert entry['parameters']['corner_relief_shape'] == label
+    assert entry['parameters']['corner_relief'] == size
+    assert entry['relief_rule']['gap'] == pytest.approx(.7)
+
+
+def test_sheet_flange_corner_override():
+    entry = _flange_entry(_corner_flange(3, 1, twoBendCornerOverride=_override(
+        True, shape=0, size=fakes.param(.6), placement=0)))
+    assert entry['parameters']['corner_relief'] == 6
+    entry = _flange_entry(_corner_flange(twoBendCornerOverride=_override(
+        True, shape=2, size=None, placement=0)))
+    assert entry['parameters']['corner_relief_shape'] == 'tear'
+
+
+@pytest.mark.parametrize('shape, placement, reason', [
+    (1, 0, 'shape 1 (square)'), (3, 0, 'shape 3 (unknown)'),
+    (0, 1, 'placement 1'), (2, 2, 'placement 2')])
+def test_sheet_flange_corner_refusal(shape, placement, reason):
+    entry = _flange_entry(_corner_flange(shape, placement))
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+@pytest.mark.parametrize('miter', [False, None])
+def test_sheet_flange_corner_requires_miter(miter):
+    feature = _corner_flange()
+    feature.definition.isMiteredCorners = miter
+    entry = _flange_entry(feature)
+    assert entry['kind'] == 'unsupported' and 'isMiteredCorners' in entry['reason']
+
+
+@pytest.mark.parametrize('member, value, reason', [
+    ('gap', None, 'gap None'), ('gap', fakes.param(-.1), 'gap -1'),
+    ('twoBendReliefSize', None, 'relief size None'),
+    ('twoBendReliefSize', fakes.param(0), 'relief size 0'),
+    ('twoBendReliefPlacement', None, 'placement None'),
+    ('twoBendReliefShape', None, 'shape None'),
+    ('thickness', fakes.param(0), 'thickness 0'),
+    ('kFactor', 2, 'kFactor 2'),
+])
+def test_sheet_flange_corner_missing_or_invalid_rule(member, value, reason):
+    feature = _corner_flange()
+    setattr(feature.parentComponent.activeSheetMetalRule, member, value)
+    entry = _flange_entry(feature)
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
 @pytest.mark.parametrize('attribute, label', [
@@ -1445,7 +1499,7 @@ def test_sheet_flange_corner_override_state(attribute, label, on_definition, sta
     owner = feature.definition if on_definition else feature
     setattr(owner, attribute, NS() if state == 'unavailable' else _override(state == 'active'))
     entry = _flange_entry(feature)
-    if state == 'inactive':
+    if state == 'inactive' or (attribute == 'twoBendCornerOverride' and state == 'active'):
         assert entry['kind'] == 'sheet_flange'
     else:
         assert entry['kind'] == 'unsupported'

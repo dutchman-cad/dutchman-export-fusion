@@ -6,6 +6,10 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Map mitered Fusion edge flange corners with rule gaps and round or tear relief; name unsupported shapes and placements.
+- Docs: record the corner API contract and validation in NOTES.md.
+
+
 - Export standalone open-line contour flanges with distance widths and sheet rule values; refuse edge attachments by name.
 - Docs: record contour API assumptions and mapping limits in docs/fusion-bundle-6.md.
 

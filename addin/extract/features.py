@@ -1591,7 +1591,7 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
             active = getattr(value, 'isOverridden', None)
             if active is None:
                 raise Unsupported(f'{kind} {name}: {label} override state is unavailable')
-            if bool(active):
+            if bool(active) and override == 'threeBendCornerOverride':
                 raise Unsupported(
                     f'{kind} {name}: a {label} override is not mapped; '
                     'its corner relief shape and size have no verified exact mapping to '
@@ -1615,11 +1615,11 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
         ends.append(edge_ends)
         edges.append(edge)
     seen = set()
+    meeting = False
     for pair in ends:
         for key in pair:
             if key in seen:
-                raise Unsupported(f'{kind} {name}: flanges on edges that meet at a corner are not mapped; '
-                                  'automatic miter gap and rule corner relief shape and size have no verified exact mapping')
+                meeting = True
             seen.add(key)
     height = units.cm_to_mm(param_value(definition.distance))
     angle = units.rad_to_deg(param_value(definition.angle))
@@ -1656,7 +1656,46 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     p = dict(type='edge', name=name, edges=points, height=height, angle=angle, radius=radius,
              position=position, height_from=datum, flip=bool(definition.isFlipped),
              bend_relief_shape='tear')
-    return _native_item(tid, name, suppressed, 'sheet_flange', p)
+    entry = _native_item(tid, name, suppressed, 'sheet_flange', p)
+    if meeting:
+        _fill_flange_corner(feature, definition, entry, radius)
+    return entry
+
+
+def _fill_flange_corner(feature, definition, entry, radius):
+    prefix = f"{type_name(feature)} {entry['name']}: two-bend corner "
+    miter = getattr(definition, 'isMiteredCorners', None)
+    if miter is not True:
+        raise Unsupported(prefix + f'isMiteredCorners {miter} is not mapped')
+    rule = _sheet_rule(feature)
+    override = getattr(feature, 'twoBendCornerOverride', None)
+    state = getattr(override, 'isOverridden', None)
+    if state is None:
+        raise Unsupported(prefix + 'override state is unavailable')
+    owner = override if state else rule
+    shape = getattr(owner, 'shape' if state else 'twoBendReliefShape', None)
+    placement = getattr(owner, 'placement' if state else 'twoBendReliefPlacement', None)
+    if shape not in (0, 2):
+        label = {1: 'square', 3: 'unknown'}.get(shape, 'unavailable')
+        raise Unsupported(prefix + f'relief shape {shape} ({label}) is not mapped')
+    if placement != 0:
+        raise Unsupported(prefix + f'relief placement {placement} is not mapped')
+    gap = _rule_mm(rule, 'gap')
+    thickness = _rule_mm(rule, 'thickness')
+    k = getattr(rule, 'kFactor', None)
+    # Tear has no size in Fusion. The positive carrier required by the shared
+    # model is unused by SolidCraft's tear relief.
+    size = thickness if shape == 2 else _rule_mm(owner, 'size' if state else 'twoBendReliefSize')
+    for label, value, positive in (('gap', gap, False), ('thickness', thickness, True),
+                                   ('relief size', size, True)):
+        if value is None or not math.isfinite(value) or (value <= 0 if positive else value < 0):
+            raise Unsupported(prefix + f'{label} {value} is unavailable or invalid')
+    if k is None or not math.isfinite(k) or not 0 <= k <= 1:
+        raise Unsupported(prefix + f'kFactor {k} is unavailable or invalid')
+    entry['parameters'].update(corner_relief_shape='round' if shape == 0 else 'tear',
+                               corner_relief=size)
+    entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
+                                unfold_method='k_factor', bend_relief_shape='tear', gap=gap)
 
 
 # Timeline types with no mapping, and the reason named in the refusal.
