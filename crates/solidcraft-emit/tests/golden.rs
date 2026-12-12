@@ -1590,3 +1590,54 @@ fn sheet_flange_corner_refuses_incomplete_mapping() {
             .any(|c| c["command"] == "sheet.flange" && c["params"]["type"] == "edge"));
     }
 }
+
+#[test]
+fn drawing_base_and_external_match_goldens() {
+    check("drawing_base");
+    check("drawing_external");
+}
+
+#[test]
+fn drawing_refusals_are_named_and_atomic() {
+    let base = read(repo_root().join("tests/models/drawing_base.json"));
+    for kind in ["projected", "section", "detail", "auxiliary", "broken"] {
+        let mut model = base.clone();
+        model["drawing"]["sheets"][0]["views"][0]["kind"] = json!(kind);
+        let error = emit(&model).unwrap_err();
+        assert!(error.contains("Main/front"), "{error}");
+        assert!(error.contains(kind), "{error}");
+    }
+    for kind in ["linear", "angle", "radial", "diameter", "unsupported"] {
+        let mut model = base.clone();
+        model["drawing"]["sheets"][0]["dimensions"] = json!([{"name":"Width", "kind":kind}]);
+        let error = emit(&model).unwrap_err();
+        assert!(error.contains("Main/Width"), "{error}");
+        assert!(error.contains(kind), "{error}");
+    }
+    for (key, value) in [
+        ("source_model", json!("missing.sc")),
+        ("scale", json!("0:1")),
+        ("position_mm", json!([1])),
+        ("orientation", json!("custom")),
+    ] {
+        let mut model = base.clone();
+        model["drawing"]["sheets"][0]["views"][0][key] = value;
+        assert!(emit(&model).is_err(), "{key}");
+    }
+    let mut model = base.clone();
+    model["drawing"]["source_model"] = json!("linked.sc");
+    assert!(emit(&model).unwrap_err().contains("#3890"));
+    let mut model = base.clone();
+    model["drawing"]["sheets"][1]["name"] = json!("Main");
+    assert!(emit(&model).unwrap_err().contains("duplicate"));
+    model = base.clone();
+    model["drawing"]["refusals"] = json!(["missing source document"]);
+    assert!(emit(&model)
+        .unwrap_err()
+        .contains("missing source document"));
+    model = base;
+    model["drawing"]["sheets"][0]["views"][0]["tolerance"] = json!(0.1);
+    assert!(emit(&model)
+        .unwrap_err()
+        .contains("unsupported drawing field"));
+}

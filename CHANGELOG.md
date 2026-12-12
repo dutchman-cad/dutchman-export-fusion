@@ -6,6 +6,12 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Add an optional shared drawing contract and emit sheets and base views, with named refusals for unsupported replay.
+- Docs: record SolidCraft 0.61 drawing commands and replay blockers in docs/drawings.md.
+
+
+### Formats
+
 - Name Fusion corner enums and distinguish rule placements from override placements.
 - Map Fusion rule TrimToBend with placement No to notch size T+R across measured bend angles.
 - Docs: record topology, volume, and corner clearance in docs/fusion-corner-reliefs.md.

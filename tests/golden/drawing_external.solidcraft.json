@@ -1,0 +1,42 @@
+{
+  "commands": [
+    {
+      "command": "drawing.create",
+      "params": {
+        "name": "Synthetic drawing",
+        "projection": "third",
+        "units": "mm",
+        "first_sheet_name": "Main",
+        "first_sheet_paper": {
+          "size": {
+            "custom": {
+              "sides_mm": [
+                297,
+                420
+              ]
+            }
+          },
+          "orientation": "landscape"
+        },
+        "omit_first_sheet_title_block": true,
+        "source": "source.sc"
+      }
+    },
+    {
+      "command": "drawing.sheet.add",
+      "params": {
+        "name": "Portrait",
+        "size": {
+          "custom": {
+            "sides_mm": [
+              210,
+              297
+            ]
+          }
+        },
+        "orientation": "portrait",
+        "title_block": null
+      }
+    }
+  ]
+}

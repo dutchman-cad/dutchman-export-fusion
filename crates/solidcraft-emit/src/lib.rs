@@ -4,6 +4,8 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod drawing;
+
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -1720,6 +1722,19 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
 }
 
 pub fn emit(model: &Value) -> Result<Emitted, String> {
+    // Validate the whole drawing before producing any partial output.
+    let drawing_commands = model.get("drawing").map(drawing::commands).transpose()?;
+    let mut emitted = emit_model(model)?;
+    if let Some(commands) = drawing_commands {
+        emitted.script["commands"]
+            .as_array_mut()
+            .unwrap()
+            .extend(commands);
+    }
+    Ok(emitted)
+}
+
+fn emit_model(model: &Value) -> Result<Emitted, String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
     }

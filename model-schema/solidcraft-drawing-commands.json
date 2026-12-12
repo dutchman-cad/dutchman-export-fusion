@@ -1,0 +1,1510 @@
+{
+  "drawing.create": {
+    "$defs": {
+      "LineGroup": {
+        "description": "An ISO 128 line group, by its wide line in millimetres.",
+        "enum": [
+          "0.25",
+          "0.35",
+          "0.5",
+          "0.7",
+          "1",
+          "1.4",
+          "2"
+        ],
+        "type": "string"
+      },
+      "SnapshotSheet": {
+        "additionalProperties": false,
+        "description": "The page the view fits and centres on (A3 landscape at 300 dpi when not given).",
+        "properties": {
+          "dpi": {
+            "maximum": 2400.0,
+            "minimum": 25.0,
+            "type": "number"
+          },
+          "orientation": {
+            "enum": [
+              "landscape",
+              "portrait"
+            ],
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "standard": {
+                    "enum": [
+                      "a0",
+                      "a1",
+                      "a2",
+                      "a3",
+                      "a4",
+                      "a5",
+                      "letter",
+                      "legal",
+                      "ansi_a",
+                      "ansi_b",
+                      "ansi_c",
+                      "ansi_d",
+                      "ansi_e",
+                      "ansi_f",
+                      "arch_a",
+                      "arch_b",
+                      "arch_c",
+                      "arch_d",
+                      "arch_e",
+                      "arch_e1",
+                      "a0x2",
+                      "a0x3",
+                      "a1x3",
+                      "a1x4",
+                      "a2x3",
+                      "a2x4",
+                      "a2x5",
+                      "a3x3",
+                      "a3x4",
+                      "a3x5",
+                      "a3x6",
+                      "a3x7",
+                      "a4x3",
+                      "a4x4",
+                      "a4x5",
+                      "a4x6",
+                      "a4x7",
+                      "a4x8",
+                      "a4x9"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "standard"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "custom": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "sides_mm": {
+                        "items": {
+                          "exclusiveMinimum": 0,
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "sides_mm"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "custom"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TangentEdges": {
+        "description": "Edges where faces meet smoothly: hide (the default) or show.",
+        "enum": [
+          "hide",
+          "show"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Make a drawing of the design from a template, with ids of its own, and open it.",
+    "properties": {
+      "first_sheet_name": {
+        "description": "The first sheet's name, overriding the template's name when supplied.",
+        "type": "string"
+      },
+      "first_sheet_paper": {
+        "$ref": "#/$defs/SnapshotSheet",
+        "description": "The first sheet's paper size, orientation and DPI when supplied."
+      },
+      "font": {
+        "description": "The font family its text is set in, by name, never a file (\"\": the built-in font).",
+        "type": "string"
+      },
+      "language": {
+        "description": "Its content language, a BCP 47 tag (the template's when not given).",
+        "type": "string"
+      },
+      "line_group": {
+        "$ref": "#/$defs/LineGroup",
+        "description": "The ISO 128 line group its lines are drawn in (the template's when not given)."
+      },
+      "name": {
+        "description": "The drawing's name (the design's when not given).",
+        "type": "string"
+      },
+      "omit_first_sheet_title_block": {
+        "default": false,
+        "description": "Starts the first sheet without a title block when true.",
+        "type": "boolean"
+      },
+      "projection": {
+        "description": "First or third angle projection.",
+        "enum": [
+          "first",
+          "third"
+        ],
+        "type": "string"
+      },
+      "source": {
+        "description": "Another design file to draw instead of this design, which may then be empty: a design\nfile's path, at most 4096 bytes. A template with a parts list requires the current design.",
+        "type": "string"
+      },
+      "standard_views": {
+        "default": false,
+        "description": "Place front, top, right and isometric views on the first sheet at a fitted scale.",
+        "type": "boolean"
+      },
+      "tangent_edges": {
+        "$ref": "#/$defs/TangentEdges",
+        "description": "Whether its views draw tangent edges unless a view chooses: hide or show (the template's when\nnot given; hide for the built-ins)."
+      },
+      "template": {
+        "description": "A built-in's name (`drawing.template.list`) or a .scdwgt template file (`drawing.template.save`;\na .scdwg drawing file or a .json template file is read too): the design's kind's built-in when\nnot given.",
+        "type": "string"
+      },
+      "units": {
+        "description": "\"follow_model\" (the model's unit), or one length unit such as \"mm\".",
+        "type": "string"
+      }
+    },
+    "title": "DrawingCreateParams",
+    "type": "object"
+  },
+  "drawing.dimension.add": {
+    "$defs": {
+      "DrawingDimensionCorner": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          {
+            "type": "object"
+          }
+        ],
+        "description": "A corner: a point [x, y, z] in the design's frame, or {point}, {edges: [2 to 16 edges that meet there]}, {centre: an edge that is a circle or an arc} for its centre (a hole's), or {intersection: {a, b}} for the virtual sharp where two lines meet (each line {edge: an edge} or {axis: a cylinder or cone face}, with its own path?), with path? as an edge's."
+      },
+      "DrawingDimensionEdge": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          {
+            "type": "object"
+          }
+        ],
+        "description": "An edge: a point on it [x, y, z] in the design's frame, or {point} or {body, index} (its index among the body's edges as the model lists them), with path?: the ids of the occurrences its body is placed through, from the top."
+      },
+      "DrawingDimensionFace": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          {
+            "type": "object"
+          }
+        ],
+        "description": "A face: a point on it [x, y, z] in the design's frame, or {point} or {body, index} (its index among the body's faces as the model lists them), with path? as an edge's."
+      },
+      "DrawingViewId": {
+        "description": "A view's id: 13 characters of lowercase Crockford base32.",
+        "pattern": "^[0-9a-hjkmnp-tv-z]{13}$",
+        "type": "string"
+      },
+      "FitToleranceParam": {
+        "additionalProperties": false,
+        "description": "An ISO 286 fit code, e.g. `\"H7\"`.",
+        "properties": {
+          "fit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "fit"
+        ],
+        "type": "object"
+      },
+      "KindParam": {
+        "description": "What a dimension measures, as `drawing.dimension.add` takes it: the saved record's kinds, with\npicks for its names.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The distance between two corners.",
+            "properties": {
+              "linear": {
+                "additionalProperties": false,
+                "properties": {
+                  "a": {
+                    "$ref": "#/$defs/DrawingDimensionCorner"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/DrawingDimensionCorner"
+                  },
+                  "direction": {
+                    "description": "`aligned` (the default), `horizontal`, `vertical` or `{along: [x, y]}` on the view."
+                  },
+                  "reading": {
+                    "description": "`projected` (the default) or `true` (measured aligned).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "linear"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A straight edge's length, or the length of the line a round edge the view sees edge-on draws.",
+            "properties": {
+              "length": {
+                "additionalProperties": false,
+                "properties": {
+                  "direction": true,
+                  "edge": {
+                    "$ref": "#/$defs/DrawingDimensionEdge"
+                  },
+                  "reading": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "edge"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "length"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The angle between two edges' lines (straight edges, or round edges the view sees edge-on).",
+            "properties": {
+              "angle": {
+                "additionalProperties": false,
+                "properties": {
+                  "a": {
+                    "$ref": "#/$defs/DrawingDimensionEdge"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/DrawingDimensionEdge"
+                  },
+                  "other_side": {
+                    "default": false,
+                    "description": "\u03c0 minus the smaller angle.",
+                    "type": "boolean"
+                  },
+                  "reading": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "angle"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A circle's or an arc's radius, on a view that sees it face on.",
+            "properties": {
+              "radial": {
+                "additionalProperties": false,
+                "properties": {
+                  "diameter": {
+                    "description": "Its diameter instead. By default, for a whole circle or an arc of half a turn or more.",
+                    "type": "boolean"
+                  },
+                  "edge": {
+                    "$ref": "#/$defs/DrawingDimensionEdge"
+                  }
+                },
+                "required": [
+                  "edge"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "radial"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A whole cylinder's diameter between its two silhouettes, on a view that doesn't look along\nits axis.",
+            "properties": {
+              "cylinder": {
+                "additionalProperties": false,
+                "properties": {
+                  "face": {
+                    "$ref": "#/$defs/DrawingDimensionFace",
+                    "description": "A face on the cylinder."
+                  }
+                },
+                "required": [
+                  "face"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "cylinder"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A sphere's size, on any view: S\u00d8 when the body's faces on it are the whole sphere, else SR\non the arc of its outline in the view that is on them.",
+            "properties": {
+              "sphere": {
+                "additionalProperties": false,
+                "properties": {
+                  "face": {
+                    "$ref": "#/$defs/DrawingDimensionFace",
+                    "description": "A face on the sphere."
+                  }
+                },
+                "required": [
+                  "face"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "sphere"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A cone's included angle between its two silhouettes, on a view that doesn't look along its\naxis; foreshortened unless the view's plane holds the axis.",
+            "properties": {
+              "cone": {
+                "additionalProperties": false,
+                "properties": {
+                  "face": {
+                    "$ref": "#/$defs/DrawingDimensionFace",
+                    "description": "A face on the cone."
+                  }
+                },
+                "required": [
+                  "face"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "cone"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The distance between a silhouette of one cylinder and a silhouette of another, as the view\nshows them; two of one cylinder make its `cylinder` dimension.",
+            "properties": {
+              "silhouettes": {
+                "additionalProperties": false,
+                "properties": {
+                  "a": {
+                    "$ref": "#/$defs/SilhouetteParam"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/SilhouetteParam"
+                  },
+                  "direction": {
+                    "description": "As a linear dimension's; `aligned` (the default) is square to the silhouettes."
+                  }
+                },
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "silhouettes"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The distance between two flat, parallel faces seen edge-on, or to the tangent of an outside\ncylinder or sphere.",
+            "properties": {
+              "faces": {
+                "additionalProperties": false,
+                "properties": {
+                  "a": {
+                    "$ref": "#/$defs/DrawingDimensionFace"
+                  },
+                  "b": {
+                    "$ref": "#/$defs/DrawingDimensionFace"
+                  },
+                  "direction": {
+                    "description": "As a linear dimension's; `aligned` (the default) is square to the faces."
+                  }
+                },
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "faces"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A body's full width or height in the view, saved as a `faces` dimension between the flat\nfaces or cylinder or sphere tangents that bound it. If one whole cylinder or circle bounds\nboth sides, its diameter gives the overall size.",
+            "properties": {
+              "overall": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "description": "The body's name.",
+                    "type": "string"
+                  },
+                  "direction": {
+                    "$ref": "#/$defs/OverallAxis",
+                    "description": "`horizontal` (its width, the default) or `vertical` (its height)."
+                  },
+                  "path": {
+                    "description": "The ids of the occurrences its body is placed through, from the top.",
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "body"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "overall"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The distances from each point to the next, in order along one line as the view shows them.",
+            "properties": {
+              "chain": {
+                "additionalProperties": false,
+                "properties": {
+                  "direction": {
+                    "description": "As a linear dimension's; `aligned` (the default) is from the first point to the last."
+                  },
+                  "points": {
+                    "description": "3 to 64 corners.",
+                    "items": {
+                      "$ref": "#/$defs/DrawingDimensionCorner"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "points"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "chain"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The distances from one origin to each target, in any order, along one line as the view shows\nthem: a dimension each, stacked.",
+            "properties": {
+              "baseline": {
+                "additionalProperties": false,
+                "properties": {
+                  "direction": {
+                    "description": "As a linear dimension's; `aligned` (the default) is from the origin to the last target."
+                  },
+                  "origin": {
+                    "$ref": "#/$defs/DrawingDimensionCorner",
+                    "description": "A corner or a hole's centre to measure from."
+                  },
+                  "targets": {
+                    "description": "2 to 64 corners.",
+                    "items": {
+                      "$ref": "#/$defs/DrawingDimensionCorner"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "origin",
+                  "targets"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "baseline"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A baseline set's distances, each shown at the end of a leader from its target, the origin's\nas 0.",
+            "properties": {
+              "ordinate": {
+                "additionalProperties": false,
+                "properties": {
+                  "direction": {
+                    "description": "As a linear dimension's; `aligned` (the default) is from the origin to the last target."
+                  },
+                  "origin": {
+                    "$ref": "#/$defs/DrawingDimensionCorner",
+                    "description": "A corner or a hole's centre to measure from."
+                  },
+                  "targets": {
+                    "description": "1 to 64 corners.",
+                    "items": {
+                      "$ref": "#/$defs/DrawingDimensionCorner"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "origin",
+                  "targets"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ordinate"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LimitsToleranceParam": {
+        "additionalProperties": false,
+        "description": "Absolute upper and lower limits, in the drawing's units (degrees for an angle).",
+        "properties": {
+          "lower": {
+            "format": "double",
+            "type": "number"
+          },
+          "upper": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "upper",
+          "lower"
+        ],
+        "type": "object"
+      },
+      "OverallAxis": {
+        "description": "Which of a view's two directions an overall dimension measures.",
+        "enum": [
+          "horizontal",
+          "vertical"
+        ],
+        "type": "string"
+      },
+      "PlusMinusToleranceParam": {
+        "additionalProperties": false,
+        "description": "Symmetric or asymmetric deviations from the nominal, in the drawing's units (degrees for an angle).",
+        "properties": {
+          "minus": {
+            "description": "Lower deviation below nominal (`-minus`, e.g. `0.1` for `\u00b10.1`).",
+            "format": "double",
+            "type": "number"
+          },
+          "plus": {
+            "description": "Upper deviation above nominal (`+plus`).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "plus",
+          "minus"
+        ],
+        "type": "object"
+      },
+      "Point2": {
+        "anyOf": [
+          {
+            "items": {
+              "exclusiveMaximum": 1000000000.0,
+              "exclusiveMinimum": -1000000000.0,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          {
+            "properties": {
+              "x": {
+                "exclusiveMaximum": 1000000000.0,
+                "exclusiveMinimum": -1000000000.0,
+                "type": "number"
+              },
+              "y": {
+                "exclusiveMaximum": 1000000000.0,
+                "exclusiveMinimum": -1000000000.0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A sketch point in mm: [x, y] or {\"x\", \"y\"}."
+      },
+      "SilhouetteParam": {
+        "additionalProperties": false,
+        "description": "One of a cylinder's silhouettes to measure from: a face on the cylinder, and which silhouette.",
+        "properties": {
+          "face": {
+            "$ref": "#/$defs/DrawingDimensionFace"
+          },
+          "side": {
+            "description": "`near` (the one nearer the other cylinder on the view) or `far`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "face",
+          "side"
+        ],
+        "type": "object"
+      },
+      "ToleranceParam": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PlusMinusToleranceParam"
+          },
+          {
+            "$ref": "#/$defs/LimitsToleranceParam"
+          },
+          {
+            "$ref": "#/$defs/FitToleranceParam"
+          }
+        ],
+        "description": "Tolerance or fit code on a single drawing dimension: `{plus, minus}` deviations,\n`{upper, lower}` limits, or `{fit: \"H7\"}`."
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "What `drawing.dimension.add` takes.",
+    "properties": {
+      "decimals": {
+        "description": "0 to 6.",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "dry_run": {
+        "description": "True to answer what it would add, adding nothing: no id is taken and no undo step made.\nDefault: false.",
+        "type": "boolean"
+      },
+      "kind": {
+        "$ref": "#/$defs/KindParam"
+      },
+      "line_through_mm": {
+        "$ref": "#/$defs/Point2",
+        "description": "A point its dimension line, arc or leader passes through, as `text_to_mm` and as edit's drag\ntakes it: it sets `offset_mm`, or a radial one's `text`."
+      },
+      "offset_mm": {
+        "description": "The dimension line's distance on paper from what it measures, in millimetres; the sign says\non which side.",
+        "format": "double",
+        "type": "number"
+      },
+      "override_text": {
+        "description": "Shown instead of the number, which is still worked out.",
+        "type": "string"
+      },
+      "text": {
+        "description": "`centred` on the dimension line (the default), or `{at: [x, y]}` on paper from the view's\ncentre."
+      },
+      "text_to_mm": {
+        "$ref": "#/$defs/Point2",
+        "description": "Where its text's centre goes, in paper mm from the sheet's lower-left corner, as edit's drag\ntakes it: it sets `offset_mm` and `text`, so the Dimension tool places a new one where the\npointer is."
+      },
+      "tolerance": {
+        "$ref": "#/$defs/ToleranceParam",
+        "description": "Tolerance or ISO 286 fit code: `{plus, minus}` deviations, `{upper, lower}` limits (in the\ndrawing's units, or degrees for an angle), or `{fit: \"H7\"}`."
+      },
+      "view": {
+        "$ref": "#/$defs/DrawingViewId"
+      }
+    },
+    "required": [
+      "view",
+      "kind"
+    ],
+    "title": "AddParams",
+    "type": "object"
+  },
+  "drawing.sheet.add": {
+    "$defs": {
+      "LineGroup": {
+        "description": "An ISO 128 line group, by its wide line in millimetres.",
+        "enum": [
+          "0.25",
+          "0.35",
+          "0.5",
+          "0.7",
+          "1",
+          "1.4",
+          "2"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Add a sheet after another: it takes that sheet's paper, border, title block and resolution,\nunless told otherwise, and a name of its own; it documents nothing and leaves nothing out unless\ntold.\nOne undo step.",
+    "properties": {
+      "after": {
+        "description": "The sheet it follows, by id or name. Default: the last.",
+        "type": "string"
+      },
+      "documents": {
+        "description": "The component it documents, `{\"source\": id, \"component\": id}` (component 0, the\ndefault, is the design itself), or `null` for none."
+      },
+      "dpi": {
+        "description": "The resolution its pictures are rendered at: 25 to 2400 dots per inch.",
+        "format": "double",
+        "type": "number"
+      },
+      "excluded": {
+        "additionalProperties": true,
+        "description": "What it leaves out, `{\"count\"?: true|false, \"print\"?: true|false}`: from the bill of\nmaterials' counts, from printing. A flag not given is kept.",
+        "type": "object"
+      },
+      "line_group": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/LineGroup"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The ISO 128 line group its views are drawn in, by its wide line: `\"0.25\"`, `\"0.35\"`,\n`\"0.5\"`, `\"0.7\"`, `\"1\"`, `\"1.4\"` or `\"2\"`; `null` for the drawing's. A view may choose another."
+      },
+      "name": {
+        "description": "Its name: 1 to 256 bytes, not only spaces. Names may repeat (a sheet is then named by id).",
+        "type": "string"
+      },
+      "orientation": {
+        "description": "`landscape` or `portrait`.",
+        "type": "string"
+      },
+      "size": {
+        "description": "Its paper: `{\"standard\": \"a3\"}` (A0 to A5, GOST elongated formats such as `a2x3`, or a supported US size) or\n`{\"custom\": {\"sides_mm\": [w, h]}}`, each side above 0 and at most 5000 mm. Its border\nmust lay out on it."
+      },
+      "title_block": {
+        "description": "Its title block: a definition (`size_mm`, `outline_line_mm`, `cell_line_mm`, `cells`) that\nsits on the drawing border's lower-right corner and must fit inside it, `\"built-in\"` for the\nbuilt-in block, `\"compact\"` for its 49 mm form without the ISO 7200 row, or `null` for none."
+      },
+      "title_block_overrides": {
+        "description": "Text shown in place of its title block cells' values, by cell name (each a text cell of\nits block; the built-in block's are `title`, `identification_number`, `created_by`,\n`approved_by`, `date_of_issue`, `sheet`, `material`, `finish`, `mass`, `legal_owner`,\n`general_tolerances`, and ISO 7200's `scale`, `document_type`, `document_status`,\n`language`, `revision`, `units` and `department`): `{cell: text}`, merged into the ones it has; `null` for a cell drops its\noverride, `null` for all of them drops them all. The values are still worked out, and\n`drawing.inspect` shows them beside."
+      }
+    },
+    "title": "SheetAddParams",
+    "type": "object"
+  },
+  "drawing.view.base": {
+    "$defs": {
+      "DrawingScale": {
+        "description": "The scale as paper:model text, such as \"1:2\" or \"5:1\", from 1:100000 to 1000:1; spaces round each number are ignored. When not given, the largest preset scale at which the view keeps the room two rows of dimensions take to the sheet's drawing border and title block.",
+        "pattern": "^[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]*[0-9]+(\\.[0-9]+)?[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]*:[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]*[0-9]+(\\.[0-9]+)?[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]*$",
+        "type": "string"
+      },
+      "DrawingView": {
+        "anyOf": [
+          {
+            "enum": [
+              "front",
+              "back",
+              "top",
+              "bottom",
+              "left",
+              "right",
+              "iso_front_right",
+              "iso_front_left",
+              "iso_back_right",
+              "iso_back_left",
+              "iso"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "direction": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "origin": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "up": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "direction",
+              "up"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Which way the view looks: a named view (front when not given; iso is iso_front_right), or {direction, up, origin?}: the line of sight, the way up the paper (not along the direction) and the point the view's plane passes through (the world origin when not given)."
+      },
+      "HiddenBodyParam": {
+        "additionalProperties": false,
+        "description": "One body of a part a view leaves out (#22107): the occurrences that place it, from the design's root\n(`[]`, the default, for the design's own bodies), and its definition's body name, as\n`drawing.view.inspect` lists the bodies a view draws.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "path": {
+            "default": [],
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "Point2": {
+        "anyOf": [
+          {
+            "items": {
+              "exclusiveMaximum": 1000000000.0,
+              "exclusiveMinimum": -1000000000.0,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          {
+            "properties": {
+              "x": {
+                "exclusiveMaximum": 1000000000.0,
+                "exclusiveMinimum": -1000000000.0,
+                "type": "number"
+              },
+              "y": {
+                "exclusiveMaximum": 1000000000.0,
+                "exclusiveMinimum": -1000000000.0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A sketch point in mm: [x, y] or {\"x\", \"y\"}."
+      },
+      "Shows": {
+        "description": "Which bodies the view draws: all (the default, whatever the browser shows) or design (only those the design shows: the browser's eyes on bodies, placements, folders and groups).",
+        "enum": [
+          "all",
+          "design"
+        ],
+        "type": "string"
+      },
+      "SourceParam": {
+        "additionalProperties": false,
+        "description": "What a view draws: occurrence paths from the design's root, each the subtree it places, with\n`[]` for the design's own bodies.",
+        "properties": {
+          "occurrences": {
+            "items": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "occurrences"
+        ],
+        "type": "object"
+      },
+      "TangentEdges": {
+        "description": "Edges where faces meet smoothly: hide (the default) or show.",
+        "enum": [
+          "hide",
+          "show"
+        ],
+        "type": "string"
+      },
+      "ViewConfiguration": {
+        "description": "Which configuration of the design the view draws: \"active\" (the design's active configuration, as the design is now), or a row of its configuration table by its id (a number, as config.table lists it) or its name (text). \"active\" in any case is the active configuration: choose a row of that name by its id. The view saves the row's id, so a rename keeps it. The design never changes.",
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "minimum": 0,
+            "type": "integer"
+          }
+        ]
+      },
+      "ViewExploded": {
+        "description": "Which state of the assembly the view draws: \"assembled\" (as the design places its parts), or one of the design's exploded views by its name or id. \"assembled\" in any case is the assembly: choose an exploded view of that name by its id. The design never changes.",
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "minimum": 0,
+            "type": "integer"
+          }
+        ]
+      },
+      "ViewPose": {
+        "description": "The position of its assembly the view draws: \"designed\" (as the design places its parts), some of the design's joints at values of their own, driven as `joint.drive` drives them (limits, closed loops and motion links alike), or a step of one of its motion studies, driven as `motion.play` drives it. A study step follows the study when it changes. The design never changes.",
+        "oneOf": [
+          {
+            "enum": [
+              "designed"
+            ],
+            "type": "string"
+          },
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "joint": {
+                  "description": "The joint, by its id or name.",
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  ]
+                },
+                "values": {
+                  "description": "Its values in the order `joint.drive` takes them: degrees and millimetres, numbers or expressions.",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "joint",
+                "values"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "step": {
+                "description": "A whole step of its timeline, 0 to its steps.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "study": {
+                "description": "The motion study, by its id or name.",
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "study",
+              "step"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "VisualStyle": {
+        "description": "How the model draws: visible (the default), visible_hidden, shaded, shaded_visible, shaded_visible_hidden or unlit_visible (assigned colours without lighting, with visible edges).",
+        "enum": [
+          "visible",
+          "visible_hidden",
+          "shaded",
+          "shaded_visible",
+          "shaded_visible_hidden",
+          "unlit_visible"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "What `drawing.view.base` takes: the sheet, which way the view looks, its scale and where its\ncentre goes, and each setting it sets itself (a setting left out follows the default).",
+    "properties": {
+      "configuration": {
+        "$ref": "#/$defs/ViewConfiguration",
+        "description": "The configuration of the design it draws (the active one when not given)."
+      },
+      "exploded": {
+        "$ref": "#/$defs/ViewExploded",
+        "description": "The state of the assembly it draws (assembled when not given)."
+      },
+      "hide": {
+        "description": "Occurrence paths it leaves out, with everything under them (none when not given).",
+        "items": {
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "type": "array"
+      },
+      "hide_bodies": {
+        "description": "Bodies of its parts it leaves out, each on its own (none when not given).",
+        "items": {
+          "$ref": "#/$defs/HiddenBodyParam"
+        },
+        "type": "array"
+      },
+      "overlays": {
+        "description": "The other positions of its assembly it draws over its own, in phantom lines (none when not given).",
+        "items": {
+          "$ref": "#/$defs/ViewPose"
+        },
+        "type": "array"
+      },
+      "pose": {
+        "$ref": "#/$defs/ViewPose",
+        "description": "The position of its assembly it draws (designed when not given)."
+      },
+      "position_mm": {
+        "$ref": "#/$defs/Point2",
+        "description": "Where its centre goes, in paper millimetres from the sheet's lower-left corner (the sheet's\ncentre when not given)."
+      },
+      "reference_hides_model": {
+        "type": "boolean"
+      },
+      "reference_shown_percent": {
+        "description": "How far the view's boundary grows from the model's box towards the box that also holds its\nreference parts, each side on its own: 0 to 100 (0 when not given).",
+        "format": "double",
+        "type": "number"
+      },
+      "reference_style": {
+        "$ref": "#/$defs/VisualStyle"
+      },
+      "scale": {
+        "$ref": "#/$defs/DrawingScale",
+        "description": "Its scale (when not given, the largest preset at which it keeps the room two rows of dimensions\ntake to the sheet's drawing border and title block, or 1:1 with nothing to measure); saved either way."
+      },
+      "sheet": {
+        "description": "The sheet, by id or name.",
+        "type": "string"
+      },
+      "shows": {
+        "$ref": "#/$defs/Shows",
+        "description": "Which bodies it draws: `all` (the default) or `design`, only those the design shows."
+      },
+      "source": {
+        "$ref": "#/$defs/SourceParam",
+        "description": "The occurrence subtrees it draws (every body the design places when not given)."
+      },
+      "tangent_edges": {
+        "$ref": "#/$defs/TangentEdges"
+      },
+      "view": {
+        "$ref": "#/$defs/DrawingView",
+        "description": "Which way it looks (front when not given)."
+      },
+      "visual_style": {
+        "$ref": "#/$defs/VisualStyle"
+      }
+    },
+    "required": [
+      "sheet"
+    ],
+    "title": "BaseParams",
+    "type": "object"
+  },
+  "drawing.view.projected": {
+    "$defs": {
+      "Axonometry": {
+        "description": "A pictorial view's axonometry: isometric (the default: its parent's paper x, paper y and depth at one scale), dimetric (ISO 5456-3's: the depth at half, for a view of main importance), or {scales: [x, y, depth]}, any three scales in proportion (a trimetric view's; each squared at most the other two squared together).",
+        "oneOf": [
+          {
+            "enum": [
+              "isometric",
+              "dimetric"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "scales": {
+                "items": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "scales"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "DrawingViewId": {
+        "description": "A view's id: 13 characters of lowercase Crockford base32.",
+        "pattern": "^[0-9a-hjkmnp-tv-z]{13}$",
+        "type": "string"
+      },
+      "PlaceParam": {
+        "description": "Where a saved view's centre sits on its sheet, in paper millimetres.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "At this point of the sheet, from its lower-left corner.",
+            "properties": {
+              "at": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Lined up with its parent, this far along the free axis (a projected view only).",
+            "properties": {
+              "aligned": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "aligned"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProjectedSide": {
+        "description": "Where it sits by its parent: left, right, above or below for a projected view (the drawing's projection says which side of the model it shows), or above_right, above_left, below_right or below_left for a pictorial view on that diagonal (isometric unless an axonometry is given).",
+        "enum": [
+          "left",
+          "right",
+          "above",
+          "below",
+          "above_right",
+          "above_left",
+          "below_right",
+          "below_left"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "What `drawing.view.projected` takes: its parent, the side of it it sits on, and where.",
+    "properties": {
+      "axonometry": {
+        "$ref": "#/$defs/Axonometry",
+        "description": "A pictorial view's axonometry (isometric when not given); refused with a side."
+      },
+      "parent": {
+        "$ref": "#/$defs/DrawingViewId"
+      },
+      "place": {
+        "$ref": "#/$defs/PlaceParam",
+        "description": "Where it sits (when not given, lined up with its parent, a gap past the parent's boundary)."
+      },
+      "side": {
+        "$ref": "#/$defs/ProjectedSide"
+      }
+    },
+    "required": [
+      "parent",
+      "side"
+    ],
+    "title": "ProjectedParams",
+    "type": "object"
+  },
+  "drawing.view.section": {
+    "$defs": {
+      "ArrowSide": {
+        "description": "The side of the line, walked from its first point, its arrows point to: the side kept and seen.",
+        "enum": [
+          "left",
+          "right"
+        ],
+        "type": "string"
+      },
+      "CuttingLineParam": {
+        "additionalProperties": false,
+        "description": "A section view's cutting line, as the drawing saves it.",
+        "properties": {
+          "arrows": {
+            "$ref": "#/$defs/ArrowSide"
+          },
+          "kind": {
+            "$ref": "#/$defs/SectionKind"
+          },
+          "points": {
+            "description": "2 to 32 points on the parent view's plane, in model millimetres from its origin: full 2, half\nand aligned 3, offset an even number from 4.",
+            "items": {
+              "$ref": "#/$defs/Point2"
+            },
+            "maxItems": 32,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "points",
+          "arrows"
+        ],
+        "type": "object"
+      },
+      "DrawingViewId": {
+        "description": "A view's id: 13 characters of lowercase Crockford base32.",
+        "pattern": "^[0-9a-hjkmnp-tv-z]{13}$",
+        "type": "string"
+      },
+      "PlaceParam": {
+        "description": "Where a saved view's centre sits on its sheet, in paper millimetres.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "At this point of the sheet, from its lower-left corner.",
+            "properties": {
+              "at": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Lined up with its parent, this far along the free axis (a projected view only).",
+            "properties": {
+              "aligned": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "aligned"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Point2": {
+        "anyOf": [
+          {
+            "items": {
+              "exclusiveMaximum": 1000000000.0,
+              "exclusiveMinimum": -1000000000.0,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          {
+            "properties": {
+              "x": {
+                "exclusiveMaximum": 1000000000.0,
+                "exclusiveMinimum": -1000000000.0,
+                "type": "number"
+              },
+              "y": {
+                "exclusiveMaximum": 1000000000.0,
+                "exclusiveMinimum": -1000000000.0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "A sketch point in mm: [x, y] or {\"x\", \"y\"}."
+      },
+      "SectionKind": {
+        "description": "full: one straight cut (the only kind supported so far); half, offset and aligned are refused as not supported yet.",
+        "enum": [
+          "full",
+          "half",
+          "offset",
+          "aligned"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "What `drawing.view.section` takes: its parent, the cutting line drawn across the parent, and\nwhere it sits.",
+    "properties": {
+      "line": {
+        "$ref": "#/$defs/CuttingLineParam"
+      },
+      "parent": {
+        "$ref": "#/$defs/DrawingViewId"
+      },
+      "place": {
+        "$ref": "#/$defs/PlaceParam",
+        "description": "Where it sits: a point (when not given, where the projected view looking its way would sit,\nlined up with its parent, a gap past the parent's boundary)."
+      }
+    },
+    "required": [
+      "parent",
+      "line"
+    ],
+    "title": "SectionParams",
+    "type": "object"
+  }
+}

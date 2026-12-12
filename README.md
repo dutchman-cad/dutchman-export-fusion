@@ -8,6 +8,14 @@ This add-in reads that history, writes it as a small neutral JSON model, and the
 program turns the model into a SolidCraft script (`{"commands":[...]}`). The result is a
 parametric rebuild in SolidCraft, not a mesh.
 
+## Drawings
+
+The shared model and emitter support drawing sheets and named base views of the
+emitted model. Dependent views, dimensions, and linked-model views receive named
+refusals because SolidCraft 0.61 cannot replay them through the verified script
+path. Drawing recipe support and Fusion drawing extraction remain blocked.
+See [the drawing contract and CLI inventory](docs/drawings.md).
+
 ## Sweep paths
 
 Full-length sweep paths can chain curves from multiple exported sketches. Missing

@@ -1,0 +1,175 @@
+{
+  "commands": [
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "L",
+        "expression": "40 mm"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            30
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            30
+          ],
+          [
+            0,
+            30
+          ]
+        ],
+        "ids": [
+          "l3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            30
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "l4"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Sketch1",
+        "name": "Extrude1",
+        "operation": "new",
+        "distance": 10.0,
+        "direction": "positive",
+        "profiles": [
+          {
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "command": "drawing.create",
+      "params": {
+        "name": "Synthetic drawing",
+        "projection": "third",
+        "units": "mm",
+        "first_sheet_name": "Main",
+        "first_sheet_paper": {
+          "size": {
+            "custom": {
+              "sides_mm": [
+                297,
+                420
+              ]
+            }
+          },
+          "orientation": "landscape"
+        },
+        "omit_first_sheet_title_block": true
+      }
+    },
+    {
+      "command": "drawing.view.base",
+      "params": {
+        "sheet": "Main",
+        "view": "front",
+        "scale": "1:1",
+        "position_mm": [
+          100,
+          150
+        ]
+      }
+    },
+    {
+      "command": "drawing.sheet.add",
+      "params": {
+        "name": "Portrait",
+        "size": {
+          "custom": {
+            "sides_mm": [
+              210,
+              297
+            ]
+          }
+        },
+        "orientation": "portrait",
+        "title_block": null
+      }
+    },
+    {
+      "command": "drawing.view.base",
+      "params": {
+        "sheet": "Portrait",
+        "view": "top",
+        "scale": "1:1",
+        "position_mm": [
+          100,
+          150
+        ]
+      }
+    }
+  ]
+}
