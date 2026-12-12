@@ -657,11 +657,15 @@ def test_sweep_extracts_named_sketch_path():
 
 
 @pytest.mark.parametrize("enum_name", ["ThinExtrudeWallLocations", "ThinExtrudeWallLocation"])
-def test_centered_thin_extrude_preserves_wall(monkeypatch, enum_name):
+@pytest.mark.parametrize("short_members", [True, False])
+def test_centered_thin_extrude_preserves_wall(monkeypatch, enum_name, short_members):
     import sys
     import types
     fusion = types.ModuleType("adsk.fusion")
-    setattr(fusion, enum_name, NS(CenterThinExtrudeWallLocation=17))
+    members = {"Center": 17, "Side1": 18, "Side2": 19} if short_members else {
+        "CenterThinExtrudeWallLocation": 17, "Side1ThinExtrudeWallLocation": 18,
+        "Side2ThinExtrudeWallLocation": 19}
+    setattr(fusion, enum_name, NS(**members))
     adsk = types.ModuleType("adsk")
     adsk.fusion = fusion
     monkeypatch.setitem(sys.modules, "adsk", adsk)
@@ -679,6 +683,16 @@ def test_centered_thin_extrude_preserves_wall(monkeypatch, enum_name):
         refused = extract_design(fakes.fake_app(), design)
         assert "wall orientation" in refused["timeline"][1]["reason"]
 
+    for location, reason in ((None, "location one is unavailable"),
+                             (999, "not a recognized Fusion enum")):
+        feature.thinExtrudeWallLocationOne = location
+        refused = extract_design(fakes.fake_app(), design)
+        assert reason in refused["timeline"][1]["reason"]
+    feature.thinExtrudeWallLocationOne = 17
+    feature.thinExtrudeWallThicknessOne = fakes.param(0)
+    refused = extract_design(fakes.fake_app(), design)
+    assert "nonpositive" in refused["timeline"][1]["reason"]
+    feature.thinExtrudeWallThicknessOne = fakes.param(0.2)
     feature.thinExtrudeWallLocationOne = 17
     feature.hasTwoExtents = True
     feature.extentOne = feature.extentDefinition

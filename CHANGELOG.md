@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Accept short Fusion thin-extrude wall enum members and report missing or
+  unknown wall locations precisely while preserving centered thickness.
+- Docs: explain thin-wall API assumptions and exact mapping limits in NOTES.md.
+
 ### Assemblies
 
 - Preserve ownerless construction planes in the root component and skip construction

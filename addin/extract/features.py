@@ -127,25 +127,37 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isThinExtrude", False)):
         thickness = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessOne", None), 0.0))
         location = getattr(feature, "thinExtrudeWallLocationOne", None)
-        # Only centered walls have orientation-independent equivalence. Fusion's
-        # side-one convention has not been verified against profile loop winding.
+        if location is None:
+            raise Unsupported("thin extrude: evaluated wall location one is unavailable")
+        # Read the feature's evaluated properties, not an input or extent
+        # definition. Do not infer enum values from their integer ordinals.
         try:
             import adsk.fusion
-            # Fusion exposes the plural enum. Keep the older spelling for
-            # API shims that already exported centered walls successfully.
-            locations = getattr(adsk.fusion, "ThinExtrudeWallLocations", None)
-            if locations is None:
-                locations = adsk.fusion.ThinExtrudeWallLocation
-            centered = locations.CenterThinExtrudeWallLocation
-        except (ImportError, AttributeError):
+        except ImportError:
             raise Unsupported("thin extrude: Fusion wall-location enum is unavailable") from None
-        if location != centered:
-            raise Unsupported("thin extrude: one-sided wall orientation versus profile loop winding is unverified")
+        values = {}
+        for enum_name in ("ThinExtrudeWallLocation", "ThinExtrudeWallLocations"):
+            enum = getattr(adsk.fusion, enum_name, None)
+            for side, members in (
+                ("center", ("Center", "CenterThinExtrudeWallLocation")),
+                ("side_one", ("Side1", "Side1ThinExtrudeWallLocation")),
+                ("side_two", ("Side2", "Side2ThinExtrudeWallLocation")),
+            ):
+                for member in members:
+                    value = getattr(enum, member, None)
+                    if value is not None:
+                        values.setdefault(side, []).append(value)
+        if not values:
+            raise Unsupported("thin extrude: Fusion wall-location enum is unavailable")
+        if location not in values.get("center", []):
+            if any(location in values.get(side, []) for side in ("side_one", "side_two")):
+                raise Unsupported("thin extrude: one-sided wall orientation versus profile loop winding is unverified")
+            raise Unsupported("thin extrude: evaluated wall location one is not a recognized Fusion enum value")
         if thickness <= 0:
             raise Unsupported("thin extrude: evaluated wall thickness is missing or nonpositive")
         if bool(getattr(feature, "hasTwoExtents", False)):
             second = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessTwo", None), 0.0))
-            if second != thickness or getattr(feature, "thinExtrudeWallLocationTwo", None) != centered:
+            if second != thickness or getattr(feature, "thinExtrudeWallLocationTwo", None) not in values.get("center", []):
                 raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
         thin = {"thickness_mm": thickness, "side": "center"}
     sketch_id, refs = _profile_refs(feature.profile, ctx)
