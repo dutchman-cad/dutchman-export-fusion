@@ -30,7 +30,7 @@ real Fusion fixture reruns are still needed to confirm the affected designs.
 
 ## Sheet metal
 
-Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
+Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange` and `sheet.hem`:
 
 - A **base flange** becomes a SolidCraft base flange, with the thickness, bend radius, and
   K-factor of the active sheet metal rule and the side (side one or side two) of the profile.
@@ -40,6 +40,10 @@ Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
 - A **two-offsets width** becomes the edge flange's start and end setbacks, measured from the
   bend Fusion built. Unequal offsets need the edge to be on the outline of a base flange. See
   [the two-offsets mapping](docs/fusion-two-offsets-flange.md).
+- A **contour flange** that stands alone, on an open path of sketch lines with a distance width,
+  becomes a SolidCraft contour flange. An edge-attached one is refused.
+- A **single hem** on full straight edges becomes a SolidCraft hem with its length, gap, and
+  flip ([the hem derivation](docs/fusion-hem.md)).
 
 These stop with a named reason instead of an approximate shape: a centered base flange, the
 bend positions other than Inside, Start Edge, and Outside
@@ -49,8 +53,9 @@ or its square or round relief at Intersection
 where flange edges meet (other sizes and placements, tear, and weld reliefs are not supported
 yet; [why](docs/fusion-corner-reliefs.md)),
 corner overrides, a bend relief other than Tear where the sheet
-runs on past the bend, and the contour flange, hems, bends, unfold, refold, flat pattern, and
-rule edits.
+runs on past the bend (other than a two-offsets width's Straight relief from the base rule),
+closed, open, rolled, teardrop, double, and partial hems, and bends, unfold, refold, flat
+pattern, and rule edits.
 
 ## Parts
 
@@ -130,13 +135,6 @@ Read from the timeline, in order:
   equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
   degrees) are refused by name.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
-- **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
-  on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
-  Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
-  (the one facing up most) and sets its flip to match. Edges that disagree, two faces that face up
-  equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
-  degrees) are refused by name.
-- **Hole**: simple, counterbore, and countersink, from sketch points, to a depth or through all.
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 
@@ -199,9 +197,8 @@ refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape
 approximation.
 
-Single, closed, and open hems retain a named refusal until Fusion's length
-measurement datum is verified. Rolled, teardrop, and double hems retain named
-type refusals. See [the hem derivation](docs/fusion-hem.md).
+Single hems on full straight edges export to `sheet.hem`. Closed, open, rolled, teardrop,
+double, and partial hems retain named refusals. See [the hem derivation](docs/fusion-hem.md).
 
 Split-face features currently stop with a named refusal identifying the splitting
 tool's Fusion type. Exact tool projection, extension, and target-face selection
