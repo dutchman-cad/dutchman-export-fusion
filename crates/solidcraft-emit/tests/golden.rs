@@ -1561,7 +1561,6 @@ fn named_first_occurrence_hides_only_its_own_bodies() {
 }
 
 #[test]
-#[test]
 fn sheet_flange_corner_matches_golden() {
     check("sheet_flange_corner");
 }

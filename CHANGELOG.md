@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Remove a duplicate emitter test attribute and restore the unnamed-body removal warning contract.
+- Docs: list shared files, upstream integration, and validation in NOTES.md.
+
 - Name Fusion corner enums and distinguish rule placements from override placements.
 - Map the measured trim-to-bend configuration to notch relief.
 - Docs: record topology, volume, and corner clearance in docs/fusion-corner-reliefs.md.
