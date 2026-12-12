@@ -96,6 +96,15 @@ def extract_assembly(app, design):
         proxy.findEntityByToken = getattr(design, 'findEntityByToken', lambda _: [])
         documents[did] = _extract_part(app, proxy)
         documents[did]['source']['document'] = str(component.name)
+        # Assembly occurrences are exported at their evaluated placements. Replaying
+        # their pattern as a part edit would duplicate instances and lose identity.
+        for item in documents[did]['timeline']:
+            if item.get('parameters', {}).get('components'):
+                item.update(kind='unsupported', reason=(
+                    item['name'] + ': circular pattern Occurrence selections: '
+                    'generated occurrence identities are unavailable; cannot replay '
+                    'a component pattern alongside evaluated assembly placements'))
+
         return did
 
     inspected = set()
