@@ -252,3 +252,6 @@ to the model's mass properties.
 ## License
 
 Apache-2.0. See `LICENSE`.
+
+Part exports respect the current [Fusion timeline marker](docs/fusion-timeline-marker.md).
+The report names later features and counts the excluded entries.
