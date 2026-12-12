@@ -1480,8 +1480,20 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
         raise Unsupported(f'{kind} {name}: height datum {definition.heightDatumType} is not mapped')
     for label, override in (('two-bend corner', 'twoBendCornerOverride'),
                             ('three-bend corner', 'threeBendCornerOverride')):
-        if _overridden(getattr(feature, override, None)):
-            raise Unsupported(f'{kind} {name}: a {label} override is not mapped')
+        # Some API versions expose overrides on the definition. Never treat an
+        # override object with an unreadable state as an inactive override.
+        for owner in (feature, definition):
+            value = getattr(owner, override, None)
+            if value is None:
+                continue
+            active = getattr(value, 'isOverridden', None)
+            if active is None:
+                raise Unsupported(f'{kind} {name}: {label} override state is unavailable')
+            if bool(active):
+                raise Unsupported(
+                    f'{kind} {name}: a {label} override is not mapped; '
+                    'its corner relief shape and size have no verified exact mapping to '
+                    'SolidCraft corner_relief_shape and corner_relief')
     edge_defs = items(definition.edgeDefinitions)
     if not edge_defs:
         raise Unsupported(f'{kind} {name}: no resolved flange edges')
@@ -1505,7 +1517,7 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
         for key in pair:
             if key in seen:
                 raise Unsupported(f'{kind} {name}: flanges on edges that meet at a corner are not mapped; '
-                                  'the corner treatment is not reproduced exactly')
+                                  'automatic miter gap and rule corner relief shape and size have no verified exact mapping')
             seen.add(key)
     height = units.cm_to_mm(param_value(definition.distance))
     angle = units.rad_to_deg(param_value(definition.angle))

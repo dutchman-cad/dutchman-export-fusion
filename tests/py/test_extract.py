@@ -1431,6 +1431,30 @@ def test_sheet_flange_refuses_edges_that_meet_at_a_corner():
     right = _edge_of((10, 6, 0.2), (10, 0, 0.2))
     entry = _flange_entry(_flange([_edge_definition(left), _edge_definition(right)]))
     assert entry['kind'] == 'unsupported' and 'meet at a corner' in entry['reason']
+    assert 'automatic miter gap and rule corner relief shape and size' in entry['reason']
+
+
+@pytest.mark.parametrize('attribute, label', [
+    ('twoBendCornerOverride', 'two-bend corner'),
+    ('threeBendCornerOverride', 'three-bend corner'),
+])
+@pytest.mark.parametrize('on_definition', [False, True])
+@pytest.mark.parametrize('state', ['active', 'unavailable', 'inactive'])
+def test_sheet_flange_corner_override_state(attribute, label, on_definition, state):
+    feature = _flange()
+    owner = feature.definition if on_definition else feature
+    setattr(owner, attribute, NS() if state == 'unavailable' else _override(state == 'active'))
+    entry = _flange_entry(feature)
+    if state == 'inactive':
+        assert entry['kind'] == 'sheet_flange'
+    else:
+        assert entry['kind'] == 'unsupported'
+        assert label + ' override' in entry['reason']
+        if state == 'unavailable':
+            assert 'state is unavailable' in entry['reason']
+        else:
+            assert 'corner relief shape and size' in entry['reason']
+            assert 'corner_relief_shape and corner_relief' in entry['reason']
 
 
 def test_contour_flange_is_refused_by_name():

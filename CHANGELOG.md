@@ -4,6 +4,14 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Name the unverified automatic miter gap and corner relief mapping when meeting
+  edge flanges are refused. Check corner overrides on both the feature and its
+  definition, refusing unreadable override states.
+- Docs: describe the SolidCraft corner contract and Fusion API limits in NOTES.md
+  and README.md.
+
 ### Assemblies
 
 - Preserve ownerless construction planes in the root component and skip construction
