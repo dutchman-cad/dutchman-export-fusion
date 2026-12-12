@@ -1678,12 +1678,36 @@ def test_hem_refuses_length_at_or_below_bend(length):
     assert 'HemFeature Hem1: length is at or below the outer bend radius' in entry['reason']
 
 
-@pytest.mark.parametrize('kind', ['closed', 'open', 'rolled', 'teardrop', 'double', None, 123])
+@pytest.mark.parametrize('kind', ['closed', 'open', 'rolled', 'teardrop', 'double', 123])
 def test_hem_named_type_refusals(kind):
     design, _ = box_design([fakes.timeline_object(_hem(hemType=kind), 'Hem1')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert all(text in entry['reason'] for text in ('HemFeature', 'Hem1', str(kind)))
+
+
+@pytest.mark.parametrize('read', ['missing', 'none', 'raises'])
+def test_hem_unreadable_type_refuses_without_inventing_a_kind(read):
+    feature = _hem(hemType=None)
+    if read == 'missing':
+        del feature.hemType
+    elif read == 'raises':
+        class UnreadableHem:
+            @property
+            def hemType(self):
+                raise RuntimeError('Fusion property is unavailable')
+
+        unreadable = UnreadableHem()
+        unreadable.__dict__.update(vars(feature))
+        feature = unreadable
+    # Even a definition copy claiming a kind is not a verified recovery path.
+    feature.definition.hemType = 'single'
+    design, _ = box_design([fakes.timeline_object(feature, 'Hem unreadable')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'] == (
+        'HemFeature Hem unreadable: hem type could not be read; not supported yet')
+    assert 'hem type None' not in entry['reason']
 
 
 def test_joint_origin_timeline_entry_is_skipped():
