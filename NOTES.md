@@ -47,3 +47,13 @@ Shared files requiring byte-identical mirroring into the Inventor exporter:
 Added validated optional rectangular relief fields to sheet_face. Also mirror tests/models/sheet_face_straight.json and
 tests/golden/sheet_face_straight.solidcraft.json. A golden-harness assertion checks the emitted base rule.
 Measurement rerun awaits the freshly built shared emitter; no new CLI result is claimed.
+
+## Partial-length threads
+
+No shared emitter, model-schema, tests/golden, or tests/models files changed
+(the emitter already passes thread parameters through).
+
+Still to check in a live Fusion session: the `ThreadFeature.threadLocation`
+property, the `ThreadLocations` member names, that the high end is the one along
+the cylinder's axis, and that `threadOffset` counts from that end. See
+docs/fusion-partial-thread.md.
