@@ -144,9 +144,9 @@ is left out of the script. Suppressed features are left out too.
 This is a first version. It has been exercised against hand-written models and recorded
 inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
 
-Full-length ISO metric and ANSI Unified thread features preserve their designation,
+ISO metric and ANSI Unified thread features preserve their designation,
 tolerance class, handedness, and modeled or cosmetic setting in `solid.thread`. Inch
-designations stay in inches. A missing cylindrical face selection or an unavailable
+designations stay in inches. A missing cylindrical face selection or an unreadable
 partial-length start end produces a named refusal. Fusion API face selection still
 needs verification in a live Fusion session.
 
@@ -178,15 +178,16 @@ See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, 
 
 ## Fusion threads
 
-Full-length ThreadFeature exports use Fusion's input cylindrical faces (body names
+ThreadFeature exports use Fusion's input cylindrical faces (body names
 and face points in mm). ISO Metric profile and ANSI Unified Screw Threads retain
 the designation, tolerance class, handedness, and cosmetic or modeled mode.
 SolidCraft 0.61 reads size and pitch from the designation; no automatic size is
 substituted. Older snapshots using `threadedFaces` remain supported.
 
-Partial-length threads retain a named refusal: length and offset alone do not
-establish which end Fusion started from. Other catalogue standards and
-non-cylindrical selections also retain named refusals. Real Fusion replay and
+Partial-length threads keep their length, offset, and start end; which end Fusion
+calls high is not yet verified, so each one adds a warning
+([details](docs/fusion-partial-thread.md)). Other catalogue standards and
+non-cylindrical selections retain named refusals. Real Fusion replay and
 body comparisons remain necessary to validate each exported design.
 Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
 accept evaluated face or vertex points, without a surface offset. Symmetric
