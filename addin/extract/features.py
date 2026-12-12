@@ -1100,7 +1100,7 @@ def extract_thread(feature, tid, name, suppressed, ctx):
                           '(missing inputCylindricalFaces and threadedFaces)')
     faces = items(faces_value)
     if not faces:
-        raise Unsupported(f'ThreadFeature {name}: empty cylindrical face selection')
+        raise Unsupported(f'ThreadFeature {name}: no threadedFaces (empty cylindrical face selection)')
     picks = []
     for face in faces:
         if type_name(face.geometry) != 'Cylinder':
