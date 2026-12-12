@@ -1414,8 +1414,13 @@ def test_sheet_flange_relief_shape_override_refused_where_sheet_runs_on():
     assert entry['kind'] == 'unsupported' and 'bend relief Straight' in entry['reason']
 
 
+def test_flange_bend_position_outside_maps_to_material_outside():
+    entry = _flange_entry(_flange(bendPositionType=1))
+    assert entry['kind'] == 'sheet_flange'
+    assert entry['parameters']['position'] == 'material_outside'
+
+
 @pytest.mark.parametrize('change, reason', [
-    ({'bendPositionType': 1}, 'Flange1: bend position Outside is not supported yet'),
     ({'bendPositionType': 4}, 'Flange1: bend position Tangent to Side is not supported yet'),
     ({'bendPositionType': 0}, 'Flange1: bend position Legacy is not supported yet'),
     ({'bendPositionType': 9}, 'Flange1: bend position 9 is not supported yet'),

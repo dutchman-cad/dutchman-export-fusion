@@ -1,7 +1,7 @@
 # Edge flange bend positions
 
-A Fusion edge flange exports with the bend position **Inside** or **Start Edge**. **Outside**,
-**Tangent to Side**, and **Legacy** are not supported yet and are reported with the feature's name.
+A Fusion edge flange exports with the bend position **Inside**, **Start Edge**, or **Outside**.
+**Tangent to Side** and **Legacy** are not supported yet and are reported with the feature's name.
 
 ## What is mapped
 
@@ -9,8 +9,10 @@ A Fusion edge flange exports with the bend position **Inside** or **Start Edge**
 | --- | --- | --- |
 | Inside | `inside` | the outer virtual sharp is on the picked edge |
 | Start Edge | `outside` | at the picked edge |
+| Outside | `material_outside` | the inner virtual sharp is on the picked edge |
 
-Both were checked against the volumes of bodies Fusion built.
+All three were checked against bodies Fusion built. An Outside flange with a corner relief is
+not supported yet: corner reliefs were measured with Inside and Start Edge bends only.
 
 ## What SolidCraft can build
 
@@ -32,12 +34,17 @@ picked edge:
 
 ## Why the other Fusion positions are refused
 
-An option's name does not show where Fusion puts the bend, and no body built by Fusion with
-Outside, Tangent to Side, or Legacy has been measured. Exporting one on a guess could move the
-flange by up to the bend's outer radius.
+On the test sheet below, Fusion bodies matched SolidCraft as follows (volume in mm³, the
+bounding box's largest y in mm):
 
-The likely candidates are `material_outside` for Outside and `tangent` for Tangent to Side.
-Neither is confirmed. Legacy has no candidate.
+| Fusion | 60 degrees | 90 degrees | 120 degrees | Matches |
+| --- | --- | --- | --- | --- |
+| Outside | 15956.9988, 71.1547 | 15828.3185, 62 | 15452.1174, 61.2679 | `material_outside` at every angle |
+| Tangent to Side | 15472.4689, 68.7321 | not built | 15198.5276, 60 | `tangent` at 120 degrees only |
+| Legacy | 15495.1186, 68.8453 | not built | 14990.2372, 58.9585 | no SolidCraft position |
+
+Tangent to Side places the bend differently from `tangent` below 90 degrees, and Legacy matches
+no position, so both stay refused.
 
 ## How to confirm one
 

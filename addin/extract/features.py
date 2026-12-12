@@ -1451,9 +1451,10 @@ _FLANGE_DATUMS = {0: 'inner', 1: 'outer', 2: 'tangent'}
 # BendPositionTypes. Only the two positions whose volume and extents were
 # checked against Fusion's own bodies are mapped: Inside is SolidCraft's
 # default (outer virtual sharp on the edge) and Start Edge is the bend starting
-# at the edge. Outside, Tangent to Side and the legacy position stay refused:
-# no Fusion body shows where they put the bend (docs/fusion-bend-positions.md).
-_FLANGE_POSITIONS = {2: 'inside', 3: 'outside'}
+# at the edge. Outside is SolidCraft's material_outside: Fusion bodies at 60, 90 and 120
+# degrees match its volume and bounding box. Tangent to Side (differs at 60 degrees) and the
+# legacy position (matches no SolidCraft position) stay refused (docs/fusion-bend-positions.md).
+_FLANGE_POSITIONS = {1: 'material_outside', 2: 'inside', 3: 'outside'}
 _FLANGE_POSITION_NAMES = {0: 'Legacy', 1: 'Outside', 2: 'Inside', 3: 'Start Edge', 4: 'Tangent to Side'}
 _FLANGE_WIDTH_NAMES = {1: 'symmetric', 2: 'two-sided', 3: 'two-offsets'}
 _FLANGE_FULL, _FLANGE_TWO_OFFSETS = 0, 3
@@ -1997,6 +1998,9 @@ def _fill_flange_corner(feature, definition, entry, radius):
             raise Unsupported(prefix + f'{label} {value} is unavailable or invalid')
     if k is None or not math.isfinite(k) or not 0 <= k <= 1:
         raise Unsupported(prefix + f'kFactor {k} is unavailable or invalid')
+    if entry['parameters'].get('position') == 'material_outside':
+        # Corner reliefs were measured with Inside and Start Edge bends only.
+        raise Unsupported(prefix + 'a corner relief with bend position Outside is not supported yet')
     entry['parameters'].update(corner_relief_shape={0: 'round', 2: 'tear', 3: 'notch'}[shape],
                                corner_relief=size)
     entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
