@@ -43,6 +43,104 @@ def _target_point(definition):
     return units.point3_mm(point)
 
 
+def _revolve_target_point(definition):
+    """Read point targets without substituting a plane's arbitrary origin."""
+    extent = type_name(definition)
+    try:
+        target = getattr(definition, "entity", None)
+        if target is None:
+            target = getattr(definition, "toEntity", None)
+    except RuntimeError:
+        raise Unsupported(f"revolve extent {extent}: target entity is unavailable before the feature") from None
+    kind = type_name(target) or ("missing target" if target is None else "unknown target kind")
+    prefix = f"revolve extent {extent}: target {kind}"
+    try:
+        return _target_point(definition)
+    except RuntimeError:
+        raise Unsupported(prefix + ": evaluated geometry is unavailable before the feature") from None
+    except Unsupported as exc:
+        if "offset" in str(exc):
+            raise Unsupported(prefix + ": " + str(exc)) from None
+        raise Unsupported(
+            prefix + ": to-object face or plane termination has no evaluated point for the "
+            "SolidCraft point-target mapping; planes require a plane through the revolve axis"
+        ) from None
+
+
+def _revolve_plane_angle(definition, sketch, refs, axis_model):
+    """Solve n·(a + R(axis, theta)(p-a) - origin) = 0 exactly.
+
+    Linear profile boundaries attain extrema at vertices. Only a unique
+    contact angle is accepted; curved boundaries need a separate solver.
+    """
+    target = getattr(definition, "entity", None) or getattr(definition, "toEntity", None)
+    if type_name(target) != "ConstructionPlane":
+        return None
+    prefix = "revolve target ConstructionPlane: "
+    def refuse(reason):
+        raise Unsupported(prefix + reason)
+    try:
+        plane = target.geometry
+        origin = units.point3_mm(plane.origin)
+        normal = geometry.normalize(units.vector3(plane.normal))
+    except (AttributeError, RuntimeError, ValueError):
+        refuse("evaluated plane is unavailable")
+    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+        refuse("offset termination is unsupported")
+    if getattr(definition, "matchShape", False):
+        refuse("matchShape termination is unsupported")
+    lines = {line["id"]: line for line in sketch["lines"]}
+    axis = lines[axis_model["entity"]]
+    frame = sketch["plane"]
+    def world(p):
+        return [frame["origin"][i] + p[0]*frame["x_dir"][i] + p[1]*frame["y_dir"][i] for i in range(3)]
+    dot = lambda a, b: sum(x*y for x, y in zip(a, b))
+    sub = lambda a, b: [x-y for x, y in zip(a, b)]
+    a = world(axis["start"])
+    direction = geometry.normalize(sub(world(axis["end"]), a))
+    distance = dot(normal, sub(a, origin))
+    if abs(dot(normal, direction)) < 1e-9 and abs(distance) < 1e-7:
+        refuse("target plane contains the axis")
+    roots = []
+    initial = []
+    for ref in refs:
+        for loop in ref["loops"]:
+            for cid in loop["curves"]:
+                if cid not in lines:
+                    refuse("curved profile requires an exact plane-contact solver")
+                for endpoint in ("start", "end"):
+                    v = sub(world(lines[cid][endpoint]), a)
+                    axial = dot(v, direction)
+                    radial = [v[i]-axial*direction[i] for i in range(3)]
+                    cross = [direction[1]*radial[2]-direction[2]*radial[1],
+                             direction[2]*radial[0]-direction[0]*radial[2],
+                             direction[0]*radial[1]-direction[1]*radial[0]]
+                    c = distance + axial*dot(normal, direction)
+                    x, y = dot(normal, radial), dot(normal, cross)
+                    initial.append(c+x)
+                    radius = math.hypot(x, y)
+                    if radius < 1e-10:
+                        if abs(c) < 1e-7:
+                            refuse("profile touches the plane at every angle")
+                        continue
+                    ratio = -c/radius
+                    if abs(ratio) > 1+1e-10:
+                        continue
+                    phase = math.atan2(y, x)
+                    delta = math.acos(max(-1, min(1, ratio)))
+                    for root in (phase+delta, phase-delta):
+                        angle = math.degrees(root) % 360
+                        if not any(abs(angle-other) < 1e-7 for other in roots):
+                            roots.append(angle)
+    if initial and min(initial) <= 1e-7 and max(initial) >= -1e-7:
+        refuse("profile already intersects the target plane")
+    if not roots:
+        refuse("target plane is never reached by the swept profile")
+    if len(roots) != 1:
+        refuse("profile meets the target plane at multiple ambiguous angles")
+    return roots[0]
+
+
 def _profile_refs(profile_or_collection, ctx):
     """Return (sketch timeline id, [profile refs]) for one or more profiles."""
     profiles = items(profile_or_collection)
@@ -338,18 +436,12 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
-    if type_name(definition) == "OneSideToExtentDefinition":
-        try:
-            _target_point(definition)
-        except Unsupported:
-            raise Unsupported(
-                "revolve extent OneSideToExtentDefinition: to-object face or plane "
-                "termination is not supported by the SolidCraft point-target mapping"
-            )
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
+        angle = _revolve_plane_angle(definition, ctx.sketch_entries[sketch_id], refs, axis_model)
+        extent = ({"angle_deg": angle} if angle is not None else
+                  {"to_point_mm": _revolve_target_point(definition), "angle_deg": 360})
         return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
-                "sketch": sketch_id, "profiles": refs, "axis": axis_model,
-                "to_point_mm": _target_point(definition), "angle_deg": 360,
+                "sketch": sketch_id, "profiles": refs, "axis": axis_model, **extent,
                 "operation": operation, "body_name": _body_name(feature)}
     extent_name = type_name(definition)
     if extent_name and extent_name not in (

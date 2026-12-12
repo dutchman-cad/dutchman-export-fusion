@@ -1708,7 +1708,7 @@ def test_revolve_one_side_to_object_has_precise_refusal(target):
         angleOne=fakes.param(math.pi / 3), extentDefinition=definition)
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
-    assert 'OneSideToExtentDefinition: to-object face or plane termination' in entry['reason']
+    assert 'OneSideToExtentDefinition: target' in entry['reason']
     assert 'SolidCraft point-target mapping' in entry['reason']
     assert 'angle_deg' not in entry
 @pytest.mark.parametrize('first, second', [(5, -3), (5, 0), (0, 7)])
@@ -1948,3 +1948,64 @@ def test_asymmetric_chamfer_reference(kind, attrs, key, expected):
     assert result[key] == pytest.approx(expected)
     es.isFlipped = True
     assert extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)['reference_flip'] is True
+
+
+@pytest.mark.parametrize('extent,field', [('OneSideToExtentDefinition', 'toEntity'),
+                                         ('ToEntityExtentDefinition', 'entity')])
+@pytest.mark.parametrize('kind', ['ConstructionPlane', 'BRepBody', 'BRepFace', 'BRepVertex'])
+def test_revolve_to_entity_missing_point_names_target_kind(extent, field, kind):
+    design, sketch = box_design()
+    target = obj(kind, geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))
+    design.timeline.item(1).entity = obj('RevolveFeature', operation=3,
+        profile=fakes.profile_for(sketch), axis=sketch.sketchCurves.sketchLines[0],
+        extentDefinition=obj(extent, **{field: target}))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'target ' + kind in entry['reason']
+    assert 'to_point_mm' not in entry
+
+
+@pytest.mark.parametrize('kind', ['BRepVertex', 'ConstructionPoint'])
+def test_revolve_point_geometry_target(kind):
+    from extract.features import _revolve_target_point
+    definition = obj('ToEntityExtentDefinition', entity=obj(kind, geometry=pt(1, 2, 3)))
+    assert _revolve_target_point(definition) == [10, 20, 30]
+
+
+def test_revolve_unavailable_target_geometry_names_kind():
+    from extract.features import _revolve_target_point, Unsupported
+
+    class Target:
+        objectType = 'adsk::fusion::BRepFace'
+
+        @property
+        def pointOnFace(self):
+            raise RuntimeError('not evaluated')
+
+    with pytest.raises(Unsupported, match='target BRepFace: evaluated geometry is unavailable'):
+        _revolve_target_point(obj('ToEntityExtentDefinition', entity=Target()))
+
+@pytest.mark.parametrize('height,reason', [(-1.5, None), (-2, 'never reached'),
+                                          (-1, 'multiple ambiguous'), (0, 'contains the axis')])
+def test_revolve_construction_plane_contact(height, reason):
+    axis = fakes.sketch_line((0, 0), (0, 2), 'axis', construction=True)
+    rect = [fakes.sketch_line(a, b, 'r'+str(i)) for i, (a, b) in enumerate([
+        ((.5, 0), (1.5, 0)), ((1.5, 0), (1.5, 2)),
+        ((1.5, 2), (.5, 2)), ((.5, 2), (.5, 0))])]
+    sketch = fakes.fake_sketch('sk2', lines=[axis]+rect)
+    profile = obj('Profile', parentSketch=sketch, profileLoops=[
+        NS(isOuter=True, profileCurves=[NS(sketchEntity=line) for line in rect])])
+    target = obj('ConstructionPlane', geometry=NS(origin=pt(0, 0, height), normal=pt(0, 0, 1)))
+    rev = obj('RevolveFeature', profile=profile, operation=3, axis=axis,
+              extentDefinition=obj('OneSideToExtentDefinition', matchShape=False, toEntity=target))
+    design = fakes.fake_design([fakes.timeline_object(sketch, 'Sketch1'), fakes.timeline_object(rev, 'Revolve1')])
+    model = extract_design(fakes.fake_app(), design)
+    item = model['timeline'][1]
+    if reason:
+        assert item['kind'] == 'unsupported'
+        assert reason in item['reason']
+    else:
+        assert item['kind'] == 'revolve'
+        assert item['angle_deg'] == pytest.approx(90)
+        assert 'to_point_mm' not in item
+        validate(model)

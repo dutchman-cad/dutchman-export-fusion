@@ -9,6 +9,11 @@ All notable changes to this project are listed here.
 - Map mitered Fusion edge flange corners with rule gaps and round or tear relief; name unsupported shapes and placements.
 - Docs: record the corner API contract and validation in NOTES.md.
 
+- Map unique construction-plane revolve contacts to exact angle extents.
+- Docs: describe the solver and named refusals in docs/fusion-revolve-to-entity.md.
+- Name the target kind when a to-entity revolve has no evaluated point.
+- Docs: describe target lookup and plane refusals in docs/fusion-revolve-to-entity.md.
+### Formats
 
 - Export standalone open-line contour flanges with distance widths and sheet rule values; refuse edge attachments by name.
 - Docs: record contour API assumptions and mapping limits in docs/fusion-bundle-6.md.
