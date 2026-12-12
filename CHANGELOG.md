@@ -11,6 +11,8 @@ All notable changes to this project are listed here.
 
 - Export Fusion parts at the timeline marker, report excluded features with names plus a count, and refuse an empty start position.
 - Docs: explain marker restoration and rolled-back entries in docs/fusion-timeline-marker.md.
+- Preserve Fusion pattern spacing and extent modes and name base flange result bodies for later cuts; refuse unverified base body identity.
+- Docs: explain placement and body identity in docs/fusion-pattern-spacing.md.
 
 - Say that a Fusion corner relief at an unsupported placement, such as a round relief at the Vertex, is not supported yet. The message names the feature, relief shape, and placement.
 - Docs: compare the Fusion Vertex round relief with SolidCraft in docs/fusion-corner-reliefs.md.

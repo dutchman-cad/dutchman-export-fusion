@@ -14,3 +14,10 @@ mirroring to Inventor. Square relief changes are confined to the Fusion
 extractor, fake-object tests, the measurement script, and documentation.
 Both CLI releases match the parameterized shared emitter golden; a fresh
 Rust emitter replay remains pending because the buildq build exited 130.
+## Pattern spacing and base body identity
+
+- Correct the Fusion PatternDistanceType mapping in the extractor (Extent = 0, Spacing = 1), including straight path patterns.
+- Read base flange body identity after the feature; refuse missing or ambiguous results by feature name.
+- No shared emitter, schema, golden, or model files changed for this correction. The existing sheet face emitter already forwards `body_name`.
+- Diagnostic script corrections evaluate successfully with SolidCraft 0.60.1; both mass-shift cases match recorded Fusion volume, area, and centre of mass.
+- Python regression execution remains for GitHub CI: buildq refused the public-code job under its CI policy.
