@@ -161,7 +161,8 @@ def test_cosmetic_class_diameter_and_volume(thread_enum, full):
     assert item['faces'] == [[10, 0, 20]]
 
 
-@pytest.mark.parametrize('designation,cls', [('M21x2.5', '6g'), ('M20x2.5', '6H')])
+@pytest.mark.parametrize('designation,cls', [('M20', '6g'), ('M20x?', '6g'), ('M20x0', '6g'),
+    ('M20x2.5', '6H'), ('M20x2.5', '5g'), ('M20x2.5', '6a')])
 def test_cosmetic_unknown_table_row_refused(designation, cls):
     info = NS(threadType='ISO Metric profile', threadDesignation=designation,
               threadClass=cls, isRightHanded=True)
@@ -195,3 +196,30 @@ def test_full_cosmetic_never_reads_partial_properties():
             raise AssertionError('full length has no offset')
 
     assert extract(FullThread())['kind'] == 'offset_faces'
+
+
+# Published ISO 965-1 external major-diameter grade-6 tolerances and g deviations
+# in micrometres. These are independent table expectations, not formula output.
+@pytest.mark.parametrize('pitch,td,es', [
+    (.5, 106, -20), (.7, 140, -22), (.8, 150, -24), (1, 180, -26),
+    (1.25, 212, -28), (1.5, 236, -32), (1.75, 265, -34),
+    (2, 280, -38), (2.5, 335, -42), (3, 375, -48),
+])
+def test_iso_major_diameter_table(pitch, td, es):
+    from extract.thread_table import external_tolerances, major_diameter
+    assert external_tolerances(pitch, 6, 'g') == (es, td)
+    assert major_diameter('ISO Metric profile', f'M20x{pitch}', '6g') == pytest.approx(
+        20 + (es - td / 2) / 1000)
+
+
+@pytest.mark.parametrize('grade,td', [(4, 212), (6, 335), (8, 530)])
+@pytest.mark.parametrize('position,es', [('e', -80), ('f', -56), ('g', -42), ('h', 0)])
+def test_external_grades_and_positions(grade, td, position, es):
+    from extract.thread_table import external_tolerances
+    assert external_tolerances(2.5, grade, position) == (es, td)
+
+
+def test_measured_m20_and_other_nominal_diameter():
+    from extract.thread_table import major_diameter
+    assert major_diameter('ISO Metric profile', 'M20x2.5', '6g') == pytest.approx(19.7905)
+    assert major_diameter('ISO Metric profile', 'M21x2.5', '6g') == pytest.approx(20.7905)

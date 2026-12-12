@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Generalize cosmetic external metric diameters using ISO 965-1 tolerance-zone midpoints for grades 4/6/8 and positions e/f/g/h.
+- Docs: explain tolerance calculations and named refusals in docs/fusion-partial-thread.md.
+
 - Resize verified cosmetic M20x2.5 6g cylinders to their class major diameter; refuse unknown cosmetic table rows and unverified modeled partial thread shapes by name.
 - Docs: record live Fusion thread measurements, the confirmed end mapping, and remaining shape limits in docs/fusion-partial-thread.md.
 

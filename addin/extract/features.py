@@ -1311,7 +1311,7 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     diameter = major_diameter(standard, p['designation'], str(cls))
     if diameter is None:
         raise Unsupported(f'ThreadFeature {name}: cosmetic thread designation/class is not in '
-                          f'the verified thread table: {p["designation"]} / {cls}')
+                          f'the supported ISO 965-1 external major-diameter system: {p["designation"]} / {cls}')
     if len(faces) != 1:
         raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs one cylindrical face')
     face = faces[0]

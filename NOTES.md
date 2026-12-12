@@ -55,6 +55,7 @@ The existing shared offset_faces path supplies the cosmetic resize. All changes
 are in the Fusion reader, Fusion tests, and documentation; the shared-file list
 above remains untouched. No Inventor checkout was accessed.
 
-The supplied live probe verifies the end mapping. Cosmetic support is limited
-to the measured M20x2.5 6g table row; a complete upstream thread table is not
-present in this repository. Modeled partial geometry remains a named refusal.
+The supplied live probe verifies the end mapping and the M20x2.5 6g midpoint.
+Cosmetic external ISO metric diameters now use ISO 965-1 tolerance calculations
+for grades 4/6/8 and positions e/f/g/h. No shared paths changed in this update.
+Modeled partial geometry remains a named refusal.

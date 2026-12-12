@@ -178,10 +178,11 @@ See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, 
 
 ## Fusion threads
 
-ThreadFeature exports use Fusion's input cylindrical faces. Cosmetic M20x2.5
-class 6g threads resize an external cylinder to the verified class major diameter
-with `solid.offset_face`. Other cosmetic designation/class pairs are refused;
-no nominal size is substituted. Cosmetic annotation metadata is not emitted.
+ThreadFeature exports use Fusion's input cylindrical faces. Cosmetic ISO metric
+threads resize an external cylinder to the midpoint of its ISO 965-1 major-diameter
+tolerance zone with `solid.offset_face`. Supported external classes use grades
+4, 6, or 8 with positions e, f, g, or h. Unparseable designations and unsupported
+classes receive named refusals; no nominal size is substituted. Cosmetic annotation metadata is not emitted.
 Modeled partial threads are refused because their shape differs from Fusion.
 The live probe confirms the high/low end and offset mapping
 ([measurements and limits](docs/fusion-partial-thread.md)). Full modeled threads
