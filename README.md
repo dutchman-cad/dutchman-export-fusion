@@ -150,6 +150,14 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
 
+Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
+accept evaluated face or vertex points, without a surface offset. Symmetric
+revolves use twice Fusion's per-side angle. Rectangular patterns accept homogeneous
+named features or bodies; faces, occurrences, and mixed seed kinds retain named
+refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
+quintic blend shape, so G2 fillets retain a named refusal rather than a shape
+approximation.
+
 Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
 arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
 control-point splines, ellipses, elliptical arcs, and conics export through exact
@@ -164,7 +172,6 @@ and face points in mm). ISO Metric profile and ANSI Unified Screw Threads retain
 the designation, tolerance class, handedness, and cosmetic or modeled mode.
 SolidCraft 0.61 reads size and pitch from the designation; no automatic size is
 substituted. Older snapshots using `threadedFaces` remain supported.
-
 Partial-length threads retain a named refusal: length and offset alone do not
 establish which end Fusion started from. Other catalogue standards and
 non-cylindrical selections also retain named refusals. Real Fusion replay and

@@ -4,12 +4,14 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-### History
+### Formats
 
+- Export Fusion one-sided to-object revolves from evaluated target points; retain symmetric angle support. Name unsupported mixed pattern seeds and explain G2 fillet refusals.
+- Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
+### History
 - Read centered thin extrudes with Fusion's plural wall-location enum.
   Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
 - Docs: describe thin-wall coverage and placement limits in README.md.
-### Formats
 - Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
   angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
   height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
