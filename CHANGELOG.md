@@ -6,6 +6,8 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Say that the Fusion edge flange bend positions Outside, Tangent to Side, and Legacy are not supported yet. The message names the feature and position.
+- Docs: record where each SolidCraft flange position puts the bend, and what would map the other Fusion positions, in docs/fusion-bend-positions.md.
 - Refuse unreadable Fusion hem types by feature name without calling the type "None".
 - Docs: explain hem type read failures and the unverified recovery path in docs/fusion-hem.md.
 
