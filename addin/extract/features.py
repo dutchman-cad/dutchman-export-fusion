@@ -485,18 +485,25 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         raise Unsupported(f"HoleFeature {name}: holeType {feature.holeType}")
     pos_def = feature.holePositionDefinition
     placement = type_name(pos_def)
-    if placement not in ("SketchPointsHolePositionDefinition", "PointHolePositionDefinition",
+    sketch_placements = ("SketchPointHolePositionDefinition", "SketchPointsHolePositionDefinition")
+    if placement not in (*sketch_placements, "PointHolePositionDefinition",
                          "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition"):
         raise Unsupported(f"HoleFeature {name}: placement {placement}")
     positions, direction = [], None
-    if type_name(pos_def) != "SketchPointsHolePositionDefinition":
+    if placement not in sketch_placements:
         center = getattr(feature, "position", None)
         vector = getattr(feature, "direction", None)
         if center is None or vector is None:
             raise Unsupported(f"HoleFeature {name}: {placement} has no evaluated position/direction")
         positions = [units.point3_mm(center)]
         direction = geometry.normalize(units.vector3(vector))
-    for sp in items(getattr(pos_def, "sketchPoints", None)):
+    sketch_points = items(getattr(pos_def, "sketchPoints", None))
+    if placement == "SketchPointHolePositionDefinition":
+        point = getattr(pos_def, "sketchPoint", None)
+        if point is None:
+            raise Unsupported(f"HoleFeature {name}: {placement} has no sketchPoint")
+        sketch_points = [point]
+    for sp in sketch_points:
         positions.append(units.point3_mm(sp.worldGeometry))
         if direction is None:
             _o, _x, _y, z_axis = sp.parentSketch.transform.getAsCoordinateSystem()
@@ -1021,12 +1028,16 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     modeled = _required(feature, 'isModeled')
     if not isinstance(modeled, bool):
         raise Unsupported(f'ThreadFeature {name}: unknown isModeled')
-    # A catalogue name is not necessarily a SolidCraft series key. Only this
-    # verified common standard is currently translated.
+    # These catalogue families use designations understood by SolidCraft 0.61.
+    # Do not infer another family's profile from its diameter.
     standard = str(_required(info, 'threadType'))
-    if standard != 'ISO Metric profile':
+    if standard not in ('ISO Metric profile', 'ANSI Unified Screw Threads'):
         raise Unsupported(f'ThreadFeature {name}: standard {standard}')
-    faces = items(_required(feature, 'threadedFaces'))
+    # Fusion exposes the source cylinders here; retain older snapshot readers.
+    source_faces = getattr(feature, 'inputCylindricalFaces', None)
+    if source_faces is None:
+        source_faces = _required(feature, 'threadedFaces')
+    faces = items(source_faces)
     if not faces:
         raise Unsupported(f'ThreadFeature {name}: no threadedFaces')
     picks = []
