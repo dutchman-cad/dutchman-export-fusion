@@ -300,7 +300,7 @@ def test_simple_and_countersink_depth(hole_type):
 def test_rollback_restores_marker_on_cancel(monkeypatch):
     from extract import features
     design, _ = box_design()
-    design.timeline.markerPosition = 1
+    design.timeline.markerPosition = 2
     def cancel(*args):
         assert design.timeline.markerPosition == 1
         raise KeyboardInterrupt()
@@ -308,7 +308,7 @@ def test_rollback_restores_marker_on_cancel(monkeypatch):
                         'ExtrudeFeature', cancel)
     with pytest.raises(KeyboardInterrupt):
         extract_design(fakes.fake_app(), design)
-    assert design.timeline.markerPosition == 1
+    assert design.timeline.markerPosition == 2
 
 
 def test_input_edges_read_before_feature_and_exception_reason():
@@ -2237,3 +2237,59 @@ def test_two_offsets_width_at_a_meeting_corner_refused():
     across = _edge_of((4, 0, 0.2), (4, 3, 0.2), normal=(1, 0, 0))
     entry = _width_entry([_width_edge(), across], _bends())
     assert entry['kind'] == 'unsupported' and 'meet at a corner' in entry['reason']
+
+
+@pytest.mark.parametrize('later_sketch', [False, True])
+def test_marker_excludes_later_entities_without_reading_them(later_sketch):
+    class RolledBack:
+        isGroup = False
+        name = 'LaterSketch' if later_sketch else 'LaterFeature'
+
+        @property
+        def entity(self):
+            pytest.fail('rolled back entity must never be read')
+
+        def rollTo(self, before):
+            pytest.fail('rolled back entry must never be evaluated')
+
+    design, _ = box_design()
+    baseline = extract_design(fakes.fake_app(), design)
+    entries = [design.timeline.item(i) for i in range(2)]
+    entries.append(RolledBack())
+    if later_sketch:
+        entries.append(RolledBack())  # A later consumer must also remain unread.
+    design.timeline = fakes.Timeline(entries)
+    design.timeline.markerPosition = 2
+    result = extract_design(fakes.fake_app(), design)
+    assert result['timeline'] == baseline['timeline']
+    assert result['bodies'] == baseline['bodies']
+    assert design.timeline.markerPosition == 2
+    assert f'{len(entries) - 2} timeline features after the marker' in result['warnings'][-1]
+    assert all('rolled back past the timeline marker; not part of the current body' in note
+               for note in result['warnings'][:-1])
+
+
+def test_marker_at_start_refuses_empty_export():
+    design, _ = box_design()
+    design.timeline.markerPosition = 0
+    with pytest.raises(ValueError, match='timeline marker is at the very start: nothing to export'):
+        extract_design(fakes.fake_app(), design)
+    assert design.timeline.markerPosition == 0
+
+
+def test_marker_before_sketch_excludes_its_later_consumer():
+    later_sketch = fakes.box_sketch()
+    consumer = obj('ExtrudeFeature', profile=fakes.profile_for(later_sketch))
+    design, _ = box_design([
+        fakes.timeline_object(later_sketch, 'LaterSketch'),
+        fakes.timeline_object(consumer, 'LaterExtrude'),
+    ])
+    design.timeline.markerPosition = 2
+    result = extract_design(fakes.fake_app(), design)
+    assert [entry['name'] for entry in result['timeline']] == ['Sketch1', 'Extrude1']
+    assert result['warnings'] == [
+        'LaterSketch: rolled back past the timeline marker; not part of the current body',
+        'LaterExtrude: rolled back past the timeline marker; not part of the current body',
+        '2 timeline features after the marker are not part of the current body',
+    ]
+    assert design.timeline.markerPosition == 2

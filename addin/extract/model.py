@@ -53,14 +53,19 @@ def _unsupported(tid, name, suppressed, fusion_type):
     }
 
 
-def _extract_timeline(design, ctx):
+def _extract_timeline(design, ctx, marker):
     timeline = []
     tl = design.timeline
     n = 0
+    rolled_back = 0
     for i in range(tl.count):
         tobj = tl.item(i)
         # A group is a folder in the timeline; its features are listed as items of their own.
         if bool(getattr(tobj, "isGroup", False)):
+            continue
+        if i >= marker:
+            rolled_back += 1
+            ctx.warn(f"{tobj.name}: rolled back past the timeline marker; not part of the current body")
             continue
         n += 1
         tid = f"t{n}"
@@ -157,13 +162,17 @@ def _extract_timeline(design, ctx):
             entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
+    if rolled_back:
+        ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
     return timeline
 
 
 def extract_timeline(design, ctx):
     marker = design.timeline.markerPosition
     try:
-        return _extract_timeline(design, ctx)
+        if marker == 0:
+            raise ValueError("timeline marker is at the very start: nothing to export")
+        return _extract_timeline(design, ctx, marker)
     finally:
         design.timeline.markerPosition = marker
 
@@ -172,12 +181,6 @@ def _extract_part(app, design):
     """Return the neutral model of `design` as a dict."""
     ctx = Context()
     ctx.design = design
-    timeline_obj = design.timeline
-    try:
-        if timeline_obj.markerPosition != timeline_obj.count:
-            ctx.warn("the timeline marker is not at the end; every feature is read, rolled back or not")
-    except Exception:
-        pass
     parameters = extract_parameters(design)
     timeline = extract_timeline(design, ctx)
     bodies = extract_bodies(design, ctx)
