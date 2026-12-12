@@ -7,7 +7,7 @@ All notable changes to this project are listed here.
 ### Formats
 
 - Name Fusion corner enums and distinguish rule placements from override placements.
-- Map the measured trim-to-bend configuration to notch relief.
+- Map Fusion rule TrimToBend with placement No to notch size T+R across measured bend angles.
 - Docs: record topology, volume, and corner clearance in docs/fusion-corner-reliefs.md.
 
 - Explain unverified Fusion corner relief refusals for rule and override shapes.
