@@ -817,7 +817,7 @@ def test_fusion_rectangular_pattern(selection, mode):
     axis = obj('ConstructionAxis', geometry=NS(direction=pt(1, 0, 0), origin=pt(0, 0, 0)))
     feature = obj('RectangularPatternFeature', inputEntities=[obj(selection, name='Seed')],
                   patternDistanceType=mode, quantityOne=fakes.param(3), quantityTwo=fakes.param(1),
-                  directionOneEntity=axis, distanceOne=fakes.param(2 if mode == 1 else 1))
+                  directionOneEntity=axis, distanceOne=fakes.param(2 if mode == 0 else 1))
     design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
     model = extract_design(fakes.fake_app(), design)
     entry = model['timeline'][-1]
@@ -826,10 +826,10 @@ def test_fusion_rectangular_pattern(selection, mode):
     assert params['bodies' if selection == 'BRepBody' else 'features'] == ['Seed']
     assert params['dir1'] == [1, 0, 0]
     assert params['count1'] == 3
-    assert params['spacing1' if mode == 0 else 'extent1'] == (10 if mode == 0 else 20)
-    assert params['distance1'] == ('count_spacing' if mode == 0 else 'count_extent')
+    assert params['spacing1' if mode == 1 else 'extent1'] == (10 if mode == 1 else 20)
+    assert params['distance1'] == ('count_spacing' if mode == 1 else 'count_extent')
     if selection == 'ExtrudeFeature':
-        filename = 'rectangular_pattern.json' if mode == 1 else 'rectangular_pattern_spacing.json'
+        filename = 'rectangular_pattern.json' if mode == 0 else 'rectangular_pattern_spacing.json'
         with open(os.path.join(os.path.dirname(__file__), '..', 'models', filename)) as f:
             assert params == json.load(f)['timeline'][-1]['parameters']
     validate(model)
@@ -917,7 +917,7 @@ def test_rectangular_pattern_unsupported_options(change, reason):
 def path_pattern_feature(**changes):
     values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')],
                   orientation=0, startPoint=fakes.param(0), quantity=fakes.param(3),
-                  distance=fakes.param(1), patternDistanceType=0,
+                  distance=fakes.param(1), patternDistanceType=1,
                   path=[NS(entity=obj('SketchLine', worldGeometry=obj(
                       'Line3D', startPoint=pt(0, 0, 0), endPoint=pt(10, 0, 0))),
                            isOpposedToEntity=False)])
@@ -966,8 +966,8 @@ def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
     assert entry['kind'] == 'rectangular_pattern'
     params = entry['parameters']
     assert params['dir1'] == expected
-    assert params['extent1' if mode else 'spacing1'] == abs(distance) * 10
-    assert params['distance1'] == ('count_extent' if mode else 'count_spacing')
+    assert params['spacing1' if mode else 'extent1'] == abs(distance) * 10
+    assert params['distance1'] == ('count_spacing' if mode else 'count_extent')
 
 
 @pytest.mark.parametrize('operation', [0, 1, 2])
@@ -1548,7 +1548,7 @@ def test_contour_flange_is_refused_by_name():
 def _base_flange(side=0, **change):
     sketch = fakes.box_sketch('sk2')
     definition = NS(profiles=[fakes.profile_for(sketch)], orientation=side)
-    attrs = dict(definitionType=2, definition=definition, parentComponent=NS(activeSheetMetalRule=_rule()),
+    attrs = dict(definitionType=2, definition=definition, bodies=[NS(name='Plate')], parentComponent=NS(activeSheetMetalRule=_rule()),
                  bendRadiusOverride=_override())
     attrs.update(change)
     return sketch, obj('FlangeFeature', **attrs)
@@ -1889,7 +1889,7 @@ def test_base_flange_uses_exact_loops_without_optional_evaluation(failure):
     assert design.timeline.markerPosition == marker
 
 
-def test_base_flange_rule_is_read_after_feature_without_bodies():
+def test_base_flange_rule_and_body_are_read_after_feature():
     sketch, feature = _base_flange()
     design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
                             fakes.timeline_object(feature, 'BaseFlange1')])
@@ -1901,10 +1901,16 @@ def test_base_flange_rule_is_read_after_feature_without_bodies():
             return _rule()
 
     feature.parentComponent = Component()
-    # No feature bodies or faces are needed by the definition path.
-    assert not hasattr(feature, 'bodies')
+    class Body:
+        @property
+        def name(self):
+            assert design.timeline.markerPosition == 4
+            return 'Plate'
+
+    feature.bodies = [Body()]
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'sheet_face' and entry['thickness_mm'] == 2
+    assert entry['body_name'] == 'Plate'
 
 
 def test_base_flange_failed_rule_read_has_named_refusal():
@@ -2237,3 +2243,30 @@ def test_two_offsets_width_at_a_meeting_corner_refused():
     across = _edge_of((4, 0, 0.2), (4, 3, 0.2), normal=(1, 0, 0))
     entry = _width_entry([_width_edge(), across], _bends())
     assert entry['kind'] == 'unsupported' and 'meet at a corner' in entry['reason']
+
+
+@pytest.mark.parametrize('bodies', [[], [NS(name='')], [NS(name='A'), NS(name='B')]])
+def test_base_flange_refuses_unverified_body_identity(bodies):
+    sketch, feature = _base_flange(bodies=bodies)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'NamedBase')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'NamedBase' in entry['reason']
+    assert 'body identity not supported yet' in entry['reason']
+
+
+@pytest.mark.parametrize('mode, field', [(0, 'extent'), (1, 'spacing')])
+def test_rectangular_pattern_two_signed_directions(mode, field):
+    axis = obj('ConstructionAxis', geometry=NS(direction=pt(1, 0, 0)))
+    feature = obj('RectangularPatternFeature', inputEntities=[obj('ExtrudeFeature', name='Seed')],
+                  patternDistanceType=mode, quantityOne=fakes.param(4), quantityTwo=fakes.param(3),
+                  directionOneEntity=axis, directionTwoEntity=axis,
+                  distanceOne=fakes.param(2), distanceTwo=fakes.param(-3))
+    design, _ = box_design([fakes.timeline_object(feature, 'Grid')])
+    params = extract_design(fakes.fake_app(), design)['timeline'][-1]['parameters']
+    assert params[field + '1'] == 20
+    assert params[field + '2'] == 30
+    assert params['dir1'] == [1, 0, 0]
+    assert params['dir2'] == [-1, 0, 0]
+    assert params['distance1'] == params['distance2'] == 'count_' + field

@@ -1017,6 +1017,7 @@ def _pattern_axis(entity):
 
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
     params = _pattern_selection(feature)
+    # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
     if distance_type not in (0, 1):
         raise Unsupported('rectangular pattern unknown distance mode')
@@ -1036,8 +1037,8 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
         if distance < 0:
             direction = geometry.negate(direction)
         params.update({f'dir{index}': direction, f'count{index}': count,
-                       f'distance{index}': 'count_spacing' if distance_type == 0 else 'count_extent',
-                       ('spacing' if distance_type == 0 else 'extent') + str(index): units.cm_to_mm(abs(distance))})
+                       f'distance{index}': 'count_spacing' if distance_type == 1 else 'count_extent',
+                       ('spacing' if distance_type == 1 else 'extent') + str(index): units.cm_to_mm(abs(distance))})
     params['name'] = name
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
             'suppressed': suppressed, 'parameters': params}
@@ -1097,13 +1098,13 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     if distance is None or not math.isfinite(distance):
         raise Unsupported('PathPatternFeature distance: missing or non-finite')
     count = _pattern_count(feature.quantity)
-    extent = abs(distance) * (count - 1) if mode == 0 else abs(distance)
+    extent = abs(distance) * (count - 1) if mode == 1 else abs(distance)
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
     params = _pattern_selection(feature)
     params.update({'dir1': [v / length * (-1 if distance < 0 else 1) for v in delta],
-                   'count1': count, 'distance1': 'count_spacing' if mode == 0 else 'count_extent',
-                   ('spacing1' if mode == 0 else 'extent1'): units.cm_to_mm(abs(distance)),
+                   'count1': count, 'distance1': 'count_spacing' if mode == 1 else 'count_extent',
+                   ('spacing1' if mode == 1 else 'extent1'): units.cm_to_mm(abs(distance)),
                    'name': name})
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
             'suppressed': suppressed, 'parameters': params}
@@ -1611,7 +1612,12 @@ def _fill_sheet_face_rule(feature, entry):
         raise Unsupported(f'{kind} {name}: the sheet metal rule thickness, bend radius, or K-factor is unavailable')
     if _base_override(feature) or _base_override(getattr(feature, 'definition', None)):
         raise Unsupported(f'{kind} {name}: a bend radius override on a base flange is not mapped')
-    entry.update(thickness_mm=thickness, bend_radius_mm=radius, k_factor=float(k))
+    bodies = items(getattr(feature, 'bodies', None))
+    if len(bodies) != 1 or not getattr(bodies[0], 'name', None):
+        raise Unsupported(f'{kind} {name}: base flange body identity not supported yet; '
+                          'expected one named result body')
+    entry.update(thickness_mm=thickness, bend_radius_mm=radius, k_factor=float(k),
+                 body_name=str(bodies[0].name))
 
 
 def _base_override(owner):
