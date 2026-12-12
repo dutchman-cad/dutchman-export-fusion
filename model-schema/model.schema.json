@@ -1218,7 +1218,35 @@
         },
         "flip": {
           "type": "boolean"
+        },
+        "bend_relief_shape": {
+          "const": "rectangular"
+        },
+        "relief_width_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "relief_depth_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
         }
+      },
+      "dependentRequired": {
+        "bend_relief_shape": [
+          "bend_relief_shape",
+          "relief_width_mm",
+          "relief_depth_mm"
+        ],
+        "relief_width_mm": [
+          "bend_relief_shape",
+          "relief_width_mm",
+          "relief_depth_mm"
+        ],
+        "relief_depth_mm": [
+          "bend_relief_shape",
+          "relief_width_mm",
+          "relief_depth_mm"
+        ]
       }
     },
     "chamfer": {

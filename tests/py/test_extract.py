@@ -2361,3 +2361,33 @@ def test_rectangular_pattern_two_signed_directions(mode, field):
     assert params['dir1'] == [1, 0, 0]
     assert params['dir2'] == [-1, 0, 0]
     assert params['distance1'] == params['distance2'] == 'count_' + field
+
+
+@pytest.mark.parametrize('change', ['same', 'name', 'depth', 'override', 'missing'])
+def test_two_offsets_straight_requires_matching_body_rule(change):
+    rule = _rule(name='Body rule', reliefShape=0, reliefWidth=fakes.param(.3), reliefDepth=fakes.param(.4))
+    sketch, base = _base_flange(parentComponent=NS(activeSheetMetalRule=rule))
+    other = _rule(name='Body rule', reliefShape=0, reliefWidth=fakes.param(.3), reliefDepth=fakes.param(.4))
+    if change == 'name':
+        other.name = 'Other'
+    if change == 'depth':
+        other.reliefDepth = fakes.param(.5)
+    edge = _width_edge()
+    edge.body = NS(name='Plate')
+    flange = _flange([_edge_definition(edge, 3)], faces=_bends(),
+                     parentComponent=NS(activeSheetMetalRule=other))
+    if change == 'override':
+        flange.bendReliefOverride = _override(True, shape=0)
+    timeline = [fakes.timeline_object(sketch, 'Sketch2')]
+    if change != 'missing':
+        timeline.append(fakes.timeline_object(base, 'Base'))
+    timeline.append(fakes.timeline_object(flange, 'Straight'))
+    design, _ = box_design(timeline)
+    result = extract_design(fakes.fake_app(), design)['timeline']
+    if change == 'same':
+        assert result[-1]['kind'] == 'sheet_flange', result[-1]
+        assert result[-2]['relief_width_mm'] == 3
+        assert result[-1]['relief_rule']['relief_depth'] == 4
+    else:
+        assert result[-1]['kind'] == 'unsupported'
+        assert 'Straight' in result[-1]['reason'] and 'not supported yet' in result[-1]['reason']

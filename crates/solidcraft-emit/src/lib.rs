@@ -456,6 +456,25 @@ fn emit_sheet_face(
         }
         settings["gap"] = json!(gap);
     }
+    if item.get("bend_relief_shape").is_some()
+        || item.get("relief_width_mm").is_some()
+        || item.get("relief_depth_mm").is_some()
+    {
+        if str_of(item, "bend_relief_shape") != Some("rectangular") {
+            return Err("sheet face: unsupported bend relief shape".into());
+        }
+        for (input, output) in [
+            ("relief_width_mm", "relief_width"),
+            ("relief_depth_mm", "relief_depth"),
+        ] {
+            let value = need_num(item, input, what)?;
+            if value <= 0.0 {
+                return Err("sheet face: relief dimensions must be positive".into());
+            }
+            settings[output] = json!(value);
+        }
+        settings["bend_relief_shape"] = json!("rectangular");
+    }
     out.push(cmd("sheet.manage_rules", settings));
     let mut p = json!({"type":"base", "name":name, "sketch":sketch, "rule":rule, "flip":flip});
     if let Some(profiles) = profiles_param(item) {

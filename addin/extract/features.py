@@ -1632,6 +1632,21 @@ def _fill_sheet_face_rule(feature, entry):
     gap = _rule_mm(rule, 'gap')
     if gap is not None and math.isfinite(gap) and gap >= 0:
         entry['gap_mm'] = gap
+    if getattr(rule, 'reliefShape', None) == 0:
+        width, depth = (_rule_mm(rule, key) for key in ('reliefWidth', 'reliefDepth'))
+        if any(v is None or not math.isfinite(v) or v <= 0 for v in (width, depth)):
+            raise Unsupported(f'{kind} {name}: bend relief Straight dimensions are not supported yet')
+        entry.update(bend_relief_shape='rectangular', relief_width_mm=width, relief_depth_mm=depth)
+
+
+def _rule_signature(rule):
+    if rule is None:
+        return None
+    return (getattr(rule, 'id', None) or getattr(rule, 'name', None),
+            _rule_mm(rule, 'thickness'), _rule_mm(rule, 'bendRadius'),
+            param_value(getattr(rule, 'kFactor', None)),
+            getattr(rule, 'reliefShape', None), _rule_mm(rule, 'reliefWidth'),
+            _rule_mm(rule, 'reliefDepth'), _rule_mm(rule, 'gap'))
 
 
 def _base_override(owner):
@@ -1794,10 +1809,26 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     if partial and meeting:
         raise Unsupported(f'{kind} {name}: a two-offsets width on flange edges that meet at a corner '
                           'is not supported yet')
-    if partial and shape != _RELIEF_TEAR:
+    if partial and shape not in (_RELIEF_TEAR, 0):
         raise Unsupported(f'{kind} {name}: a two-offsets width with bend relief '
                           f'{_RELIEF_NAMES.get(shape, "shape " + str(shape))} is not supported yet; only Tear is')
-    if shape != _RELIEF_TEAR:
+    straight = partial and shape == 0
+    if straight:
+        rule = _sheet_rule(feature)
+        signature = _rule_signature(rule)
+        body_names = {getattr(getattr(edge, 'body', None), 'name', None) for edge in edges}
+        candidates = [base for base in ctx.sheet_bases
+                      if base.get('body_name') in body_names]
+        records = getattr(ctx, 'sheet_rule_records', {})
+        if (_overridden(relief_override) or len(candidates) != 1
+                or signature[0] is None
+                or records.get(candidates[0]['id']) != signature):
+            raise Unsupported(f'{kind} {name}: a two-offsets width with bend relief Straight '
+                              'is not supported yet with a different or unverified base rule or override')
+        width, depth = signature[5:7]
+        if any(v is None or not math.isfinite(v) or v <= 0 for v in (width, depth)):
+            raise Unsupported(f'{kind} {name}: bend relief Straight dimensions are not supported yet')
+    if shape != _RELIEF_TEAR and not straight:
         # A relief is only cut where the sheet runs on past the bend's end. With the
         # flange on a full edge ending at free corners of the sheet there is none,
         # so the shape cannot change the body. Anything else is refused.
@@ -1811,6 +1842,11 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
              position=position, height_from=datum, flip=bool(definition.isFlipped),
              bend_relief_shape='tear')
     entry = _native_item(tid, name, suppressed, 'sheet_flange', p)
+    if straight:
+        entry['parameters']['bend_relief_shape'] = 'rectangular'
+        entry['relief_rule'] = dict(thickness=signature[1], bend_radius=signature[2],
+                                    k_factor=signature[3], unfold_method='k_factor',
+                                    bend_relief_shape='rectangular', relief_width=width, relief_depth=depth)
     if partial:
         entry['_width'] = _flange_width_picks(f'{kind} {name}: a two-offsets width', feature, edges, radius)
     if meeting:

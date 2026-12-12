@@ -29,3 +29,15 @@ Rust emitter replay remains pending because the buildq build exited 130.
   exporter that maps flange corners needs it.
 - `model-schema/model.schema.json`: `sheet_face.gap_mm`.
 - `crates/solidcraft-emit/tests/golden.rs`: a test for `gap_mm`. No golden or model file changed.
+
+## Straight relief body rule
+
+Shared files requiring byte-identical mirroring into the Inventor exporter:
+
+- crates/solidcraft-emit/src/lib.rs
+- crates/solidcraft-emit/tests/golden.rs
+- model-schema/model.schema.json
+
+Added validated optional rectangular relief fields to sheet_face. Also mirror tests/models/sheet_face_straight.json and
+tests/golden/sheet_face_straight.solidcraft.json. A golden-harness assertion checks the emitted base rule.
+Measurement rerun awaits the freshly built shared emitter; no new CLI result is claimed.

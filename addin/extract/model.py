@@ -130,6 +130,9 @@ def _extract_timeline(design, ctx, marker):
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_face_rule(entity, entry)
                     ctx.sheet_bases.append(entry)
+                    if not hasattr(ctx, 'sheet_rule_records'):
+                        ctx.sheet_rule_records = {}
+                    ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
                 if entry.get("kind") == "sheet_contour" and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
