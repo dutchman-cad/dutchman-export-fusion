@@ -442,9 +442,9 @@ fn emit_sheet_face(
         .get("flip")
         .and_then(Value::as_bool)
         .ok_or("sheet face: missing side")?;
-    if uses_points(item) {
-        return Err("sheet face: point profile picks are not supported".into());
-    }
+    // sheet.flange takes the same profile picks as extrude (points, curves, or loops)
+    // since SolidCraft 0.61; a point inside a region picks exactly that region.
+    validate_region_selection(item)?;
     let rule = format!("Dutchman {name}");
     out.push(cmd(
         "sheet.manage_rules",

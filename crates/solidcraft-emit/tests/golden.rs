@@ -306,6 +306,26 @@ fn sheet_face_matches_golden() {
 }
 
 #[test]
+fn sheet_face_passes_point_profile_picks_through() {
+    let mut model = read(repo_root().join("tests/models/sheet_face.json"));
+    let item = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    item["profiles"] = json!([{"point": [5.0, 5.0]}]);
+    let result = emit(&model).unwrap();
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let flange = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "sheet.flange")
+        .unwrap();
+    assert_eq!(flange["params"]["profiles"], json!([{"point": [5.0, 5.0]}]));
+}
+
+#[test]
 fn chamfer_matches_golden() {
     check("chamfer");
 }
