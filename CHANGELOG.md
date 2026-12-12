@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Map unique construction-plane revolve contacts to exact angle extents.
+- Docs: describe the solver and named refusals in docs/fusion-revolve-to-entity.md.
+
 - Name the target kind when a to-entity revolve has no evaluated point.
 - Docs: describe target lookup and plane refusals in docs/fusion-revolve-to-entity.md.
 

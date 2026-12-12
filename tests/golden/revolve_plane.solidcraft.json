@@ -1,0 +1,136 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            20
+          ]
+        ],
+        "ids": [
+          "l5"
+        ],
+        "construction": true
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            5,
+            0
+          ],
+          [
+            15,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            15,
+            0
+          ],
+          [
+            15,
+            20
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            15,
+            20
+          ],
+          [
+            5,
+            20
+          ]
+        ],
+        "ids": [
+          "l3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            5,
+            20
+          ],
+          [
+            5,
+            0
+          ]
+        ],
+        "ids": [
+          "l4"
+        ]
+      }
+    },
+    {
+      "command": "sketch.circle.center",
+      "params": {
+        "center": [
+          30,
+          10
+        ],
+        "radius": 2,
+        "id": "unused"
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.revolve",
+      "params": {
+        "sketch": "Sketch1",
+        "name": "Revolve1",
+        "axis": "l5",
+        "angle": 90,
+        "operation": "new",
+        "profiles": [
+          {
+            "point": [
+              10,
+              10
+            ]
+          }
+        ],
+        "exact_regions": true
+      }
+    }
+  ]
+}

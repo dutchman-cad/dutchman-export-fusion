@@ -1930,3 +1930,28 @@ def test_revolve_unavailable_target_geometry_names_kind():
 
     with pytest.raises(Unsupported, match='target BRepFace: evaluated geometry is unavailable'):
         _revolve_target_point(obj('ToEntityExtentDefinition', entity=Target()))
+
+@pytest.mark.parametrize('height,reason', [(-1.5, None), (-2, 'never reached'),
+                                          (-1, 'multiple ambiguous'), (0, 'contains the axis')])
+def test_revolve_construction_plane_contact(height, reason):
+    axis = fakes.sketch_line((0, 0), (0, 2), 'axis', construction=True)
+    rect = [fakes.sketch_line(a, b, 'r'+str(i)) for i, (a, b) in enumerate([
+        ((.5, 0), (1.5, 0)), ((1.5, 0), (1.5, 2)),
+        ((1.5, 2), (.5, 2)), ((.5, 2), (.5, 0))])]
+    sketch = fakes.fake_sketch('sk2', lines=[axis]+rect)
+    profile = obj('Profile', parentSketch=sketch, profileLoops=[
+        NS(isOuter=True, profileCurves=[NS(sketchEntity=line) for line in rect])])
+    target = obj('ConstructionPlane', geometry=NS(origin=pt(0, 0, height), normal=pt(0, 0, 1)))
+    rev = obj('RevolveFeature', profile=profile, operation=3, axis=axis,
+              extentDefinition=obj('OneSideToExtentDefinition', matchShape=False, toEntity=target))
+    design = fakes.fake_design([fakes.timeline_object(sketch, 'Sketch1'), fakes.timeline_object(rev, 'Revolve1')])
+    model = extract_design(fakes.fake_app(), design)
+    item = model['timeline'][1]
+    if reason:
+        assert item['kind'] == 'unsupported'
+        assert reason in item['reason']
+    else:
+        assert item['kind'] == 'revolve'
+        assert item['angle_deg'] == pytest.approx(90)
+        assert 'to_point_mm' not in item
+        validate(model)

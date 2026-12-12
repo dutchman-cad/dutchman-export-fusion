@@ -1,21 +1,15 @@
 # Revolve to entity
 
-The extractor reads `extentDefinition.entity` or `toEntity`. It then reads
-`pointOnFace` or point-valued `geometry`. A construction plane supplies a
-plane rather than a point. Its origin cannot stand in for its termination.
-Unsupported targets now name their Fusion type for either extent alias.
-Unavailable geometry is reported separately from a missing evaluated point.
+ConstructionPlane targets use their evaluated origin and normal, never an
+arbitrary point on the plane. For each vertex of a linear profile, Rodrigues'
+rotation gives the plane-contact equation A cos(theta) + B sin(theta) + C = 0.
+The exporter accepts only one distinct contact angle across the profile.
+Linear edges interpolate vertex distances, so they cannot introduce an earlier
+contact while all vertices remain strictly on the same side.
 
-The SolidCraft 0.61.0 `solid.revolve` command schema accepts a point as `to`.
-It also accepts a plane through the axis and a named construction point.
-The existing neutral model emits point targets. Plane targets remain refused
-by name until their axis containment and coordinate mapping are verified.
-No fallback angle is inferred from a surface origin or a body bounding box.
-
-Timeline extraction rolls a revolve back before the feature. A target that
-cannot evaluate at that marker remains refused; advancing the timeline could
-select geometry created by the revolve itself. The private failing model was
-not available for live Fusion inspection, so its target kind is not claimed.
-
-The Inventor reference describes extrude face termination. It provides no
-revolve angle derivation to reuse. No new golden is introduced by this change.
+Planes containing the axis, initial intersections, unreachable planes, curved
+boundaries, offsets, matchShape termination, and multiple contact angles have
+named refusals. Existing face and vertex point handling is unchanged.
+The angle extent uses solid.revolve's angle parameter in degrees. The 0.61.0
+command schema was checked. The synthetic revolve_plane golden replays a
+90 degree contact with a plane tangent to the outer swept radius.
