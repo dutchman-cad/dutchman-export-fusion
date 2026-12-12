@@ -652,11 +652,12 @@ def test_sweep_extracts_named_sketch_path():
         extract_sweep(feature, "sweep", "Sweep", False, ctx)
 
 
-def test_centered_thin_extrude_preserves_wall(monkeypatch):
+@pytest.mark.parametrize("enum_name", ["ThinExtrudeWallLocations", "ThinExtrudeWallLocation"])
+def test_centered_thin_extrude_preserves_wall(monkeypatch, enum_name):
     import sys
     import types
     fusion = types.ModuleType("adsk.fusion")
-    fusion.ThinExtrudeWallLocation = NS(CenterThinExtrudeWallLocation=17)
+    setattr(fusion, enum_name, NS(CenterThinExtrudeWallLocation=17))
     adsk = types.ModuleType("adsk")
     adsk.fusion = fusion
     monkeypatch.setitem(sys.modules, "adsk", adsk)
@@ -669,9 +670,24 @@ def test_centered_thin_extrude_preserves_wall(monkeypatch):
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][1]["thin"] == {"thickness_mm": 2.0, "side": "center"}
     validate(model)
-    feature.thinExtrudeWallLocationOne = 18
-    refused = extract_design(fakes.fake_app(), design)
-    assert "wall orientation" in refused["timeline"][1]["reason"]
+    for location in (18, 19):
+        feature.thinExtrudeWallLocationOne = location
+        refused = extract_design(fakes.fake_app(), design)
+        assert "wall orientation" in refused["timeline"][1]["reason"]
+
+    feature.thinExtrudeWallLocationOne = 17
+    feature.hasTwoExtents = True
+    feature.extentOne = feature.extentDefinition
+    feature.extentTwo = feature.extentDefinition
+    feature.thinExtrudeWallThicknessTwo = fakes.param(0.2)
+    feature.thinExtrudeWallLocationTwo = 17
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][1]["thin"] == {"thickness_mm": 2.0, "side": "center"}
+    for thickness, location in ((0.3, 17), (0.2, 18)):
+        feature.thinExtrudeWallThicknessTwo = fakes.param(thickness)
+        feature.thinExtrudeWallLocationTwo = location
+        refused = extract_design(fakes.fake_app(), design)
+        assert "different walls" in refused["timeline"][1]["reason"]
 
 
 def test_split_result_geometry_and_names():

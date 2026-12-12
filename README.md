@@ -102,7 +102,9 @@ Read from the timeline, in order:
 - **Sketch**: plane, lines, arcs, circles, and free points. Constraints and dimensions are
   recorded in the model but not yet used when emitting.
 - **Extrude**: profiles chosen by sketch loop; join, cut, new body, intersect; one side, symmetric,
-  two sides, or through all. Taper must be zero.
+  two sides, or through all. Centered thin walls preserve their total thickness and
+  wall placement; unequal walls on two extents and unverified one-sided wall orientations
+  retain named refusals. Both Fusion wall-location enum spellings are accepted. Taper must be zero.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.

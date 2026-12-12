@@ -4,8 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-### Formats
+### History
 
+- Read centered thin extrudes with Fusion's plural wall-location enum.
+  Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
+- Docs: describe thin-wall coverage and placement limits in README.md.
+### Formats
 - Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
   angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
   height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
