@@ -8,6 +8,50 @@ This add-in reads that history, writes it as a small neutral JSON model, and the
 program turns the model into a SolidCraft script (`{"commands":[...]}`). The result is a
 parametric rebuild in SolidCraft, not a mesh.
 
+## Sweep paths
+
+Full-length sweep paths can chain curves from multiple exported sketches. Missing
+path sketches are captured before the sweep. Model edges with exact line, circular
+arc, or supported planar clamped spline geometry are captured as auxiliary sketch
+curves; these snapshots do not modify the source body. Spatial spline edges,
+periodic splines, helices, and other unsupported geometry retain named refusals.
+Curves on independent planes can form an exact nonplanar chain. 3D sketches are
+refused before their coordinates can be flattened. SolidCraft 0.61's `solid.sweep`
+schema accepts sketch-curve references or picks on existing body edges; it has no
+direct spatial spline or helix input. Base wire snapshots do not create a body
+whose edges could be picked.
+
+SolidCraft 0.61 supports perpendicular and parallel orientation and twist through
+±1440 degrees. The exporter preserves these options. Fusion taper angles are
+refused because SolidCraft's linear end scale is a different operation. Guide
+rails, guide surfaces, partial paths, two-sided paths, and other orientations
+retain named refusals. Synthetic command scripts validate the supported path forms;
+real Fusion fixture reruns are still needed to confirm the affected designs.
+
+## Sheet metal
+
+Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
+
+- A **base flange** becomes a SolidCraft base flange, with the thickness, bend radius, and
+  K-factor of the active sheet metal rule and the side (side one or side two) of the profile.
+- An **edge flange** on one or more full edges becomes an edge flange with its height, the
+  height datum (inner faces, outer faces, tangent to bend), angle, bend radius (the rule's, or
+  the feature's override), flip, and the bend position Inside, Start Edge, or Outside.
+- A **two-offsets width** becomes the edge flange's start and end setbacks, measured from the
+  bend Fusion built. Unequal offsets need the edge to be on the outline of a base flange. See
+  [the two-offsets mapping](docs/fusion-two-offsets-flange.md).
+
+These stop with a named reason instead of an approximate shape: a centered base flange, the
+bend positions other than Inside, Start Edge, and Outside
+([why](docs/fusion-bend-positions.md)), a height up to an object, symmetric/two-sided
+widths (not supported yet), a corner relief other than the rule's trim-to-bend at placement No,
+or its square or round relief at Intersection
+where flange edges meet (other sizes and placements, tear, and weld reliefs are not supported
+yet; [why](docs/fusion-corner-reliefs.md)),
+corner overrides, a bend relief other than Tear where the sheet
+runs on past the bend, and the contour flange, hems, bends, unfold, refold, flat pattern, and
+rule edits.
+
 ## Parts
 
 | Path | What it is |
@@ -71,9 +115,27 @@ Read from the timeline, in order:
 - **Sketch**: plane, lines, arcs, circles, and free points. Constraints and dimensions are
   recorded in the model but not yet used when emitting.
 - **Extrude**: profiles chosen by sketch loop; join, cut, new body, intersect; one side, symmetric,
-  two sides, or through all. Taper must be zero.
+  two sides, or through all. Centered thin walls preserve their total thickness and
+  wall placement; unequal walls on two extents and unverified one-sided wall orientations
+  retain named refusals. Both Fusion wall-location enum spellings are accepted.
+  Distance-based two-sided extrudes preserve each side's taper,
+  including an explicitly zero second taper. Independent tapers on two through-all sides
+  are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
+- **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
+  on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
+  Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
+  (the one facing up most) and sets its flip to match. Edges that disagree, two faces that face up
+  equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
+  degrees) are refused by name.
+- **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
+- **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
+  on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
+  Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
+  (the one facing up most) and sets its flip to match. Edges that disagree, two faces that face up
+  equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
+  degrees) are refused by name.
 - **Hole**: simple, counterbore, and countersink, from sketch points, to a depth or through all.
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
@@ -84,8 +146,99 @@ is left out of the script. Suppressed features are left out too.
 This is a first version. It has been exercised against hand-written models and recorded
 inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
 
+Full-length ISO metric and ANSI Unified thread features preserve their designation,
+tolerance class, handedness, and modeled or cosmetic setting in `solid.thread`. Inch
+designations stay in inches. A missing cylindrical face selection or an unavailable
+partial-length start end produces a named refusal. Fusion API face selection still
+needs verification in a live Fusion session.
+
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
+
+## Assembly construction geometry
+
+Assembly timelines preserve construction planes, including planes with no component
+owner (exported in the root component). Construction axes and points have no model
+schema item, so they are skipped with an Info note. Joint frames still use Fusion's
+evaluated geometry, including frames referencing construction planes.
+Grounding is read only for top-level occurrences; nested occurrences export as
+not grounded. Supported joint types are unchanged.
+
+## Sidecars and sketch profiles
+
+Base STEP sidecars are written beside emitted scripts. Run these scripts with
+`solidcraft-cli run script.json --script-relative`. Only an explicitly named
+single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
+payloads produce a named refusal.
+
+Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
+arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
+control-point splines, ellipses, elliptical arcs, and conics export through exact
+clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
+rational degrees, construction splines, and text receive named profile refusals.
+See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, and validation limits.
+
+## Fusion threads
+
+Full-length ThreadFeature exports use Fusion's input cylindrical faces (body names
+and face points in mm). ISO Metric profile and ANSI Unified Screw Threads retain
+the designation, tolerance class, handedness, and cosmetic or modeled mode.
+SolidCraft 0.61 reads size and pitch from the designation; no automatic size is
+substituted. Older snapshots using `threadedFaces` remain supported.
+
+Partial-length threads retain a named refusal: length and offset alone do not
+establish which end Fusion started from. Other catalogue standards and
+non-cylindrical selections also retain named refusals. Real Fusion replay and
+body comparisons remain necessary to validate each exported design.
+Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
+accept evaluated face or vertex points, without a surface offset. Symmetric
+revolves use twice Fusion's per-side angle. Rectangular patterns keep Fusion's
+distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), and accept homogeneous
+named features or bodies; faces, occurrences, and mixed seed kinds retain named
+refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
+quintic blend shape, so G2 fillets retain a named refusal rather than a shape
+approximation.
+
+Single, closed, and open hems retain a named refusal until Fusion's length
+measurement datum is verified. Rolled, teardrop, and double hems retain named
+type refusals. See [the hem derivation](docs/fusion-hem.md).
+
+Split-face features currently stop with a named refusal identifying the splitting
+tool's Fusion type. Exact tool projection, extension, and target-face selection
+are not supported yet; the exporter does not approximate the split.
+
+Loft end conditions export exactly only when every section reports free continuity.
+Missing condition state and non-free conditions produce a named refusal identifying
+whether the start, end, or an interior section needs evaluation. SolidCraft's end
+continuity uses the normal extrusion of the section as its reference; a Fusion
+continuity value alone cannot establish that reference or its direction and weight.
+
+## Revolve extents
+
+Angle extents map to `solid.revolve` angles in degrees. Symmetric angle extents
+use the combined angle and symmetric direction; two-sided angles retain both
+angles. Full extents use a full turn. Fusion's `OneSideToExtentDefinition`
+to-object face or plane termination without an evaluated target point retains a
+named refusal: the exporter's
+SolidCraft point-target mapping does not represent surface termination exactly.
+An inactive angle is never substituted for that extent.
+
+### Curvature-continuous fillets
+
+Fusion curvature-continuous (G2) fillets retain a named refusal. SolidCraft 0.61
+supports a curvature section on straight edges between planar faces, using an
+equivalent circular setback as its radius. An exact mapping of Fusion's section
+and radius to that construction has not been established. The exporter does not
+substitute a circular fillet or a G2 corner patch for that section.
+
+Planar assembly joints retain their supported endpoint frames and limit channels.
+Root-component endpoints refuse with a named root-local frame limitation.
+Suppressed joints are skipped with an Info note, including as-built joints.
+
+Base flange profiles retain exact sketch loop selections when Fusion cannot evaluate
+an optional centroid or curve evaluator before the feature. Rule values are read
+with the timeline immediately after the flange. No feature bodies are required.
+See docs/fusion-bundle-6.md for the API assumptions that still need a live Fusion check.
 
 ## Build and test
 
@@ -103,7 +256,5 @@ to the model's mass properties.
 
 Apache-2.0. See `LICENSE`.
 
-Base STEP sidecars are written beside emitted scripts. Run these scripts with
-`solidcraft-cli run script.json --script-relative`. Only an explicitly named
-single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
-payloads produce a named refusal.
+Part exports respect the current [Fusion timeline marker](docs/fusion-timeline-marker.md).
+The report names later features and counts the excluded entries.

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from .common import items, token, type_name
 
+CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
@@ -49,6 +50,8 @@ def extract_assembly(app, design):
     from .model import _extract_part, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
+    notes = []
+    warnings = []
     timeline = design.timeline
     entries = [timeline.item(i) for i in range(timeline.count)]
     owned = {}
@@ -60,13 +63,25 @@ def extract_assembly(app, design):
             kind = type_name(entity)
             if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
                 continue
+            if kind in ('ConstructionAxis', 'ConstructionPoint'):
+                notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
+                continue
             owner = getattr(entity, 'parentComponent', None)
+            if owner is None and kind in CONSTRUCTION_KINDS:
+                # Construction planes, axes and points name their owner with
+                # `component`, not `parentComponent` as features do.
+                owner = getattr(entity, 'component', None)
+                # Without that attribute at all, a construction plane has evaluated
+                # geometry but no owner in Fusion's assembly timeline: keep it in the
+                # root part. An owner that is present but empty is still refused.
+                if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
+                    owner = root
             if owner is None:
-                refusals.append(f"{entry.name}: timeline feature has no component owner")
+                refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
                 continue
             owned.setdefault(token(owner), []).append(entry)
         except Exception as exc:
-            refusals.append(f"{entry.name}: timeline ownership could not be read: {exc}")
+            warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
 
     def definition(component):
         key = token(component)
@@ -81,6 +96,15 @@ def extract_assembly(app, design):
         proxy.findEntityByToken = getattr(design, 'findEntityByToken', lambda _: [])
         documents[did] = _extract_part(app, proxy)
         documents[did]['source']['document'] = str(component.name)
+        # Assembly occurrences are exported at their evaluated placements. Replaying
+        # their pattern as a part edit would duplicate instances and lose identity.
+        for item in documents[did]['timeline']:
+            if item.get('parameters', {}).get('components'):
+                item.update(kind='unsupported', reason=(
+                    item['name'] + ': circular pattern Occurrence selections: '
+                    'generated occurrence identities are unavailable; cannot replay '
+                    'a component pattern alongside evaluated assembly placements'))
+
         return did
 
     inspected = set()
@@ -95,15 +119,24 @@ def extract_assembly(app, design):
         for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
                 try:
+                    if getattr(joint, 'isSuppressed', False):
+                        notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
+                        continue
                     if component is not root:
                         raise ValueError('nested-component joint frames require placement context')
                     joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
                 except Exception as exc:
                     refusals.append(f"{component.name}/{joint.name}: origin frames, limits and offsets: {exc}")
-        for joint in items(getattr(component, 'jointOrigins', None)):
-            refusals.append(f"{component.name}/{joint.name}: standalone JointOrigin is not supported")
+        for joint_origin in items(getattr(component, 'jointOrigins', None)):
+            # A joint origin is the frame joints reference; derive it once so one that cannot be
+            # read exactly is still refused by name.
+            try:
+                from .joints import origin
+                origin(joint_origin, SimpleNamespace(name=component.name))
+            except Exception as exc:
+                refusals.append(f"{component.name}/{joint_origin.name}: JointOrigin frame: {exc}")
 
-    def contents(component, ancestry):
+    def contents(component, ancestry, nested_in=False):
         key = token(component)
         if key in ancestry:
             raise ValueError(f"{component.name}: cyclic component hierarchy")
@@ -112,12 +145,14 @@ def extract_assembly(app, design):
         for occurrence in items(getattr(component, 'occurrences', None)):
             row = dict(name=str(occurrence.name),
                        suppressed=bool(getattr(occurrence, 'isSuppressed', False)),
-                       visible=bool(occurrence.isLightBulbOn), grounded=bool(occurrence.isGrounded))
+                       visible=bool(occurrence.isLightBulbOn),
+                       # Fusion has no isGrounded for a sub-component occurrence; only the top level can be.
+                       grounded=False if nested_in else bool(occurrence.isGrounded))
             rows.append(row)
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
-                nested = contents(child, ancestry | {key})
+                nested = contents(child, ancestry | {key}, True)
                 has_part = bool(owned.get(token(child))) or bool(items(getattr(child, 'bRepBodies', None)))
                 if nested:
                     row['children'] = nested
@@ -137,5 +172,5 @@ def extract_assembly(app, design):
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
-                bodies=[], warnings=[], assembly=dict(documents=documents,
+                bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
                     occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))

@@ -63,7 +63,7 @@ def test_nested_placements_and_container_geometry():
 def test_named_joint_origin_and_placement_refusals():
     design, leaf = assembly_design()
     leaf.joints = [fakes.obj('Joint', name='Hinge')]
-    leaf.jointOrigins = [fakes.obj('JointOrigin', name='Pin origin')]
+    leaf.jointOrigins = [fakes.obj('JointOrigin', name='Pin origin')]  # no readable frame
     design.rootComponent.occurrences[0].transform2 = NS(asArray=lambda: [1]*16)
     a = extract_design(fakes.fake_app(), design)['assembly']
     assert any('Block:1' in r for r in a['refusals'])
@@ -109,7 +109,7 @@ def test_joint_types_frames_and_limits(kind, as_built):
     design, _ = assembly_design()
     bounds = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True,
                 minimumValue=-1, maximumValue=1)
-    motion = NS(jointType=kind, **{key: bounds for key in (
+    motion = NS(jointType=kind, slideDirection=2, **{key: bounds for key in (
         'rotationLimits', 'slideLimits', 'primarySlideLimits', 'secondarySlideLimits',
         'rollLimits', 'pitchLimits', 'yawLimits')})
     for key in ('rotationValue', 'slideValue', 'primarySlideValue', 'secondarySlideValue',
@@ -139,3 +139,335 @@ def test_joint_one_sided_limit_refuses():
     from extract.joints import limit
     with pytest.raises(ValueError, match='one-sided'):
         limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
+
+
+@pytest.mark.parametrize('owned', [False, True])
+def test_assembly_construction_items_and_plane_joint_frame(owned):
+    design, leaf = assembly_design()
+    plane = fakes.obj('ConstructionPlane', geometry=NS(
+        origin=fakes.pt(0, 0, 2), normal=fakes.pt(0, 0, 1)))
+    entities = [plane, fakes.obj('ConstructionAxis'), fakes.obj('ConstructionPoint')]
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    for entity in entities:
+        if owned:
+            entity.parentComponent = leaf
+        entries.append(fakes.timeline_object(entity, entity.objectType.split('::')[-1]))
+    design.timeline = fakes.Timeline(entries)
+    frame = joint_geometry()
+    frame.origin = plane.geometry.origin
+    frame.primaryAxisVector = plane.geometry.normal
+    frame.entityOne = plane
+    design.rootComponent.asBuiltJoints = [NS(
+        name='Plane joint', jointMotion=NS(jointType=0),
+        occurrenceOne=design.rootComponent.occurrences[0],
+        occurrenceTwo=design.rootComponent.occurrences[1], geometry=frame)]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assembly = model['assembly']
+    assert assembly['refusals'] == []
+    planes = [entry for part in assembly['documents'].values()
+              for entry in part['timeline'] if entry['kind'] == 'construction_plane']
+    assert len(planes) == 1
+    assert planes[0]['plane']['origin'] == [0, 0, 20]
+    assert len(model['warnings']) == 2
+    assert all(note.startswith('Info:') for note in model['warnings'])
+    assert assembly['joints'][0]['a']['point'] == [0, 0, 20]
+    assert assembly['joints'][0]['a']['z'] == [0, 0, 1]
+
+
+def test_nested_occurrence_does_not_read_grounded():
+    class NestedOccurrence:
+        @property
+        def isGrounded(self):
+            raise RuntimeError('isGrounded property is not available for a sub component')
+
+    design, leaf = assembly_design()
+    nested = NestedOccurrence()
+    for key, value in vars(occurrence('nested', leaf)).items():
+        if key != 'isGrounded':
+            setattr(nested, key, value)
+    parent = NS(name='Parent', entityToken='parent', occurrences=[nested], bRepBodies=[])
+    design.rootComponent.occurrences = [occurrence('parent', parent, grounded=True)]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    row = model['assembly']['occurrences'][0]
+    assert row['grounded'] is True
+    assert row['children'][0]['grounded'] is False
+
+
+def plane_assembly(owner):
+    """Block with a part body plus a construction plane; owner is 'root', 'leaf' or None."""
+    plane = fakes.obj('ConstructionPlane', geometry=NS(origin=fakes.pt(0, 0, 2), normal=fakes.pt(0, 0, 1)))
+    design, _ = box_design([fakes.timeline_object(plane, 'Plane1')])
+    leaf = design.allComponents[0]
+    leaf.name, leaf.entityToken, leaf.occurrences = 'Block', 'block', []
+    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
+    for index in range(design.timeline.count - 1):
+        design.timeline.item(index).entity.parentComponent = leaf
+    # Construction geometry names its owner with `component`; Fusion gives it no parentComponent.
+    plane.parentComponent = None
+    plane.component = {'root': root, 'leaf': leaf, None: None}[owner]
+    design.rootComponent = root
+    design.allComponents = [root, leaf]
+    return design, root
+
+
+def test_root_plane_owned_by_its_component():
+    design, root = plane_assembly('root')
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    a = model['assembly']
+    assert a['refusals'] == []
+    root_occ = a['occurrences'][0]
+    assert root_occ['name'] == 'Root' and root_occ['matrix_mm'] == [1,0,0,0, 0,1,0,0, 0,0,1,0]
+    part = a['documents'][root_occ['document']]
+    assert [t['kind'] for t in part['timeline']] == ['construction_plane']
+    assert part['timeline'][0]['plane']['origin'] == [0, 0, 20]
+
+
+def test_plane_with_no_owner_still_refused():
+    design, root = plane_assembly(None)
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('Plane1: timeline feature has no component owner' in r for r in a['refusals'])
+
+
+def test_root_plane_used_by_joint():
+    design, root = plane_assembly('root')
+    leaf = design.allComponents[1]
+    root.occurrences = [occurrence('Block:1', leaf, grounded=True), occurrence('Block:2', leaf, 4)]
+    bounds = NS(isMinimumValueEnabled=False, isMaximumValueEnabled=False, minimumValue=0, maximumValue=0)
+    motion = NS(jointType=0)
+    joint = NS(name='Fix', jointMotion=motion, occurrenceOne=root.occurrences[0],
+               occurrenceTwo=root.occurrences[1], geometry=joint_geometry(),
+               geometryOrOriginOne=joint_geometry(), geometryOrOriginTwo=joint_geometry(),
+               isFlipped=False, offset=NS(value=0), angle=NS(value=0))
+    root.joints, root.asBuiltJoints = [joint], []
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert len(a['joints']) == 1
+    assert a['occurrences'][0]['name'] == 'Root'
+
+
+def test_sub_component_plane_unchanged():
+    design, root = plane_assembly('leaf')
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert a['occurrences'][0]['name'] == 'Block:1'
+    part = a['documents'][a['occurrences'][0]['document']]
+    assert [t['kind'] for t in part['timeline']] == ['sketch', 'extrude', 'construction_plane']
+
+
+def test_unowned_non_construction_feature_still_refused():
+    design, root = plane_assembly('root')
+    design.timeline.item(1).entity.parentComponent = None
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('no component owner' in r for r in a['refusals'])
+
+
+def _slider(direction, **extra):
+    design, _ = assembly_design()
+    b = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True, minimumValue=-1, maximumValue=1)
+    motion = NS(jointType=2, slideDirection=direction, slideLimits=b, slideValue=0)
+    joint = NS(name='S', jointMotion=motion, occurrenceOne=design.rootComponent.occurrences[0],
+               occurrenceTwo=design.rootComponent.occurrences[1], geometryOrOriginOne=joint_geometry(),
+               geometryOrOriginTwo=joint_geometry(), isFlipped=False,
+               offset=NS(value=extra.get('offset', 0)), angle=NS(value=0))
+    return joint
+
+
+def test_slider_along_x_and_y_rotates_frame():
+    from extract.joints import extract_joint
+    for direction, z, x in ((0, [1, 0, 0], [0, 1, 0]), (1, [0, 1, 0], [0, 0, 1])):
+        row = extract_joint(_slider(direction))
+        assert row['a']['z'] == z and row['a']['x'] == x and row['b']['z'] == z
+        assert row['limits'] == [[-10, 10]]
+
+
+def test_slider_custom_or_offset_refuses():
+    from extract.joints import extract_joint
+    with pytest.raises(ValueError, match='slideDirection'):
+        extract_joint(_slider(3))
+    with pytest.raises(ValueError, match='offset'):
+        extract_joint(_slider(0, offset=0.1))
+
+
+def test_joint_origin_frame_with_offsets():
+    from extract.joints import origin
+    jo = NS(geometry=joint_geometry(), offsetX=NS(value=1), offsetY=NS(value=2), offsetZ=NS(value=3),
+            angle=NS(value=0), isFlipped=False)
+    got = origin(jo, NS(name='o'))
+    assert got['point'] == [10, 20, 30] and got['z'] == [0, 0, 1] and got['x'] == [1, 0, 0]
+    jo.isFlipped = True
+    with pytest.raises(ValueError, match='flip'):
+        origin(jo, NS(name='o'))
+
+
+def test_nested_occurrence_grounded_is_false():
+    design, leaf = assembly_design()
+    parent = copy.copy(leaf)
+    parent.name, parent.entityToken = 'Parent', 'parent'
+    inner = occurrence('nested', leaf, 2)
+    del inner.isGrounded  # Fusion raises for sub-component occurrences
+    parent.occurrences = [inner]
+    design.rootComponent.occurrences = [occurrence('parent', parent, 6, grounded=True)]
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert a['occurrences'][0]['grounded']
+    assert not a['occurrences'][0]['children'][1]['grounded']
+def slider_joint(direction):
+    return NS(name='Travel', jointMotion=NS(
+        jointType=2, slideDirection=direction, slideValue=0.3,
+        slideLimits=NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True,
+                       minimumValue=-0.7, maximumValue=1.9)),
+        occurrenceOne=NS(name='Rail'), occurrenceTwo=NS(name='Carriage'),
+        geometry=joint_geometry(), geometryOrOriginOne=joint_geometry(),
+        geometryOrOriginTwo=joint_geometry(), isFlipped=False,
+        offset=NS(value=0), angle=NS(value=0))
+
+
+@pytest.mark.parametrize('direction,z,x', [
+    (0, [1, 0, 0], [0, 1, 0]), (1, [0, 1, 0], [0, 0, 1]),
+    (2, [0, 0, 1], [1, 0, 0])])
+@pytest.mark.parametrize('as_built', [False, True])
+def test_slider_axis_and_signed_limits(direction, z, x, as_built):
+    from extract.joints import extract_joint
+    joint = slider_joint(direction)
+    if as_built:
+        joint.jointMotion.slideValue = 0
+    row = extract_joint(joint, as_built)
+    for side in ('a', 'b'):
+        assert row[side]['z'] == z
+        assert row[side]['x'] == x
+        assert row[side]['point'] == [0, 0, 0]
+    assert row['limits'] == [[-7, 19]]
+    if not as_built:
+        assert row['values'] == [3]
+
+
+def test_slider_rotated_endpoint_frames():
+    from extract.joints import extract_joint
+    joint = slider_joint(1)
+    joint.geometryOrOriginTwo = NS(origin=NS(x=1, y=2, z=3),
+                                   primaryAxisVector=NS(x=0, y=1, z=0),
+                                   secondaryAxisVector=NS(x=0, y=0, z=1))
+    row = extract_joint(joint)
+    assert row['a']['z'] == [0, 1, 0]
+    assert row['b']['z'] == [1, 0, 0]
+    assert row['b']['x'] == [0, 1, 0]
+    assert row['b']['point'] == [10, 20, 30]
+
+
+@pytest.mark.parametrize('direction,message', [
+    (3, 'custom slide direction coordinate mapping'),
+    (9, 'custom slide direction coordinate mapping'),
+    (None, 'slideDirection is unavailable')])
+def test_slider_unverified_direction_refuses(direction, message):
+    from extract.joints import extract_joint
+    joint = slider_joint(direction)
+    if direction is None:
+        del joint.jointMotion.slideDirection
+    with pytest.raises(ValueError, match=message):
+        extract_joint(joint)
+
+
+@pytest.mark.parametrize('attribute', ['flip', 'offset', 'angle'])
+def test_non_z_slider_origin_adjustment_refuses(attribute):
+    from extract.joints import extract_joint
+    joint = slider_joint(0)
+    if attribute == 'flip':
+        joint.isFlipped = True
+    else:
+        getattr(joint, attribute).value = 0.2
+    with pytest.raises(ValueError, match='non-Z slider with flip, origin offset, or angle'):
+        extract_joint(joint)
+
+
+@pytest.mark.parametrize('collection', ['joints', 'asBuiltJoints'])
+@pytest.mark.parametrize('nested', [False, True])
+def test_suppressed_joint_skipped_before_frame_access(collection, nested):
+    design, _ = assembly_design()
+    component = (design.rootComponent.occurrences[0].component
+                 if nested else design.rootComponent)
+    setattr(component, collection, [NS(name='Inactive connection', isSuppressed=True)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert not model['assembly'].get('joints')
+    assert model['warnings'] == [
+        f'Info: {component.name}/Inactive connection: suppressed joint skipped']
+
+
+def test_planar_root_frame_named_refusal():
+    from extract.joints import extract_joint
+    joint = NS(jointMotion=NS(jointType=5), occurrenceOne=None, occurrenceTwo=NS())
+    with pytest.raises(ValueError, match='planar joint root-component endpoint: root-local origin frames are not mapped yet'):
+        extract_joint(joint)
+
+
+@pytest.mark.parametrize('member', ['origin', 'primaryAxisVector', 'secondaryAxisVector'])
+def test_missing_joint_frame_member_named_refusal(member):
+    from extract.joints import origin
+    geometry = joint_geometry()
+    delattr(geometry, member)
+    with pytest.raises(ValueError, match=f'joint API member {member} is unavailable'):
+        origin(geometry, NS(name='Endpoint'))
+
+
+def test_missing_planar_limit_member_named_refusal():
+    from extract.joints import extract_joint
+    joint = NS(jointMotion=NS(jointType=5), occurrenceOne=NS(name='First'),
+               occurrenceTwo=NS(name='Second'), geometryOrOriginOne=joint_geometry(),
+               geometryOrOriginTwo=joint_geometry(), name='Connection')
+    with pytest.raises(ValueError, match='joint API member primarySlideLimits is unavailable'):
+        extract_joint(joint)
+
+
+@pytest.mark.parametrize("failure", ["entity", "parentComponent"])
+def test_timeline_ownership_exception_refuses_only_named_item(failure):
+    design, leaf = assembly_design()
+
+    class Broken:
+        name = 'Unreadable operation'
+        isGroup = False
+        objectType = 'adsk::fusion::ExtrudeFeature'
+
+        def __getattr__(self, attr):
+            if attr == failure:
+                raise RuntimeError('InternalValidationError referenceKey')
+            if attr == 'entity':
+                return self
+            raise AttributeError(attr)
+
+    marker = design.timeline.markerPosition
+    design.timeline._items.append(Broken())
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    assert len(model['warnings']) == 1
+    assert 'Unreadable operation: timeline item refused' in model['warnings'][0]
+    assert 'InternalValidationError referenceKey' in model['warnings'][0]
+    part = next(iter(model['assembly']['documents'].values()))
+    assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude']
+    assert design.timeline.markerPosition == marker
+
+
+def test_component_ring_refuses_duplicate_evaluated_placements():
+    from test_extract import obj, pt
+    design, leaf = assembly_design()
+    seed = obj('Occurrence', name='Block:1')
+    pattern = obj('CircularPatternFeature', parentComponent=design.rootComponent,
+                  inputEntities=[seed], quantity=fakes.param(4),
+                  totalAngle=fakes.param(6.283185307179586),
+                  axis=obj('ConstructionAxis', geometry=NS(
+                      direction=pt(0, 0, 1), origin=pt(0, 0, 0))))
+    entries = list(design.timeline._items) if hasattr(design.timeline, '_items') else [
+        design.timeline.item(i) for i in range(design.timeline.count)]
+    entries.append(fakes.timeline_object(pattern, 'Ring'))
+    design.timeline = fakes.Timeline(entries)
+    model = extract_design(fakes.fake_app(), design)
+    root_part = next(d for d in model['assembly']['documents'].values()
+                     if d['source']['document'] == 'Root')
+    entry = root_part['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'generated occurrence identities' in entry['reason']

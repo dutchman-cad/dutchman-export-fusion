@@ -4,6 +4,221 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Formats
+
+- Map two-offsets Straight bend relief through the matching named body rule; refuse overrides and unverified rules.
+- Docs: explain the body rule mapping in docs/fusion-two-offsets-flange.md.
+
+- Export verified Fusion Intersection round corner reliefs as round cuts; refuse overrides, other placements, and sizes below twice the thickness plus bend radius.
+- Docs: record both CLI comparisons in docs/fusion-corner-reliefs.md.
+
+- Export verified Fusion Intersection square corner reliefs as rectangular cuts; retain named refusals for small sizes and unmeasured options.
+- Docs: record the square centre formula and both CLI comparisons in docs/fusion-corner-reliefs.md.
+
+- Export Fusion parts at the timeline marker, report excluded features with names plus a count, and refuse an empty start position.
+- Docs: explain marker restoration and rolled-back entries in docs/fusion-timeline-marker.md.
+- Preserve Fusion pattern spacing and extent modes and name base flange result bodies for later cuts; refuse unverified base body identity.
+- Docs: explain placement and body identity in docs/fusion-pattern-spacing.md.
+
+- Set Fusion's miter gap on the base flange's rule, so flange corners no longer lose extra material.
+- Say that Fusion's tear corner relief is not supported yet.
+- Say that a Fusion corner relief at an unsupported placement, such as a round relief at the Vertex, is not supported yet. The message names the feature, relief shape, and placement.
+- Docs: compare the Fusion Vertex round relief with SolidCraft in docs/fusion-corner-reliefs.md.
+- Say that the Fusion edge flange bend positions Outside, Tangent to Side, and Legacy are not supported yet. The message names the feature and position.
+- Docs: record where each SolidCraft flange position puts the bend, and what would map the other Fusion positions, in docs/fusion-bend-positions.md.
+- Refuse unreadable Fusion hem types by feature name without calling the type "None".
+- Docs: explain hem type read failures and the unverified recovery path in docs/fusion-hem.md.
+
+- Export Fusion two-offsets width edge flanges as SolidCraft start and end setbacks.
+- Docs: describe the measurement, the setback convention, and the named refusals in docs/fusion-two-offsets-flange.md.
+- Name Fusion corner enums and distinguish rule placements from override placements.
+- Map Fusion rule TrimToBend with placement No to notch size T+R across measured bend angles.
+- Docs: record topology, volume, and corner clearance in docs/fusion-corner-reliefs.md.
+
+- Explain unverified Fusion corner relief refusals for rule and override shapes.
+- Docs: record reproducible relief geometry measurements for Fusion and Inventor in docs/fusion-corner-reliefs.md.
+- Classify circular occurrence selections as components; name mixed selection kinds and refuse unsafe assembly replay.
+- Docs: record the component selection schema and assembly identity blocker in NOTES.md.
+
+### Formats
+
+- Map mitered Fusion edge flange corners with rule gaps; name unsupported shapes and placements.
+- Docs: record the corner API contract and validation in NOTES.md.
+
+- Map unique construction-plane revolve contacts to exact angle extents.
+- Docs: describe the solver and named refusals in docs/fusion-revolve-to-entity.md.
+- Name the target kind when a to-entity revolve has no evaluated point.
+- Docs: describe target lookup and plane refusals in docs/fusion-revolve-to-entity.md.
+
+### Formats
+
+- Export standalone open-line contour flanges with distance widths and sheet rule values; refuse edge attachments by name.
+- Docs: record contour API assumptions and mapping limits in docs/fusion-bundle-6.md.
+
+### Formats
+
+- Name the unverified automatic miter gap and corner relief mapping when meeting
+  edge flanges are refused. Check corner overrides on both the feature and its
+  definition, refusing unreadable override states.
+- Docs: describe the SolidCraft corner contract and Fusion API limits in docs/fusion-bundle-6.md
+  and README.md.
+- Accept short Fusion thin-extrude wall enum members and report missing or
+  unknown wall locations precisely while preserving centered thickness.
+- Docs: explain thin-wall API assumptions and exact mapping limits in NOTES.md.
+
+- Export Fusion chamfers with two distances and with a distance and an angle. Each distance runs
+  along the face Fusion names (the first face of the edge, or the second when flipped), as the
+  matching SolidCraft chamfer's `flip` setting. Edges that disagree about the order, vertical
+  edges, and non-positive second distances or angles keep named refusals.
+- Docs: list the chamfer kinds and their face rule in README.md.
+- Export Fusion one-sided to-object revolves from evaluated target points; retain symmetric angle support. Name unsupported mixed pattern seeds and explain G2 fillet refusals.
+- Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
+### History
+
+- Map single hems using the verified Fusion outer-apex length datum.
+- Docs: derive the exact hem conversion in docs/fusion-hem.md.
+
+### Assemblies
+
+- Preserve ownerless construction planes in the root component and skip construction
+  axes and points with Info notes instead of refusing the assembly.
+- Read grounding only for top-level occurrences so nested components export safely.
+- Docs: describe assembly construction geometry and nested grounding in README.md.
+- Export construction planes made in an assembly's root timeline. They now belong to the root component instead of refusing the whole export with "timeline feature has no component owner".
+- Export a Joint Origin as the frame it defines (origin point with its X/Y/Z offsets, axes from its geometry), and no longer refuse Joint Origin timeline entries in a part. A flipped or angled Joint Origin keeps its refusal.
+- Export sliders that slide along X or Y by rotating the joint frame so the slide axis is its Z; custom directions, or X/Y sliders with a joint offset or angle, keep their refusal.
+- Treat a nested occurrence as not grounded (Fusion has no grounded flag there) instead of refusing.
+- Docs: docs/fusion-bundle-6.md lists what each case does.
+
+### Formats
+
+- Export exact resolved sketch NURBS for supported fitted splines, control-point
+  splines, ellipses, elliptical arcs, and conics while preserving profile IDs.
+- Docs: describe profile curve coverage and evidence limits in README.md and docs/fusion-bundle-6.md.
+
+### Formats
+
+- Export Fusion single sketch-point hole placements alongside multiple sketch points,
+  retaining diameter, extent, drill tip, and counterbore or countersink dimensions.
+- Docs: describe sketch-point hole placement and supported extents in README.md.
+
+### Formats
+
+- Read Fusion thread input cylindrical faces and accept ANSI Unified designations
+  alongside ISO metric threads, preserving class, hand, and modeled mode. Keep
+  named refusals for partial lengths and unsupported standards.
+- Docs: describe thread coverage and length limitations in README.md.
+
+### Formats
+
+- Name unsupported spatial spline and helix path geometry; refuse 3D sketches
+  before dropping spatial coordinates. Verify nonplanar chains of planar edges.
+- Docs: explain SolidCraft 0.61 spatial path limits in README.md.
+
+- Export sweep chains from missing path sketches and exactly representable model
+  edges using auxiliary sketches. Preserve orientation and twist.
+- Docs: describe supported sweep geometry and named option refusals in README.md.
+
+### Formats
+
+- Keep exact sketch loop selections for base flanges when optional profile evaluation
+  fails. Unreadable definition or rule values produce named refusals.
+- Docs: README.md describes the fallback; docs/fusion-bundle-6.md lists pending Fusion API checks.
+
+- Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
+  angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
+  height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
+  Partial widths, corner overrides, edges that meet at a corner, and other bend positions stop
+  with a named reason. Docs: README.md lists what maps and what is refused.
+
+### History
+
+- Read centered thin extrudes with Fusion's plural wall-location enum.
+  Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
+- Docs: describe thin-wall coverage and placement limits in README.md.
+
+### Formats
+
+- Export Fusion one-sided to-object revolves from evaluated target points; retain symmetric angle support. Name unsupported mixed pattern seeds and explain G2 fillet refusals.
+- Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
+
+### Formats
+
+- Export Fusion chamfers with two distances and with a distance and an angle. Each distance runs
+  along the face Fusion names (the first face of the edge, or the second when flipped), as the
+  matching SolidCraft chamfer's `flip` setting. Edges that disagree about the order, vertical
+  edges, and non-positive second distances or angles keep named refusals.
+- Docs: list the chamfer kinds and their face rule in README.md.
+
+### Formats
+
+- Preserve base sheet body names and refuse unfold/refold when the input body identity is not established.
+- Docs: record SolidCraft 0.61.0 golden verification in docs/fusion-bundle-6.md.
+
+- The shared emitter writes whole-sheet unfold and refold steps, so an exporter can map a sheet-metal unfold that covers every bend.
+
+### History
+
+- Map explicit full-edge single hems to sheet.hem with outer-face length, inner-radius gap, and flip. Refuse rolled, teardrop, double, and partial hems by name.
+- Docs: describe the hem contract and pending Fusion API verification in docs/fusion-hem.md and README.md.
+
+### Formats
+
+- Identify the splitting tool type when refusing split-face features. Report a
+  named reason if the tool type cannot be read.
+- Docs: describe the split-face limitation in README.md.
+
+### Formats
+
+- Refuse non-free loft end conditions with their section location and required
+  evaluation instead of mapping continuity numbers to a different reference.
+- Docs: describe loft end limitations in README.md and API verification in docs/fusion-bundle-6.md.
+
+### Formats
+
+- Give to-object revolve extents a precise surface-termination refusal instead of a generic extent blocker.
+- Docs: describe supported revolve extents and the to-object limitation in README.md.
+
+### History
+
+- Distinguish unsupported face, occurrence, and unknown pattern selections.
+  Refuse mixed body/feature selections explicitly and preserve feature-only
+  and body-only patterns.
+- Docs: document pattern selection boundaries and validation in docs/fusion-bundle-6.md.
+
+### History
+
+- Name the SolidCraft limitation when refusing independent tapers on two through-all
+  extrusion sides; retain distance-based per-side taper mapping.
+- Docs: clarify supported per-side tapers and the through-all limitation in README.md.
+
+- Map slider X/Y joint-frame axes and signed travel limits; name unsupported custom directions and non-Z origin adjustments precisely.
+- Docs: describe slider mappings and remaining verification in docs/fusion-bundle-6.md.
+
+### Formats
+
+- Export ANSI Unified thread designations, classes, handedness, and modeled or cosmetic settings.
+- Read cylindrical thread face selections defensively and name unavailable selections.
+- Docs: describe thread coverage and live Fusion verification limits in README.md.
+
+### History
+
+- Clarify the G2 fillet refusal: exact Fusion section and radius mapping to
+  SolidCraft's restricted curvature section is not supported yet. Detect edge-set
+  continuity before reading variable-radius geometry.
+- Docs: explain the G2 mapping limitation in README.md.
+
+### Assemblies
+
+- Skip suppressed joints with an Info note and name unavailable joint API members.
+  Planar root-component endpoints identify the missing root-local frame mapping.
+- Docs: describe planar joint limitations and suppressed joint handling in README.md.
+
+### Assemblies
+
+- Isolate unreadable timeline ownership to a named item warning and explain missing exact body correspondence.
+- Docs: record API verification and the shared emitter follow-up in docs/fusion-bundle-6.md.
+
 ### Command line and install
 
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
