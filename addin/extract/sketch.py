@@ -40,6 +40,10 @@ def _refs(obj, names, ids):
 
 def extract_sketch(sketch, tid, name, suppressed, ctx):
     """Return the neutral sketch item and register its entity ids in ctx."""
+    # Sketch coordinates in this exporter are two dimensional. Never discard Z.
+    if bool(getattr(sketch, "is3D", False)):
+        from .features import Unsupported
+        raise Unsupported("3D sketch path/geometry has no exact SolidCraft 0.61 sketch mapping")
     ids = {}
     lines, arcs, circles, points = [], [], [], []
     occupied = []

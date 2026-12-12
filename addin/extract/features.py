@@ -392,6 +392,9 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     for index, entry in enumerate(items(feature.path)):
         curve = getattr(entry, "entity", None)
         parent = getattr(curve, "parentSketch", None)
+        if parent is not None and bool(getattr(parent, "is3D", False)):
+            raise Unsupported("sweep path 3D sketch curve " + type_name(curve) +
+                              " has no exact SolidCraft 0.61 sketch mapping")
         sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
         eid = ctx.entity_ids.get(token(curve))
         ref = getattr(ctx, "base_edge_refs", {}).get(token(curve))

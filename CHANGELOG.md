@@ -6,6 +6,10 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Name unsupported spatial spline and helix path geometry; refuse 3D sketches
+  before dropping spatial coordinates. Verify nonplanar chains of planar edges.
+- Docs: explain SolidCraft 0.61 spatial path limits in README.md.
+
 - Export sweep chains from missing path sketches and exactly representable model
   edges using auxiliary sketches. Preserve orientation and twist.
 - Docs: describe supported sweep geometry and named option refusals in README.md.

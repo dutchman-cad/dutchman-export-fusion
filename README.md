@@ -14,7 +14,12 @@ Full-length sweep paths can chain curves from multiple exported sketches. Missin
 path sketches are captured before the sweep. Model edges with exact line, circular
 arc, or supported planar clamped spline geometry are captured as auxiliary sketch
 curves; these snapshots do not modify the source body. Spatial spline edges,
-periodic splines, and other unsupported geometry retain named refusals.
+periodic splines, helices, and other unsupported geometry retain named refusals.
+Curves on independent planes can form an exact nonplanar chain. 3D sketches are
+refused before their coordinates can be flattened. SolidCraft 0.61's `solid.sweep`
+schema accepts sketch-curve references or picks on existing body edges; it has no
+direct spatial spline or helix input. Base wire snapshots do not create a body
+whose edges could be picked.
 
 SolidCraft 0.61 supports perpendicular and parallel orientation and twist through
 ±1440 degrees. The exporter preserves these options. Fusion taper angles are

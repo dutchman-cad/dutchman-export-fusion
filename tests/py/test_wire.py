@@ -28,7 +28,7 @@ def test_nonplanar_path_refused_without_registering():
     body.edges[0].geometry.degree = 3
     body.edges[0].geometry.knots = [0]*4+[1]*4
     ctx = NS()
-    with pytest.raises(Unsupported, match='non-planar base-feature path'):
+    with pytest.raises(Unsupported, match='NurbsCurve3D: non-planar base-feature path'):
         extract_wires([body], 'base', 'Path', False, ctx)
     assert not hasattr(ctx, 'base_edge_refs')
 
@@ -73,14 +73,23 @@ def test_sweep_snapshots_model_edge_chain(monkeypatch):
     from extract import features
     monkeypatch.setattr(features, '_profile_refs', lambda *_: ('profile', []))
     edges = [obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0,0,0), endPoint=pt(0,0,1))),
-             obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0,0,1), endPoint=pt(0,0,2)))]
+             obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0,0,1), endPoint=pt(1,0,1))),
+             obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(1,0,1), endPoint=pt(1,1,1)))]
     ctx = NS(sketch_ids={}, entity_ids={})
     feature = NS(profile=None, path=[NS(entity=e) for e in edges], orientation=1, operation=3)
     item = extract_sweep(feature, 's', 'Sweep', False, ctx)
     assert item['orientation'] == 'parallel'
-    assert item['path'] == [{'sketch': f's-path-{i}-edge-1', 'curve': 'e1'} for i in (1,2)]
-    assert len(item['_path_sketches']) == 2
+    assert item['path'] == [{'sketch': f's-path-{i}-edge-1', 'curve': 'e1'} for i in (1,2,3)]
+    assert len(item['_path_sketches']) == 3
     assert item['_path_sketches'][1]['plane']['origin'] == [0,0,10]
+    for snapshot, edge in zip(item['_path_sketches'], edges):
+        plane = snapshot['plane']
+        line = snapshot['lines'][0]
+        for key, point in [('start', edge.geometry.startPoint), ('end', edge.geometry.endPoint)]:
+            x, y = line[key]
+            world = [o + x*u + y*v for o, u, v in
+                     zip(plane['origin'], plane['x_dir'], plane['y_dir'])]
+            assert world == pytest.approx([point.x*10, point.y*10, point.z*10])
     assert not hasattr(ctx, 'base_edge_refs')
 
 
@@ -123,3 +132,30 @@ def test_sweep_timeline_inserts_path_snapshots(model_edge):
     assert [e['kind'] for e in timeline] == ['sketch', 'sketch', 'sweep']
     assert timeline[-1]['path'][0]['sketch'] == timeline[1]['id']
     assert '_path_sketches' not in timeline[-1]
+
+
+@pytest.mark.parametrize('kind', ['Helix3D', 'Ellipse3D'])
+def test_spatial_edge_kind_is_named(kind, monkeypatch):
+    from extract import features
+    monkeypatch.setattr(features, '_profile_refs', lambda *_: ('profile', []))
+    edge = obj('BRepEdge', geometry=obj(kind))
+    feature = NS(profile=None, path=[NS(entity=edge)], orientation=0)
+    with pytest.raises(Unsupported, match='base-feature path geometry ' + kind):
+        extract_sweep(feature, 's', 'Sweep', False, NS(sketch_ids={}, entity_ids={}))
+
+
+def test_registered_3d_sketch_path_is_never_flattened(monkeypatch):
+    from extract import features
+    monkeypatch.setattr(features, '_profile_refs', lambda *_: ('profile', []))
+    curve = obj('SketchLine', parentSketch=NS(is3D=True))
+    feature = NS(profile=None, path=[NS(entity=curve)], orientation=0)
+    with pytest.raises(Unsupported, match='3D sketch curve SketchLine'):
+        extract_sweep(feature, 's', 'Sweep', False, NS())
+
+
+def test_3d_sketch_refused_before_registering_entities():
+    from extract.sketch import extract_sketch
+    ctx = NS(entity_ids={}, sketch_ids={})
+    with pytest.raises(Unsupported, match='3D sketch path/geometry'):
+        extract_sketch(NS(is3D=True), 'p', 'Spatial path', False, ctx)
+    assert ctx.entity_ids == ctx.sketch_ids == {}
