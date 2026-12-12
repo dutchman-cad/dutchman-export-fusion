@@ -6,8 +6,8 @@ All notable changes to this project are listed here.
 
 ### History
 
-- Refuse hem lengths whose Fusion measurement datum cannot be verified.
-- Docs: derive the conditional hem conversion in docs/fusion-hem.md.
+- Map single hems using the verified Fusion outer-apex length datum.
+- Docs: derive the exact hem conversion in docs/fusion-hem.md.
 
 
 ### Assemblies
