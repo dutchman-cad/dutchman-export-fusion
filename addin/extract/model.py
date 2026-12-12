@@ -91,13 +91,31 @@ def _extract_timeline(design, ctx):
                             snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
+                if ftype == "SweepFeature" and not suppressed:
+                    # A path sketch may not have its own earlier timeline entry.
+                    for index, path_entry in enumerate(items(entity.path)):
+                        curve = getattr(path_entry, "entity", None)
+                        parent = getattr(curve, "parentSketch", None)
+                        if parent is not None and ctx.resolve(ctx.sketch_ids, parent) is None:
+                            sid = f"{tid}_path_{index + 1}"
+                            snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
+                            timeline.append(snapshot)
+                            ctx.sketch_entries[sid] = snapshot
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
+                for snapshot in entry.pop("_path_sketches", []):
+                    timeline.append(snapshot)
+                    ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["body_name"] = features._body_name(entity)
+                if entry.get("kind") == "sheet_face" and not suppressed:
+                    # The sheet metal rule may only exist once the base flange has been made.
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    features.fill_sheet_face_rule(entity, entry)
                 if entry.get("kind") == "split" and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
