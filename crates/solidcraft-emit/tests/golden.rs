@@ -1627,6 +1627,28 @@ fn sheet_flange_corner_matches_golden() {
 }
 
 #[test]
+fn sheet_flange_corner_passes_a_trim_to_bend_notch_through() {
+    let mut model = read(repo_root().join("tests/models/sheet_flange_corner.json"));
+    let flange = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    flange["parameters"]["corner_relief_shape"] = json!("notch");
+    flange["parameters"]["corner_relief"] = json!(3.0);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let edge = emitted.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "sheet.flange" && c["params"]["type"] == "edge")
+        .unwrap();
+    assert_eq!(edge["params"]["corner_relief_shape"], json!("notch"));
+    assert_eq!(edge["params"]["corner_relief"], json!(3.0));
+}
+
+#[test]
 fn sheet_flange_corner_refuses_incomplete_mapping() {
     for (shape, size, gap) in [
         ("rectangular", 3.0, 0.6),

@@ -530,8 +530,10 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         return Err("flange: unrecognized position, height datum, direction, or relief".into());
     }
     if p.get("corner_relief_shape").is_some() || p.get("corner_relief").is_some() {
-        if !matches!(str_of(p, "corner_relief_shape"), Some("round" | "tear"))
-            || need_num(p, "corner_relief", "flange corner")? <= 0.0
+        if !matches!(
+            str_of(p, "corner_relief_shape"),
+            Some("round" | "tear" | "notch")
+        ) || need_num(p, "corner_relief", "flange corner")? <= 0.0
         {
             return Err("flange corner relief has no exact mapping".into());
         }
