@@ -117,6 +117,21 @@ Read from the timeline, in order:
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 
+Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
+arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
+control-point splines, ellipses, elliptical arcs, and conics export through exact
+clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
+rational degrees, construction splines, and text receive named profile refusals.
+See [NOTES.md](NOTES.md) for contracts, recipe counts, and validation limits.
+
+Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
+accept evaluated face or vertex points, without a surface offset. Symmetric
+revolves use twice Fusion's per-side angle. Rectangular patterns accept homogeneous
+named features or bodies; faces, occurrences, and mixed seed kinds retain named
+refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
+quintic blend shape, so G2 fillets retain a named refusal rather than a shape
+approximation.
+
 Anything else becomes `{"kind":"unsupported","fusion_type":...}` in the model plus a warning, and
 is left out of the script. Suppressed features are left out too.
 
@@ -126,7 +141,24 @@ inputs, and it still needs more runs on real Fusion designs. Expect gaps and ple
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
 
-## Assembly construction geometry
+Base STEP sidecars are written beside emitted scripts. Run these scripts with
+`solidcraft-cli run script.json --script-relative`. Only an explicitly named
+single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
+payloads produce a named refusal.
+
+### Fusion threads
+
+Full-length ThreadFeature exports use Fusion's input cylindrical faces (body names
+and face points in mm). ISO Metric profile and ANSI Unified Screw Threads retain
+the designation, tolerance class, handedness, and cosmetic or modeled mode.
+SolidCraft 0.61 reads size and pitch from the designation; no automatic size is
+substituted. Older snapshots using `threadedFaces` remain supported.
+Partial-length threads retain a named refusal: length and offset alone do not
+establish which end Fusion started from. Other catalogue standards and
+non-cylindrical selections also retain named refusals. Real Fusion replay and
+body comparisons remain necessary to validate each exported design.
+
+### Assembly construction geometry
 
 Assembly timelines preserve construction planes, including planes with no component
 owner (exported in the root component). Construction axes and points have no model
@@ -150,35 +182,3 @@ to the model's mass properties.
 ## License
 
 Apache-2.0. See `LICENSE`.
-
-Base STEP sidecars are written beside emitted scripts. Run these scripts with
-`solidcraft-cli run script.json --script-relative`. Only an explicitly named
-single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
-payloads produce a named refusal.
-
-Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
-accept evaluated face or vertex points, without a surface offset. Symmetric
-revolves use twice Fusion's per-side angle. Rectangular patterns accept homogeneous
-named features or bodies; faces, occurrences, and mixed seed kinds retain named
-refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
-quintic blend shape, so G2 fillets retain a named refusal rather than a shape
-approximation.
-
-Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
-arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
-control-point splines, ellipses, elliptical arcs, and conics export through exact
-clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
-rational degrees, construction splines, and text receive named profile refusals.
-See [NOTES.md](NOTES.md) for contracts, recipe counts, and validation limits.
-
-## Fusion threads
-
-Full-length ThreadFeature exports use Fusion's input cylindrical faces (body names
-and face points in mm). ISO Metric profile and ANSI Unified Screw Threads retain
-the designation, tolerance class, handedness, and cosmetic or modeled mode.
-SolidCraft 0.61 reads size and pitch from the designation; no automatic size is
-substituted. Older snapshots using `threadedFaces` remain supported.
-Partial-length threads retain a named refusal: length and offset alone do not
-establish which end Fusion started from. Other catalogue standards and
-non-cylindrical selections also retain named refusals. Real Fusion replay and
-body comparisons remain necessary to validate each exported design.
