@@ -140,7 +140,9 @@ def _extract_timeline(design, ctx):
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
-            entry["reason"] = f"{ftype} {name}: {why}"
+            # Most refusals already start with "<type> <name>: "; never repeat it.
+            reason, lead = str(why), f"{ftype} {name}: "
+            entry["reason"] = reason if reason.startswith(lead) else lead + reason
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
