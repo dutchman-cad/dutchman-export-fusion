@@ -74,7 +74,7 @@ Read from the timeline, in order:
   two sides, or through all. Taper must be zero.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
-- **Hole**: simple, counterbore, and countersink, from sketch points, to a depth or through all.
+- **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 
@@ -86,6 +86,15 @@ inputs, and it still needs more runs on real Fusion designs. Expect gaps and ple
 
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
+
+## Assembly construction geometry
+
+Assembly timelines preserve construction planes, including planes with no component
+owner (exported in the root component). Construction axes and points have no model
+schema item, so they are skipped with an Info note. Joint frames still use Fusion's
+evaluated geometry, including frames referencing construction planes.
+Grounding is read only for top-level occurrences; nested occurrences export as
+not grounded. Supported joint types are unchanged.
 
 ## Build and test
 
@@ -107,6 +116,13 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
+arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
+control-point splines, ellipses, elliptical arcs, and conics export through exact
+clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
+rational degrees, construction splines, and text receive named profile refusals.
+See [NOTES.md](NOTES.md) for contracts, recipe counts, and validation limits.
 
 ## Fusion threads
 

@@ -1,5 +1,7 @@
 """Reads a Fusion Sketch."""
 
+import math
+
 from . import geometry, units
 from .common import items, token, type_name
 
@@ -36,6 +38,36 @@ def _refs(obj, names, ids):
         if found:
             out.append(found)
     return out
+
+
+def _resolved_spline(curve, eid):
+    """Use Fusion's exact NURBS, never fit sampled points or fit points."""
+    g = curve.geometry
+    if type_name(g) != "NurbsCurve3D":
+        g = getattr(g, "asNurbsCurve", None)
+    if g is None or g.isPeriodic or bool(curve.isConstruction):
+        return None
+    points = list(items(g.controlPoints))
+    degree, knots = int(g.degree), list(g.knots)
+    if (not 2 <= len(points) <= 500 or not 1 <= degree <= 9
+            or len(knots) != len(points) + degree + 1
+            or not all(math.isfinite(k) for k in knots)
+            or knots != sorted(knots) or knots[0] == knots[-1]
+            or len(set(knots[:degree+1])) != 1
+            or len(set(knots[-degree-1:])) != 1
+            or any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1]))
+            or any(not all(math.isfinite(v) for v in (p.x, p.y, p.z))
+                   or abs(p.z) > 1e-8 for p in points)):
+        return None
+    result = dict(id=eid, points=[units.point2_mm(p) for p in points],
+                  degree=degree, knots=knots)
+    if g.isRational:
+        weights = list(g.weights)
+        if (degree != 2 or len(weights) != len(points)
+                or any(not math.isfinite(w) or w <= 0 for w in weights)):
+            return None
+        result["weights"] = weights
+    return result
 
 
 def extract_sketch(sketch, tid, name, suppressed, ctx):
@@ -81,6 +113,17 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         })
         occupied.append(center)
 
+    splines = []
+    for collection in ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
+                       "sketchControlPointSplines", "sketchConicCurves"):
+        for curve in items(getattr(sketch.sketchCurves, collection, None)):
+            eid = f"s{len(splines)+1}"
+            spline = _resolved_spline(curve, eid)
+            if spline is not None:
+                splines.append(spline)
+                ids[token(curve)] = eid
+                occupied.extend(spline["points"])
+
     candidates = []
     origin_pt = getattr(sketch, "originPoint", None)
     for i, pt in enumerate(items(sketch.sketchPoints), 1):
@@ -115,4 +158,5 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         "plane": _plane(sketch),
         "lines": lines, "arcs": arcs, "circles": circles, "points": points,
         "constraints": constraints, "dimensions": dimensions,
+        **({"splines": splines} if splines else {}),
     }
