@@ -1471,14 +1471,14 @@ def test_sheet_flange_corner_override():
 
 
 @pytest.mark.parametrize('shape, placement, reason', [
-    (1, 0, 'shape 1 (square)'), (3, 0, 'shape 3 (unknown)'),
+    (1, 0, 'shape 1 (square)'), (3, 0, 'shape 3 (trim-to-bend)'),
     (0, 1, 'placement 1'), (2, 2, 'placement 2')])
 def test_sheet_flange_corner_refusal(shape, placement, reason):
     entry = _flange_entry(_corner_flange(shape, placement))
     assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
-@pytest.mark.parametrize('shape, label', [(1, 'square'), (3, 'unknown')])
+@pytest.mark.parametrize('shape, label', [(1, 'square'), (3, 'trim-to-bend')])
 def test_sheet_flange_corner_unverified_override(shape, label):
     feature = _corner_flange(twoBendCornerOverride=_override(
         True, shape=shape, size=fakes.param(.8), placement=0))
@@ -2030,3 +2030,45 @@ def test_revolve_construction_plane_contact(height, reason):
         assert item['angle_deg'] == pytest.approx(90)
         assert 'to_point_mm' not in item
         validate(model)
+
+
+@pytest.mark.parametrize('override, placement, label', [
+    (False, 0, 'No'), (False, 1, 'Intersection'), (False, 2, 'Tangent'),
+    (False, 3, 'Vertex'), (True, 0, 'Tangent'), (True, 1, 'Intersection'),
+    (True, 2, 'Vertex'), (True, 3, 'unavailable'),
+])
+def test_corner_placement_enum_tables(override, placement, label):
+    feature = _corner_flange(placement=placement)
+    if override:
+        feature.twoBendCornerOverride = _override(True, shape=0, size=fakes.param(.4),
+                                                 placement=placement)
+    entry = _flange_entry(feature)
+    if placement == 0:
+        assert entry['kind'] == 'sheet_flange'
+    else:
+        assert entry['kind'] == 'unsupported'
+        assert f'placement {placement} ({label})' in entry['reason']
+
+
+@pytest.mark.parametrize('shape, label', [(4, 'linear weld'), (5, 'arc weld'), (6, 'laser weld')])
+@pytest.mark.parametrize('override', [False, True])
+def test_corner_weld_names(shape, label, override):
+    feature = _corner_flange(shape)
+    if override:
+        feature.twoBendCornerOverride = _override(True, shape=shape, placement=0)
+    entry = _flange_entry(feature)
+    assert entry['kind'] == 'unsupported'
+    assert f'({label})' in entry['reason']
+
+
+def test_trim_to_bend_measured_configuration():
+    feature = _corner_flange(3)
+    rule = feature.parentComponent.activeSheetMetalRule
+    rule.thickness = fakes.param(.2)
+    rule.bendRadius = fakes.param(.1)
+    rule.gap = fakes.param(.05)
+    feature.definition.distance = fakes.param(2)
+    entry = _flange_entry(feature)
+    assert entry['kind'] == 'sheet_flange', entry
+    assert entry['parameters']['corner_relief_shape'] == 'notch'
+    assert entry['parameters']['corner_relief'] == 3
