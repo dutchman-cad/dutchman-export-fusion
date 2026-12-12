@@ -139,3 +139,58 @@ def test_joint_one_sided_limit_refuses():
     from extract.joints import limit
     with pytest.raises(ValueError, match='one-sided'):
         limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
+
+
+@pytest.mark.parametrize('owned', [False, True])
+def test_assembly_construction_items_and_plane_joint_frame(owned):
+    design, leaf = assembly_design()
+    plane = fakes.obj('ConstructionPlane', geometry=NS(
+        origin=fakes.pt(0, 0, 2), normal=fakes.pt(0, 0, 1)))
+    entities = [plane, fakes.obj('ConstructionAxis'), fakes.obj('ConstructionPoint')]
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    for entity in entities:
+        if owned:
+            entity.parentComponent = leaf
+        entries.append(fakes.timeline_object(entity, entity.objectType.split('::')[-1]))
+    design.timeline = fakes.Timeline(entries)
+    frame = joint_geometry()
+    frame.origin = plane.geometry.origin
+    frame.primaryAxisVector = plane.geometry.normal
+    frame.entityOne = plane
+    design.rootComponent.asBuiltJoints = [NS(
+        name='Plane joint', jointMotion=NS(jointType=0),
+        occurrenceOne=design.rootComponent.occurrences[0],
+        occurrenceTwo=design.rootComponent.occurrences[1], geometry=frame)]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assembly = model['assembly']
+    assert assembly['refusals'] == []
+    planes = [entry for part in assembly['documents'].values()
+              for entry in part['timeline'] if entry['kind'] == 'construction_plane']
+    assert len(planes) == 1
+    assert planes[0]['plane']['origin'] == [0, 0, 20]
+    assert len(model['warnings']) == 2
+    assert all(note.startswith('Info:') for note in model['warnings'])
+    assert assembly['joints'][0]['a']['point'] == [0, 0, 20]
+    assert assembly['joints'][0]['a']['z'] == [0, 0, 1]
+
+
+def test_nested_occurrence_does_not_read_grounded():
+    class NestedOccurrence:
+        @property
+        def isGrounded(self):
+            raise RuntimeError('isGrounded property is not available for a sub component')
+
+    design, leaf = assembly_design()
+    nested = NestedOccurrence()
+    for key, value in vars(occurrence('nested', leaf)).items():
+        if key != 'isGrounded':
+            setattr(nested, key, value)
+    parent = NS(name='Parent', entityToken='parent', occurrences=[nested], bRepBodies=[])
+    design.rootComponent.occurrences = [occurrence('parent', parent, grounded=True)]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    row = model['assembly']['occurrences'][0]
+    assert row['grounded'] is True
+    assert row['children'][0]['grounded'] is False
