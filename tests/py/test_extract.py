@@ -1041,21 +1041,75 @@ def test_variable_fillet_evaluated_endpoints():
     assert result['tangent_chain'] is False
 
 
+def _chamfer_edge_set(kind, attrs, order, flipped=None):
+    """A box's top edge: the faces come back in `order` ('top_first' or 'side_first')."""
+    top = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0, 0, 1))))
+    side = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0, -1, 0))))
+    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), faces=[top, side] if order == 'top_first' else [side, top])
+    es = obj(kind, distanceOne=0.1, edges=[edge], **attrs)
+    if flipped is not None:
+        es.isFlipped = flipped
+    return es
+
+
 @pytest.mark.parametrize('kind,attrs,key,expected', [
     ('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'distance2_mm', 2),
     ('DistanceAndAngleChamferEdgeSet', {'angle': math.pi/4}, 'angle_deg', 45),
 ])
-def test_asymmetric_chamfer_reference(kind, attrs, key, expected):
+@pytest.mark.parametrize('order,flipped,reference_flip', [
+    # Distance one runs along edge.faces[0]; isFlipped moves it to edge.faces[1].
+    # SolidCraft's flip=false puts it on the face that faces up most (the top).
+    ('top_first', None, False),
+    ('top_first', False, False),
+    ('top_first', True, True),
+    ('side_first', None, True),
+    ('side_first', True, False),
+])
+def test_asymmetric_chamfer_face_order(kind, attrs, key, expected, order, flipped, reference_flip):
     from extract.features import extract_chamfer
-    top = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,0,1))))
-    side = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,-1,0))))
-    edge = obj('BRepEdge', pointOnEdge=pt(2,0,1), faces=[side, top])
-    es = obj(kind, distanceOne=0.1, edges=[edge], referenceFace=top, **attrs)
+    es = _chamfer_edge_set(kind, attrs, order, flipped)
     result = extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
-    assert result['reference_flip'] is False
+    assert result['reference_flip'] is reference_flip
+    assert result['distance_mm'] == pytest.approx(1)
     assert result[key] == pytest.approx(expected)
-    es.isFlipped = True
-    assert extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)['reference_flip'] is True
+
+
+def test_asymmetric_chamfer_validates_against_shared_model():
+    for kind, attrs in (('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}),
+                        ('DistanceAndAngleChamferEdgeSet', {'angle': math.pi/6})):
+        feature = obj('ChamferFeature', edgeSets=[_chamfer_edge_set(kind, attrs, 'side_first', True)])
+        design, _ = box_design([fakes.timeline_object(feature, 'Chamfer')])
+        model = extract_design(fakes.fake_app(), design)
+        entry = model['timeline'][-1]
+        assert entry['kind'] == 'chamfer'
+        assert entry['reference_flip'] is False
+        validate(model)
+
+
+@pytest.mark.parametrize('kind,attrs,match', [
+    ('TwoDistancesChamferEdgeSet', {'distanceTwo': 0}, 'second distance'),
+    ('DistanceAndAngleChamferEdgeSet', {'angle': 0}, 'angle'),
+    ('DistanceAndAngleChamferEdgeSet', {'angle': math.pi}, 'angle'),
+])
+def test_asymmetric_chamfer_refuses_bad_sizes(kind, attrs, match):
+    from extract.features import extract_chamfer, Unsupported
+    es = _chamfer_edge_set(kind, attrs, 'top_first')
+    with pytest.raises(Unsupported, match=match):
+        extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
+
+
+def test_asymmetric_chamfer_refuses_ties_and_mixed_sides():
+    from extract.features import extract_chamfer, Unsupported
+    es = _chamfer_edge_set('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'top_first')
+    other = _chamfer_edge_set('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'side_first').edges[0]
+    es.edges.append(other)
+    with pytest.raises(Unsupported, match='mixed'):
+        extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
+    vertical = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(1, 0, 0))))
+    vertical2 = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0, 1, 0))))
+    es.edges = [obj('BRepEdge', pointOnEdge=pt(0, 0, 0), faces=[vertical, vertical2])]
+    with pytest.raises(Unsupported, match='tied'):
+        extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
 
 
 def test_press_pull_resolved_offset():
