@@ -158,21 +158,7 @@ evaluated geometry, including frames referencing construction planes.
 Grounding is read only for top-level occurrences; nested occurrences export as
 not grounded. Supported joint types are unchanged.
 
-## Build and test
-
-```
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-python -m pytest tests/py
-```
-
-Set `SOLIDCRAFT_CLI` to a `solidcraft-cli` binary to also check that each emitted script builds
-to the model's mass properties.
-
-## License
-
-Apache-2.0. See `LICENSE`.
+## Sidecars and sketch profiles
 
 Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
@@ -246,3 +232,19 @@ Base flange profiles retain exact sketch loop selections when Fusion cannot eval
 an optional centroid or curve evaluator before the feature. Rule values are read
 with the timeline immediately after the flange. No feature bodies are required.
 See docs/fusion-bundle-6.md for the API assumptions that still need a live Fusion check.
+
+## Build and test
+
+```
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+python -m pytest tests/py
+```
+
+Set `SOLIDCRAFT_CLI` to a `solidcraft-cli` binary to also check that each emitted script builds
+to the model's mass properties.
+
+## License
+
+Apache-2.0. See `LICENSE`.
