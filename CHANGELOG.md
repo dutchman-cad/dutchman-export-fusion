@@ -9,6 +9,30 @@ All notable changes to this project are listed here.
 - Read centered thin extrudes with Fusion's plural wall-location enum.
   Keep the earlier spelling compatible. Unverified wall placements retain named refusals.
 - Docs: describe thin-wall coverage and placement limits in README.md.
+### Formats
+- Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
+  angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
+  height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
+  Partial widths, corner overrides, edges that meet at a corner, and other bend positions stop
+  with a named reason. Docs: README.md lists what maps and what is refused.
+- Export sweep chains from missing path sketches and exactly representable model
+  edges using auxiliary sketches. Preserve orientation and twist.
+- Docs: describe supported sweep geometry and named option refusals in README.md.
+- Read Fusion thread input cylindrical faces and accept ANSI Unified designations
+  alongside ISO metric threads, preserving class, hand, and modeled mode. Keep
+  named refusals for partial lengths and unsupported standards.
+- Docs: describe thread coverage and length limitations in README.md.
+- Export Fusion single sketch-point hole placements alongside multiple sketch points,
+  retaining diameter, extent, drill tip, and counterbore or countersink dimensions.
+- Docs: describe sketch-point hole placement and supported extents in README.md.
+- Export exact resolved sketch NURBS for supported fitted splines, control-point
+  splines, ellipses, elliptical arcs, and conics while preserving profile IDs.
+- Docs: describe profile curve coverage and evidence limits in README.md and NOTES.md.
+### Assemblies
+- Preserve ownerless construction planes in the root component and skip construction
+  axes and points with Info notes instead of refusing the assembly.
+- Read grounding only for top-level occurrences so nested components export safely.
+- Docs: describe assembly construction geometry and nested grounding in README.md.
 
 ### Command line and install
 

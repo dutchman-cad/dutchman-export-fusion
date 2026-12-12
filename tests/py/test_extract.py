@@ -836,7 +836,7 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
     ('PressPullFeature', 'resolved'),
     ('DraftFeature', 'isNeutralPlane'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
-    ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule predicates'), ('FlangeFeature', 'sheet metal options'),
+    ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule predicates'), ('FlangeFeature', 'flange definition'),
 ])
 def test_feature_options_refuse_by_name(kind, option):
     design, _ = box_design([fakes.timeline_object(obj(kind), 'NamedEdit')])
@@ -1200,36 +1200,174 @@ def test_revolve_unknown_extent_refused_even_with_angle():
     assert "MysteryExtentDefinition" in str(model["warnings"])
 
 
-def _flange(**change):
-    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 0.2))
-    attrs = dict(edges=[edge], height=fakes.param(1.0), angle=fakes.param(math.pi / 2),
-                 bendRadius=fakes.param(0.2), position='outside', heightDatum='outer',
-                 isDirectionFlipped=False, bendReliefShape='tear')
+def _vertex(x, y, z, edges=None):
+    return NS(geometry=pt(x, y, z), edges=edges if edges is not None else [])
+
+
+def _edge_of(a, b, faces=None, normal=(0, 1, 0)):
+    start, end = _vertex(*a), _vertex(*b)
+    mid = pt(*[(p + q) / 2 for p, q in zip(a, b)])
+    wall = NS(area=2.0, evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
+    top = NS(area=60.0, evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))))
+    return obj('BRepEdge', pointOnEdge=mid, startVertex=start, endVertex=end, faces=faces or [wall, top])
+
+
+def _plate_edge(y=6.0, relieved=True):
+    """The edge of a 10 x 6 plate at y, with free corners when relieved is true."""
+    edge = _edge_of((0, y, 0.2), (10, y, 0.2))
+    inward = 0.0 if y > 3 else 6.0
+    for vertex, x in ((edge.startVertex, 0), (edge.endVertex, 10)):
+        side = _edge_of((x, y, 0.2), (x, inward, 0.2))
+        down = _edge_of((x, y, 0.2), (x, y, 0.0))
+        vertex.edges = [edge, side, down]
+    return edge
+
+
+def _edge_definition(edge, width=0):
+    return NS(edge=edge, widthType=width)
+
+
+def _rule(**change):
+    attrs = dict(thickness=fakes.param(0.2), bendRadius=fakes.param(0.1), kFactor=0.44, reliefShape=1)
     attrs.update(change)
-    return obj('FlangeFeature', **attrs)
+    return NS(**attrs)
+
+
+def _override(on=False, **attrs):
+    return NS(isOverridden=on, **attrs)
+
+
+def _flange(edge_definitions=None, **change):
+    edges = edge_definitions if edge_definitions is not None else [_edge_definition(_plate_edge())]
+    if 'edge_definitions' in change:
+        edges = change.pop('edge_definitions')
+    definition = NS(edgeDefinitions=edges, distance=fakes.param(2.0), angle=fakes.param(math.pi / 2),
+                    heightDatumType=1, bendPositionType=2, isFlipped=False, extentType=0)
+    feature_attrs = dict(definitionType=1, definition=definition,
+                         parentComponent=NS(activeSheetMetalRule=_rule()),
+                         bendRadiusOverride=_override(), bendReliefOverride=_override(),
+                         twoBendCornerOverride=_override(), threeBendCornerOverride=_override())
+    for key, value in change.items():
+        if key in definition.__dict__:
+            setattr(definition, key, value)
+        else:
+            feature_attrs[key] = value
+    return obj('FlangeFeature', **feature_attrs)
+
+
+def _flange_entry(feature):
+    design, _ = box_design([fakes.timeline_object(feature, 'Flange1')])
+    return extract_design(fakes.fake_app(), design)['timeline'][-1]
 
 
 def test_sheet_flange_maps_to_shared_kind():
-    design, _ = box_design([fakes.timeline_object(_flange(), 'Flange1')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    entry = _flange_entry(_flange())
     assert entry['kind'] == 'sheet_flange'
     p = entry['parameters']
-    assert (p['type'], p['height'], p['radius'], p['edges']) == ('edge', 10, 2, [[20, 0, 2]])
+    assert (p['type'], p['height'], p['radius'], p['edges']) == ('edge', 20, 1, [[50, 60, 2]])
     assert abs(p['angle'] - 90) < 1e-9
-    assert (p['position'], p['height_from'], p['flip'], p['bend_relief_shape']) == ('outside', 'outer', False, 'tear')
+    assert (p['position'], p['height_from'], p['flip'], p['bend_relief_shape']) == ('inside', 'outer', False, 'tear')
+
+
+def test_sheet_flange_start_edge_inner_datum_flipped_override_radius():
+    entry = _flange_entry(_flange(bendPositionType=3, heightDatumType=0, isFlipped=True,
+                                  bendRadiusOverride=_override(True, bendRadius=fakes.param(0.3))))
+    p = entry['parameters']
+    assert (p['position'], p['height_from'], p['flip'], p['radius']) == ('outside', 'inner', True, 3)
+
+
+def test_sheet_flange_on_opposite_edges():
+    entry = _flange_entry(_flange([_edge_definition(_plate_edge(6.0)), _edge_definition(_plate_edge(0.0))]))
+    assert entry['kind'] == 'sheet_flange' and len(entry['parameters']['edges']) == 2
+
+
+def test_sheet_flange_other_relief_shape_is_kept_at_free_corners():
+    entry = _flange_entry(_flange(parentComponent=NS(activeSheetMetalRule=_rule(reliefShape=2))))
+    assert entry['kind'] == 'sheet_flange'
+
+
+def test_sheet_flange_relief_shape_override_refused_where_sheet_runs_on():
+    edge = _plate_edge()
+    # A concave end: the neighbouring edge leaves along the flange's own side.
+    edge.startVertex.edges[1] = _edge_of((0, 6, 0.2), (0, 9, 0.2))
+    entry = _flange_entry(_flange([_edge_definition(edge)], bendReliefOverride=_override(True, shape=0)))
+    assert entry['kind'] == 'unsupported' and 'bend relief Straight' in entry['reason']
 
 
 @pytest.mark.parametrize('change, reason', [
-    ({'position': 'centered'}, 'position'),
-    ({'bendReliefShape': 'round'}, 'bend relief'),
-    ({'edges': []}, 'no resolved flange edges'),
-    ({'height': fakes.param(0)}, 'invalid'),
+    ({'bendPositionType': 1}, 'bend position Outside'),
+    ({'bendPositionType': 4}, 'bend position Tangent to Side'),
+    ({'bendPositionType': 0}, 'bend position Legacy'),
+    ({'heightDatumType': 7}, 'height datum'),
+    ({'extentType': 1}, 'up to an object'),
+    ({'edge_definitions': []}, 'no resolved flange edges'),
+    ({'distance': fakes.param(0)}, 'invalid height or angle'),
+    ({'edge_definitions': [_edge_definition(_plate_edge(), 1)]}, 'symmetric width'),
+    ({'edge_definitions': [_edge_definition(_plate_edge(), 2)]}, 'two-sided width'),
+    ({'edge_definitions': [_edge_definition(_plate_edge(), 3)]}, 'two-offsets width'),
+    ({'twoBendCornerOverride': _override(True)}, 'two-bend corner override'),
+    ({'threeBendCornerOverride': _override(True)}, 'three-bend corner override'),
+    ({'bendReliefOverride': _override(True, shape=2)}, None),
+    ({'parentComponent': NS(activeSheetMetalRule=None)}, 'rule bend radius is unavailable'),
 ])
 def test_sheet_flange_refuses_unmapped_options(change, reason):
-    design, _ = box_design([fakes.timeline_object(_flange(**change), 'Flange1')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    feature = _flange(**change)
+    entry = _flange_entry(feature)
+    if reason is None:
+        assert entry['kind'] == 'sheet_flange'  # free corners: the shape cannot change the body
+        return
     assert entry['kind'] == 'unsupported'
     assert 'FlangeFeature' in entry['reason'] and reason in entry['reason']
+
+
+def test_sheet_flange_refuses_edges_that_meet_at_a_corner():
+    left = _edge_of((0, 6, 0.2), (10, 6, 0.2))
+    right = _edge_of((10, 6, 0.2), (10, 0, 0.2))
+    entry = _flange_entry(_flange([_edge_definition(left), _edge_definition(right)]))
+    assert entry['kind'] == 'unsupported' and 'meet at a corner' in entry['reason']
+
+
+def test_contour_flange_is_refused_by_name():
+    entry = _flange_entry(_flange(definitionType=3))
+    assert entry['kind'] == 'unsupported' and 'contour flange' in entry['reason']
+
+
+def _base_flange(side=0, **change):
+    sketch = fakes.box_sketch('sk2')
+    definition = NS(profiles=[fakes.profile_for(sketch)], orientation=side)
+    attrs = dict(definitionType=2, definition=definition, parentComponent=NS(activeSheetMetalRule=_rule()),
+                 bendRadiusOverride=_override())
+    attrs.update(change)
+    return sketch, obj('FlangeFeature', **attrs)
+
+
+@pytest.mark.parametrize('side, flip', [(0, False), (1, True)])
+def test_base_flange_maps_to_sheet_face_with_rule_values(side, flip):
+    sketch, feature = _base_flange(side)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'sheet_face'
+    assert (entry['thickness_mm'], entry['bend_radius_mm'], entry['k_factor'], entry['flip']) == (2, 1, 0.44, flip)
+    assert entry['sketch'] == 't3' and entry['profiles']
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'parentComponent': NS(activeSheetMetalRule=None)}, 'rule is unavailable'),
+    ({'parentComponent': NS(activeSheetMetalRule=_rule(kFactor=1.5))}, 'K-factor'),
+    ({'bendRadiusOverride': _override(True)}, 'bend radius override'),
+])
+def test_base_flange_refuses_unmapped_rule_state(change, reason):
+    sketch, feature = _base_flange(**change)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+def test_base_flange_centered_is_refused():
+    sketch, feature = _base_flange(2)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported' and 'centered' in entry['reason']
 
 
 @pytest.mark.parametrize('kind', ['ContourFlangeFeature', 'BendFeature', 'UnfoldFeature',
