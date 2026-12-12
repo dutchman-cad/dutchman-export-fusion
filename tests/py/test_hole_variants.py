@@ -65,3 +65,44 @@ def test_shapes_keep_tip_angle(kind, expected):
                         countersinkDiameter=fakes.param(1), countersinkAngle=fakes.param(math.pi / 2)))
     assert item['hole_type'] == expected
     assert item['tip_angle_deg'] == pytest.approx(118)
+
+
+@pytest.mark.parametrize('placement', ['SketchPointHolePositionDefinition', 'SketchPointsHolePositionDefinition'])
+@pytest.mark.parametrize('kind', [0, 1, 2])
+@pytest.mark.parametrize('extent', ['DistanceHoleExtentDefinition', 'AllHoleExtentDefinition', 'ToEntityHoleExtentDefinition'])
+def test_sketch_point_holes(placement, kind, extent):
+    sketch = NS(transform=fakes.transform((2, 3, 4), (0, 1, 0), (0, 0, 1), (1, 0, 0)))
+    points = [NS(worldGeometry=fakes.pt(2, 3, 4), parentSketch=sketch),
+              NS(worldGeometry=fakes.pt(2, 5, 6), parentSketch=sketch)]
+    definition = (obj(placement, sketchPoint=points[0]) if placement.startswith('SketchPointHole')
+                  else obj(placement, sketchPoints=points))
+    feature = hole(holePositionDefinition=definition, holeType=kind,
+                   extentDefinition=obj(extent, distance=fakes.param(1),
+                       entity=NS(geometry=NS(origin=fakes.pt(1, 0, 0), normal=fakes.pt(1, 0, 0)))),
+                   counterboreDiameter=fakes.param(1), counterboreDepth=fakes.param(.2),
+                   countersinkDiameter=fakes.param(1), countersinkAngle=fakes.param(math.pi / 2))
+    del feature.direction
+    item = extract(feature)
+    assert item['positions'] == ([[20, 30, 40]] if placement.startswith('SketchPointHole')
+                                 else [[20, 30, 40], [20, 50, 60]])
+    assert item['direction'] == [-1, 0, 0]
+    assert item['diameter_mm'] == 5
+    assert item['tip_angle_deg'] == pytest.approx(180)
+    assert item['extent'] == ({'type': 'through_all'} if extent == 'AllHoleExtentDefinition'
+                              else {'type': 'distance', 'distance_mm': 10})
+    if kind == 1:
+        assert item['counterbore_diameter_mm'] == 10
+        assert item['counterbore_depth_mm'] == 2
+    if kind == 2:
+        assert item['countersink_diameter_mm'] == 10
+        assert item['countersink_angle_deg'] == pytest.approx(90)
+
+
+def test_single_sketch_point_missing_refuses_by_name():
+    with pytest.raises(Unsupported, match='SketchPointHolePositionDefinition has no sketchPoint'):
+        extract(hole('SketchPointHolePositionDefinition'))
+
+
+def test_unknown_hole_type_refuses_by_name():
+    with pytest.raises(Unsupported, match='Tap1: holeType 99'):
+        extract(hole(holeType=99))

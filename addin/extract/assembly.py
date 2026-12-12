@@ -49,6 +49,7 @@ def extract_assembly(app, design):
     from .model import _extract_part, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
+    notes = []
     timeline = design.timeline
     entries = [timeline.item(i) for i in range(timeline.count)]
     owned = {}
@@ -60,7 +61,14 @@ def extract_assembly(app, design):
             kind = type_name(entity)
             if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
                 continue
+            if kind in ('ConstructionAxis', 'ConstructionPoint'):
+                notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
+                continue
             owner = getattr(entity, 'parentComponent', None)
+            # Construction planes have evaluated geometry but may have no owner
+            # in Fusion's assembly timeline. Preserve them in the root part.
+            if owner is None and kind == 'ConstructionPlane':
+                owner = root
             if owner is None:
                 refusals.append(f"{entry.name}: timeline feature has no component owner")
                 continue
@@ -112,7 +120,7 @@ def extract_assembly(app, design):
         for occurrence in items(getattr(component, 'occurrences', None)):
             row = dict(name=str(occurrence.name),
                        suppressed=bool(getattr(occurrence, 'isSuppressed', False)),
-                       visible=bool(occurrence.isLightBulbOn), grounded=bool(occurrence.isGrounded))
+                       visible=bool(occurrence.isLightBulbOn), grounded=bool(occurrence.isGrounded) if component is root else False)
             rows.append(row)
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
@@ -137,5 +145,5 @@ def extract_assembly(app, design):
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
-                bodies=[], warnings=[], assembly=dict(documents=documents,
+                bodies=[], warnings=notes, assembly=dict(documents=documents,
                     occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))
