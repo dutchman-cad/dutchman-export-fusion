@@ -1559,3 +1559,35 @@ fn named_first_occurrence_hides_only_its_own_bodies() {
     );
     assert!(visibility_commands(&visible.script).is_empty());
 }
+
+#[test]
+#[test]
+fn sheet_flange_corner_matches_golden() {
+    check("sheet_flange_corner");
+}
+
+#[test]
+fn sheet_flange_corner_refuses_incomplete_mapping() {
+    for (shape, size, gap) in [
+        ("rectangular", 3.0, 0.6),
+        ("round", 0.0, 0.6),
+        ("round", 3.0, -0.6),
+    ] {
+        let mut model = read(repo_root().join("tests/models/sheet_flange_corner.json"));
+        let flange = model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        flange["parameters"]["corner_relief_shape"] = json!(shape);
+        flange["parameters"]["corner_relief"] = json!(size);
+        flange["relief_rule"]["gap"] = json!(gap);
+        let emitted = emit(&model).unwrap();
+        assert!(!emitted.warnings.is_empty());
+        assert!(!emitted.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["command"] == "sheet.flange" && c["params"]["type"] == "edge"));
+    }
+}
