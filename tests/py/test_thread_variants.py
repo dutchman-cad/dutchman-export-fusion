@@ -5,12 +5,12 @@ import pytest
 import fakes
 from test_extract import validate
 from extract.common import Context
-from extract.features import extract_thread, Unsupported
+from extract.features import extract_thread, _partial_thread, Unsupported
 from extract.model import MODEL_SCHEMA
 
 
 def face(name='Shaft'):
-    return NS(geometry=NS(objectType='adsk::core::Cylinder'),
+    return NS(geometry=NS(objectType='adsk::core::Cylinder', radius=1), isParamReversed=False,
               body=NS(name=name), pointOnFace=NS(x=1, y=0, z=.1))
 
 
@@ -26,7 +26,7 @@ def extract(feature):
     return extract_thread(feature, 't', 'Thread1', False, Context())
 
 
-@pytest.mark.parametrize('modeled', [False, True])
+@pytest.mark.parametrize('modeled', [True])
 @pytest.mark.parametrize('right', [False, True])
 @pytest.mark.parametrize('standard,designation,cls', [
     ('ISO Metric profile', 'M20x2.5', '6g'),
@@ -47,11 +47,11 @@ def test_legacy_faces_still_export():
     feature = thread()
     feature.threadedFaces = feature.inputCylindricalFaces
     del feature.inputCylindricalFaces
-    assert extract(feature)['kind'] == 'thread'
+    assert extract(feature)['kind'] == 'offset_faces'
 
 
 def test_source_faces_take_precedence():
-    assert extract(thread(threadedFaces=[]))['parameters']['faces']
+    assert extract(thread(threadedFaces=[]))['faces']
 
 
 @pytest.mark.parametrize('changes,reason', [
@@ -89,7 +89,7 @@ def rim(z, radius=1.0, x=0, kind='Circle3D'):
 def shaft(edges=None, axis=1):
     return NS(geometry=NS(objectType='adsk::core::Cylinder', origin=fakes.pt(0, 0, 0),
                           axis=fakes.pt(0, 0, axis), radius=1.0),
-              body=NS(name='Shaft'), pointOnFace=fakes.pt(1, 0, 2),
+              isParamReversed=False, body=NS(name='Shaft'), pointOnFace=fakes.pt(1, 0, 2),
               edges=[rim(4), rim(0)] if edges is None else edges)
 
 
@@ -104,24 +104,23 @@ def partial(**kw):
     (HIGH, 1, 40), (LOW, 1, 0), (HIGH, -1, 0), (LOW, -1, 40),
 ])
 def test_partial_length_starts_at_the_named_end(thread_enum, location, axis, start):
-    result = extract(partial(threadLocation=location, inputCylindricalFaces=[shaft(axis=axis)]))
-    p = result['parameters']
+    feature = partial(threadLocation=location, inputCylindricalFaces=[shaft(axis=axis)])
+    p = _partial_thread(feature, 'Thread1', feature.inputCylindricalFaces)
     assert (p['extent'], p['length'], p['offset'], p['from']) == ('length', 15, 5, [10, 0, start])
-    assert p['faces'] == [dict(body='Shaft', point=[10, 0, 20])]
+    assert extract(feature)['distance_mm'] == pytest.approx(-.10475)
 
 
 def test_partial_length_ignores_other_edges_and_accepts_split_rims(thread_enum):
     edges = [rim(2, radius=.2, x=1), rim(2, kind='NurbsCurve3D'), rim(0, kind='Arc3D'),
              rim(0, kind='Arc3D'), rim(4)]
-    result = extract(partial(inputCylindricalFaces=[shaft(edges)]))
-    assert result['parameters']['from'] == [10, 0, 40]
+    feature = partial(inputCylindricalFaces=[shaft(edges)])
+    assert _partial_thread(feature, 'Thread1', feature.inputCylindricalFaces)['from'] == [10, 0, 40]
 
 
-def test_partial_length_warns_that_the_end_is_unverified(thread_enum):
+def test_partial_length_end_is_verified(thread_enum):
     ctx = Context()
     extract_thread(partial(), 't', 'Thread1', False, ctx)
-    assert len(ctx.warnings) == 1
-    assert ctx.warnings[0].startswith('Thread1: check which end')
+    assert ctx.warnings == []
 
 
 def test_partial_length_passes_model_schema(thread_enum):
@@ -149,3 +148,50 @@ def test_partial_length_without_fusion_enum_is_refused(monkeypatch):
     monkeypatch.setitem(sys.modules, 'adsk', None)
     with pytest.raises(Unsupported, match='partial length start end enum is unavailable'):
         extract(partial())
+
+
+@pytest.mark.parametrize('full', [True, False])
+def test_cosmetic_class_diameter_and_volume(thread_enum, full):
+    import math
+    item = extract(partial(isFullLength=full))
+    assert item['kind'] == 'offset_faces'
+    radius = 10 + item['distance_mm']
+    assert radius == pytest.approx(9.8953, abs=.00005)
+    assert math.pi * radius ** 2 * 40 == pytest.approx(12304.4840, abs=.0001)
+    assert item['faces'] == [[10, 0, 20]]
+
+
+@pytest.mark.parametrize('designation,cls', [('M21x2.5', '6g'), ('M20x2.5', '6H')])
+def test_cosmetic_unknown_table_row_refused(designation, cls):
+    info = NS(threadType='ISO Metric profile', threadDesignation=designation,
+              threadClass=cls, isRightHanded=True)
+    with pytest.raises(Unsupported, match='ThreadFeature Thread1: cosmetic thread designation/class'):
+        extract(thread(threadInfo=info))
+
+
+def test_modeled_partial_shape_refused(thread_enum):
+    with pytest.raises(Unsupported, match='ThreadFeature Thread1: modeled partial thread shape is unverified'):
+        extract(partial(isModeled=True))
+
+
+def test_cosmetic_internal_face_refused():
+    cylinder = shaft()
+    cylinder.isParamReversed = True
+    with pytest.raises(Unsupported, match='verified external cylinder'):
+        extract(thread(inputCylindricalFaces=[cylinder]))
+
+
+def test_full_cosmetic_never_reads_partial_properties():
+    class FullThread:
+        def __init__(self):
+            self.__dict__.update(thread().__dict__)
+
+        @property
+        def threadLength(self):
+            raise AssertionError('full length has no length')
+
+        @property
+        def threadOffset(self):
+            raise AssertionError('full length has no offset')
+
+    assert extract(FullThread())['kind'] == 'offset_faces'

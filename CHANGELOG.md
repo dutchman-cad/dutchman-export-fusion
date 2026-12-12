@@ -6,8 +6,8 @@ All notable changes to this project are listed here.
 
 ### Formats
 
-- Export Fusion partial-length threads with their length, offset, and start end, and warn that the end mapping is not yet checked against Fusion. Partial threads on several faces, or on a cylinder without two circular ends, are refused by name.
-- Docs: record the mapping and the SolidCraft measurements in docs/fusion-partial-thread.md.
+- Resize verified cosmetic M20x2.5 6g cylinders to their class major diameter; refuse unknown cosmetic table rows and unverified modeled partial thread shapes by name.
+- Docs: record live Fusion thread measurements, the confirmed end mapping, and remaining shape limits in docs/fusion-partial-thread.md.
 
 - Map two-offsets Straight bend relief through the matching named body rule; refuse overrides and unverified rules.
 - Docs: explain the body rule mapping in docs/fusion-two-offsets-flange.md.

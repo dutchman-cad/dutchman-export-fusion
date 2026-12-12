@@ -1296,11 +1296,37 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     cls = _required(info, 'threadClass')
     if cls:
         p['class'] = str(cls)
-    if not _required(feature, 'isFullLength'):
+    full = _required(feature, 'isFullLength')
+    if not full:
         p.update(_partial_thread(feature, name, faces))
-        ctx.warn(f'{name}: check which end the partial thread starts from; '
-                 'that mapping is not yet verified against Fusion')
-    return _native_item(tid, name, suppressed, 'thread', p)
+        if modeled:
+            raise Unsupported(f'ThreadFeature {name}: modeled partial thread shape is unverified '
+                              '(Fusion has 8 faces; SolidCraft has 24)')
+    if modeled:
+        return _native_item(tid, name, suppressed, 'thread', p)
+
+    # Cosmetic solid.thread is metadata only. Fusion resizes the entire cylinder,
+    # even for a partial thread. Use the verified class diameter, never nominal.
+    from .thread_table import major_diameter
+    diameter = major_diameter(standard, p['designation'], str(cls))
+    if diameter is None:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic thread designation/class is not in '
+                          f'the verified thread table: {p["designation"]} / {cls}')
+    if len(faces) != 1:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs one cylindrical face')
+    face = faces[0]
+    if getattr(face, 'isParamReversed', None) is not False:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs a verified external cylinder')
+    import math
+    try:
+        radius = units.cm_to_mm(face.geometry.radius)
+    except (AttributeError, TypeError, ValueError):
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
+    if not math.isfinite(radius) or radius <= 0:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
+    return dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
+                faces=[picks[0]['point']], distance_mm=diameter / 2 - radius)
+
 
 
 def extract_coil(feature, tid, name, suppressed, ctx):

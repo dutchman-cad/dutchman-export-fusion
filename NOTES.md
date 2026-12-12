@@ -50,10 +50,11 @@ Measurement rerun awaits the freshly built shared emitter; no new CLI result is 
 
 ## Partial-length threads
 
-No shared emitter, model-schema, tests/golden, or tests/models files changed
-(the emitter already passes thread parameters through).
+No shared emitter, model-schema, tests/golden, or tests/models files changed.
+The existing shared offset_faces path supplies the cosmetic resize. All changes
+are in the Fusion reader, Fusion tests, and documentation; the shared-file list
+above remains untouched. No Inventor checkout was accessed.
 
-Still to check in a live Fusion session: the `ThreadFeature.threadLocation`
-property, the `ThreadLocations` member names, that the high end is the one along
-the cylinder's axis, and that `threadOffset` counts from that end. See
-docs/fusion-partial-thread.md.
+The supplied live probe verifies the end mapping. Cosmetic support is limited
+to the measured M20x2.5 6g table row; a complete upstream thread table is not
+present in this repository. Modeled partial geometry remains a named refusal.
