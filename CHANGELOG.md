@@ -6,6 +6,11 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
+  angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
+  height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.
+  Partial widths, corner overrides, edges that meet at a corner, and other bend positions stop
+  with a named reason. Docs: README.md lists what maps and what is refused.
 - Export sweep chains from missing path sketches and exactly representable model
   edges using auxiliary sketches. Preserve orientation and twist.
 - Docs: describe supported sweep geometry and named option refusals in README.md.
