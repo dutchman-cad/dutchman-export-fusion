@@ -1478,6 +1478,16 @@ def test_sheet_flange_corner_refusal(shape, placement, reason):
     assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
+@pytest.mark.parametrize('shape, label', [(1, 'square'), (3, 'unknown')])
+def test_sheet_flange_corner_unverified_override(shape, label):
+    feature = _corner_flange(twoBendCornerOverride=_override(
+        True, shape=shape, size=fakes.param(.8), placement=0))
+    entry = _flange_entry(feature)
+    assert entry['kind'] == 'unsupported'
+    assert f'shape {shape} ({label})' in entry['reason']
+    assert 'exact relief cut geometry has not been verified' in entry['reason']
+
+
 @pytest.mark.parametrize('miter', [False, None])
 def test_sheet_flange_corner_requires_miter(miter):
     feature = _corner_flange()

@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Explain unverified Fusion corner relief refusals for rule and override shapes.
+- Docs: record reproducible relief geometry measurements for Fusion and Inventor in docs/fusion-corner-reliefs.md.
+
 - Map mitered Fusion edge flange corners with rule gaps and round or tear relief; name unsupported shapes and placements.
 - Docs: record the corner API contract and validation in NOTES.md.
 

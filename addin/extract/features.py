@@ -1781,7 +1781,8 @@ def _fill_flange_corner(feature, definition, entry, radius):
     placement = getattr(owner, 'placement' if state else 'twoBendReliefPlacement', None)
     if shape not in (0, 2):
         label = {1: 'square', 3: 'unknown'}.get(shape, 'unavailable')
-        raise Unsupported(prefix + f'relief shape {shape} ({label}) is not mapped')
+        raise Unsupported(prefix + f'relief shape {shape} ({label}) is not mapped: '
+                          'exact relief cut geometry has not been verified')
     if placement != 0:
         raise Unsupported(prefix + f'relief placement {placement} is not mapped')
     gap = _rule_mm(rule, 'gap')
