@@ -1451,7 +1451,8 @@ _FLANGE_DATUMS = {0: 'inner', 1: 'outer', 2: 'tangent'}
 # BendPositionTypes. Only the two positions whose volume and extents were
 # checked against Fusion's own bodies are mapped: Inside is SolidCraft's
 # default (outer virtual sharp on the edge) and Start Edge is the bend starting
-# at the edge. Outside, Tangent to Side and the legacy position stay refused.
+# at the edge. Outside, Tangent to Side and the legacy position stay refused:
+# no Fusion body shows where they put the bend (docs/fusion-bend-positions.md).
 _FLANGE_POSITIONS = {2: 'inside', 3: 'outside'}
 _FLANGE_POSITION_NAMES = {0: 'Legacy', 1: 'Outside', 2: 'Inside', 3: 'Start Edge', 4: 'Tangent to Side'}
 _FLANGE_WIDTH_NAMES = {1: 'symmetric', 2: 'two-sided', 3: 'two-offsets'}
@@ -1699,7 +1700,7 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     position = _FLANGE_POSITIONS.get(int(definition.bendPositionType))
     if position is None:
         label = _FLANGE_POSITION_NAMES.get(int(definition.bendPositionType), str(definition.bendPositionType))
-        raise Unsupported(f'{kind} {name}: bend position {label} is not mapped')
+        raise Unsupported(f'{kind} {name}: bend position {label} is not supported yet')
     datum = _FLANGE_DATUMS.get(int(definition.heightDatumType))
     if datum is None:
         raise Unsupported(f'{kind} {name}: height datum {definition.heightDatumType} is not mapped')

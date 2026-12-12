@@ -42,7 +42,8 @@ Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
   [the two-offsets mapping](docs/fusion-two-offsets-flange.md).
 
 These stop with a named reason instead of an approximate shape: a centered base flange, the
-bend positions Outside, Tangent to Side, and Legacy, a height up to an object, symmetric/two-sided
+bend positions Outside, Tangent to Side, and Legacy
+([why](docs/fusion-bend-positions.md)), a height up to an object, symmetric/two-sided
 widths (not supported yet), flanges on edges that meet at a corner (Fusion's corner
 automatic miter gap and rule corner relief shape and size have no verified exact mapping),
 corner overrides, a bend relief other than Tear where the sheet
