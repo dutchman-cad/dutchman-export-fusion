@@ -9,6 +9,9 @@ All notable changes to this project are listed here.
 - Map two-offsets Straight bend relief through the matching named body rule; refuse overrides and unverified rules.
 - Docs: explain the body rule mapping in docs/fusion-two-offsets-flange.md.
 
+- Export verified Fusion Intersection round corner reliefs as round cuts; refuse overrides, other placements, and sizes below twice the thickness plus bend radius.
+- Docs: record both CLI comparisons in docs/fusion-corner-reliefs.md.
+
 - Export verified Fusion Intersection square corner reliefs as rectangular cuts; retain named refusals for small sizes and unmeasured options.
 - Docs: record the square centre formula and both CLI comparisons in docs/fusion-corner-reliefs.md.
 
@@ -18,7 +21,7 @@ All notable changes to this project are listed here.
 - Docs: explain placement and body identity in docs/fusion-pattern-spacing.md.
 
 - Set Fusion's miter gap on the base flange's rule, so flange corners no longer lose extra material.
-- Say that Fusion's tear and round corner reliefs are not supported yet.
+- Say that Fusion's tear corner relief is not supported yet.
 - Say that a Fusion corner relief at an unsupported placement, such as a round relief at the Vertex, is not supported yet. The message names the feature, relief shape, and placement.
 - Docs: compare the Fusion Vertex round relief with SolidCraft in docs/fusion-corner-reliefs.md.
 - Say that the Fusion edge flange bend positions Outside, Tangent to Side, and Legacy are not supported yet. The message names the feature and position.

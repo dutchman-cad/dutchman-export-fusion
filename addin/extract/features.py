@@ -2033,17 +2033,15 @@ def _fill_flange_corner(feature, definition, entry, radius):
     # These are distinct Fusion enums: zero is No for rules, Tangent for overrides.
     placements = ({0: 'Tangent', 1: 'Intersection', 2: 'Vertex'} if state else
                   {0: 'No', 1: 'Intersection', 2: 'Tangent', 3: 'Vertex'})
-    if placement != (1 if shape == 1 else 0):
+    if placement != (1 if shape == 1 or (shape == 0 and not state) else 0) or (shape == 0 and state):
         label = placements.get(placement, 'unavailable')
         relief = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend'}[shape]
-        raise Unsupported(prefix + f'{relief} relief placement {placement} ({label}) is not supported yet')
+        source = ' as a corner override' if state and placement == 1 else ''
+        raise Unsupported(prefix + f'{relief} relief placement {placement} ({label}){source} is not supported yet')
     if shape == 2:
         # SolidCraft's tear leaves the two bends with a different miter than Fusion's.
         raise Unsupported(prefix + 'tear relief shape 2 is not supported yet: '
                           "SolidCraft's bends at the corner differ from Fusion's")
-    if shape == 0:
-        raise Unsupported(prefix + 'round relief shape 0 is not supported yet: '
-                          'exact relief cut geometry has not been verified')
     gap = _rule_mm(rule, 'gap')
     thickness = _rule_mm(rule, 'thickness')
     k = getattr(rule, 'kFactor', None)
@@ -2061,12 +2059,17 @@ def _fill_flange_corner(feature, definition, entry, radius):
     if entry['parameters'].get('position') == 'material_outside':
         # Corner reliefs were measured with Inside and Start Edge bends only.
         raise Unsupported(prefix + 'a corner relief with bend position Outside is not supported yet')
-    if shape == 1:
+    if shape in (0, 1):
+        relief = 'round' if shape == 0 else 'square'
         if (entry['parameters'].get('position') != 'inside'
                 or entry['parameters'].get('height_from') != 'outer'):
-            raise Unsupported(prefix + 'square relief requires Inside bends and Outer Faces height; not supported yet')
-        if size < thickness + radius:
-            raise Unsupported(prefix + 'square relief smaller than the bend zone is not supported yet')
+            raise Unsupported(prefix + f'{relief} relief requires Inside bends and Outer Faces height; not supported yet')
+    if shape == 1 and size < thickness + radius:
+        raise Unsupported(prefix + 'square relief smaller than the bend zone is not supported yet')
+    # The round size is a diameter; nothing smaller than 2(T+R) has a Fusion measurement.
+    if shape == 0 and size < 2 * (thickness + radius) - 1e-6:
+        raise Unsupported(prefix + 'round relief size smaller than twice the thickness plus bend radius '
+                          'is not supported yet')
     entry['parameters'].update(corner_relief_shape={0: 'round', 1: 'rectangular', 2: 'tear', 3: 'notch'}[shape],
                                corner_relief=size)
     entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
