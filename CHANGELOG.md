@@ -6,6 +6,12 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Classify circular occurrence selections as components; name mixed selection kinds and refuse unsafe assembly replay.
+- Docs: record the component selection schema and assembly identity blocker in NOTES.md.
+
+
+### Formats
+
 - Map mitered Fusion edge flange corners with rule gaps and round or tear relief; name unsupported shapes and placements.
 - Docs: record the corner API contract and validation in NOTES.md.
 

@@ -2020,3 +2020,30 @@ def test_revolve_construction_plane_contact(height, reason):
         assert item['angle_deg'] == pytest.approx(90)
         assert 'to_point_mm' not in item
         validate(model)
+
+
+@pytest.mark.parametrize('count', [1, 2])
+def test_circular_pattern_occurrence_selection(count):
+    from extract.features import extract_circular_pattern
+    seeds = [obj('Occurrence', name='Component:' + str(i + 1)) for i in range(count)]
+    feature = obj('CircularPatternFeature',
+                  inputEntities=NS(count=count, item=lambda i: seeds[i]),
+                  axis=obj('ConstructionAxis', geometry=NS(
+                      direction=pt(0, 0, 1), origin=pt(1, 0, 0))),
+                  quantity=fakes.param(4), totalAngle=fakes.param(-math.pi))
+    entry = extract_circular_pattern(feature, 'p', 'Ring', False, None)
+    assert entry['parameters']['components'] == [e.name for e in seeds]
+    assert entry['parameters']['join'] is False
+    assert entry['parameters']['axis']['origin'] == [10, 0, 0]
+    assert entry['parameters']['reversed'] is True
+
+
+@pytest.mark.parametrize('other', ['JointOrigin', 'BRepBody', 'ExtrudeFeature', 'BRepFace'])
+def test_circular_pattern_mixed_occurrences_name_all_kinds(other):
+    from extract.features import _pattern_selection
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported) as error:
+        _pattern_selection(NS(inputEntities=[obj('Occurrence', name='Seed:1'),
+                                            obj(other, name='Other')]), allow_components=True)
+    assert 'Occurrence' in str(error.value)
+    assert other in str(error.value)

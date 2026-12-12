@@ -961,7 +961,7 @@ def extract_joint(feature, tid, name, suppressed, ctx):
     raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
 
 
-def _pattern_selection(feature):
+def _pattern_selection(feature, allow_components=False):
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
         raise Unsupported('pattern inputEntities unavailable')
@@ -972,13 +972,15 @@ def _pattern_selection(feature):
     refused = []
     if 'BRepFace' in kinds:
         refused.append('face')
-    if 'Occurrence' in kinds:
+    if 'Occurrence' in kinds and not (allow_components and all(k == 'Occurrence' for k in kinds)):
         refused.append('occurrence')
     if refused:
-        raise Unsupported('pattern ' + ' and '.join(refused) + ' selections are not supported; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
+        raise Unsupported('pattern ' + ' and '.join(refused) + ' selections are not supported (mixed or unsupported kinds: ' + ', '.join(sorted(set(kinds))) + '); ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
     if not entities:
         raise Unsupported('pattern requires named seed selections')
-    if all(kind == 'BRepBody' for kind in kinds):
+    if allow_components and all(kind == 'Occurrence' for kind in kinds):
+        key = 'components'
+    elif all(kind == 'BRepBody' for kind in kinds):
         key = 'bodies'
     elif all(kind.endswith('Feature') for kind in kinds):
         key = 'features'
@@ -1043,7 +1045,7 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
 
 def extract_circular_pattern(feature, tid, name, suppressed, ctx):
     import math
-    params = _pattern_selection(feature)
+    params = _pattern_selection(feature, allow_components=True)
     if bool(getattr(feature, 'isSymmetric', False)):
         raise Unsupported('circular pattern symmetric distribution')
     direction, origin = _pattern_axis(feature.axis)

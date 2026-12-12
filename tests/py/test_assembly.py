@@ -450,3 +450,24 @@ def test_timeline_ownership_exception_refuses_only_named_item(failure):
     part = next(iter(model['assembly']['documents'].values()))
     assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude']
     assert design.timeline.markerPosition == marker
+
+
+def test_component_ring_refuses_duplicate_evaluated_placements():
+    from test_extract import obj, pt
+    design, leaf = assembly_design()
+    seed = obj('Occurrence', name='Block:1')
+    pattern = obj('CircularPatternFeature', parentComponent=design.rootComponent,
+                  inputEntities=[seed], quantity=fakes.param(4),
+                  totalAngle=fakes.param(6.283185307179586),
+                  axis=obj('ConstructionAxis', geometry=NS(
+                      direction=pt(0, 0, 1), origin=pt(0, 0, 0))))
+    entries = list(design.timeline._items) if hasattr(design.timeline, '_items') else [
+        design.timeline.item(i) for i in range(design.timeline.count)]
+    entries.append(fakes.timeline_object(pattern, 'Ring'))
+    design.timeline = fakes.Timeline(entries)
+    model = extract_design(fakes.fake_app(), design)
+    root_part = next(d for d in model['assembly']['documents'].values()
+                     if d['source']['document'] == 'Root')
+    entry = root_part['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'generated occurrence identities' in entry['reason']
