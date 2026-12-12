@@ -2061,14 +2061,16 @@ def test_corner_weld_names(shape, label, override):
     assert f'({label})' in entry['reason']
 
 
-def test_trim_to_bend_measured_configuration():
+@pytest.mark.parametrize('override', [False, True])
+def test_trim_to_bend_measured_configuration_refused(override):
     feature = _corner_flange(3)
     rule = feature.parentComponent.activeSheetMetalRule
     rule.thickness = fakes.param(.2)
     rule.bendRadius = fakes.param(.1)
     rule.gap = fakes.param(.05)
     feature.definition.distance = fakes.param(2)
+    if override:
+        feature.twoBendCornerOverride = _override(True, shape=3, placement=0)
     entry = _flange_entry(feature)
-    assert entry['kind'] == 'sheet_flange', entry
-    assert entry['parameters']['corner_relief_shape'] == 'notch'
-    assert entry['parameters']['corner_relief'] == 3
+    assert entry['kind'] == 'unsupported', entry
+    assert 'trim-to-bend corner relief is not mapped yet' in entry['reason']

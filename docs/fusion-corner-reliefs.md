@@ -57,7 +57,7 @@ The emitter consumes the normalized relief fields, not Fusion placement enums.
 
 SolidCraft 0.61.0 replay: 100 × 60 mm base, T=2, R=1, gap=0.5,
 K=0.44 (default), two adjacent inside 90° flanges, outer height 20 mm.
-The shared golden is `tests/golden/fusion_trim_to_bend.solidcraft.json`.
+The F08c probe is retained here as an observation.
 Fusion reports 17305.6 mm³ and 24 BRep faces (volume rounded by the probe).
 
 | SolidCraft option | Size mm | Volume mm³ | Kernel faces | Reported faces |
@@ -81,10 +81,35 @@ R − gap(1 + 1/√2); it is a diagonal miter clearance, not a K allowance.
 These observations establish the measured configuration, not a general
 formula across arbitrary bend angles or rule dimensions.
 
-Trim-to-bend maps to notch with size T+R only for the measured T, R,
-gap, inside position, outer height, 90° angle, and rule placement No.
-Other configurations and overrides retain a named refusal. Square and weld
-reliefs remain refused. Existing round and tear mappings remain unchanged.
-`tests/py/test_trim_to_bend.py` checks volume, kernel topology, and wall ends
-when `SOLIDCRAFT_CLI` points to the released CLI. Measurement artifacts stay
-under `.lane/corner-measurements/`.
+Trim-to-bend corner relief is refused until the relation is shown across sizes.
+Square and weld reliefs remain refused. Existing round and tear mappings remain
+unchanged. The F08c measurements above do not establish a general mapping.
+
+## Size and angle observations
+
+Run a synthetic 100 × 60 mm inside flange with notch size T+R:
+
+```sh
+python3 scripts/measure-corner-reliefs.py /path/to/solidcraft-cli --T 2 --R 2 --gap 0.5 --height 20 --angle 120
+```
+
+Without `--T` the script retains the original four-shape comparison mode.
+The following SolidCraft 0.61.0 replays all exit 0 with one closed body.
+They await comparison with the corresponding Fusion variants.
+Wall-end clearance is measured in the base XY plane from the original
+x=100 or y=60 boundary to the corresponding named wall-end face centroid.
+Both clearances agree in these symmetric fixtures. At 120° this projected
+measurement includes the sloped wall's centroid position; it is not a minimum
+three-dimensional distance between walls. Kernel faces are 24 and reported
+faces are 20 in every row. Artifacts stay under `.lane/corner-measurements/`.
+
+| T mm | R mm | Gap mm | Height mm | Angle ° | Notch volume mm³ | Wall-end clearance mm (x and y) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2.0 | 2.0 | 0.5 | 20.0 | 90.0 | 17153.938832961 | 2.353553391 |
+| 2.0 | 2.0 | 0.5 | 20.0 | 120.0 | 15437.394114974 | 8.817655006 |
+| 3.0 | 1.0 | 0.5 | 20.0 | 90.0 | 25276.766686935 | 3.353553391 |
+| 3.0 | 1.0 | 0.5 | 20.0 | 120.0 | 22629.044484344 | 9.683680409 |
+| 2.0 | 1.0 | 1.0 | 20.0 | 90.0 | 17281.527276082 | 2.707106781 |
+| 2.0 | 1.0 | 1.0 | 20.0 | 120.0 | 15864.377276840 | 8.738195695 |
+| 2.0 | 1.0 | 0.5 | 30.0 | 90.0 | 20411.426770962 | 2.353553391 |
+| 2.0 | 1.0 | 0.5 | 30.0 | 120.0 | 18501.888910927 | 10.884642304 |

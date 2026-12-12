@@ -1780,19 +1780,11 @@ def _fill_flange_corner(feature, definition, entry, radius):
     owner = override if state else rule
     shape = getattr(owner, 'shape' if state else 'twoBendReliefShape', None)
     placement = getattr(owner, 'placement' if state else 'twoBendReliefPlacement', None)
-    # Trim-to-bend is verified only for the measured synthetic configuration.
-    trim = (shape == 3 and not state and placement == 0
-            and _rule_mm(rule, 'thickness') == 2 and radius == 1
-            and _rule_mm(rule, 'gap') == .5
-            and entry['parameters']['height_from'] == 'outer'
-            and not entry['parameters']['flip']
-            and entry['parameters']['height'] == 20
-            and entry['parameters']['angle'] == 90
-            and entry['parameters']['position'] == 'inside')
-    if shape not in (0, 2) and not trim:
+    if shape not in (0, 2):
         label = {0: 'round', 1: 'square', 2: 'tear', 3: 'trim-to-bend',
                  4: 'linear weld', 5: 'arc weld', 6: 'laser weld'}.get(shape, 'unavailable')
-        raise Unsupported(prefix + f'relief shape {shape} ({label}) is not mapped: '
+        raise Unsupported(prefix + ('trim-to-bend corner relief is not mapped yet; ' if shape == 3 else '')
+                          + f'relief shape {shape} ({label}) is not mapped: '
                           'exact relief cut geometry has not been verified')
     # These are distinct Fusion enums: zero is No for rules, Tangent for overrides.
     placements = ({0: 'Tangent', 1: 'Intersection', 2: 'Vertex'} if state else
@@ -1805,14 +1797,14 @@ def _fill_flange_corner(feature, definition, entry, radius):
     k = getattr(rule, 'kFactor', None)
     # Tear has no size in Fusion. The positive carrier required by the shared
     # model is unused by SolidCraft's tear relief.
-    size = thickness + radius if trim else thickness if shape == 2 else _rule_mm(owner, 'size' if state else 'twoBendReliefSize')
+    size = thickness if shape == 2 else _rule_mm(owner, 'size' if state else 'twoBendReliefSize')
     for label, value, positive in (('gap', gap, False), ('thickness', thickness, True),
                                    ('relief size', size, True)):
         if value is None or not math.isfinite(value) or (value <= 0 if positive else value < 0):
             raise Unsupported(prefix + f'{label} {value} is unavailable or invalid')
     if k is None or not math.isfinite(k) or not 0 <= k <= 1:
         raise Unsupported(prefix + f'kFactor {k} is unavailable or invalid')
-    entry['parameters'].update(corner_relief_shape='notch' if trim else 'round' if shape == 0 else 'tear',
+    entry['parameters'].update(corner_relief_shape='round' if shape == 0 else 'tear',
                                corner_relief=size)
     entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
                                 unfold_method='k_factor', bend_relief_shape='tear', gap=gap)
