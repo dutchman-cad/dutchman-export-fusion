@@ -1742,6 +1742,33 @@ def test_hem_named_type_refusals(kind):
     assert all(text in entry['reason'] for text in ('HemFeature', 'Hem1', str(kind)))
 
 
+def _hem_edge(**changes):
+    attrs = dict(pointOnEdge=pt(2, 0, .2), geometry=obj('Line3D'))
+    attrs.update(changes)
+    return obj('BRepEdge', **attrs)
+
+
+@pytest.mark.parametrize('changes, reason', [
+    (dict(isFullLength=False), 'partial or unavailable hem width is not mapped'),
+    (dict(isFullLength=None), 'partial or unavailable hem width is not mapped'),
+    (dict(definition=None), 'definition is unavailable'),
+    (dict(edges=[]), 'resolved hem edges are unavailable'),
+    (dict(edges=None), 'resolved hem edges are unavailable'),
+    (dict(edges=[obj('BRepFace', pointOnEdge=pt(2, 0, .2), geometry=obj('Line3D'))]),
+     'hem edge is not a resolved BRepEdge'),
+    (dict(edges=[_hem_edge(pointOnEdge=None)]), 'hem edge is not a resolved BRepEdge'),
+    (dict(edges=[_hem_edge(geometry=obj('Arc3D'))]),
+     'curved or unavailable hem edge geometry is not mapped'),
+    (dict(edges=[_hem_edge(), _hem_edge(geometry=None)]),
+     'curved or unavailable hem edge geometry is not mapped'),
+])
+def test_hem_refuses_width_definition_and_edges(changes, reason):
+    design, _ = box_design([fakes.timeline_object(_hem(**changes), 'Hem1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'] == 'HemFeature Hem1: ' + reason
+
+
 @pytest.mark.parametrize('read', ['missing', 'none', 'raises'])
 def test_hem_unreadable_type_refuses_without_inventing_a_kind(read):
     feature = _hem(hemType=None)
