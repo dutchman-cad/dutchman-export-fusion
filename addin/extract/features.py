@@ -43,6 +43,30 @@ def _target_point(definition):
     return units.point3_mm(point)
 
 
+def _revolve_target_point(definition):
+    """Read point targets without substituting a plane's arbitrary origin."""
+    extent = type_name(definition)
+    try:
+        target = getattr(definition, "entity", None)
+        if target is None:
+            target = getattr(definition, "toEntity", None)
+    except RuntimeError:
+        raise Unsupported(f"revolve extent {extent}: target entity is unavailable before the feature") from None
+    kind = type_name(target) or ("missing target" if target is None else "unknown target kind")
+    prefix = f"revolve extent {extent}: target {kind}"
+    try:
+        return _target_point(definition)
+    except RuntimeError:
+        raise Unsupported(prefix + ": evaluated geometry is unavailable before the feature") from None
+    except Unsupported as exc:
+        if "offset" in str(exc):
+            raise Unsupported(prefix + ": " + str(exc)) from None
+        raise Unsupported(
+            prefix + ": to-object face or plane termination has no evaluated point for the "
+            "SolidCraft point-target mapping; planes require a plane through the revolve axis"
+        ) from None
+
+
 def _profile_refs(profile_or_collection, ctx):
     """Return (sketch timeline id, [profile refs]) for one or more profiles."""
     profiles = items(profile_or_collection)
@@ -338,18 +362,10 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
-    if type_name(definition) == "OneSideToExtentDefinition":
-        try:
-            _target_point(definition)
-        except Unsupported:
-            raise Unsupported(
-                "revolve extent OneSideToExtentDefinition: to-object face or plane "
-                "termination is not supported by the SolidCraft point-target mapping"
-            )
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
         return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
                 "sketch": sketch_id, "profiles": refs, "axis": axis_model,
-                "to_point_mm": _target_point(definition), "angle_deg": 360,
+                "to_point_mm": _revolve_target_point(definition), "angle_deg": 360,
                 "operation": operation, "body_name": _body_name(feature)}
     extent_name = type_name(definition)
     if extent_name and extent_name not in (

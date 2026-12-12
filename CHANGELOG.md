@@ -6,6 +6,11 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Name the target kind when a to-entity revolve has no evaluated point.
+- Docs: describe target lookup and plane refusals in docs/fusion-revolve-to-entity.md.
+
+### Formats
+
 - Export standalone open-line contour flanges with distance widths and sheet rule values; refuse edge attachments by name.
 - Docs: record contour API assumptions and mapping limits in docs/fusion-bundle-6.md.
 
