@@ -14,6 +14,7 @@ All notable changes to this project are listed here.
 - Docs: record reproducible relief geometry measurements for Fusion and Inventor in docs/fusion-corner-reliefs.md.
 - Classify circular occurrence selections as components; name mixed selection kinds and refuse unsafe assembly replay.
 - Docs: record the component selection schema and assembly identity blocker in NOTES.md.
+
 ### Formats
 
 - Map mitered Fusion edge flange corners with rule gaps and round or tear relief; name unsupported shapes and placements.
@@ -23,6 +24,7 @@ All notable changes to this project are listed here.
 - Docs: describe the solver and named refusals in docs/fusion-revolve-to-entity.md.
 - Name the target kind when a to-entity revolve has no evaluated point.
 - Docs: describe target lookup and plane refusals in docs/fusion-revolve-to-entity.md.
+
 ### Formats
 
 - Export standalone open-line contour flanges with distance widths and sheet rule values; refuse edge attachments by name.
@@ -38,7 +40,9 @@ All notable changes to this project are listed here.
 - Accept short Fusion thin-extrude wall enum members and report missing or
   unknown wall locations precisely while preserving centered thickness.
 - Docs: explain thin-wall API assumptions and exact mapping limits in NOTES.md.
+
 ### History
+
 - Map single hems using the verified Fusion outer-apex length datum.
 - Docs: derive the exact hem conversion in docs/fusion-hem.md.
 
@@ -114,7 +118,6 @@ All notable changes to this project are listed here.
   edges, and non-positive second distances or angles keep named refusals.
 - Docs: list the chamfer kinds and their face rule in README.md.
 
-
 ### Formats
 
 - Preserve base sheet body names and refuse unfold/refold when the input body identity is not established.
@@ -122,31 +125,35 @@ All notable changes to this project are listed here.
 
 - The shared emitter writes whole-sheet unfold and refold steps, so an exporter can map a sheet-metal unfold that covers every bend.
 
-
 ### History
 
 - Map explicit full-edge single hems to sheet.hem with outer-face length, inner-radius gap, and flip. Refuse rolled, teardrop, double, and partial hems by name.
 - Docs: describe the hem contract and pending Fusion API verification in docs/fusion-hem.md and README.md.
+
 ### Formats
 
 - Identify the splitting tool type when refusing split-face features. Report a
   named reason if the tool type cannot be read.
 - Docs: describe the split-face limitation in README.md.
+
 ### Formats
 
 - Refuse non-free loft end conditions with their section location and required
   evaluation instead of mapping continuity numbers to a different reference.
 - Docs: describe loft end limitations in README.md and API verification in docs/fusion-bundle-6.md.
+
 ### Formats
 
 - Give to-object revolve extents a precise surface-termination refusal instead of a generic extent blocker.
 - Docs: describe supported revolve extents and the to-object limitation in README.md.
+
 ### History
 
 - Distinguish unsupported face, occurrence, and unknown pattern selections.
   Refuse mixed body/feature selections explicitly and preserve feature-only
   and body-only patterns.
 - Docs: document pattern selection boundaries and validation in docs/fusion-bundle-6.md.
+
 ### History
 
 - Name the SolidCraft limitation when refusing independent tapers on two through-all
@@ -155,11 +162,13 @@ All notable changes to this project are listed here.
 
 - Map slider X/Y joint-frame axes and signed travel limits; name unsupported custom directions and non-Z origin adjustments precisely.
 - Docs: describe slider mappings and remaining verification in docs/fusion-bundle-6.md.
+
 ### Formats
 
 - Export ANSI Unified thread designations, classes, handedness, and modeled or cosmetic settings.
 - Read cylindrical thread face selections defensively and name unavailable selections.
 - Docs: describe thread coverage and live Fusion verification limits in README.md.
+
 ### History
 
 - Clarify the G2 fillet refusal: exact Fusion section and radius mapping to
@@ -172,7 +181,6 @@ All notable changes to this project are listed here.
 - Skip suppressed joints with an Info note and name unavailable joint API members.
   Planar root-component endpoints identify the missing root-local frame mapping.
 - Docs: describe planar joint limitations and suppressed joint handling in README.md.
-
 
 ### Assemblies
 

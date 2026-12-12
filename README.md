@@ -27,6 +27,7 @@ refused because SolidCraft's linear end scale is a different operation. Guide
 rails, guide surfaces, partial paths, two-sided paths, and other orientations
 retain named refusals. Synthetic command scripts validate the supported path forms;
 real Fusion fixture reruns are still needed to confirm the affected designs.
+
 ## Sheet metal
 
 Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
