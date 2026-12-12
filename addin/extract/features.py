@@ -1818,29 +1818,41 @@ def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
 
 
 def extract_sheet_hem(feature, tid, name, suppressed, ctx):
-    """Map explicit full-edge single hems without inferring missing options."""
+    """Convert Fusion's outer-apex dimension to the return leg's flat length."""
     prefix = f'HemFeature {name}: '
     hem_type = getattr(feature, 'hemType', None)
     if str(hem_type) != 'single':
-        raise Unsupported(prefix + f'hem type {hem_type} is not mapped (single only; rolled, teardrop, and double refused)')
-    required = ('edges', 'length', 'bendRadius', 'isDirectionFlipped', 'isFullLength')
-    missing = [key for key in required if getattr(feature, key, None) is None]
-    if missing:
-        raise Unsupported(prefix + 'hem options unavailable: ' + ', '.join(missing))
-    if feature.isFullLength is not True:
-        raise Unsupported(prefix + 'partial hem is not mapped')
-    edges = items(feature.edges)
+        raise Unsupported(prefix + f'hem type {hem_type} is not mapped; only single hems are supported')
+    if getattr(feature, 'isFullLength', None) is not True:
+        raise Unsupported(prefix + 'partial or unavailable hem width is not mapped')
+    definition = getattr(feature, 'definition', None)
+    if definition is None:
+        raise Unsupported(prefix + 'definition is unavailable')
+    values = [param_value(getattr(definition, key, None), None) for key in ('length', 'gap')]
+    if any(value is None for value in values):
+        raise Unsupported(prefix + 'definition length or gap is unavailable')
+    length, gap = [units.cm_to_mm(value) for value in values]
+    rule = _sheet_rule(feature)
+    thickness = _rule_mm(rule, 'thickness') if rule is not None else None
+    if (thickness is None or not all(math.isfinite(v) for v in (length, gap, thickness))
+            or thickness <= 0 or gap < 0):
+        raise Unsupported(prefix + 'invalid or unavailable sheet thickness or hem gap')
+    length -= thickness + gap / 2
+    if length <= 0:
+        raise Unsupported(prefix + 'length is at or below the outer bend radius')
+    flip = getattr(definition, 'isFlipped', None)
+    if flip is None:
+        raise Unsupported(prefix + 'definition.isFlipped is unavailable')
+    edges = items(getattr(feature, 'edges', None))
     if not edges:
-        raise Unsupported(prefix + 'no resolved hem edges')
+        raise Unsupported(prefix + 'resolved hem edges are unavailable')
     points = []
     for edge in edges:
         if type_name(edge) != 'BRepEdge' or getattr(edge, 'pointOnEdge', None) is None:
-            raise Unsupported(prefix + 'hem edge pick is not a resolved edge')
+            raise Unsupported(prefix + 'hem edge is not a resolved BRepEdge')
+        geometry = getattr(edge, 'geometry', None)
+        if type_name(geometry) != 'Line3D':
+            raise Unsupported(prefix + 'curved or unavailable hem edge geometry is not mapped')
         points.append(units.point3_mm(edge.pointOnEdge))
-    length = units.cm_to_mm(param_value(feature.length))
-    radius = units.cm_to_mm(param_value(feature.bendRadius))
-    if not math.isfinite(length) or not math.isfinite(radius) or length <= 0 or radius < 0:
-        raise Unsupported(prefix + 'invalid length or bend radius')
     return _native_item(tid, name, suppressed, 'sheet_hem',
-                        dict(name=name, edges=points, length=length, gap=2 * radius,
-                             flip=bool(feature.isDirectionFlipped)))
+                        dict(name=name, edges=points, length=length, gap=gap, flip=bool(flip)))

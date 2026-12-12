@@ -199,11 +199,9 @@ refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape
 approximation.
 
-Single full-edge hems with explicit supported options export as `sheet_hem`
-(`sheet.hem`): length reaches the outer face, gap is twice the inner radius,
-and flip preserves direction. Rolled, teardrop, double, and partial hems retain
-named refusals. See [the hem mapping contract](docs/fusion-hem.md), including
-the pending live Fusion API verification.
+Single, closed, and open hems retain a named refusal until Fusion's length
+measurement datum is verified. Rolled, teardrop, and double hems retain named
+type refusals. See [the hem derivation](docs/fusion-hem.md).
 
 Split-face features currently stop with a named refusal identifying the splitting
 tool's Fusion type. Exact tool projection, extension, and target-face selection

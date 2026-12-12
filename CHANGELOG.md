@@ -28,6 +28,9 @@ All notable changes to this project are listed here.
 - Accept short Fusion thin-extrude wall enum members and report missing or
   unknown wall locations precisely while preserving centered thickness.
 - Docs: explain thin-wall API assumptions and exact mapping limits in NOTES.md.
+### History
+- Map single hems using the verified Fusion outer-apex length datum.
+- Docs: derive the exact hem conversion in docs/fusion-hem.md.
 
 ### Assemblies
 
