@@ -24,6 +24,24 @@ The add-in retains `feature.edges` as its edge source. It does not access
 `definition.hemEdge`, which fails outside feature editing in the live dump.
 See NOTES.md for the remaining unverified API boundary.
 
+## Unreadable hem type
+
+Bundle 7 reports ten hems for which the `feature.hemType` lookup returns
+`None` (including the case where the property is absent). This is an unreadable
+type, not evidence of a Fusion hem kind named "None". Missing properties,
+null values, and API property read failures now produce the named refusal
+`HemFeature <name>: hem type could not be read; not supported yet`.
+
+The available local API evidence does not establish whether these features
+are single, rolled, or another kind, or whether a definition copy provides a
+reliable discriminator on this Fusion build. No fallback to definition fields
+or inference from length and gap is made: those dimensions alone do not prove
+an exact shape. A live API inspection is still needed to establish that mapping.
+Readable unsupported kinds continue to name the option in their refusal.
+Fake-object checks cover all three unreadable cases, a definition that claims
+`single` despite an unreadable feature type, supported single hems, and readable
+unsupported kinds.
+
 ## Synthetic checks
 
 The former unknown-datum refusal test now asserts exact conversion for zero

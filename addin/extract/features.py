@@ -1852,9 +1852,16 @@ def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
 def extract_sheet_hem(feature, tid, name, suppressed, ctx):
     """Convert Fusion's outer-apex dimension to the return leg's flat length."""
     prefix = f'HemFeature {name}: '
-    hem_type = getattr(feature, 'hemType', None)
+    # A missing/failed API read is not a hem kind. In particular, length and
+    # gap on the definition do not prove that this is a single hem.
+    try:
+        hem_type = getattr(feature, 'hemType', None)
+    except Exception:
+        hem_type = None
+    if hem_type is None:
+        raise Unsupported(prefix + 'hem type could not be read; not supported yet')
     if str(hem_type) != 'single':
-        raise Unsupported(prefix + f'hem type {hem_type} is not mapped; only single hems are supported')
+        raise Unsupported(prefix + f'hem type {hem_type} is not supported yet; only single hems are supported')
     if getattr(feature, 'isFullLength', None) is not True:
         raise Unsupported(prefix + 'partial or unavailable hem width is not mapped')
     definition = getattr(feature, 'definition', None)
