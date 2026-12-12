@@ -1455,6 +1455,7 @@ _FLANGE_DATUMS = {0: 'inner', 1: 'outer', 2: 'tangent'}
 _FLANGE_POSITIONS = {2: 'inside', 3: 'outside'}
 _FLANGE_POSITION_NAMES = {0: 'Legacy', 1: 'Outside', 2: 'Inside', 3: 'Start Edge', 4: 'Tangent to Side'}
 _FLANGE_WIDTH_NAMES = {1: 'symmetric', 2: 'two-sided', 3: 'two-offsets'}
+_FLANGE_FULL, _FLANGE_TWO_OFFSETS = 0, 3
 # BendReliefShapes, with names for the refusal text.
 _RELIEF_TEAR = 1
 _RELIEF_NAMES = {0: 'Straight', 1: 'Tear', 2: 'Round'}
@@ -1709,12 +1710,13 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     edge_defs = items(definition.edgeDefinitions)
     if not edge_defs:
         raise Unsupported(f'{kind} {name}: no resolved flange edges')
-    points, ends, edges = [], [], []
+    points, ends, edges, widths = [], [], [], []
     for edge_def in edge_defs:
         width = int(getattr(edge_def, 'widthType', -1))
-        if width != 0:
+        if width not in (_FLANGE_FULL, _FLANGE_TWO_OFFSETS):
             raise Unsupported(f'{kind} {name}: a {_FLANGE_WIDTH_NAMES.get(width, "partial")} width flange '
-                              'is not mapped; only the full edge width is')
+                              'is not supported yet; only the full edge and two-offsets widths are')
+        widths.append(width)
         edge = getattr(edge_def, 'edge', None)
         if edge is None or type_name(edge) != 'BRepEdge' or getattr(edge, 'pointOnEdge', None) is None:
             raise Unsupported(f'{kind} {name}: flange edge pick is not a resolved edge')
@@ -1753,6 +1755,13 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
     else:
         rule = _sheet_rule(feature)
         shape = int(getattr(rule, 'reliefShape', -1)) if rule is not None else -1
+    partial = _FLANGE_TWO_OFFSETS in widths
+    if partial and meeting:
+        raise Unsupported(f'{kind} {name}: a two-offsets width on flange edges that meet at a corner '
+                          'is not supported yet')
+    if partial and shape != _RELIEF_TEAR:
+        raise Unsupported(f'{kind} {name}: a two-offsets width with bend relief '
+                          f'{_RELIEF_NAMES.get(shape, "shape " + str(shape))} is not supported yet; only Tear is')
     if shape != _RELIEF_TEAR:
         # A relief is only cut where the sheet runs on past the bend's end. With the
         # flange on a full edge ending at free corners of the sheet there is none,
@@ -1767,9 +1776,168 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
              position=position, height_from=datum, flip=bool(definition.isFlipped),
              bend_relief_shape='tear')
     entry = _native_item(tid, name, suppressed, 'sheet_flange', p)
+    if partial:
+        entry['_width'] = _flange_width_picks(f'{kind} {name}: a two-offsets width', feature, edges, radius)
     if meeting:
         _fill_flange_corner(feature, definition, entry, radius)
     return entry
+
+
+def _xyz_mm(point):
+    return [units.cm_to_mm(getattr(point, axis)) for axis in ('x', 'y', 'z')]
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _sub(a, b):
+    return [x - y for x, y in zip(a, b)]
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _flange_width_picks(prefix, feature, edges, radius):
+    """What a partial width needs from the model as it stands before the flange."""
+    rule = _sheet_rule(feature)
+    thickness = _rule_mm(rule, 'thickness') if rule is not None else None
+    if thickness is None or thickness <= 0:
+        raise Unsupported(f'{prefix} is not supported yet without the sheet metal rule thickness')
+    picks = []
+    for edge in edges:
+        start, end = _xyz_mm(edge.startVertex.geometry), _xyz_mm(edge.endVertex.geometry)
+        # The wall face is the thin one at the edge; the other face is the sheet's plate face.
+        wall = _wall_normal(edge)
+        plate = None
+        faces = items(getattr(edge, 'faces', None))
+        if wall is not None:
+            face = max(faces, key=lambda f: f.area)
+            evaluator = getattr(face, 'evaluator', None)
+            if evaluator is not None:
+                ok, normal = evaluator.getNormalAtPoint(edge.pointOnEdge)
+                plate = [normal.x, normal.y, normal.z] if ok else None
+        picks.append(dict(start=start, end=end, wall=wall, plate=plate))
+    return dict(picks=picks, radius=radius, thickness=thickness)
+
+
+def _bend_span(prefix, faces, picks, index, radius, thickness):
+    """The stretch of one edge the new bend covers, in mm from the edge's start."""
+    def axis_distance(point, pick):
+        along = _sub(pick['end'], pick['start'])
+        offset = _sub(point, pick['start'])
+        t = _dot(offset, along) / _dot(along, along)
+        foot = _sub(offset, [t * c for c in along])
+        return math.sqrt(_dot(foot, foot))
+
+    pick = picks[index]
+    along = _sub(pick['end'], pick['start'])
+    length = math.sqrt(_dot(along, along))
+    along = [c / length for c in along]
+    wanted = [r for r in (radius, radius + thickness) if r > 1e-6]
+    spans = {r: [] for r in wanted}
+    for face in faces:
+        surface = getattr(face, 'geometry', None)
+        if surface is None or type_name(surface) != 'Cylinder':
+            continue
+        axis = [surface.axis.x, surface.axis.y, surface.axis.z]
+        if math.sqrt(_dot(_cross(axis, along), _cross(axis, along))) > 1e-6:
+            continue
+        match = [r for r in wanted if abs(units.cm_to_mm(surface.radius) - r) < 1e-4]
+        origin = _xyz_mm(surface.origin)
+        if not match or min(range(len(picks)), key=lambda i: axis_distance(origin, picks[i])) != index:
+            continue
+        stations = [_dot(_sub(_xyz_mm(v.geometry), pick['start']), along) for v in items(face.vertices)]
+        if stations:
+            spans[match[0]].append((min(stations), max(stations)))
+    found = [span for r in wanted for span in spans[r]]
+    if not all(spans.values()) or any(abs(a - b) > 1e-3 for span in found for a, b in zip(span, found[0])):
+        raise Unsupported(f'{prefix} is not supported yet where the bend faces do not give one stretch of the edge')
+    low, high = found[0]
+    if low < -1e-3 or high > length + 1e-3 or high - low <= 1e-3:
+        raise Unsupported(f'{prefix} is not supported yet where the bend runs past its edge')
+    return [round(max(low, 0.0), 6), round(max(length - high, 0.0), 6)]
+
+
+def _starts_at_edge_start(prefix, pick, thickness, ctx):
+    """True when SolidCraft's start of this edge is Fusion's start vertex.
+
+    SolidCraft measures start_setback from the end met first walking along the edge with
+    the sheet on the left, seen from the side the base flange's thickness grew to.
+    """
+    refused = f'{prefix} with unequal offsets is not supported yet except on the outline of a base flange'
+    if pick['wall'] is None or pick['plate'] is None:
+        raise Unsupported(refused)
+    found = set()
+    for base in ctx.sheet_bases:
+        sketch = ctx.sketch_entries.get(base['sketch'])
+        if sketch is None or abs(base['thickness_mm'] - thickness) > 1e-6:
+            continue
+        plane = sketch['plane']
+        x, y = plane['x_dir'], plane['y_dir']
+        normal = _cross(x, y)
+        flat = []
+        for key in ('start', 'end'):
+            offset = _sub(pick[key], plane['origin'])
+            flat.append((_dot(offset, x), _dot(offset, y), _dot(offset, normal)))
+        height = flat[0][2]
+        facing = _dot(pick['plate'], normal)
+        if abs(flat[1][2] - height) > 1e-3 or abs(abs(facing) - 1) > 1e-6:
+            continue
+        # An edge on the sketch plane has its plate face looking away from the growth
+        # direction; an edge a thickness away has it looking along it.
+        if abs(height) <= 1e-3:
+            up = -1 if facing > 0 else 1
+        elif abs(abs(height) - thickness) <= 1e-3 and (height > 0) == (facing > 0):
+            up = 1 if facing > 0 else -1
+        else:
+            continue
+        if not any(_on_segment(flat, line) for line in sketch['lines'] if not line['construction']):
+            continue
+        inward = [-c for c in pick['wall']]
+        walk = _dot(_cross(inward, [up * c for c in normal]), _sub(pick['end'], pick['start']))
+        if abs(walk) > 1e-6:
+            found.add(walk > 0)
+    if len(found) != 1:
+        raise Unsupported(refused)
+    return found.pop()
+
+
+def _on_segment(points, line):
+    a, b = line['start'], line['end']
+    along = [b[0] - a[0], b[1] - a[1]]
+    length = math.hypot(*along)
+    if length <= 1e-6:
+        return False
+    for point in points:
+        offset = [point[0] - a[0], point[1] - a[1]]
+        station = (offset[0] * along[0] + offset[1] * along[1]) / length
+        across = (offset[0] * along[1] - offset[1] * along[0]) / length
+        if abs(across) > 1e-3 or station < -1e-3 or station > length + 1e-3:
+            return False
+    return True
+
+
+def fill_sheet_flange_width(feature, entry, ctx):
+    """Read a two-offsets width from the bend Fusion built, just after the feature.
+
+    Measuring the bend faces gives the two setbacks in geometric terms, so they do not
+    depend on how the Fusion definition names or signs its offsets.
+    """
+    data = entry.pop('_width')
+    prefix = f"{type_name(feature)} {entry['name']}: a two-offsets width"
+    picks, radius, thickness = data['picks'], data['radius'], data['thickness']
+    faces = items(getattr(feature, 'faces', None))
+    setbacks = []
+    for index, pick in enumerate(picks):
+        near, far = _bend_span(prefix, faces, picks, index, radius, thickness)
+        if abs(near - far) > 1e-4 and not _starts_at_edge_start(prefix, pick, thickness, ctx):
+            near, far = far, near
+        setbacks.append((near, far))
+    if any(abs(a - b) > 1e-4 for pair in setbacks for a, b in zip(pair, setbacks[0])):
+        raise Unsupported(f'{prefix} that differs between the edges of one flange is not supported yet')
+    entry['parameters'].update(start_setback=setbacks[0][0], end_setback=setbacks[0][1])
 
 
 def _fill_flange_corner(feature, definition, entry, radius):

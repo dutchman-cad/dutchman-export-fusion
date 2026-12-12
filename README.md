@@ -37,10 +37,13 @@ Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange`:
 - An **edge flange** on one or more full edges becomes an edge flange with its height, the
   height datum (inner faces, outer faces, tangent to bend), angle, bend radius (the rule's, or
   the feature's override), flip, and the bend position Inside or Start Edge.
+- A **two-offsets width** becomes the edge flange's start and end setbacks, measured from the
+  bend Fusion built. Unequal offsets need the edge to be on the outline of a base flange. See
+  [the two-offsets mapping](docs/fusion-two-offsets-flange.md).
 
 These stop with a named reason instead of an approximate shape: a centered base flange, the
-bend positions Outside, Tangent to Side, and Legacy, a height up to an object, partial widths
-(symmetric, two-sided, two offsets), flanges on edges that meet at a corner (Fusion's corner
+bend positions Outside, Tangent to Side, and Legacy, a height up to an object, symmetric/two-sided
+widths (not supported yet), flanges on edges that meet at a corner (Fusion's corner
 automatic miter gap and rule corner relief shape and size have no verified exact mapping),
 corner overrides, a bend relief other than Tear where the sheet
 runs on past the bend, and the contour flange, hems, bends, unfold, refold, flat pattern, and

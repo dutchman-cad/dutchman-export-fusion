@@ -124,10 +124,17 @@ def _extract_timeline(design, ctx):
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_face_rule(entity, entry)
+                    ctx.sheet_bases.append(entry)
                 if entry.get("kind") == "sheet_contour" and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_contour_rule(entity, entry)
+                if "_width" in entry and not suppressed:
+                    # The bend the width is measured from only exists after the feature.
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    features.fill_sheet_flange_width(entity, entry, ctx)
+                entry.pop("_width", None)
                 if entry.get("kind") == "split" and not suppressed:
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")

@@ -555,6 +555,8 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         "name",
         "corner_relief_shape",
         "corner_relief",
+        "start_setback",
+        "end_setback",
     ];
     if p.as_object()
         .ok_or("flange: parameters must be an object")?
@@ -562,6 +564,14 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         .any(|k| !allowed.contains(&k.as_str()))
     {
         return Err("flange: unrecognized parameter override".into());
+    }
+    let setbacks = [p.get("start_setback"), p.get("end_setback")];
+    if setbacks.iter().any(Option::is_some)
+        && !setbacks
+            .iter()
+            .all(|v| v.and_then(Value::as_f64).is_some_and(|n| n >= 0.0))
+    {
+        return Err("flange: a partial width needs both setbacks, neither negative".into());
     }
     let mut p = p.clone();
     if let Some(rule) = item.get("relief_rule") {

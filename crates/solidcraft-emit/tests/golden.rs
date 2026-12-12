@@ -448,6 +448,47 @@ fn sheet_flange_matches_golden() {
 }
 
 #[test]
+fn flange_setbacks_reach_the_command() {
+    let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
+    let flange = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    flange["parameters"]["start_setback"] = json!(5.0);
+    flange["parameters"]["end_setback"] = json!(12.0);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let command = emitted.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "sheet.flange" && c["params"]["type"] == "edge")
+        .unwrap();
+    assert_eq!(command["params"]["start_setback"], json!(5.0));
+    assert_eq!(command["params"]["end_setback"], json!(12.0));
+}
+
+#[test]
+fn flange_one_sided_or_negative_setback_is_refused() {
+    for (start, end) in [(Some(5.0), None), (Some(-1.0), Some(2.0))] {
+        let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
+        let flange = model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        for (key, value) in [("start_setback", start), ("end_setback", end)] {
+            if let Some(value) = value {
+                flange["parameters"][key] = json!(value);
+            }
+        }
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.iter().any(|w| w.contains("both setbacks")));
+    }
+}
+
+#[test]
 fn flange_relief_rule_preserves_dimensions() {
     let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
     let flange = model["timeline"]
