@@ -1588,8 +1588,11 @@ def fill_sheet_face_rule(feature, entry):
         _fill_sheet_face_rule(feature, entry)
     except Unsupported:
         raise
-    except Exception:
-        raise Unsupported('base flange sheet metal rule thickness, bend radius, or K-factor could not be read') from None
+    except Exception as error:
+        reason = str(error).strip().splitlines()[0][:160] if str(error).strip() else ''
+        detail = f'{type(error).__name__}: {reason}' if reason else type(error).__name__
+        raise Unsupported('base flange sheet metal rule thickness, bend radius, or K-factor '
+                          f'could not be read (Fusion reported {detail})') from None
 
 
 def _fill_sheet_face_rule(feature, entry):
