@@ -6,6 +6,10 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Read Fusion thread input cylindrical faces and accept ANSI Unified designations
+  alongside ISO metric threads, preserving class, hand, and modeled mode. Keep
+  named refusals for partial lengths and unsupported standards.
+- Docs: describe thread coverage and length limitations in README.md.
 - Export Fusion single sketch-point hole placements alongside multiple sketch points,
   retaining diameter, extent, drill tip, and counterbore or countersink dimensions.
 - Docs: describe sketch-point hole placement and supported extents in README.md.

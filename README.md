@@ -123,3 +123,16 @@ control-point splines, ellipses, elliptical arcs, and conics export through exac
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
 rational degrees, construction splines, and text receive named profile refusals.
 See [NOTES.md](NOTES.md) for contracts, recipe counts, and validation limits.
+
+## Fusion threads
+
+Full-length ThreadFeature exports use Fusion's input cylindrical faces (body names
+and face points in mm). ISO Metric profile and ANSI Unified Screw Threads retain
+the designation, tolerance class, handedness, and cosmetic or modeled mode.
+SolidCraft 0.61 reads size and pitch from the designation; no automatic size is
+substituted. Older snapshots using `threadedFaces` remain supported.
+
+Partial-length threads retain a named refusal: length and offset alone do not
+establish which end Fusion started from. Other catalogue standards and
+non-cylindrical selections also retain named refusals. Real Fusion replay and
+body comparisons remain necessary to validate each exported design.
