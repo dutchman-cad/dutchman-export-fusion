@@ -81,9 +81,16 @@ def _profile_refs(profile_or_collection, ctx):
         # A centroid is an exact region pick only when it is inside that profile.
         # Fusion provides the centroid in sketch coordinates. Keep loop picks for
         # holes and other regions whose centroid can lie outside the material.
-        if len(loops) == 1 and hasattr(prof, "areaProperties") and _centroid_inside(prof):
-            center = prof.areaProperties().centroid
-            ref["point"] = [units.cm_to_mm(center.x), units.cm_to_mm(center.y)]
+        if len(loops) == 1:
+            try:
+                if _centroid_inside(prof):
+                    center = prof.areaProperties().centroid
+                    ref["point"] = [units.cm_to_mm(center.x), units.cm_to_mm(center.y)]
+            except Exception:
+                # Area properties and curve evaluators are optional. The exact
+                # loop references above already identify the region, including
+                # while Fusion cannot evaluate a rolled-back profile.
+                pass
         refs.append(ref)
     return sketch_id, refs
 
@@ -1261,13 +1268,23 @@ def _rule_mm(rule, key):
 
 def extract_sheet_flange(feature, tid, name, suppressed, ctx):
     kind = type_name(feature)
-    definition = getattr(feature, 'definition', None)
-    dtype = getattr(feature, 'definitionType', None)
-    if definition is None or dtype is None:
-        raise Unsupported(f'{kind} {name}: flange definition unavailable')
-    dtype = int(dtype)
+    try:
+        definition = getattr(feature, 'definition', None)
+        dtype = getattr(feature, 'definitionType', None)
+        if definition is None or dtype is None:
+            raise Unsupported(f'{kind} {name}: flange definition unavailable')
+        dtype = int(dtype)
+    except Unsupported:
+        raise
+    except Exception:
+        raise Unsupported(f'{kind} {name}: flange definition could not be read') from None
     if dtype == _FLANGE_BASE:
-        return _extract_base_flange(feature, definition, tid, name, suppressed, ctx)
+        try:
+            return _extract_base_flange(feature, definition, tid, name, suppressed, ctx)
+        except Unsupported:
+            raise
+        except Exception:
+            raise Unsupported('base flange definition orientation or profile loops are unavailable') from None
     if dtype == _FLANGE_EDGE:
         return _extract_edge_flange(feature, definition, tid, name, suppressed, ctx)
     raise Unsupported(f'{kind} {name}: {_FLANGE_NAMES.get(dtype, "flange type " + str(dtype))} '
@@ -1290,6 +1307,16 @@ def _extract_base_flange(feature, definition, tid, name, suppressed, ctx):
 
 
 def fill_sheet_face_rule(feature, entry):
+    """Read rule properties defensively; they may not evaluate after rollback."""
+    try:
+        _fill_sheet_face_rule(feature, entry)
+    except Unsupported:
+        raise
+    except Exception:
+        raise Unsupported('base flange sheet metal rule thickness, bend radius, or K-factor could not be read') from None
+
+
+def _fill_sheet_face_rule(feature, entry):
     """Set the base flange's thickness, bend radius and K-factor from the active rule."""
     kind, name = type_name(feature), entry['name']
     rule = _sheet_rule(feature)
@@ -1298,8 +1325,8 @@ def fill_sheet_face_rule(feature, entry):
     override = getattr(getattr(feature, 'definition', None), 'bendRadiusOverride', None)
     thickness = _rule_mm(rule, 'thickness')
     radius = _rule_mm(rule, 'bendRadius')
-    k = getattr(rule, 'kFactor', None)
-    if thickness is None or radius is None or k is None or thickness <= 0 or radius < 0 or not 0 <= float(k) <= 1:
+    k = param_value(getattr(rule, 'kFactor', None))
+    if thickness is None or radius is None or k is None or not math.isfinite(thickness) or not math.isfinite(radius) or thickness <= 0 or radius < 0 or not 0 <= float(k) <= 1:
         raise Unsupported(f'{kind} {name}: the sheet metal rule thickness, bend radius, or K-factor is unavailable')
     if _overridden(getattr(feature, 'bendRadiusOverride', None)) or _overridden(override):
         raise Unsupported(f'{kind} {name}: a bend radius override on a base flange is not mapped')

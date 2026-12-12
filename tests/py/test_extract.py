@@ -1396,3 +1396,88 @@ def test_extrude_mixed_extents_refused_by_both_names():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'DistanceExtentDefinition / ToEntityExtentDefinition' in entry['reason']
+
+
+@pytest.mark.parametrize('failure', ['area', 'evaluator'])
+def test_base_flange_uses_exact_loops_without_optional_evaluation(failure):
+    sketch, feature = _base_flange()
+    profile = feature.definition.profiles[0]
+
+    def unavailable(*args):
+        raise RuntimeError('profile is not evaluated before the feature')
+
+    if failure == 'area':
+        profile.areaProperties = unavailable
+    else:
+        profile.areaProperties = lambda: NS(centroid=pt(1, 1, 0))
+        for curve in profile.profileLoops[0].profileCurves:
+            curve.geometry = NS(evaluator=NS(getParameterExtents=unavailable))
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    marker = design.timeline.markerPosition
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'sheet_face'
+    assert entry['profiles'] == [{'loops': [{'outer': True, 'curves': ['l1', 'l2', 'l3', 'l4']}]}]
+    assert design.timeline.markerPosition == marker
+
+
+def test_base_flange_rule_is_read_after_feature_without_bodies():
+    sketch, feature = _base_flange()
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+
+    class Component:
+        @property
+        def activeSheetMetalRule(self):
+            assert design.timeline.markerPosition == 4
+            return _rule()
+
+    feature.parentComponent = Component()
+    # No feature bodies or faces are needed by the definition path.
+    assert not hasattr(feature, 'bodies')
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'sheet_face' and entry['thickness_mm'] == 2
+
+
+def test_base_flange_failed_rule_read_has_named_refusal():
+    class Component:
+        @property
+        def activeSheetMetalRule(self):
+            raise RuntimeError('rule not evaluated')
+
+    sketch, feature = _base_flange(parentComponent=Component())
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'sheet metal rule thickness' in entry['reason']
+
+
+def test_base_flange_failed_profile_read_has_named_refusal():
+    class Profile:
+        objectType = 'adsk::fusion::Profile'
+
+        @property
+        def parentSketch(self):
+            raise RuntimeError('profile not evaluated')
+
+    sketch, feature = _base_flange()
+    feature.definition.profiles = [Profile()]
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert 'profile loops are unavailable' in entry['reason']
+
+
+@pytest.mark.parametrize('value, supported', [(fakes.param(0.44), True), (float('nan'), False)])
+def test_base_flange_rule_parameter_and_nonfinite_values(value, supported):
+    sketch, feature = _base_flange(parentComponent=NS(activeSheetMetalRule=_rule(kFactor=value)))
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'),
+                            fakes.timeline_object(feature, 'BaseFlange1')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert (entry['kind'] == 'sheet_face') == supported
+    if supported:
+        assert entry['k_factor'] == 0.44
+    else:
+        assert 'K-factor' in entry['reason']

@@ -6,6 +6,10 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Keep exact sketch loop selections for base flanges when optional profile evaluation
+  fails. Unreadable definition or rule values produce named refusals.
+- Docs: README.md describes the fallback; NOTES.md lists pending Fusion API checks.
+
 - Export Fusion sheet metal base flanges and edge flanges on full edges (height and datum,
   angle, bend radius, flip, and bend position Inside or Start Edge) to SolidCraft's flange. The
   height, angle, and the Inside and Start Edge volumes were checked against Fusion's own bodies.

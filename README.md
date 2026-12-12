@@ -124,3 +124,8 @@ Base STEP sidecars are written beside emitted scripts. Run these scripts with
 `solidcraft-cli run script.json --script-relative`. Only an explicitly named
 single MANIFOLD_SOLID_BREP matching the Fusion body name is accepted; other
 payloads produce a named refusal.
+
+Base flange profiles retain exact sketch loop selections when Fusion cannot evaluate
+an optional centroid or curve evaluator before the feature. Rule values are read
+with the timeline immediately after the flange. No feature bodies are required.
+See NOTES.md for the API assumptions that still need a live Fusion check.
