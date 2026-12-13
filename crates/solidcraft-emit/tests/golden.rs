@@ -453,6 +453,11 @@ fn old_and_new_internal_body_names_still_read() {
             json!([base_name])
         );
 
+        // The new spelling is the split replay's own temporary name, so a model may only
+        // carry the old spelling as final split body names.
+        if prefix != "__fusion_" {
+            continue;
+        }
         let split = read(repo_root().join("tests/models/split_names.json"));
         let split: Value = serde_json::from_str(
             &split
