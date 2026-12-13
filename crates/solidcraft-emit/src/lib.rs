@@ -55,7 +55,7 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
             return Err(format!("base STEP body {name:?}: requires exactly one MANIFOLD_SOLID_BREP with the Fusion body name; root body identity cannot be certified"));
         }
         let path = format!("base-{index}-{j}.step");
-        let component = format!("__fusion_base_{index}_{j}");
+        let component = format!("__base_{index}_{j}");
         commands.push(cmd(
             "file.insert_step",
             json!({"path":path,"name":component,"link":false,"names":"solid","up":"z"}),
@@ -2092,10 +2092,8 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     }
                     if !names.is_empty() {
                         // Explicit temporary names prevent swaps from colliding.
-                        let temporary = [
-                            format!("__fusion_split_{index}_0"),
-                            format!("__fusion_split_{index}_1"),
-                        ];
+                        let temporary =
+                            [format!("__split_{index}_0"), format!("__split_{index}_1")];
                         let sources = [body.to_string(), format!("{body} (1)")];
                         if temporary
                             .iter()

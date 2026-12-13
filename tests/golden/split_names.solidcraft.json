@@ -133,27 +133,27 @@
       "command": "body.rename",
       "params": {
         "body": "Body1",
-        "name": "__fusion_split_2_0"
+        "name": "__split_2_0"
       }
     },
     {
       "command": "body.rename",
       "params": {
         "body": "Body1 (1)",
-        "name": "__fusion_split_2_1"
+        "name": "__split_2_1"
       }
     },
     {
       "command": "body.rename",
       "params": {
-        "body": "__fusion_split_2_0",
+        "body": "__split_2_0",
         "name": "Left"
       }
     },
     {
       "command": "body.rename",
       "params": {
-        "body": "__fusion_split_2_1",
+        "body": "__split_2_1",
         "name": "Right"
       }
     },

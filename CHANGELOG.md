@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Emit neutral internal names `__base_<a>_<b>` and `__split_<a>_<b>`; continue accepting legacy names as input. Only these names change in the three updated goldens; geometry and commands are unchanged.
+- Docs: record name compatibility and off-fleet validation in docs/neutral-body-names.md and lanejob/README.md.
+
 - Refuse full-length modeled threads as unverified geometry; check four live Fusion cosmetic diameter probes and use the second tolerance class part for major diameter.
 - Docs: record probe radii, volumes, and modeled shape limits in docs/fusion-partial-thread.md.
 
