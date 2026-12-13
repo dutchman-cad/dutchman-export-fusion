@@ -435,6 +435,48 @@ fn split_names_match_geometry_not_collection_order() {
     check("split_names");
 }
 
+// Body names are opaque input data, including names from existing exports.
+#[test]
+fn old_and_new_internal_body_names_still_read() {
+    for prefix in ["__fusion_", "__"] {
+        let base_name = format!("{prefix}base_0_0");
+        let split_name = format!("{prefix}split_2_0");
+        let other_split_name = format!("{prefix}split_2_1");
+        let base = read(repo_root().join("tests/models/base_step.json"));
+        let base: Value =
+            serde_json::from_str(&base.to_string().replace("Seed", &base_name)).unwrap();
+        let emitted = emit(&base).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        assert_eq!(emitted.sidecars[0].body_name, base_name);
+        assert_eq!(
+            emitted.script["commands"][1]["params"]["bodies"],
+            json!([base_name])
+        );
+
+        let split = read(repo_root().join("tests/models/split_names.json"));
+        let split: Value = serde_json::from_str(
+            &split
+                .to_string()
+                .replace("Right", &split_name)
+                .replace("Left", &other_split_name),
+        )
+        .unwrap();
+        let emitted = emit(&split).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let commands = emitted.script["commands"].as_array().unwrap();
+        assert!(commands
+            .iter()
+            .any(|c| c["command"] == "body.rename" && c["params"]["name"] == split_name));
+        assert!(commands
+            .iter()
+            .any(|c| c["command"] == "body.rename" && c["params"]["name"] == other_split_name));
+        assert_eq!(
+            commands.last().unwrap()["params"]["bodies"],
+            json!([split_name])
+        );
+    }
+}
+
 #[test]
 fn ambiguous_split_names_are_refused() {
     let mut model = read(repo_root().join("tests/models/split_names.json"));
