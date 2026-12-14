@@ -4,7 +4,7 @@
       "command": "file.insert_step",
       "params": {
         "path": "base-0-0.step",
-        "name": "__fusion_base_0_0",
+        "name": "__base_0_0",
         "link": false,
         "names": "solid",
         "up": "z"
