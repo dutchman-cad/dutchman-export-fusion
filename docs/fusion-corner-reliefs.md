@@ -63,6 +63,10 @@ material: on the trim-to-bend probe below, 17233.444 mm³ instead of Fusion's
 17305.569 mm³. The exporter therefore sets the Fusion rule's gap on the base
 flange's rule (`gap_mm` on a base flange, `gap` on a contour flange rule).
 
+SolidCraft 0.65 refuses a `rule` on an edge flange. The emitter therefore writes none. It checks the
+flange's own thickness, gap, and bend relief sizes against the sheet's rule, fills in the sizes that
+rule leaves out, and refuses a flange that contradicts it. A different K-factor goes on the flange itself.
+
 ## Tear and round stay refused
 
 With the gap on the base rule, SolidCraft's tear relief still differs from

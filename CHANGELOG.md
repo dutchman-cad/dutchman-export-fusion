@@ -6,6 +6,9 @@ All notable changes to this project are listed here.
 
 ### Formats
 
+- Build sheet-metal edge flanges in SolidCraft 0.65, which refuses a rule on them. A flange's miter gap and bend relief sizes now go on its sheet's rule, where SolidCraft applies them; before, it ignored them. A flange whose sizes or thickness contradict its sheet is refused by name, and a different K-factor stays on the flange.
+- Docs: explain the one rule of a sheet in docs/fusion-corner-reliefs.md.
+
 - Emit neutral internal names `__base_<a>_<b>` and `__split_<a>_<b>`; continue accepting legacy names as input. Only these names change in the three updated goldens; geometry and commands are unchanged.
 
 - Refuse full-length modeled threads as unverified geometry; check four live Fusion cosmetic diameter probes and use the second tolerance class part for major diameter.
