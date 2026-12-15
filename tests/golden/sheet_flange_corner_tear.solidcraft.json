@@ -97,7 +97,8 @@
         "thickness": 2,
         "bend_radius": 2,
         "k_factor": 0.44,
-        "unfold_method": "k_factor"
+        "unfold_method": "k_factor",
+        "gap": 0.6
       }
     },
     {
@@ -118,18 +119,6 @@
         "type": "base",
         "rule": "Dutchman Extrude1",
         "flip": false
-      }
-    },
-    {
-      "command": "sheet.manage_rules",
-      "params": {
-        "thickness": 2,
-        "bend_radius": 2,
-        "k_factor": 0.44,
-        "unfold_method": "k_factor",
-        "bend_relief_shape": "tear",
-        "gap": 0.6,
-        "name": "Dutchman flange flange1"
       }
     },
     {
@@ -157,8 +146,7 @@
         "flip": false,
         "bend_relief_shape": "tear",
         "corner_relief_shape": "tear",
-        "corner_relief": 2,
-        "rule": "Dutchman flange flange1"
+        "corner_relief": 2
       }
     }
   ]

@@ -519,6 +519,66 @@ fn emit_sheet_hem(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+// An edge flange uses the rule of the sheet it stands on; SolidCraft takes no other.
+// Check the flange's own values against that rule, fill in the ones it leaves to
+// SolidCraft's defaults, and refuse the ones it contradicts. Returns the K-factor the
+// flange must state itself.
+fn settle_flange_rule(rule: &Value, shape: &str, out: &mut [Value]) -> Result<Option<f64>, String> {
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+    let used: Vec<String> = out
+        .iter()
+        .filter(|c| str_of(c, "command") == Some("sheet.flange"))
+        .filter_map(|c| c.get("params").and_then(|p| str_of(p, "rule")))
+        .map(str::to_owned)
+        .collect();
+    let mut sheets: Vec<&mut Value> = out
+        .iter_mut()
+        .filter(|c| str_of(c, "command") == Some("sheet.manage_rules"))
+        .filter_map(|c| c.get_mut("params"))
+        .filter(|p| str_of(p, "name").is_some_and(|n| used.iter().any(|u| u == n)))
+        .collect();
+    let mut sizes = Vec::new();
+    if num_of(rule, "gap").is_some() {
+        sizes.push(("gap", "miter gap"));
+    }
+    if shape != "tear" {
+        sizes.push(("relief_width", "bend relief width"));
+        sizes.push(("relief_depth", "bend relief depth"));
+    }
+    if sheets.is_empty() && !sizes.is_empty() {
+        return Err("flange: the sheet it stands on has no rule to carry its relief sizes".into());
+    }
+    let only = sheets.len() == 1;
+    let k = need_num(rule, "k_factor", "flange relief rule")?;
+    let mut own_k = sheets.is_empty();
+    let thickness = need_num(rule, "thickness", "flange relief rule")?;
+    for sheet in &mut sheets {
+        if only && !num_of(sheet, "thickness").is_some_and(|t| same(t, thickness)) {
+            return Err("flange: its thickness differs from the sheet it stands on".into());
+        }
+        own_k |= !num_of(sheet, "k_factor").is_some_and(|v| same(v, k));
+        for (key, label) in &sizes {
+            let value = need_num(rule, key, "flange relief rule")?;
+            match num_of(sheet, key) {
+                Some(v) if same(v, value) => {}
+                // With several sheets, filling in one could change a sheet the flange is not on.
+                None if only => sheet[*key] = json!(value),
+                None => {
+                    return Err(format!(
+                        "flange: its {label} cannot be matched to one of several sheets"
+                    ))
+                }
+                Some(v) => {
+                    return Err(format!(
+                        "flange: its {label} {value} mm differs from the sheet's {v} mm, and a sheet has one"
+                    ))
+                }
+            }
+        }
+    }
+    Ok(own_k.then_some(k))
+}
+
 // Inventor flange parameters are already converted to mm/degrees by ModelBuilder.
 fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let p = item.get("parameters").ok_or("flange: missing parameters")?;
@@ -602,25 +662,23 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     }
     let mut p = p.clone();
     if let Some(rule) = item.get("relief_rule") {
-        let mut rule = rule.clone();
-        let name = format!("Dutchman flange {}", need_str(item, "id", "flange")?);
         for key in ["thickness", "bend_radius", "k_factor"] {
-            need_num(&rule, key, "flange relief rule")?;
+            need_num(rule, key, "flange relief rule")?;
         }
-        let shape = need_str(&rule, "bend_relief_shape", "flange relief rule")?;
+        let shape = need_str(rule, "bend_relief_shape", "flange relief rule")?;
         if shape != str_of(&p, "bend_relief_shape").unwrap_or("") {
             return Err("flange relief shape differs from rule".into());
         }
         if shape != "tear" {
-            let w = need_num(&rule, "relief_width", "flange relief")?;
-            let d = need_num(&rule, "relief_depth", "flange relief")?;
+            let w = need_num(rule, "relief_width", "flange relief")?;
+            let d = need_num(rule, "relief_depth", "flange relief")?;
             if w <= 0.0 || d <= 0.0 || (shape == "obround" && d < w / 2.0) {
                 return Err("flange relief dimensions cannot be expressed exactly".into());
             }
         }
-        rule["name"] = json!(name);
-        out.push(cmd("sheet.manage_rules", rule));
-        p["rule"] = json!(name);
+        if let Some(k) = settle_flange_rule(rule, shape, out)? {
+            p["k_factor"] = json!(k);
+        }
     } else if str_of(&p, "bend_relief_shape") != Some("tear") {
         return Err("flange relief requires explicit rule dimensions".into());
     }

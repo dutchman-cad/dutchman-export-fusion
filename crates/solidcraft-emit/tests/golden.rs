@@ -590,7 +590,7 @@ fn flange_relief_rule_preserves_dimensions() {
         .last_mut()
         .unwrap();
     flange["parameters"]["bend_relief_shape"] = json!("rectangular");
-    flange["relief_rule"] = json!({"thickness":1.0,"bend_radius":1.0,
+    flange["relief_rule"] = json!({"thickness":2.0,"bend_radius":1.0,
         "k_factor":0.44,"unfold_method":"k_factor","bend_relief_shape":"rectangular",
         "relief_width":1.25,"relief_depth":2.5});
     let emitted = emit(&model).unwrap();
@@ -1773,4 +1773,78 @@ fn sheet_face_straight_relief_is_validated() {
 #[test]
 fn sheet_face_straight_matches_golden() {
     check("sheet_face_straight");
+}
+
+fn corner_model(sheet: &[(&str, Value)], rule: &[(&str, Value)]) -> Value {
+    let mut model = read(repo_root().join("tests/models/sheet_flange_corner.json"));
+    let timeline = model["timeline"].as_array_mut().unwrap();
+    let last = timeline.len() - 1;
+    for (key, value) in sheet {
+        timeline[last - 1][*key] = value.clone();
+    }
+    for (key, value) in rule {
+        timeline[last]["relief_rule"][*key] = value.clone();
+    }
+    model
+}
+
+fn sheet_commands(script: &Value, command: &str) -> Vec<Value> {
+    script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["command"] == command)
+        .map(|c| c["params"].clone())
+        .collect()
+}
+
+#[test]
+fn edge_flange_rule_values_go_on_the_sheet() {
+    let model = corner_model(&[], &[("k_factor", json!(0.3))]);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let rules = sheet_commands(&emitted.script, "sheet.manage_rules");
+    assert_eq!(rules.len(), 1, "a sheet has one rule");
+    assert_eq!(rules[0]["gap"], json!(0.6));
+    assert_eq!(rules[0]["k_factor"], json!(0.44));
+    let flanges = sheet_commands(&emitted.script, "sheet.flange");
+    let edge = flanges.iter().find(|p| p["type"] == "edge").unwrap();
+    assert!(edge.get("rule").is_none());
+    assert_eq!(edge["k_factor"], json!(0.3));
+}
+
+#[test]
+fn edge_flange_that_contradicts_its_sheet_is_refused() {
+    for (sheet, rule, reason) in [
+        (vec![("gap_mm", json!(0.5))], vec![], "miter gap"),
+        (vec![], vec![("thickness", json!(1.5))], "thickness"),
+    ] {
+        let emitted = emit(&corner_model(&sheet, &rule)).unwrap();
+        assert!(
+            emitted.warnings.iter().any(|w| w.contains(reason)),
+            "{reason}: {:?}",
+            emitted.warnings
+        );
+        let flanges = sheet_commands(&emitted.script, "sheet.flange");
+        assert!(!flanges.iter().any(|p| p["type"] == "edge"));
+    }
+}
+
+#[test]
+fn edge_flange_relief_sizes_reach_the_sheet_rule() {
+    let mut model = corner_model(
+        &[],
+        &[
+            ("bend_relief_shape", json!("rectangular")),
+            ("relief_width", json!(1.0)),
+            ("relief_depth", json!(2.5)),
+        ],
+    );
+    let last = model["timeline"].as_array().unwrap().len() - 1;
+    model["timeline"][last]["parameters"]["bend_relief_shape"] = json!("rectangular");
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let rules = sheet_commands(&emitted.script, "sheet.manage_rules");
+    assert_eq!(rules[0]["relief_width"], json!(1.0));
+    assert_eq!(rules[0]["relief_depth"], json!(2.5));
 }
