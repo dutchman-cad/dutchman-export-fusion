@@ -4,6 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Documentation
+
+- Explain why Fusion can still show a save prompt after export: timeline evaluation is required, and no supported way to clear the modified flag was established from the available API evidence.
+
 ### Fixed
 
 - Name the components, features, and bodies of an exported assembly after their parts: `block`, not `__inv_component_1`.
