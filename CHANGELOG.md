@@ -239,7 +239,7 @@ All notable changes to this project are listed here.
 
 ### Fixed
 
-- **Export to SolidCraft** saves a `.sc` design under the name you choose when SolidCraft is installed. The script and model files go beside it, and no file is ever replaced.
+- **Export to SolidCraft** saves a `.sc` design under the name you choose when SolidCraft is installed. The script and model files go beside it, and no file is ever replaced. When SolidCraft is installed but does not start, as before Windows 10, the message says so instead of reporting a mismatch.
 - `install-addin` replaces an earlier add-in only once the new one is complete, and puts the earlier one back when that fails.
 - Keep assembly parts where Fusion shows them: a joint no longer turns or moves a part when SolidCraft opens the design. A joint that states a position the parts don't have is refused by name.
 - Read every part position before the timeline is rolled back, so a posed joint exports at its pose, and put posed joints and moved components back after the export.

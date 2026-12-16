@@ -29,8 +29,9 @@ def test_emit_then_validate_are_run_in_order(tmp_path):
     result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
     assert result["emitted"] is True and result["validated"] is True
     assert calls[0][:2] == ["/bin/dxf", "emit"]
-    assert calls[1][:2] == ["/bin/dxf", "validate"]
-    assert calls[1][-2:] == ["--solidcraft-cli", "/bin/scc"]
+    assert calls[1] == ["/bin/scc", "--version"]
+    assert calls[2][:2] == ["/bin/dxf", "validate"]
+    assert calls[2][-2:] == ["--solidcraft-cli", "/bin/scc"]
 
 
 def test_validate_is_skipped_without_solidcraft_cli(tmp_path):
@@ -169,6 +170,8 @@ def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
     cli.write_text("")
 
     def fake_run(args, **kwargs):
+        if args[1:] == ["--version"]:
+            return NS(returncode=0, stdout="", stderr="")
         assert args[:2] == [str(cli), "run"]
         with open(args[args.index("--save") + 1], "w") as f:
             f.write("design")
@@ -182,7 +185,7 @@ def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
 
 def test_a_design_solidcraft_cannot_build_says_why(tmp_path):
     script = str(tmp_path / "part.solidcraft.json")
-    failing = lambda args, **kwargs: NS(returncode=1, stdout="", stderr="step 3\nthe fillet is too large\n")  # noqa: E731
+    failing = lambda args, **kwargs: NS(returncode=int(args[1] == "run"), stdout="", stderr="step 3\nthe fillet is too large\n")  # noqa: E731
     path, problem = runner.save_design(script, failing, {}, lambda name: "/bin/scc", [])
     assert path is None and problem.endswith("the fillet is too large")
     path, problem = runner.save_design(script, failing, {}, lambda name: None, [])
@@ -211,3 +214,18 @@ def test_an_export_never_replaces_a_file_and_keeps_dots_in_the_name(tmp_path):
     assert runner.free_script_path(base + ".SC") == base + " (2).solidcraft.json"
     (tmp_path / "part v1.2 (2).model.json").write_text("")
     assert runner.free_script_path(base + ".sc") == base + " (3).solidcraft.json"
+
+
+def test_a_solidcraft_that_does_not_start_is_not_reported_as_a_mismatch(tmp_path):
+    def fake_run(args, **kwargs):
+        assert args[1] in ("emit", "--version")
+        return NS(returncode=0 if args[1] == "emit" else 0xC0000139, stdout="", stderr="")
+
+    paths = {"dutchman-export-fusion": "/bin/dxf", "solidcraft-cli": "/bin/scc"}
+    script = str(tmp_path / "part.solidcraft.json")
+    result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
+    assert result["emitted"] is True and result["validated"] is None
+    assert "was not checked" in result["messages"][-1]
+    path, problem = runner.save_design(script, fake_run, {}, paths.get, [])
+    assert path is None and "Windows 10 or newer" in problem
+    assert "exit code 3" in runner.start_problem("/bin/scc", lambda args, **kw: NS(returncode=3))

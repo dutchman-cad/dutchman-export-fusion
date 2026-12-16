@@ -91,12 +91,28 @@ def design_path_for(script_path):
     return path
 
 
+def start_problem(cli, runner=subprocess.run):
+    """Why this SolidCraft does not start, or None when it does."""
+    try:
+        code = _run([cli, "--version"], runner).returncode
+    except OSError as error:
+        return "SolidCraft did not start: %s" % (error.strerror or error)
+    if code == 0:
+        return None
+    if code & 0xFFFFFFFF in (0xC0000139, 0xC0000135):  # Windows lacks something SolidCraft needs
+        return "SolidCraft did not start. It needs Windows 10 or newer."
+    return "SolidCraft did not start (exit code %d). Open SolidCraft once to see why, then export again." % code
+
+
 def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
     """Build the script in SolidCraft and save the design. Returns (path or None, a sentence for the person or None)."""
     cli = find_solidcraft_cli(environ, which, installed)
     if not cli:
         return None, ("SolidCraft was not found, so there is no .sc design yet. Install SolidCraft and export again, "
                       "or set SOLIDCRAFT_CLI to the full path of solidcraft-cli.")
+    problem = start_problem(cli, runner)
+    if problem:
+        return None, problem + " The script is saved; there is no .sc design yet."
     path = design_path_for(script_path)
     done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner)
     if done.returncode == 0 and os.path.isfile(path):
@@ -147,6 +163,9 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     cli = find_solidcraft_cli(environ, which)
     if not cli:
         result["messages"].append("solidcraft-cli was not found, so the script was not checked.")
+        return result
+    if start_problem(cli, runner):
+        result["messages"].append("The script was not checked, because SolidCraft did not start.")
         return result
     checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner)
     result["validated"] = checked.returncode == 0
