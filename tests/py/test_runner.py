@@ -103,3 +103,17 @@ def test_guard_center_tolerance_and_exact_count():
     def change_count(app, design):
         design.timeline._items.append(NS())
     assert 'timeline count' in runner.extract_preserving_design(fakes.fake_app(), design, change_count)['error']
+
+
+def test_the_program_beside_the_addin_comes_before_path(tmp_path):
+    from extract.runner import find_program
+
+    on_path = lambda name: "/usr/bin/" + name  # noqa: E731
+    assert find_program({}, on_path, str(tmp_path)) == "/usr/bin/dutchman-export-fusion"
+    beside = tmp_path / "bin" / "dutchman-export-fusion"
+    beside.parent.mkdir()
+    beside.write_text("")
+    assert find_program({}, on_path, str(tmp_path)) == str(beside)
+    chosen = tmp_path / "chosen"
+    chosen.write_text("")
+    assert find_program({"DUTCHMAN_EXPORT_FUSION": str(chosen)}, on_path, str(tmp_path)) == str(chosen)

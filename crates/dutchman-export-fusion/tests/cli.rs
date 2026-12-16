@@ -56,6 +56,13 @@ fn install_addin_copies_the_addin_into_the_given_folder() {
     assert!(root.join("DutchmanExport.py").is_file());
     assert!(root.join("extract").join("__init__.py").is_file());
     assert_eq!(v["path"], root.display().to_string());
+    // The add-in runs the program beside it, so a second install from that copy works too.
+    let program = root.join("bin").join(format!(
+        "dutchman-export-fusion{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let info = Command::new(&program).arg("info").output().expect("run");
+    assert!(info.status.success());
 }
 
 #[test]

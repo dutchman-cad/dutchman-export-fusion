@@ -235,6 +235,7 @@ All notable changes to this project are listed here.
 
 ### Command line and install
 
+- `install-addin` puts the program beside the add-in, which runs it from there. Nothing has to be on `PATH`.
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
 - Docs: describe zip installation and batch conversion in README.md.
 

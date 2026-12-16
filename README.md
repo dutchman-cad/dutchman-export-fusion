@@ -70,34 +70,32 @@ pattern, and rule edits.
 
 ## Install
 
-Download the zip for your OS from GitHub Releases and unzip it. The archive includes
-`bin/dutchman-export-fusion` (`.exe` on Windows), `DutchmanExport/`, and this install
-readme. Put the program on `PATH`, or set `DUTCHMAN_EXPORT_FUSION` to its full path
-before starting Fusion. The macOS archive targets Apple silicon; the Linux and Windows
-archives target x86-64. Fusion itself runs on Windows and macOS; the Linux program is
-for batch emission and validation.
+Download the zip for your system from GitHub Releases and unzip it. Start Fusion once
+before the first install, so that its AddIns folder exists. Then open a terminal in the
+unzipped folder and run:
 
-Copy the whole `DutchmanExport` folder into the AddIns folder listed below, or use
-the program's `install-addin` command. Enable it using the steps under **Run it in Fusion**.
-For batch conversion outside Fusion, run
-`dutchman-export-fusion emit design.model.json -o design.solidcraft.json`.
-Use `dutchman-export-fusion emit --help` and `validate --help` for options.
+- **Windows** (PowerShell): `.\bin\dutchman-export-fusion.exe install-addin`
+- **Mac** (Terminal): `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
 
-In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
+The first part of the Mac command clears the download mark: the program isn't signed by
+Apple, and macOS stops it otherwise. Check the zip against `SHA256SUMS` first.
 
-Or from a shell:
-
-```
-dutchman-export-fusion install-addin
-```
-
-This copies the add-in into Fusion's AddIns folder:
+This puts the add-in and its program in Fusion's AddIns folder, replacing an older version:
 
 - Windows: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`
 - macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`
 
-Use `--app-dir DIR` to choose another AddIns folder. The command prints
-`{"installed":true,"path":...}` or `{"installed":false,"reason":...}` with `--json`.
+Use `--app-dir DIR` to choose another AddIns folder. With `--json` the command prints
+`{"installed":true,"path":...}` or `{"installed":false,"reason":...}`. To uninstall, stop the
+add-in in Fusion and delete its `DutchmanExport` folder.
+
+The macOS archive targets Apple silicon; the Linux and Windows archives target x86-64.
+Fusion itself runs on Windows and macOS; the Linux program is for batch emission and
+validation. For batch conversion outside Fusion, run
+`dutchman-export-fusion emit design.model.json -o design.solidcraft.json`.
+Use `dutchman-export-fusion emit --help` and `validate --help` for options.
+
+In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
 
 ## Run it in Fusion
 
@@ -110,7 +108,8 @@ Use `--app-dir DIR` to choose another AddIns folder. The command prints
    which builds the script in SolidCraft and compares each body's volume, area, and center of
    mass with the numbers Fusion reported (relative tolerance 1e-4).
 
-The add-in finds the program through `DUTCHMAN_EXPORT_FUSION` (a full path) or `PATH`.
+The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
+full path) chooses another one; without either, it looks on `PATH`.
 Open the script in SolidCraft, or build it with `solidcraft-cli run script.json --save part.sc`.
 
 ## What is covered today

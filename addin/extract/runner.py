@@ -16,11 +16,19 @@ def model_path_for(script_path):
     return base + ".model.json"
 
 
-def find_program(environ=None, which=shutil.which):
+ADDIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def find_program(environ=None, which=shutil.which, addin_dir=ADDIN_DIR):
+    """DUTCHMAN_EXPORT_FUSION, then the copy install-addin put beside the add-in, then PATH."""
     env = os.environ if environ is None else environ
     explicit = env.get("DUTCHMAN_EXPORT_FUSION")
     if explicit and os.path.isfile(explicit):
         return explicit
+    for name in (PROGRAM, PROGRAM + ".exe"):
+        beside = os.path.join(addin_dir, "bin", name)
+        if os.path.isfile(beside):
+            return beside
     return which(PROGRAM)
 
 
@@ -60,7 +68,7 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     if not program:
         result["messages"].append(
             "The model was written, but dutchman-export-fusion was not found, so no SolidCraft script was made. "
-            "Install the module in Dutchman (Settings > Modules) or put dutchman-export-fusion on PATH."
+            "Run dutchman-export-fusion install-addin from the downloaded folder, then restart the add-in."
         )
         return result
     done = _run([program, "emit", model_path, "-o", script_path], runner)

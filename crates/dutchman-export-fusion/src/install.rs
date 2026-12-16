@@ -1,4 +1,7 @@
-//! `install-addin`: copy the embedded add-in into Fusion's AddIns folder.
+//! `install-addin`: copy the embedded add-in and this program into Fusion's AddIns folder.
+//!
+//! The add-in runs the copy beside it: Fusion started from the Dock or the Start menu does
+//! not see a shell's `PATH`.
 
 use include_dir::{include_dir, Dir};
 use std::fs;
@@ -55,6 +58,28 @@ fn write_dir(dir: &Dir<'_>, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where the program goes inside the add-in folder; the add-in looks here first.
+fn program_path(target: &Path) -> PathBuf {
+    target.join("bin").join(format!(
+        "dutchman-export-fusion{}",
+        std::env::consts::EXE_SUFFIX
+    ))
+}
+
+/// Write the program by content, so a download mark on the source is not carried over.
+fn write_program(program: &[u8], path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, program)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
 /// Install the add-in. `Ok(path)` is the installed folder; `Err` is one
 /// sentence saying why nothing was installed.
 pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
@@ -72,6 +97,10 @@ pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
             dir
         }
     };
+    // Read before the old folder goes: this may be the copy inside it.
+    let program = std::env::current_exe()
+        .and_then(fs::read)
+        .map_err(|e| format!("could not read this program: {e}"))?;
     let target = addins.join(ADDIN_FOLDER);
     if target.exists() {
         fs::remove_dir_all(&target)
@@ -80,6 +109,8 @@ pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
     fs::create_dir_all(&target)
         .map_err(|e| format!("could not create {}: {e}", target.display()))?;
     write_dir(&ADDIN, &target)
+        .map_err(|e| format!("could not write to {}: {e}", target.display()))?;
+    write_program(&program, &program_path(&target))
         .map_err(|e| format!("could not write to {}: {e}", target.display()))?;
     Ok(target)
 }
