@@ -150,19 +150,33 @@ fn run() -> Result<ExitCode, String> {
             json: as_json,
         } => {
             let result = install::install_addin(app_dir.as_deref());
+            let failed = result.is_err();
             let report = match &result {
-                Ok(path) => json!({"installed": true, "path": path.display().to_string()}),
+                Ok(outcome) => {
+                    json!({"installed": true, "path": outcome.path.display().to_string(), "replaced": outcome.replaced})
+                }
                 Err(reason) => json!({"installed": false, "reason": reason}),
             };
             if as_json {
                 println!("{report}");
             } else {
                 match result {
-                    Ok(path) => println!("Installed the add-in to {}", path.display()),
+                    Ok(outcome) => {
+                        let action = if outcome.replaced {
+                            "Replaced the earlier add-in"
+                        } else {
+                            "Installed the add-in"
+                        };
+                        println!("{action} at {}. In Fusion, open Utilities > Add-Ins and run DutchmanExport.", outcome.path.display());
+                    }
                     Err(reason) => println!("Not installed: {reason}"),
                 }
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
         }
         Cmd::OpenDocs => {
             open_docs()?;

@@ -80,9 +80,13 @@ fn write_program(program: &[u8], path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Install the add-in. `Ok(path)` is the installed folder; `Err` is one
-/// sentence saying why nothing was installed.
-pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
+pub struct Installation {
+    pub path: PathBuf,
+    pub replaced: bool,
+}
+
+/// Install the add-in, reporting whether an earlier copy was replaced.
+pub fn install_addin(app_dir: Option<&Path>) -> Result<Installation, String> {
     let addins = match app_dir {
         Some(dir) => dir.to_path_buf(),
         None => {
@@ -101,7 +105,12 @@ pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
     let program = std::env::current_exe()
         .and_then(fs::read)
         .map_err(|e| format!("could not read this program: {e}"))?;
+    install_into(&addins, &program)
+}
+
+fn install_into(addins: &Path, program: &[u8]) -> Result<Installation, String> {
     let target = addins.join(ADDIN_FOLDER);
+    let replaced = target.exists();
     // The new copy is complete before the old one moves, and the old one comes back if the swap fails.
     let fresh = addins.join(format!(".{ADDIN_FOLDER}-new"));
     let old = addins.join(format!(".{ADDIN_FOLDER}-old"));
@@ -113,12 +122,12 @@ pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
     }
     let written = fs::create_dir_all(&fresh)
         .and_then(|()| write_dir(&ADDIN, &fresh))
-        .and_then(|()| write_program(&program, &program_path(&fresh)));
+        .and_then(|()| write_program(program, &program_path(&fresh)));
     if let Err(e) = written {
         let _ = fs::remove_dir_all(&fresh);
         return Err(format!("could not write to {}: {e}", addins.display()));
     }
-    if target.exists() {
+    if replaced {
         if let Err(e) = fs::rename(&target, &old) {
             let _ = fs::remove_dir_all(&fresh);
             return Err(format!(
@@ -134,5 +143,51 @@ pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
     }
     // The new add-in is in place; a leftover copy is removed by the next install.
     let _ = fs::remove_dir_all(&old);
-    Ok(target)
+    Ok(Installation {
+        path: target,
+        replaced,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replaces_earlier_addin_without_stale_files() {
+        fs::create_dir_all(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane")).unwrap();
+        let temp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane"))
+            .unwrap();
+        let target = temp.path().join(ADDIN_FOLDER);
+        fs::create_dir_all(target.join("extract")).unwrap();
+        fs::write(target.join("obsolete.py"), b"old").unwrap();
+        fs::write(target.join("extract/model.py"), b"old model").unwrap();
+        let result = install_into(temp.path(), b"synthetic new executable").unwrap();
+        assert!(result.replaced);
+        assert_eq!(result.path, target);
+        assert!(!target.join("obsolete.py").exists());
+        assert_ne!(
+            fs::read(target.join("extract/model.py")).unwrap(),
+            b"old model"
+        );
+        assert_eq!(
+            fs::read(program_path(&target)).unwrap(),
+            b"synthetic new executable"
+        );
+        assert!(!temp.path().join(".DutchmanExport-new").exists());
+        assert!(!temp.path().join(".DutchmanExport-old").exists());
+    }
+
+    #[test]
+    fn fresh_install_and_reinstall_report_the_outcome() {
+        fs::create_dir_all(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane")).unwrap();
+        let temp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane"))
+            .unwrap();
+        assert!(!install_into(temp.path(), b"first").unwrap().replaced);
+        assert!(install_into(temp.path(), b"second").unwrap().replaced);
+        assert_eq!(
+            fs::read(program_path(&temp.path().join(ADDIN_FOLDER))).unwrap(),
+            b"second"
+        );
+    }
 }

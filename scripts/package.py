@@ -18,6 +18,7 @@ def package(root, binary, version, os_name, output):
         raise ValueError("a nonempty built executable is required")
     name = f"dutchman-export-fusion-{version}-{os_name}"
     files = [(binary, "bin/dutchman-export-fusion" + (".exe" if os_name == "windows" else ""))]
+    files += [(root / "scripts" / script, script) for script in ("Install.command", "Install.bat")]
     files += [(root / name, name) for name in ("README.md", "LICENSE", "model-schema/model.schema.json")]
     files += [(p, "DutchmanExport/" + p.relative_to(root / "addin").as_posix())
               for p in sorted((root / "addin").rglob("*"))
@@ -28,7 +29,7 @@ def package(root, binary, version, os_name, output):
         for source, relative in files:
             info = zipfile.ZipInfo(f"{name}/{relative}")
             info.compress_type = zipfile.ZIP_DEFLATED
-            mode = 0o755 if source == binary else 0o644
+            mode = 0o755 if source == binary or relative == "Install.command" else 0o644
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | mode) << 16
             z.writestr(info, source.read_bytes())
