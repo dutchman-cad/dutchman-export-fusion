@@ -1620,6 +1620,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         /// Commands that hide bodies. They run after every placement, because a
         /// copy takes over what is hidden in the part it copies.
         hides: Vec<Value>,
+        hidden_placements: Vec<usize>,
+        body_hides: Vec<Value>,
         /// Component names taken so far, in lower case.
         used: HashSet<String>,
         occurrences: HashMap<String, String>,
@@ -1727,10 +1729,33 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             .documents
                             .get(doc)
                             .ok_or_else(|| format!("{name}: missing document {doc}"))?;
-                        let emitted = emit(source)?;
-                        if !emitted.sidecars.is_empty() || !emitted.warnings.is_empty() {
+                        let linked = source["source"]["linked"].as_bool() == Some(true);
+                        let result = emit(source);
+                        let refused = result.as_ref().map_or(true, |part| {
+                            !part.sidecars.is_empty()
+                                || part.warnings.iter().any(|note| !note.starts_with("Info:"))
+                        });
+                        let emitted = if linked && refused {
+                            self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
+                            emit(&json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}))?
+                        } else {
+                            result?
+                        };
+                        if !emitted.sidecars.is_empty()
+                            || emitted
+                                .warnings
+                                .iter()
+                                .any(|note| !note.starts_with("Info:"))
+                        {
                             return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
                         }
+                        self.infos.extend(
+                            emitted
+                                .warnings
+                                .iter()
+                                .filter(|note| note.starts_with("Info:"))
+                                .map(|note| format!("{name}: {note}")),
+                        );
                         self.infos
                             .extend(emitted.infos.iter().map(|note| format!("{name}: {note}")));
                         self.commands.push(cmd(
@@ -1813,8 +1838,21 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     "occurrence.ground",
                     json!({"occurrence":occurrence,"grounded":grounded}),
                 ));
+                if !visible {
+                    // The placement command returns the actual occurrence id.
+                    if let Some(index) = self.commands.iter().rposition(|command| {
+                        command["command"] == "component.create"
+                            || command["command"] == "occurrence.copy"
+                    }) {
+                        self.hidden_placements.push(index);
+                    }
+                }
                 if let Some(doc) = item["document"].as_str() {
+                    let start = self.hides.len();
                     self.hide(name, doc, &occurrence, visible);
+                    if visible {
+                        self.body_hides.extend_from_slice(&self.hides[start..]);
+                    }
                 }
             }
             Ok(())
@@ -1835,19 +1873,30 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         shown: shown_documents(&leaves, &assembly["documents"]),
         hidden_parts: BTreeSet::new(),
         hides: Vec::new(),
+        hidden_placements: Vec::new(),
+        body_hides: Vec::new(),
         used: HashSet::new(),
         occurrences: HashMap::new(),
     };
     builder.walk(&leaves, "root", 0)?;
+    let fallback_start = builder.commands.len();
     builder.commands.append(&mut builder.hides);
     for doc in &builder.hidden_parts {
         if let Some(part) = builder.parts.get(doc) {
-            builder.commands.push(cmd(
+            let hide = cmd(
                 "browser.visibility",
                 json!({"features": part.features, "visible": false}),
-            ));
+            );
+            if leaves.iter().any(|leaf| {
+                leaf["document"].as_str() == Some(doc.as_str())
+                    && leaf["visible"].as_bool() == Some(true)
+            }) {
+                builder.body_hides.push(hide.clone());
+            }
+            builder.commands.push(hide);
         }
     }
+    let fallback_end = builder.commands.len();
     builder
         .commands
         .push(cmd("component.activate", json!({"component":"root"})));
@@ -1965,8 +2014,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             params,
         ));
     }
+    let mut script = json!({"commands":builder.commands});
+    if !builder.hidden_placements.is_empty() {
+        script["occurrence_visibility"] = json!({
+            "placements": builder.hidden_placements,
+            "body_hides": builder.body_hides,
+            "fallback_start": fallback_start,
+            "fallback_end": fallback_end,
+        });
+    }
     Ok(Emitted {
-        script: json!({"commands":builder.commands}),
+        script,
         warnings: builder.warnings,
         infos: builder.infos,
         sidecars: Vec::new(),
@@ -2595,6 +2653,35 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn unreadable_linked_part_keeps_other_occurrences() {
+        let placement = |name: &str, document: &str| {
+            json!({
+                "name":name, "document":document, "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0],
+                "grounded":false, "visible":true
+            })
+        };
+        let model = json!({"schema": MODEL_SCHEMA, "assembly":{
+            "documents":{
+                "bad":{"schema": MODEL_SCHEMA, "source":{"document":"Block","linked":true},
+                    "timeline":[{"kind":"unsupported","name":"Broken","reason":"unreadable"}]},
+                "good":{"schema": MODEL_SCHEMA, "source":{"document":"Other"},"timeline":[]}
+            },
+            "occurrences":[placement("block:1","bad"),placement("other:1","good")],
+            "refusals":[]
+        }});
+        let result = emit(&model).unwrap();
+        assert_eq!(result.warnings, vec![
+            "Block is linked from another design and one of its features could not be read; it is left empty"]);
+        assert_eq!(
+            arr_of(&result.script, "commands")
+                .iter()
+                .filter(|command| command["command"] == "component.create")
+                .count(),
+            2
+        );
+    }
 
     #[test]
     fn fillet_refuses_partial_edge_sets_and_keeps_explicit_selection() {

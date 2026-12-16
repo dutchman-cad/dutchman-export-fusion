@@ -142,7 +142,40 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
     if problem:
         return None, problem + " The script is saved; there is no .sc design yet."
     path = design_path_for(script_path)
-    done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner)
+    try:
+        script = {}
+        if os.path.isfile(script_path):
+            with open(script_path, encoding="utf-8") as source:
+                script = json.load(source)
+        visibility = script.get("occurrence_visibility")
+        if visibility:
+            schema = _run([cli, "commands", "--id", "browser.visibility"], runner)
+            supports_paths = (schema.returncode == 0 and "paths" in
+                              json.loads(schema.stdout).get("input", {}).get("properties", {}))
+        else:
+            supports_paths = False
+        if supports_paths:
+            commands = script["commands"]
+            start, end = visibility["fallback_start"], visibility["fallback_end"]
+            build = {"commands": commands[:start] + commands[end:]}
+            build_path = script_path + ".build.json"
+            with open(build_path, "w", encoding="utf-8") as target:
+                json.dump(build, target)
+            done = _run([cli, "run", build_path, "--save", path, "--results", "--quiet"], runner)
+            if done.returncode != 0:
+                raise ValueError((done.stderr or "SolidCraft could not build the parts").strip())
+            results = json.loads(done.stdout)
+            paths = [[results[index]["occurrence"]] for index in visibility["placements"]]
+            hides = visibility["body_hides"] + [{"command": "browser.visibility",
+                                                "params": {"paths": paths, "visible": False}}]
+            hide_path = script_path + ".visibility.json"
+            with open(hide_path, "w", encoding="utf-8") as target:
+                json.dump({"commands": hides}, target)
+            done = _run([cli, "run", hide_path, "--in", path, "--save", path, "--quiet"], runner)
+        else:
+            done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner)
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        return None, name + " could not apply visibility: %s. Export again after checking SolidCraft." % error
     if done.returncode == 0 and os.path.isfile(path):
         return path, name + " built it."
     why = (done.stderr or "").strip().splitlines()

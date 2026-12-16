@@ -156,6 +156,14 @@ refused because their cylinder diameters are unverified.
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
 
+## Linked components
+
+Linked components from other designs export with their own features. Nested
+linked components and repeated placements are supported. Each external design is read once at its
+end of timeline without changing its timeline marker. When its timeline cannot be read the
+export keeps its bodies. A message asks you to open that design once and export again.
+See [assemblies](docs/fusion-assemblies.md).
+
 ## Assembly construction geometry
 
 Assembly timelines preserve construction planes, including planes with no component
@@ -262,3 +270,12 @@ The report names later features and counts the excluded entries.
 Fusion may still show a save prompt after export because evaluating features rolls
 the timeline. The linked page says why the add-in can't clear that mark, and
 when closing without saving is safe.
+
+Hidden assembly placements are hidden as parts in the SolidCraft browser after
+all geometry and joints have been built. The add-in checks whether SolidCraft's
+`browser.visibility` accepts `paths`, then resolves the occurrence IDs from the
+build results and applies visibility in a second pass. Nested assemblies are
+flattened into root placements; a hidden parent hides each exported descendant
+once. Bodies hidden inside shown parts retain their body visibility. Older
+SolidCraft targets keep the body-level fallback. Running the emitted script
+alone uses that fallback; the add-in performs the occurrence visibility pass.

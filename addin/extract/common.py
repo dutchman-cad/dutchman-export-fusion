@@ -12,6 +12,35 @@ def token(obj):
     return t if t else id(obj)
 
 
+def component_key(component):
+    """Scope a component token to its owning document, including unsaved designs."""
+    document = None
+    try:
+        document = component.parentDesign.parentDocument
+    except Exception:  # Older Fusion objects may omit or refuse these properties.
+        pass
+    # Fusion returns a new wrapper object on every property read, so never key by id(): the
+    # same document must give the same key each time. A saved design has a cloud file id;
+    # an unsaved one (only ever the open host design) is keyed by its name.
+    document_key = None
+    try:
+        file_id = document.dataFile.id
+        if file_id:
+            document_key = ("file", str(file_id))
+    except Exception:
+        pass
+    if document_key is None:
+        try:
+            document_key = ("name", str(document.name))
+        except Exception:
+            document_key = ("open design", "")
+    try:
+        entity_key = token(component)
+    except Exception:
+        entity_key = id(component)
+    return document_key, entity_key
+
+
 _PLACED_TYPES = ("Occurrence", "Joint", "AsBuiltJoint", "JointOrigin")
 
 

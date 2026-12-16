@@ -2,7 +2,7 @@
 import math
 from types import SimpleNamespace
 
-from .common import items, token, type_name
+from .common import component_key, items, type_name
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -64,48 +64,94 @@ def extract_assembly(app, design):
     warnings = []
     timeline = design.timeline
     entries = [timeline.item(i) for i in range(timeline.count)]
+    # Component maps cross document boundaries; sketch and entity token maps in
+    # each extracted part remain local to that document and still use token().
     owned = {}
-    for entry in entries:
-        if getattr(entry, 'isGroup', False):
-            continue
+
+    def collect(entries, owner_root):
+        for entry in entries:
+            if getattr(entry, 'isGroup', False):
+                continue
+            try:
+                entity = entry.entity
+                kind = type_name(entity)
+                if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
+                    continue
+                if kind in ('ConstructionAxis', 'ConstructionPoint'):
+                    notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
+                    continue
+                owner = getattr(entity, 'parentComponent', None)
+                if owner is None and kind in CONSTRUCTION_KINDS:
+                    # Construction planes, axes and points name their owner with
+                    # `component`, not `parentComponent` as features do.
+                    owner = getattr(entity, 'component', None)
+                    # Without that attribute at all, a construction plane has evaluated
+                    # geometry but no owner in Fusion's assembly timeline: keep it in the
+                    # root part. An owner that is present but empty is still refused.
+                    if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
+                        owner = owner_root
+                if owner is None:
+                    refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
+                    continue
+                owned.setdefault(component_key(owner), []).append(entry)
+            except Exception as exc:
+                warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
+
+    collect(entries, root)
+    external_designs = {}
+    unreadable = set()
+
+    def source_design(component):
+        # Use document identity rather than Fusion wrapper identity to deduplicate links.
+        key = component_key(component)[0]
         try:
-            entity = entry.entity
-            kind = type_name(entity)
-            if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
-                continue
-            if kind in ('ConstructionAxis', 'ConstructionPoint'):
-                notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
-                continue
-            owner = getattr(entity, 'parentComponent', None)
-            if owner is None and kind in CONSTRUCTION_KINDS:
-                # Construction planes, axes and points name their owner with
-                # `component`, not `parentComponent` as features do.
-                owner = getattr(entity, 'component', None)
-                # Without that attribute at all, a construction plane has evaluated
-                # geometry but no owner in Fusion's assembly timeline: keep it in the
-                # root part. An owner that is present but empty is still refused.
-                if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
-                    owner = root
-            if owner is None:
-                refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
-                continue
-            owned.setdefault(token(owner), []).append(entry)
-        except Exception as exc:
-            warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
+            source = component.parentDesign
+            if source is design or key == component_key(root)[0]:
+                return design, timeline, False
+            if key not in external_designs:
+                external_designs[key] = None
+                tl = source.timeline
+                linked_entries = [tl.item(i) for i in range(tl.count)]
+                collect(linked_entries, source.rootComponent)
+                external_designs[key] = (source, tl)
+            if external_designs[key] is not None:
+                source, tl = external_designs[key]
+                return source, tl, True
+        except AttributeError:
+            if not hasattr(component, "parentDesign"):
+                return design, timeline, False
+        except Exception:
+            pass
+        if component_key(component) not in unreadable:
+            unreadable.add(component_key(component))
+            warnings.append(f"{component.name} is linked from another design and its features could not be read; open that design once and export again.")
+        return design, timeline, True
 
     def definition(component):
-        key = token(component)
+        key = component_key(component)
         if key in definitions:
             return definitions[key]
         did = f"c{len(definitions) + 1}"
         definitions[key] = did
-        proxy = SimpleNamespace(timeline=ComponentTimeline(timeline, owned.get(key, [])),
+        source, source_timeline, read_only = source_design(component)
+        proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, owned.get(key, [])),
                                 allComponents=[component],
-                                userParameters=getattr(design, 'userParameters', []),
-                                allParameters=getattr(design, 'allParameters', []))
-        proxy.findEntityByToken = getattr(design, 'findEntityByToken', lambda _: [])
-        documents[did] = _extract_part(app, proxy)
+                                userParameters=getattr(source, 'userParameters', []),
+                                allParameters=getattr(source, 'allParameters', []))
+        proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
+        documents[did] = _extract_part(app, proxy, read_only=read_only)
         documents[did]['source']['document'] = str(component.name)
+        if read_only:
+            documents[did]['source']['linked'] = True
+            if key in unreadable or any(
+                    item.get('kind') == 'unsupported' and not item.get('suppressed')
+                    for item in documents[did]['timeline']):
+                documents[did].update(timeline=[], bodies=[], warnings=[])
+                # No BRep sidecar exporter is available for linked designs.
+                warnings[:] = [w for w in warnings if not w.startswith(
+                    f"{component.name} is linked from another design")]
+                warnings.append(f"{component.name} is linked from another design and one of its features could not be read; it is left empty")
+
         # Assembly occurrences are exported at their evaluated placements. Replaying
         # their pattern as a part edit would duplicate instances and lose identity.
         for item in documents[did]['timeline']:
@@ -121,7 +167,7 @@ def extract_assembly(app, design):
     joints = []
 
     def inspect(component):
-        key = token(component)
+        key = component_key(component)
         if key in inspected:
             return
         inspected.add(key)
@@ -151,9 +197,10 @@ def extract_assembly(app, design):
     parts = []
 
     def contents(component, ancestry, nested_in=False):
-        key = token(component)
+        key = component_key(component)
         if key in ancestry:
             raise ValueError(f"{component.name}: cyclic component hierarchy")
+        source_design(component)
         inspect(component)
         rows = []
         for occurrence in items(getattr(component, 'occurrences', None)):
@@ -167,7 +214,7 @@ def extract_assembly(app, design):
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
                 nested = contents(child, ancestry | {key}, True)
-                has_part = bool(owned.get(token(child))) or bool(items(getattr(child, 'bRepBodies', None)))
+                has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None)))
                 if nested:
                     row['children'] = nested
                     if has_part:
@@ -187,7 +234,7 @@ def extract_assembly(app, design):
             row['document'] = definition(child)
         except Exception as exc:
             refusals.append(f"Occurrence {occurrence.name}: {exc}")
-    if owned.get(token(root)) or items(getattr(root, 'bRepBodies', None)):
+    if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
