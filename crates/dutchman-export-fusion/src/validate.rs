@@ -105,19 +105,21 @@ fn placed_bodies(
     }
 }
 
-/// The bodies the script must build: the part's own, or those of every placed part.
+/// The bodies the script must build: the part's own, or those of every placed part. An
+/// assembly that lists none per part is compared with its own total.
 fn expected_bodies(model: &Value) -> Vec<Value> {
-    let mut bodies = list(model, "bodies");
+    let mut bodies = Vec::new();
     if let Some(assembly) = model.get("assembly") {
-        if bodies.is_empty() {
-            placed_bodies(
-                &list(assembly, "occurrences"),
-                &assembly["documents"],
-                &placement(&Value::Null),
-                0,
-                &mut bodies,
-            );
-        }
+        placed_bodies(
+            &list(assembly, "occurrences"),
+            &assembly["documents"],
+            &placement(&Value::Null),
+            0,
+            &mut bodies,
+        );
+    }
+    if bodies.is_empty() {
+        bodies = list(model, "bodies");
     }
     bodies
 }
@@ -142,6 +144,8 @@ fn distance(expected: &Value, actual: &Value) -> f64 {
                 .map(|k| (a[k] - e[k]).abs() / scale)
                 .fold(worst, f64::max)
         }
+        // A body the model gives no center for is matched by size alone.
+        (None, _) => worst,
         _ => f64::INFINITY,
     }
 }
