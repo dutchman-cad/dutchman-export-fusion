@@ -233,6 +233,10 @@ def _body_name(feature):
 
 
 def extract_extrude(feature, tid, name, suppressed, ctx):
+    read_only = getattr(ctx, "read_only", False)
+    if read_only and not getattr(ctx, "linked_extrude_note", False):
+        ctx.warn("Info: linked extrude participant geometry check skipped; reading stated feature definitions without rollback")
+        ctx.linked_extrude_note = True
     thin = None
     if bool(getattr(feature, "isThinExtrude", False)):
         thickness = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessOne", None), 0.0))
@@ -337,7 +341,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                           "negative" if bool(getattr(defn, "isFlipDirection", False)) or direction == 1 else "positive"}
                 ends_on_model = int(feature.operation) in (0, 3, 4)
             else:
-                bodies = items(getattr(feature, "participantBodies", None))
+                bodies = [] if read_only else items(getattr(feature, "participantBodies", None))
                 if not bodies:
                     bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
                 origin, _, _, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
@@ -416,7 +420,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         **({"thin": thin} if thin else {}),
         **({"_ends_on_model": True} if ends_on_model else {}),
         "body_name": _body_name(feature),
-        "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
+        "targets": [] if read_only else [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
     }
 
 

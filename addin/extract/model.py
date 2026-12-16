@@ -53,7 +53,8 @@ def _unsupported(tid, name, suppressed, fusion_type):
     }
 
 
-def _extract_timeline(design, ctx, marker):
+def _extract_timeline(design, ctx, marker, *, read_only=False):
+    # Linked designs are evaluated at their own end; never roll their timeline.
     timeline = []
     tl = design.timeline
     n = 0
@@ -83,7 +84,7 @@ def _extract_timeline(design, ctx, marker):
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
                 before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature")
-                if tobj.rollTo(before) is False:
+                if not read_only and tobj.rollTo(before) is False:
                     raise RuntimeError("timeline rollback failed")
             if ftype == "Sketch":
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
@@ -121,16 +122,16 @@ def _extract_timeline(design, ctx, marker):
                 if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
-                    if tobj.rollTo(False) is False:
+                    if not read_only and tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["body_name"] = features._body_name(entity)
                 if entry.pop("_ends_on_model", False) and not suppressed:
-                    if tobj.rollTo(False) is False:
+                    if not read_only and tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_through_all_end(entity, entry)
                 if entry.get("kind") == "sheet_face" and not suppressed:
                     # The sheet metal rule may only exist once the base flange has been made.
-                    if tobj.rollTo(False) is False:
+                    if not read_only and tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_face_rule(entity, entry)
                     ctx.sheet_bases.append(entry)
@@ -138,17 +139,17 @@ def _extract_timeline(design, ctx, marker):
                         ctx.sheet_rule_records = {}
                     ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
                 if entry.get("kind") == "sheet_contour" and not suppressed:
-                    if tobj.rollTo(False) is False:
+                    if not read_only and tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_contour_rule(entity, entry)
                 if "_width" in entry and not suppressed:
                     # The bend the width is measured from only exists after the feature.
-                    if tobj.rollTo(False) is False:
+                    if not read_only and tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     features.fill_sheet_flange_width(entity, entry, ctx)
                 entry.pop("_width", None)
                 if entry.get("kind") == "split" and not suppressed:
-                    if tobj.rollTo(False) is False:
+                    if not read_only and tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["result_bodies"] = features.split_result_bodies(entity)
                 timeline.append(entry)
@@ -184,12 +185,14 @@ def extract_timeline(design, ctx):
         design.timeline.markerPosition = marker
 
 
-def _extract_part(app, design):
+def _extract_part(app, design, *, read_only=False):
     """Return the neutral model of `design` as a dict."""
     ctx = Context()
     ctx.design = design
+    ctx.read_only = read_only
     parameters = extract_parameters(design)
-    timeline = extract_timeline(design, ctx)
+    timeline = (_extract_timeline(design, ctx, design.timeline.count, read_only=True)
+                if read_only else extract_timeline(design, ctx))
     bodies = extract_bodies(design, ctx)
     try:
         document = str(app.activeDocument.name)
