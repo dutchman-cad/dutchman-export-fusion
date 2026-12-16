@@ -1,3 +1,4 @@
+import pytest
 import json
 from types import SimpleNamespace as NS
 
@@ -254,6 +255,40 @@ def test_a_joint_that_stays_turned_is_named_and_the_design_not_called_unchanged(
 
     warnings = _guarded(NS(isModified=False, name="Saved"), jam, Motion(rotationValue=0.5))["warnings"]
     assert warnings == [runner.UNRESTORED + "Hinge"]
+
+
+def test_an_export_that_fails_still_names_what_stayed_moved():
+    class Motion(NS):
+        def __setattr__(self, name, value):
+            if not getattr(self, "jammed", False):
+                super().__setattr__(name, value)
+
+    motion = Motion(rotationValue=0.5)
+    joint = NS(name="Hinge", jointMotion=motion)
+    design = NS(timeline=NS(markerPosition=3, count=3), allComponents=[NS(joints=[joint], bRepBodies=[])],
+                rootComponent=NS(allOccurrences=[]))
+
+    def extractor(app, design):
+        motion.rotationValue = 0.0
+        motion.jammed = True
+        raise RuntimeError("synthetic failure")
+
+    app = NS(activeDocument=NS(isModified=False, name="Saved"), version="test")
+    with pytest.raises(runner.ExportStopped) as stopped:
+        runner.extract_preserving_design(app, design, extractor)
+    assert "synthetic failure" in str(stopped.value)
+    assert str(stopped.value).endswith(runner.UNRESTORED + "Hinge")
+    assert isinstance(stopped.value.__cause__, RuntimeError)
+
+
+def test_an_export_that_fails_cleanly_raises_its_own_error():
+    design = NS(timeline=NS(markerPosition=3, count=3), allComponents=[], rootComponent=NS(allOccurrences=[]))
+
+    def extractor(app, design):
+        raise RuntimeError("synthetic failure")
+
+    with pytest.raises(RuntimeError, match="synthetic failure"):
+        runner.extract_preserving_design(NS(activeDocument=NS(isModified=False)), design, extractor)
 
 
 def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):

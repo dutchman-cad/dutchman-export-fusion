@@ -16,7 +16,7 @@ _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 
-from extract.runner import MODIFIED, UNRESTORED, extract_preserving_design  # noqa: E402
+from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
 from extract.runner import export_files, free_script_path, save_design  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
@@ -73,6 +73,8 @@ class _ExecuteHandler(adsk.core.CommandEventHandler):
         ui = app.userInterface
         try:
             _export(app, ui)
+        except ExportStopped as stopped:
+            ui.messageBox(str(stopped) + "\n\nDetails:\n" + traceback.format_exc())
         except Exception:
             ui.messageBox("Export to SolidCraft failed:\n" + traceback.format_exc())
 

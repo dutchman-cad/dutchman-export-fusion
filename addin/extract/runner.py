@@ -346,6 +346,14 @@ def _modified(app):
 
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
             "rolled its timeline back and forward, so you can close it without saving.")
+class ExportStopped(Exception):
+    """The export failed after it had moved parts or joints that couldn't be put back."""
+
+    def __init__(self, cause, moved):
+        self.moved = moved
+        super().__init__(f"The export stopped: {cause}\n{UNRESTORED}{', '.join(moved)}")
+
+
 UNRESTORED = "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
 
 
@@ -397,6 +405,9 @@ def extract_preserving_design(app, design, extractor=None):
                 "timeline": [], "bodies": [], "warnings": [message], "error": message}
 
     if error is not None:
+        if stuck and isinstance(error, Exception):
+            # The user must learn what stayed moved, not only why the export failed.
+            raise ExportStopped(error, stuck) from error
         raise error.with_traceback(error.__traceback__)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
