@@ -197,5 +197,13 @@
         "component": "root"
       }
     }
-  ]
+  ],
+  "occurrence_visibility": {
+    "placements": [
+      11
+    ],
+    "body_hides": [],
+    "fallback_start": 14,
+    "fallback_end": 15
+  }
 }

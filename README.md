@@ -259,3 +259,12 @@ Apache-2.0. See `LICENSE`.
 
 Part exports respect the current [Fusion timeline marker](docs/fusion-timeline-marker.md).
 The report names later features and counts the excluded entries.
+
+Hidden assembly placements are hidden as parts in the SolidCraft browser after
+all geometry and joints have been built. The add-in checks whether SolidCraft's
+`browser.visibility` accepts `paths`, then resolves the occurrence IDs from the
+build results and applies visibility in a second pass. Nested assemblies are
+flattened into root placements; a hidden parent hides each exported descendant
+once. Bodies hidden inside shown parts retain their body visibility. Older
+SolidCraft targets keep the body-level fallback. Running the emitted script
+alone uses that fallback; the add-in performs the occurrence visibility pass.
