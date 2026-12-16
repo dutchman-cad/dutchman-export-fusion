@@ -36,6 +36,7 @@ class Scope(unittest.TestCase):
 
     def test_main_runs_everything(self):
         self.assertTrue(self.full(event="push"))
+        self.assertTrue(self.full(event="workflow_dispatch"))
 
     def test_the_label_runs_everything(self):
         self.assertTrue(self.full(labels="bug\nfull-ci\n"))
@@ -60,6 +61,12 @@ class Release(unittest.TestCase):
 
     def test_a_green_run_passes(self):
         self.assertIsNone(release.problem([self.green_run], [{"name": "test", "conclusion": "success"}]))
+
+    def test_only_full_runs_count(self):
+        main = {"event": "push", "head_branch": "main"}
+        by_hand = {"event": "workflow_dispatch", "head_branch": "preview-2"}
+        short = {"event": "pull_request", "head_branch": "main"}
+        self.assertEqual(release.full([short, by_hand, main]), [by_hand, main])
 
     def test_anything_else_stops_the_release(self):
         green = [{"name": "test", "conclusion": "success"}]

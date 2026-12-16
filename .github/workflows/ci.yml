@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A release cut from another branch needs a full run on it.
+  workflow_dispatch:
 
 permissions:
   contents: read
