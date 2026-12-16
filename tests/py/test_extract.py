@@ -81,7 +81,7 @@ def test_unsupported_feature_gets_an_entry_and_a_warning():
 
 def test_suppressed_flag_is_carried():
     design, sketch = box_design()
-    design.timeline.item(1).isSuspended = True
+    design.timeline.item(1).isSuppressed = True
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][1]["suppressed"] is True
 
@@ -203,7 +203,7 @@ def test_hand_written_models_match_the_schema():
 
 def test_timeline_groups_are_skipped_and_features_still_read():
     from types import SimpleNamespace as NS
-    group = NS(isGroup=True, name="Group1", isSuspended=False)
+    group = NS(isGroup=True, name="Group1", isSuppressed=False)
     design, _ = box_design()
     items = [design.timeline.item(i) for i in range(design.timeline.count)]
     design.timeline = fakes.Timeline([group] + items)
@@ -553,9 +553,32 @@ def test_through_all_cuts_into_the_material_whatever_side_is_stated(stated):
     assert entry['extent'] == {'type': 'distance', 'distance_mm': 11, 'direction': 'negative'}
 
 
-@pytest.mark.parametrize('operation,taper', [(0, 0.0), (3, 0.0), (1, 0.1)])
-def test_through_all_join_new_or_tapered_is_refused(operation, taper):
-    # Fusion's through-all join or new body stops at material; a bounded distance overshoots (F51).
+def flat_face(z, normal=(0, 0, 1)):
+    return NS(geometry=obj('Plane', origin=pt(0, 0, z), normal=pt(*normal)))
+
+
+@pytest.mark.parametrize('operation', [0, 3])
+def test_through_all_added_material_takes_its_length_from_the_finished_feature(operation):
+    # SolidCraft's through-all runs past the model; Fusion's stops at its end (F51, F67).
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=0)
+    ext.operation = operation
+    ext.endFaces = [flat_face(1.5), flat_face(1.5, (0, 0, -1))]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': 15, 'direction': 'positive'}
+    ext.endFaces = [flat_face(-1.5)]
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': 15, 'direction': 'negative'}
+    for faces, reason in (([], 'one flat end'), ([flat_face(1), flat_face(2)], 'one flat end'),
+                          ([flat_face(1, (1, 0, 0))], 'slanted or curved')):
+        ext.endFaces = faces
+        entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+        assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+@pytest.mark.parametrize('operation,taper', [(1, 0.1)])
+def test_tapered_through_all_cut_is_refused(operation, taper):
     design, _ = box_design()
     ext = design.timeline.item(1).entity
     ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=0)
@@ -563,11 +586,8 @@ def test_through_all_join_new_or_tapered_is_refused(operation, taper):
     ext.taperAngle = fakes.param(taper)
     ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, 0), maxPoint=pt(1, 1, 1)))]
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
-    if operation == 1:
-        assert entry['kind'] == 'unsupported'
-        assert 'through-all' in entry['reason']
-    else:
-        assert entry['extent'] == {'type': 'through_all', 'direction': 'positive'}
+    assert entry['kind'] == 'unsupported'
+    assert 'through-all' in entry['reason']
 
 
 def test_symmetric_revolve_stated_on_its_angle_extent():
@@ -642,7 +662,7 @@ def test_sweep_extracts_named_sketch_path():
     curve = obj("SketchLine", parentSketch=sketch)
     ctx.entity_ids[token(curve)] = "path_line"
     feature = obj("SweepFeature", profile=profile, path=[NS(entity=curve)],
-                  orientation=0, operation=3)
+                  orientation=1, operation=3)
     entry = extract_sweep(feature, "sweep", "Sweep", False, ctx)
     assert entry["path"] == [{"sketch": "profile", "curve": "path_line"}]
     assert entry["orientation"] == "perpendicular"
@@ -1857,8 +1877,36 @@ def test_two_through_all_sides_without_taper_still_map():
     ext.hasTwoExtents = True
     ext.extentOne = obj('ThroughAllExtentDefinition')
     ext.extentTwo = obj('ThroughAllExtentDefinition')
+    ext.endFaces, ext.startFaces = [flat_face(2)], [flat_face(-1)]
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
-    assert entry['extent'] == {'type': 'through_all', 'direction': 'symmetric'}
+    assert entry['extent'] == {'type': 'two_sides', 'distance_mm': 20, 'distance2_mm': 10}
+
+
+def test_entities_are_read_in_their_own_component():
+    # Fusion hands back an axis where the occurrence puts it (A25a) or an edge (A20c).
+    from extract.common import items, native
+    own = obj('BRepEdge', name='own')
+    placed = obj('BRepEdge', assemblyContext=NS(name='Ring:1'), nativeObject=own)
+    assert native(placed) is own and items([placed, own]) == [own, own]
+    occurrence = obj('Occurrence', assemblyContext=NS(name='Ring:1'), nativeObject=own)
+    assert native(occurrence) is occurrence
+
+
+def test_a_curve_that_leaves_the_sketch_plane_is_refused():
+    design, sketch = box_design()
+    sketch.sketchCurves.sketchLines[0].endSketchPoint.geometry.z = 1.0
+    entry = extract_design(fakes.fake_app(), design)['timeline'][0]
+    assert entry['kind'] == 'unsupported' and '3D sketch' in entry['reason']
+
+
+def test_hidden_bodies_are_marked():
+    design, _ = box_design()
+    design.allComponents[0].bRepBodies[0].isLightBulbOn = False
+    model = extract_design(fakes.fake_app(), design)
+    assert model['bodies'][0]['visible'] is False
+    validate(model)
+
+
 @pytest.mark.parametrize('modeled', [False, True])
 @pytest.mark.parametrize('cls', ['2A', '2B'])
 @pytest.mark.parametrize('member', ['inputCylindricalFaces', 'threadedFaces'])

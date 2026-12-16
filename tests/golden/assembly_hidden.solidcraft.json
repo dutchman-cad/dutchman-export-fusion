@@ -3,7 +3,7 @@
     {
       "command": "component.create",
       "params": {
-        "name": "__inv_component_1",
+        "name": "box",
         "parent": "root",
         "grounded": false
       }
@@ -19,7 +19,7 @@
       "command": "sketch.create",
       "params": {
         "plane": "XY",
-        "name": "Sketch1__component_1"
+        "name": "Sketch1 (box)"
       }
     },
     {
@@ -101,8 +101,8 @@
     {
       "command": "solid.extrude",
       "params": {
-        "sketch": "Sketch1__component_1",
-        "name": "Extrude1__component_1",
+        "sketch": "Sketch1 (box)",
+        "name": "Extrude1 (box)",
         "operation": "new",
         "distance": 10.0,
         "direction": "positive",
@@ -116,13 +116,13 @@
             ]
           }
         ],
-        "body_name": "Plate__component_1"
+        "body_name": "Plate (box)"
       }
     },
     {
       "command": "occurrence.move",
       "params": {
-        "occurrence": "__inv_component_1:1",
+        "occurrence": "box:1",
         "to_matrix": [
           1,
           0,
@@ -143,21 +143,21 @@
     {
       "command": "occurrence.ground",
       "params": {
-        "occurrence": "__inv_component_1:1",
+        "occurrence": "box:1",
         "grounded": true
       }
     },
     {
       "command": "occurrence.copy",
       "params": {
-        "component": "__inv_component_1",
+        "component": "box",
         "parent": "root"
       }
     },
     {
       "command": "occurrence.move",
       "params": {
-        "occurrence": "__inv_component_1:2",
+        "occurrence": "box:2",
         "to_matrix": [
           0,
           -1,
@@ -178,7 +178,7 @@
     {
       "command": "occurrence.ground",
       "params": {
-        "occurrence": "__inv_component_1:2",
+        "occurrence": "box:2",
         "grounded": false
       }
     },
@@ -186,7 +186,7 @@
       "command": "browser.visibility",
       "params": {
         "items": [
-          "Plate__component_1 (__inv_component_1:2)"
+          "Plate (box) (box:2)"
         ],
         "visible": false
       }
@@ -197,5 +197,13 @@
         "component": "root"
       }
     }
-  ]
+  ],
+  "occurrence_visibility": {
+    "placements": [
+      11
+    ],
+    "body_hides": [],
+    "fallback_start": 14,
+    "fallback_end": 15
+  }
 }

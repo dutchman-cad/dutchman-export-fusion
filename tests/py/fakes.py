@@ -74,7 +74,7 @@ def param(value):
 
 
 def timeline_object(entity, name, suspended=False):
-    return NS(entity=entity, name=name, isSuspended=suspended)
+    return NS(entity=entity, name=name, isSuppressed=suspended)
 
 
 class Timeline:
@@ -117,3 +117,12 @@ def fake_app():
 def fake_body(name, volume_cm3, area_cm2, com_cm):
     props = NS(volume=volume_cm3, area=area_cm2, centerOfMass=pt(*com_cm))
     return NS(name=name, isSolid=True, physicalProperties=props)
+
+
+def component_document(components, file_id=None, name="Untitled"):
+    """Give components an owning Fusion design and saved or unsaved document."""
+    document = NS(name=name, dataFile=NS(id=file_id) if file_id else None)
+    design = NS(parentDocument=document)
+    for component in components:
+        component.parentDesign = design
+    return design

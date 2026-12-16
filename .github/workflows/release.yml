@@ -11,6 +11,8 @@ on:
       - 'scripts/release-notes.py'
       - 'scripts/check-installed-addin.py'
       - 'addin/**'
+      - 'crates/**'
+      - 'release-notes/**'
   workflow_dispatch:
     inputs:
       tag:
