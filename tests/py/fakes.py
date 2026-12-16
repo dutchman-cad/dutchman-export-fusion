@@ -119,9 +119,9 @@ def fake_body(name, volume_cm3, area_cm2, com_cm):
     return NS(name=name, isSolid=True, physicalProperties=props)
 
 
-def component_document(components, file_id=None):
+def component_document(components, file_id=None, name="Untitled"):
     """Give components an owning Fusion design and saved or unsaved document."""
-    document = NS(dataFile=NS(id=file_id) if file_id else None)
+    document = NS(name=name, dataFile=NS(id=file_id) if file_id else None)
     design = NS(parentDocument=document)
     for component in components:
         component.parentDesign = design

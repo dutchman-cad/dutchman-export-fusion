@@ -594,10 +594,10 @@ def test_component_key_saved_unsaved_and_missing_api():
     first, second = NS(entityToken='same'), NS(entityToken='same')
     fakes.component_document([first], 'saved')
     fakes.component_document([second], 'saved')
-    assert component_key(first) == component_key(second) == ('saved', 'same')
+    assert component_key(first) == component_key(second) == (('file', 'saved'), 'same')
     fakes.component_document([first, second])
     assert component_key(first) == component_key(second)
-    fakes.component_document([second])
+    fakes.component_document([second], name='Other')
     assert component_key(first) != component_key(second)
     assert component_key(NS())
 
@@ -606,4 +606,19 @@ def test_component_key_saved_unsaved_and_missing_api():
             raise RuntimeError('API member is unavailable')
 
     broken = Unavailable()
-    assert component_key(broken) == (id(broken), id(broken))
+    assert component_key(broken) == (('open design', ''), id(broken))
+
+
+def test_component_key_is_stable_when_fusion_returns_new_wrappers():
+    # Fusion hands back a new wrapper object on every property read; the key must not change.
+    from extract.common import component_key
+
+    class Component:
+        entityToken = 'root'
+
+        @property
+        def parentDesign(self):
+            return NS(parentDocument=NS(name='Untitled', dataFile=None))
+
+    component = Component()
+    assert component_key(component) == component_key(component) == (('name', 'Untitled'), 'root')
