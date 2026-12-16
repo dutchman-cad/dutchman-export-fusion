@@ -121,9 +121,12 @@ def test_joint_types_frames_and_limits(kind, as_built):
                geometry=joint_geometry(), geometryOrOriginOne=joint_geometry(),
                geometryOrOriginTwo=joint_geometry(), isFlipped=True,
                offset=NS(value=0.2), angle=NS(value=0.5))
+    joint.geometryOrOriginOne.origin = NS(x=0, y=0, z=0.2)  # where the 2 mm offset puts it
     row = extract_joint(joint, as_built)
     assert row['type'] == TYPES[kind]
-    assert row['a']['occurrence'] == 'Block:1'
+    # Side b is the one SolidCraft moves; Fusion moves occurrenceOne.
+    assert row['b']['occurrence'] == 'Block:1'
+    assert row['a']['occurrence'] == 'Block:2'
     assert row['a']['z'] == [0, 0, 1]
     if not as_built:
         assert row['offset'] == 2
@@ -335,11 +338,13 @@ def test_slider_axis_and_signed_limits(direction, z, x, as_built):
     joint = slider_joint(direction)
     if as_built:
         joint.jointMotion.slideValue = 0
+    else:
+        joint.geometryOrOriginOne.origin = [NS(x=0.3, y=0, z=0), NS(x=0, y=0.3, z=0), NS(x=0, y=0, z=0.3)][direction]
     row = extract_joint(joint, as_built)
     for side in ('a', 'b'):
         assert row[side]['z'] == z
         assert row[side]['x'] == x
-        assert row[side]['point'] == [0, 0, 0]
+    assert row['a']['point'] == [0, 0, 0]
     assert row['limits'] == [[-7, 19]]
     if not as_built:
         assert row['values'] == [3]
@@ -348,14 +353,71 @@ def test_slider_axis_and_signed_limits(direction, z, x, as_built):
 def test_slider_rotated_endpoint_frames():
     from extract.joints import extract_joint
     joint = slider_joint(1)
+    joint.geometryOrOriginOne = NS(origin=NS(x=1.3, y=2, z=3),
+                                   primaryAxisVector=NS(x=0, y=1, z=0),
+                                   secondaryAxisVector=NS(x=0, y=0, z=1))
     joint.geometryOrOriginTwo = NS(origin=NS(x=1, y=2, z=3),
                                    primaryAxisVector=NS(x=0, y=1, z=0),
                                    secondaryAxisVector=NS(x=0, y=0, z=1))
     row = extract_joint(joint)
-    assert row['a']['z'] == [0, 1, 0]
-    assert row['b']['z'] == [1, 0, 0]
-    assert row['b']['x'] == [0, 1, 0]
-    assert row['b']['point'] == [10, 20, 30]
+    assert row['a']['z'] == row['b']['z'] == [1, 0, 0]
+    assert row['a']['x'] == row['b']['x'] == [0, 1, 0]
+    assert row['a']['point'] == [10, 20, 30]
+    assert row['b']['point'] == [13, 20, 30]
+
+
+def seated(kind, values, moving, facing=1, offset=0.0, angle=0.0):
+    from extract.joints import seat
+    return seat(dict(type=kind, offset=offset, angle=angle, values=values,
+                     a=dict(occurrence='fixed', point=[0, 0, 0], x=[1, 0, 0], z=[0, 0, 1]),
+                     b=dict(occurrence='moving', point=moving, x=[1, 0, 0], z=[0, 0, facing])))
+
+
+def test_a_joint_is_flipped_when_its_axes_agree():
+    assert seated('revolute', [0], [0, 0, 0])['flip'] is True
+    assert seated('planar', [0, 0, 0], [0, 0, 5], facing=-1, offset=5)['flip'] is False
+
+
+def test_a_posed_joint_keeps_its_parts_in_place():
+    row = seated('cylindrical', [90, 35], [0, 0, 35])
+    assert row['values'] == [90, 35]
+    assert row['b']['x'] == pytest.approx([0, 1, 0])
+
+
+@pytest.mark.parametrize('args,reason', [
+    (('cylindrical', [0, 35], [0, 0, 30]), 'position does not match'),
+    (('planar', [0, 0, 0], [4, 0, 0]), 'position does not match'),
+    (('ball', [0, 0, 30], [0, 0, 0]), 'ball joint away from its rest position'),
+    (('revolute', [0], [0, 0, 0], .5), 'not parallel')])
+def test_a_joint_that_would_move_the_parts_is_refused(args, reason):
+    with pytest.raises(ValueError, match=reason):
+        seated(*args)
+
+
+def test_placements_are_read_before_any_part_rolls_the_timeline_back():
+    # Rolling back puts posed joints to rest (A15b, A17b).
+    design, _ = assembly_design()
+    second = design.rootComponent.occurrences[1]
+    posed, rest = [1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1], [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+    item = design.timeline.item(0)
+    roll = item.rollTo
+    second.transform2 = NS(asArray=lambda: posed)
+
+    def rolled(before):
+        second.transform2 = NS(asArray=lambda: rest)
+        return roll(before)
+    item.rollTo = rolled
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['occurrences'][1]['matrix_mm'][3] == 40
+
+
+def test_a_suppressed_occurrence_is_read_from_its_timeline_entry():
+    design, _ = assembly_design()
+    first = design.rootComponent.occurrences[0]
+    del first.isSuppressed
+    first.timelineObject = NS(isSuppressed=True)
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['occurrences'][0]['suppressed'] is True
 
 
 @pytest.mark.parametrize('direction,message', [

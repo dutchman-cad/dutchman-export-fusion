@@ -61,7 +61,7 @@ pattern, and rule edits.
 
 | Path | What it is |
 |---|---|
-| `addin/` | The Fusion add-in (Python). Adds **Export to SolidCraft...** to the Utilities tab. |
+| `addin/` | The Fusion add-in (Python). Adds **Export to SolidCraft...** under **Utilities > Add-Ins**. |
 | `addin/extract/` | Reads the design into the model. Plain functions, tested without Fusion. |
 | `model-schema/model.schema.json` | The neutral model (`dutchman-export.model/1`). CAD-neutral, shared with other exporters. |
 | `crates/solidcraft-emit` | Library: model JSON to SolidCraft command script. |
@@ -70,48 +70,52 @@ pattern, and rule edits.
 
 ## Install
 
-Download the zip for your OS from GitHub Releases and unzip it. The archive includes
-`bin/dutchman-export-fusion` (`.exe` on Windows), `DutchmanExport/`, and this install
-readme. Put the program on `PATH`, or set `DUTCHMAN_EXPORT_FUSION` to its full path
-before starting Fusion. The macOS archive targets Apple silicon; the Linux and Windows
-archives target x86-64. Fusion itself runs on Windows and macOS; the Linux program is
-for batch emission and validation.
+Download the zip for your system from GitHub Releases and unzip it. Start Fusion once
+before the first install, so that its AddIns folder exists. Then open a terminal in the
+unzipped folder and run:
 
-Copy the whole `DutchmanExport` folder into the AddIns folder listed below, or use
-the program's `install-addin` command. Enable it using the steps under **Run it in Fusion**.
-For batch conversion outside Fusion, run
+- **Windows** (PowerShell): `.\bin\dutchman-export-fusion.exe install-addin`
+- **Mac** (Terminal): `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
+
+The first part of the Mac command clears the download mark: the program isn't signed by
+Apple, and macOS stops it otherwise. Check the zip against `SHA256SUMS` first.
+
+This puts the add-in and its program in Fusion's AddIns folder, replacing an older version:
+
+- Windows: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`
+- macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`
+
+Use `--app-dir DIR` to choose another AddIns folder. With `--json` the command prints
+`{"installed":true,"path":...}` or `{"installed":false,"reason":...}`. To uninstall, stop the
+add-in in Fusion first. Then delete its `DutchmanExport` folder.
+
+The macOS archive targets Apple silicon; the Linux and Windows archives target x86-64.
+Fusion itself runs on Windows and macOS; the Linux program is for batch emission and
+validation. For batch conversion outside Fusion, run
 `dutchman-export-fusion emit design.model.json -o design.solidcraft.json`.
 Use `dutchman-export-fusion emit --help` and `validate --help` for options.
 
 In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
 
-Or from a shell:
-
-```
-dutchman-export-fusion install-addin
-```
-
-This copies the add-in into Fusion's AddIns folder:
-
-- Windows: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns`
-- macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns`
-
-Use `--app-dir DIR` to choose another AddIns folder. The command prints
-`{"installed":true,"path":...}` or `{"installed":false,"reason":...}` with `--json`.
-
 ## Run it in Fusion
 
 1. In Fusion open **Utilities > Add-Ins** (Scripts and Add-Ins), select **DutchmanExport** and press **Run**.
    Tick **Run on Startup** to keep it loaded.
-2. Open a design and choose **Utilities > Export to SolidCraft...**.
-3. Pick where to save. Next to the chosen file the add-in writes `<design>.model.json`,
+2. Open a design and choose **Utilities > Add-Ins > Export to SolidCraft...**.
+3. Choose a name for the `.sc` design. Beside it the add-in writes `<design>.model.json`,
    then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
-4. If `solidcraft-cli` is found (`SOLIDCRAFT_CLI` or `PATH`), the add-in also runs `validate`,
+4. If SolidCraft is installed, the add-in builds the script in it and saves `<design>.sc` beside
+   the script: open that file in SolidCraft. No existing file is ever replaced; the new files
+   get the next free name, such as `<design> (2).sc`. The add-in also runs `validate`,
    which builds the script in SolidCraft and compares each body's volume, area, and center of
    mass with the numbers Fusion reported (relative tolerance 1e-4).
 
-The add-in finds the program through `DUTCHMAN_EXPORT_FUSION` (a full path) or `PATH`.
-Open the script in SolidCraft, or build it with `solidcraft-cli run script.json --save part.sc`.
+The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
+full path) chooses another one; without either, it looks on `PATH`.
+It uses the newest SolidCraft it finds on `PATH` or where the SolidCraft installer puts it, and says
+which version it used. It needs SolidCraft 0.61 or newer. Set `SOLIDCRAFT_CLI` to the full path of a
+`solidcraft-cli` to choose one yourself. Without SolidCraft, build the script later with
+`solidcraft-cli run design.solidcraft.json --save design.sc`.
 
 ## What is covered today
 

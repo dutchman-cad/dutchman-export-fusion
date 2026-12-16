@@ -1,8 +1,10 @@
 """Writes the model next to the export and runs the module program on it."""
 
+import glob
 import math
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -16,20 +18,135 @@ def model_path_for(script_path):
     return base + ".model.json"
 
 
-def find_program(environ=None, which=shutil.which):
+ADDIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def find_program(environ=None, which=shutil.which, addin_dir=ADDIN_DIR):
+    """DUTCHMAN_EXPORT_FUSION, then the copy install-addin put beside the add-in, then PATH."""
     env = os.environ if environ is None else environ
     explicit = env.get("DUTCHMAN_EXPORT_FUSION")
     if explicit and os.path.isfile(explicit):
         return explicit
+    for name in (PROGRAM, PROGRAM + ".exe"):
+        beside = os.path.join(addin_dir, "bin", name)
+        if os.path.isfile(beside):
+            return beside
     return which(PROGRAM)
 
 
-def find_solidcraft_cli(environ=None, which=shutil.which):
+def installed_solidcraft_clis(environ=None, home=None, root="/"):
+    """The places SolidCraft's installers put solidcraft-cli, newest Mac app first."""
+    env = os.environ if environ is None else environ
+    found = []
+    for name, below in (("ProgramFiles", ()), ("ProgramW6432", ()), ("LOCALAPPDATA", ("Programs",))):
+        if env.get(name):
+            found.append(os.path.join(env[name], *below, "SolidCraft", "solidcraft-cli.exe"))
+    apps = []
+    for folder in (os.path.join(root, "Applications"), os.path.join(home or os.path.expanduser("~"), "Applications")):
+        apps += glob.glob(os.path.join(glob.escape(folder), "SolidCraft*.app", "Contents", "MacOS", "solidcraft-cli"))
+
+    def version(path):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.dirname(path)), "Info.plist"), encoding="utf-8") as f:
+                text = re.search(r"<key>CFBundleShortVersionString</key>\s*<string>([\d.]+)", f.read())
+        except (OSError, UnicodeDecodeError):
+            return []
+        return [int(part) for part in text.group(1).split(".") if part] if text else []
+
+    return found + sorted(apps, key=version, reverse=True)
+
+
+OLDEST_SOLIDCRAFT = (0, 61, 0)  # the oldest one that builds everything this exporter writes
+
+
+def solidcraft_places(environ=None, which=shutil.which, installed=None):
+    """SOLIDCRAFT_CLI alone when it is set, otherwise the one on PATH and the installed ones."""
     env = os.environ if environ is None else environ
     explicit = env.get("SOLIDCRAFT_CLI")
     if explicit and os.path.isfile(explicit):
-        return explicit
-    return which("solidcraft-cli")
+        return [explicit]
+    places = installed_solidcraft_clis(env) if installed is None else installed
+    found = [which("solidcraft-cli")] + [path for path in places if os.path.isfile(path)]
+    return list(dict.fromkeys(path for path in found if path))
+
+
+def find_solidcraft(environ=None, which=shutil.which, installed=None, runner=subprocess.run):
+    """The newest SolidCraft found, as (path, name, why it can't be used or None); None when there is none.
+
+    The name carries the version, such as "SolidCraft 0.66.0".
+    """
+    best = None
+    for path in solidcraft_places(environ, which, installed):
+        printed, problem = ask_version(path, runner)
+        match = re.search(r"(\d+)\.(\d+)\.(\d+)", printed)
+        version = tuple(int(part) for part in match.groups()) if match else ()
+        rank = (problem is None, version)
+        if best is None or rank > best[0]:
+            best = (rank, path, problem)
+    if best is None:
+        return None
+    (_, version), path, problem = best
+    name = "SolidCraft " + ".".join(map(str, version)) if version else "SolidCraft"
+    if problem is None and version and version < OLDEST_SOLIDCRAFT:
+        problem = "%s is too old for this exporter. Install SolidCraft %d.%d or newer and export again." % (
+            (name,) + OLDEST_SOLIDCRAFT[:2])
+    return path, name, problem
+
+
+def free_script_path(chosen):
+    """The script path for the .sc name the person chose: the same name, or the next free `name (2)`.
+
+    Neither the design nor the two files beside it replace anything.
+    """
+    base = chosen
+    for suffix in (".sc", SCRIPT_SUFFIX):
+        if base.lower().endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    free, number = base, 2
+    while any(os.path.lexists(free + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json")):
+        free, number = "%s (%d)" % (base, number), number + 1
+    return free + SCRIPT_SUFFIX
+
+
+def design_path_for(script_path):
+    """`<design>.sc` beside the script, or the next free `<design> (2).sc`: never a file that exists."""
+    base = model_path_for(script_path)[: -len(".model.json")]
+    path, number = base + ".sc", 2
+    while os.path.lexists(path):
+        path, number = "%s (%d).sc" % (base, number), number + 1
+    return path
+
+
+def ask_version(cli, runner=subprocess.run):
+    """(what `--version` printed, why this SolidCraft does not start or None)."""
+    try:
+        done = _run([cli, "--version"], runner)
+    except OSError as error:
+        return "", "SolidCraft did not start: %s" % (error.strerror or error)
+    code = done.returncode
+    if code == 0:
+        return done.stdout or "", None
+    if code & 0xFFFFFFFF in (0xC0000139, 0xC0000135):  # Windows lacks something SolidCraft needs
+        return "", "SolidCraft did not start. It needs Windows 10 or newer."
+    return "", "SolidCraft did not start (exit code %d). Open SolidCraft once to see why, then export again." % code
+
+
+def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
+    """Build the script in SolidCraft and save the design. Returns (path or None, a sentence for the person)."""
+    found = find_solidcraft(environ, which, installed, runner)
+    if not found:
+        return None, ("SolidCraft was not found, so there is no .sc design yet. Install SolidCraft and export again, "
+                      "or set SOLIDCRAFT_CLI to the full path of solidcraft-cli.")
+    cli, name, problem = found
+    if problem:
+        return None, problem + " The script is saved; there is no .sc design yet."
+    path = design_path_for(script_path)
+    done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner)
+    if done.returncode == 0 and os.path.isfile(path):
+        return path, name + " built it."
+    why = (done.stderr or "").strip().splitlines()
+    return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
 
 
 def _run(args, runner):
@@ -60,7 +177,7 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     if not program:
         result["messages"].append(
             "The model was written, but dutchman-export-fusion was not found, so no SolidCraft script was made. "
-            "Install the module in Dutchman (Settings > Modules) or put dutchman-export-fusion on PATH."
+            "Run dutchman-export-fusion install-addin from the downloaded folder, then restart the add-in."
         )
         return result
     done = _run([program, "emit", model_path, "-o", script_path], runner)
@@ -71,14 +188,26 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     for line in (done.stderr or "").splitlines():
         if line.strip():
             result["messages"].append(line.strip())
-    cli = find_solidcraft_cli(environ, which)
-    if not cli:
+    found = find_solidcraft(environ, which, runner=runner)
+    if not found:
         result["messages"].append("solidcraft-cli was not found, so the script was not checked.")
+        return result
+    cli, _, problem = found
+    if problem:
+        result["messages"].append("The script was not checked: " + problem)
         return result
     checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner)
     result["validated"] = checked.returncode == 0
     if checked.returncode != 0:
-        result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
+        try:
+            compared = json.loads(checked.stdout).get("compared", True)
+        except (TypeError, ValueError):
+            compared = True
+        if not compared:
+            result["validated"] = None
+            result["messages"].append("The model lists no bodies, so there was nothing to compare in SolidCraft.")
+        else:
+            result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
     return result
 
 
@@ -96,6 +225,17 @@ def design_state(design):
     return (design.timeline.markerPosition, design.timeline.count, bodies)
 
 
+def recompute(design):
+    """Roll the timeline one step back and forward, as the export does, so every body is measured
+    on recomputed geometry. The marker ends where it was; a design with nothing in its timeline
+    before the marker is left alone."""
+    timeline = design.timeline
+    marker = timeline.markerPosition
+    if marker:
+        timeline.markerPosition = marker - 1
+        timeline.markerPosition = marker
+
+
 def _same_bodies(a, b):
     # Real Fusion: full extraction recomputation moved volume ~2e-11 mm3
     # (relative 3e-15..3e-14), area 0, COM <=4e-11 mm. Roll/restore alone
@@ -107,21 +247,157 @@ def _same_bodies(a, b):
                 for u, v in zip(x[2], y[2])) for x, y in zip(a, b))
 
 
+_POSES = ("rotationValue", "slideValue", "primarySlideValue", "secondarySlideValue",
+          "pitchValue", "rollValue", "yawValue")
+
+
+def joint_poses(design):
+    """Every joint's current position. Rolling the timeline back puts posed joints to rest."""
+    from .common import items
+    poses = []
+    for component in items(getattr(design, "allComponents", None)):
+        for joint in items(getattr(component, "joints", None)):
+            motion = getattr(joint, "jointMotion", None)
+            for name in _POSES:
+                try:
+                    poses.append((joint, name, float(getattr(motion, name))))
+                except (AttributeError, RuntimeError, TypeError):
+                    continue  # this kind of joint has no such motion
+    return poses
+
+
+def restore_joint_poses(poses):
+    """Put back each position that changed. Returns the names of the joints it could not move."""
+    stuck = []
+    for joint, name, value in poses:
+        try:
+            motion = joint.jointMotion
+            if abs(float(getattr(motion, name)) - value) > 1e-9:
+                setattr(motion, name, value)
+        except (AttributeError, RuntimeError, TypeError):
+            stuck.append(str(getattr(joint, "name", "a joint")))
+    return sorted(set(stuck))
+
+
+def placements(design):
+    """Where every occurrence stands, including a move that was never captured in the timeline."""
+    from .common import items
+    found = []
+    root = getattr(design, "rootComponent", None)
+    for occurrence in items(getattr(root, "allOccurrences", None)):
+        try:
+            matrix = occurrence.transform2
+            found.append((occurrence, matrix, list(matrix.asArray())))
+        except (AttributeError, RuntimeError, TypeError):
+            continue
+    return found
+
+
+def _moved(occurrence, cells):
+    return any(abs(a - b) > 1e-9 for a, b in zip(occurrence.transform2.asArray(), cells))
+
+
+def _level(occurrence):
+    """How deep an occurrence sits: 0 at the top. Fusion joins the names on the way down with "+"."""
+    return str(getattr(occurrence, "fullPathName", "")).count("+")
+
+
+def restore_placements(before):
+    """Put back each occurrence that moved. Returns the names of those that still stand elsewhere.
+
+    A subassembly takes its parts along, so the outer ones go first. Parts in a rigid group or a
+    joint can move each other too: everything is checked again after each round.
+    """
+    order = sorted(before, key=lambda row: _level(row[0]))
+    for _ in range(4):
+        changed = False
+        for occurrence, matrix, cells in order:
+            try:
+                if _moved(occurrence, cells):
+                    occurrence.transform2 = matrix
+                    changed = True
+            except (AttributeError, RuntimeError, TypeError):
+                continue  # named below if it still stands elsewhere
+        if not changed:
+            break
+    return displaced(order)
+
+
+def displaced(before):
+    """The names of the occurrences that don't stand where they did."""
+    names = []
+    for occurrence, _, cells in before:
+        try:
+            if _moved(occurrence, cells):
+                names.append(str(occurrence.name))
+        except (AttributeError, RuntimeError, TypeError):
+            names.append(str(getattr(occurrence, "name", "a component")))
+    return sorted(set(names))
+
+
+def posed_off(poses):
+    """The names of the joints whose position differs from the one saved in `poses`."""
+    names = []
+    for joint, name, value in poses:
+        try:
+            if abs(float(getattr(joint.jointMotion, name)) - value) > 1e-9:
+                names.append(str(getattr(joint, "name", "a joint")))
+        except (AttributeError, RuntimeError, TypeError):
+            names.append(str(getattr(joint, "name", "a joint")))
+    return sorted(set(names))
+
+
+def _modified(app):
+    """Whether Fusion marks the open document as having unsaved changes; None when it can't say."""
+    try:
+        return bool(app.activeDocument.isModified)
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+
+
+MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
+            "rolled its timeline back and forward, so you can close it without saving.")
+class ExportStopped(Exception):
+    """The export failed after it had moved parts or joints that couldn't be put back."""
+
+    def __init__(self, cause, moved):
+        self.moved = moved
+        super().__init__(f"The export stopped: {cause}\n{UNRESTORED}{', '.join(moved)}")
+
+
+UNRESTORED = "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
+
+
 def extract_preserving_design(app, design, extractor=None):
     """ROG and the UI share this guard; errors and cancellation also run it."""
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
-    before = design_state(design)
+    marker = design.timeline.markerPosition
+    poses, places = joint_poses(design), placements(design)
+    was_modified = _modified(app)
+    before = None
     error = None
     try:
+        # Measure "before" on recomputed geometry: Fusion re-evaluates some bodies (a modeled
+        # thread's area moved 1.6e-6) the first time the timeline rolls after opening, and the
+        # export rolls it. Without this the guard called an unchanged design changed.
+        recompute(design)
+        before = (marker,) + design_state(design)[1:]
         model = extractor(app, design)
     except BaseException as exc:
         error = exc
     finally:
         # A second restoration protects callers even if an extractor fails early.
-        design.timeline.markerPosition = before[0]
+        design.timeline.markerPosition = marker
+        # Joints first: they carry their parts along.
+        stuck = restore_joint_poses(poses) + restore_placements(places)
+        # Putting a part back can turn a joint again. This sets only what still differs.
+        stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
     after = design_state(design)
+    if before is None:
+        # The recompute itself failed: only the marker can be compared, and the error is raised below.
+        before = (marker,) + after[1:]
     if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
         changed = [label for label, a, b in zip(labels, before, after) if a != b]
@@ -149,5 +425,12 @@ def extract_preserving_design(app, design, extractor=None):
                 "timeline": [], "bodies": [], "warnings": [message], "error": message}
 
     if error is not None:
+        if stuck and isinstance(error, Exception):
+            # The user must learn what stayed moved, not only why the export failed.
+            raise ExportStopped(error, stuck) from error
         raise error.with_traceback(error.__traceback__)
+    if stuck and isinstance(model, dict):
+        model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
+    elif was_modified is False and _modified(app) and isinstance(model, dict):
+        model.setdefault("warnings", []).append(MODIFIED)
     return model

@@ -1,3 +1,4 @@
+import pytest
 import json
 from types import SimpleNamespace as NS
 
@@ -29,8 +30,9 @@ def test_emit_then_validate_are_run_in_order(tmp_path):
     result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
     assert result["emitted"] is True and result["validated"] is True
     assert calls[0][:2] == ["/bin/dxf", "emit"]
-    assert calls[1][:2] == ["/bin/dxf", "validate"]
-    assert calls[1][-2:] == ["--solidcraft-cli", "/bin/scc"]
+    assert calls[1] == ["/bin/scc", "--version"]
+    assert calls[2][:2] == ["/bin/dxf", "validate"]
+    assert calls[2][-2:] == ["--solidcraft-cli", "/bin/scc"]
 
 
 def test_validate_is_skipped_without_solidcraft_cli(tmp_path):
@@ -69,6 +71,68 @@ def test_guard_noise_and_real_change():
     json.dumps(error, allow_nan=False)
 
 
+class _RecomputingTimeline:
+    """A timeline whose first roll re-evaluates a body, as Fusion does for a modeled thread's area."""
+    count = 3
+
+    def __init__(self, body):
+        self.position, self.body, self.rolls = 3, body, []
+
+    @property
+    def markerPosition(self):
+        return self.position
+
+    @markerPosition.setter
+    def markerPosition(self, value):
+        self.rolls.append(value)
+        if self.position != value and not self.body.recomputed:
+            self.body.recomputed = True
+            self.body.physicalProperties.area *= 1 - 1.6e-6
+        self.position = value
+
+
+def _recomputing_design():
+    import fakes
+    body = fakes.fake_body('thread', 1, 1, (0, 0, 0))
+    body.recomputed = False
+    design = fakes.fake_design([], [body])
+    design.timeline = _RecomputingTimeline(body)
+    return design, body
+
+
+def test_a_body_fusion_recomputes_on_the_first_roll_is_not_called_changed():
+    import fakes
+    design, body = _recomputing_design()
+
+    def export(app, design):
+        design.timeline.markerPosition = 1   # the export rolls the timeline
+        design.timeline.markerPosition = 3
+        return {'ok': True}
+
+    assert runner.extract_preserving_design(fakes.fake_app(), design, export) == {'ok': True}
+    assert design.timeline.rolls[:2] == [2, 3]   # one step back and forward before measuring
+    assert design.timeline.markerPosition == 3
+
+
+def test_a_real_change_after_the_recompute_is_still_caught():
+    import fakes
+    design, body = _recomputing_design()
+
+    def change(app, design):
+        body.physicalProperties.area *= 1 + 1e-6
+
+    error = runner.extract_preserving_design(fakes.fake_app(), design, change)
+    assert 'area_mm2' in error['error']
+
+
+def test_the_recompute_leaves_an_empty_timeline_alone():
+    import fakes
+    design = fakes.fake_design([])
+    design.timeline = NS(markerPosition=0, count=0)
+    runner.recompute(design)
+    assert design.timeline.markerPosition == 0
+
+
 def test_guard_marker_off_by_one():
     # A marker setter that fails to restore must still fail the exact guard.
     import fakes
@@ -103,3 +167,290 @@ def test_guard_center_tolerance_and_exact_count():
     def change_count(app, design):
         design.timeline._items.append(NS())
     assert 'timeline count' in runner.extract_preserving_design(fakes.fake_app(), design, change_count)['error']
+
+
+def test_the_program_beside_the_addin_comes_before_path(tmp_path):
+    from extract.runner import find_program
+
+    on_path = lambda name: "/usr/bin/" + name  # noqa: E731
+    assert find_program({}, on_path, str(tmp_path)) == "/usr/bin/dutchman-export-fusion"
+    beside = tmp_path / "bin" / "dutchman-export-fusion"
+    beside.parent.mkdir()
+    beside.write_text("")
+    assert find_program({}, on_path, str(tmp_path)) == str(beside)
+    chosen = tmp_path / "chosen"
+    chosen.write_text("")
+    assert find_program({"DUTCHMAN_EXPORT_FUSION": str(chosen)}, on_path, str(tmp_path)) == str(chosen)
+
+
+def test_a_model_without_bodies_is_not_called_a_mismatch(tmp_path):
+    def fake_run(args, **kwargs):
+        failed = args[1] == "validate"
+        return NS(returncode=1 if failed else 0, stdout='{"ok": false, "compared": false}' if failed else "", stderr="")
+
+    paths = {"dutchman-export-fusion": "/bin/dxf", "solidcraft-cli": "/bin/scc"}
+    result = runner.export_files({}, str(tmp_path / "a.solidcraft.json"), runner=fake_run, environ={}, which=paths.get)
+    assert result["validated"] is None
+    assert "nothing to compare" in result["messages"][-1]
+
+
+def test_posed_joints_are_put_back():
+    motion = NS(rotationValue=0.5, slideValue=3.0)
+    poses = runner.joint_poses(NS(allComponents=[NS(joints=[NS(name="Hinge", jointMotion=motion)])]))
+    motion.rotationValue = motion.slideValue = 0.0
+    assert runner.restore_joint_poses(poses) == []
+    assert (motion.rotationValue, motion.slideValue) == (0.5, 3.0)
+
+
+def test_a_joint_that_cannot_be_put_back_is_named():
+    class Locked:
+        rotationValue = property(lambda self: 0.0)
+    assert runner.restore_joint_poses([(NS(name="Hinge", jointMotion=Locked()), "rotationValue", 0.5)]) == ["Hinge"]
+
+
+def test_a_component_moved_by_hand_is_put_back():
+    at = lambda x: NS(asArray=lambda: [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])  # noqa: E731
+    part, still = NS(name="Pin:1", transform2=at(6)), NS(name="Block:1", transform2=at(0))
+    before = runner.placements(NS(rootComponent=NS(allOccurrences=[part, still])))
+    part.transform2 = at(0)
+    assert runner.restore_placements(before) == []
+    assert part.transform2.asArray()[3] == 6
+
+
+def test_a_component_that_cannot_be_put_back_is_named():
+    class Fixed:
+        name = "Pin:1"
+        cells = [6.0]
+        transform2 = property(lambda self: NS(asArray=lambda: list(self.cells)))
+    part = Fixed()
+    before = runner.placements(NS(rootComponent=NS(allOccurrences=[part])))
+    part.cells = [0.0]
+    assert runner.restore_placements(before) == ["Pin:1"]
+
+
+class Placed:
+    """An occurrence that stands relative to its subassembly, as in Fusion: moving that moves it too."""
+
+    def __init__(self, name, x, parent=None):
+        self.name, self.x, self.parent = name, x, parent
+        self.fullPathName = f"{parent.fullPathName}+{name}" if parent else name
+
+    @property
+    def transform2(self):
+        here = self.x + (self.parent.transform2.x if self.parent else 0)
+        return NS(x=here, asArray=lambda: [1, 0, 0, here, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+
+    @transform2.setter
+    def transform2(self, matrix):
+        self.x = matrix.x - (self.parent.transform2.x if self.parent else 0)
+
+
+def test_parts_inside_a_moved_subassembly_are_put_back():
+    sub = Placed("Sub:1", 6)
+    block, pin = Placed("Block:1", 0, sub), Placed("Pin:1", 1, sub)
+    # The parts come first here: the order Fusion lists them in must not matter.
+    design = NS(rootComponent=NS(allOccurrences=[pin, block, sub]))
+    before = runner.placements(design)
+    sub.x = 0
+    assert runner.restore_placements(before) == []
+    assert (sub.x, block.x, pin.x) == (6, 0, 1)
+
+
+def test_parts_that_keep_moving_each_other_are_named():
+    class Linked(Placed):
+        other = None
+
+        @property
+        def transform2(self):
+            return Placed.transform2.fget(self)
+
+        @transform2.setter
+        def transform2(self, matrix):
+            self.x = matrix.x
+            self.other.x += 1
+
+    a, b = Linked("A:1", 2), Linked("B:1", 3)
+    a.other, b.other = b, a
+    before = runner.placements(NS(rootComponent=NS(allOccurrences=[a, b])))
+    a.x = 0
+    # Each was right the moment it was set, so only the check at the end can find it.
+    assert runner.restore_placements(before) == ["A:1"]
+
+
+def _guarded(document, moves=None, motion=None):
+    """Run the guard on a one-joint design; `moves` changes the design during the export."""
+    motion = motion or NS(rotationValue=0.5)
+    timeline = NS(markerPosition=3, count=3)
+    joint = NS(name="Hinge", jointMotion=motion)
+    design = NS(timeline=timeline, allComponents=[NS(joints=[joint], bRepBodies=[])],
+                rootComponent=NS(allOccurrences=[]))
+    app = NS(activeDocument=document, version="test")
+
+    def extractor(app, design):
+        document.isModified = True
+        if moves:
+            moves(motion)
+        return {"warnings": []}
+
+    return runner.extract_preserving_design(app, design, extractor)
+
+
+def test_a_saved_design_marked_as_changed_is_said_to_be_safe_to_close():
+    model = _guarded(NS(isModified=False, name="Saved"))
+    assert model["warnings"] == [runner.MODIFIED]
+
+
+def test_a_design_with_unsaved_changes_gets_no_note():
+    assert _guarded(NS(isModified=True, name="Draft"))["warnings"] == []
+
+
+def test_a_joint_that_stays_turned_is_named_and_the_design_not_called_unchanged():
+    def jam(motion):
+        # From now on the joint stays at rest, whatever the guard sets.
+        motion.rotationValue = 0.0
+        motion.jammed = True
+
+    class Motion(NS):
+        def __setattr__(self, name, value):
+            if not getattr(self, "jammed", False):
+                super().__setattr__(name, value)
+
+    warnings = _guarded(NS(isModified=False, name="Saved"), jam, Motion(rotationValue=0.5))["warnings"]
+    assert warnings == [runner.UNRESTORED + "Hinge"]
+
+
+def test_an_export_that_fails_still_names_what_stayed_moved():
+    class Motion(NS):
+        def __setattr__(self, name, value):
+            if not getattr(self, "jammed", False):
+                super().__setattr__(name, value)
+
+    motion = Motion(rotationValue=0.5)
+    joint = NS(name="Hinge", jointMotion=motion)
+    design = NS(timeline=NS(markerPosition=3, count=3), allComponents=[NS(joints=[joint], bRepBodies=[])],
+                rootComponent=NS(allOccurrences=[]))
+
+    def extractor(app, design):
+        motion.rotationValue = 0.0
+        motion.jammed = True
+        raise RuntimeError("synthetic failure")
+
+    app = NS(activeDocument=NS(isModified=False, name="Saved"), version="test")
+    with pytest.raises(runner.ExportStopped) as stopped:
+        runner.extract_preserving_design(app, design, extractor)
+    assert "synthetic failure" in str(stopped.value)
+    assert str(stopped.value).endswith(runner.UNRESTORED + "Hinge")
+    assert isinstance(stopped.value.__cause__, RuntimeError)
+
+
+def test_an_export_that_fails_cleanly_raises_its_own_error():
+    design = NS(timeline=NS(markerPosition=3, count=3), allComponents=[], rootComponent=NS(allOccurrences=[]))
+
+    def extractor(app, design):
+        raise RuntimeError("synthetic failure")
+
+    with pytest.raises(RuntimeError, match="synthetic failure"):
+        runner.extract_preserving_design(NS(activeDocument=NS(isModified=False)), design, extractor)
+
+
+def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
+    cli = tmp_path / "solidcraft-cli"
+    cli.write_text("")
+
+    def fake_run(args, **kwargs):
+        if args[1:] == ["--version"]:
+            return NS(returncode=0, stdout="solidcraft-cli 0.66.0\n", stderr="")
+        assert args[:2] == [str(cli), "run"]
+        with open(args[args.index("--save") + 1], "w") as f:
+            f.write("design")
+        return NS(returncode=0, stdout="", stderr="")
+
+    script = str(tmp_path / "part.solidcraft.json")
+    save = lambda: runner.save_design(script, fake_run, {}, lambda name: None, [str(cli)])  # noqa: E731
+    assert save() == (str(tmp_path / "part.sc"), "SolidCraft 0.66.0 built it.")
+    assert save() == (str(tmp_path / "part (2).sc"), "SolidCraft 0.66.0 built it.")
+
+
+def test_a_design_solidcraft_cannot_build_says_why(tmp_path):
+    script = str(tmp_path / "part.solidcraft.json")
+    failing = lambda args, **kwargs: NS(returncode=int(args[1] == "run"), stdout="", stderr="step 3\nthe fillet is too large\n")  # noqa: E731
+    path, problem = runner.save_design(script, failing, {}, lambda name: "/bin/scc", [])
+    assert path is None and problem.endswith("the fillet is too large")
+    path, problem = runner.save_design(script, failing, {}, lambda name: None, [])
+    assert path is None and "Install SolidCraft" in problem
+
+
+def test_an_installed_solidcraft_is_found_newest_first(tmp_path):
+    for name, version in (("SolidCraft 0.9.app", "0.9.0"), ("SolidCraft.app", "0.66.0")):
+        folder = tmp_path / "Applications" / name / "Contents"
+        (folder / "MacOS").mkdir(parents=True)
+        (folder / "MacOS" / "solidcraft-cli").write_text("")
+        (folder / "Info.plist").write_text("<key>CFBundleShortVersionString</key>\n<string>%s</string>" % version)
+    home = str(tmp_path / "home")
+    found = runner.installed_solidcraft_clis({}, home, str(tmp_path))
+    assert ["SolidCraft.app" in path for path in found] == [True, False]
+    windows = runner.installed_solidcraft_clis({"ProgramFiles": "pf", "LOCALAPPDATA": "local"}, home, home)
+    assert [path.replace("\\", "/") for path in windows] == [
+        "pf/SolidCraft/solidcraft-cli.exe", "local/Programs/SolidCraft/solidcraft-cli.exe"]
+
+
+def test_an_export_never_replaces_a_file_and_keeps_dots_in_the_name(tmp_path):
+    base = str(tmp_path / "part v1.2")
+    assert runner.free_script_path(base + ".sc") == base + ".solidcraft.json"
+    assert runner.free_script_path(base) == base + ".solidcraft.json"
+    (tmp_path / "part v1.2.sc").write_text("")
+    assert runner.free_script_path(base + ".SC") == base + " (2).solidcraft.json"
+    (tmp_path / "part v1.2 (2).model.json").write_text("")
+    assert runner.free_script_path(base + ".sc") == base + " (3).solidcraft.json"
+
+
+def test_a_solidcraft_that_does_not_start_is_not_reported_as_a_mismatch(tmp_path):
+    def fake_run(args, **kwargs):
+        assert args[1] in ("emit", "--version")
+        return NS(returncode=0 if args[1] == "emit" else 0xC0000139, stdout="", stderr="")
+
+    paths = {"dutchman-export-fusion": "/bin/dxf", "solidcraft-cli": "/bin/scc"}
+    script = str(tmp_path / "part.solidcraft.json")
+    result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
+    assert result["emitted"] is True and result["validated"] is None
+    assert "was not checked" in result["messages"][-1]
+    path, problem = runner.save_design(script, fake_run, {}, paths.get, [])
+    assert path is None and "Windows 10 or newer" in problem
+    assert "exit code 3" in runner.ask_version("/bin/scc", lambda args, **kw: NS(returncode=3))[1]
+
+
+def _printing(versions):
+    return lambda args, **kwargs: NS(returncode=0, stdout="solidcraft-cli %s\n" % versions[args[0]], stderr="")
+
+
+def test_the_newest_solidcraft_is_used_not_the_first_on_path(tmp_path):
+    old, new = tmp_path / "old-cli", tmp_path / "new-cli"
+    for cli in (old, new):
+        cli.write_text("")
+    versions = {str(old): "0.49.0", str(new): "0.66.0"}
+    find = lambda env, which: runner.find_solidcraft(env, which, [str(new)], _printing(versions))  # noqa: E731
+    assert find({}, lambda name: str(old)) == (str(new), "SolidCraft 0.66.0", None)
+    # A SolidCraft the person names is the one that is used, old or not.
+    path, name, problem = find({"SOLIDCRAFT_CLI": str(old)}, lambda name: None)
+    assert (path, name) == (str(old), "SolidCraft 0.49.0") and "0.61 or newer" in problem
+    assert runner.find_solidcraft({}, lambda name: None, []) is None
+
+
+def test_a_solidcraft_that_is_too_old_is_named_and_nothing_is_built(tmp_path):
+    script = str(tmp_path / "part.solidcraft.json")
+    path, sentence = runner.save_design(script, _printing({"/bin/scc": "0.49.0"}), {}, lambda name: "/bin/scc", [])
+    assert path is None
+    assert sentence == ("SolidCraft 0.49.0 is too old for this exporter. Install SolidCraft 0.61 or newer and export "
+                        "again. The script is saved; there is no .sc design yet.")
+
+
+def test_a_broken_newer_solidcraft_does_not_hide_one_that_starts(tmp_path):
+    good = tmp_path / "good-cli"
+    good.write_text("")
+
+    def fake_run(args, **kwargs):
+        if args[0] == str(good):
+            return NS(returncode=0, stdout="solidcraft-cli 0.65.0", stderr="")
+        return NS(returncode=3, stdout="", stderr="")
+
+    assert runner.find_solidcraft({}, lambda name: "/bin/broken", [str(good)], fake_run)[:2] == (str(good), "SolidCraft 0.65.0")

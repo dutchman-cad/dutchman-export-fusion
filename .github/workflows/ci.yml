@@ -97,6 +97,8 @@ jobs:
           "$CLI" --version || true
       - name: Test with SOLIDCRAFT_CLI set
         run: cargo test --workspace -- --nocapture
+      - name: Read hidden parts back from saved designs
+        run: python3 scripts/check-hidden-parts.py target/debug/dutchman-export-fusion "$SOLIDCRAFT_CLI"
       - name: Build the golden scripts in SolidCraft
         run: |
           # Run each script from its folder, so the STEP sidecars it names resolve.

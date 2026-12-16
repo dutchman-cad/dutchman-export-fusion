@@ -1,4 +1,4 @@
-"""Fusion add-in: Utilities > "Export to SolidCraft...".
+"""Fusion add-in: Utilities > Add-Ins > "Export to SolidCraft...".
 
 Reads the active design's timeline into the neutral Dutchman model, writes it
 next to the chosen file, then runs dutchman-export-fusion to make the SolidCraft
@@ -16,8 +16,8 @@ _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 
-from extract.runner import extract_preserving_design  # noqa: E402
-from extract.runner import SCRIPT_SUFFIX, export_files  # noqa: E402
+from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
+from extract.runner import export_files, free_script_path, save_design  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
 PANEL_ID = "SolidScriptsAddinsPanel"
@@ -28,14 +28,11 @@ _handlers = []
 def _ask_for_path(ui, design_name):
     dlg = ui.createFileDialog()
     dlg.title = "Export to SolidCraft"
-    dlg.filter = "SolidCraft script (*" + SCRIPT_SUFFIX + ")"
-    dlg.initialFilename = design_name + SCRIPT_SUFFIX
+    dlg.filter = "SolidCraft design (*.sc)"
+    dlg.initialFilename = design_name + ".sc"
     if dlg.showSave() != adsk.core.DialogResults.DialogOK:
         return None
-    path = dlg.filename
-    if not path.endswith(SCRIPT_SUFFIX):
-        path = os.path.splitext(path)[0] + SCRIPT_SUFFIX
-    return path
+    return free_script_path(dlg.filename)
 
 
 def _export(app, ui):
@@ -46,11 +43,21 @@ def _export(app, ui):
     model = extract_preserving_design(app, design)
     path = _ask_for_path(ui, model["source"]["document"])
     if not path:
+        # Nothing was saved, but the user still has to know when a part couldn't be put back.
+        moved = [line for line in model["warnings"] if line.startswith(UNRESTORED) or line == MODIFIED]
+        if moved:
+            ui.messageBox("\n".join(moved))
         return
     result = export_files(model, path)
     lines = ["Model: " + result["model_path"]]
     if result["emitted"]:
         lines.append("Script: " + result["script_path"])
+        design_path, sentence = save_design(result["script_path"])
+        if design_path:
+            lines.insert(0, "Open this design in SolidCraft: " + design_path)
+            lines.insert(1, sentence)
+        else:
+            lines.insert(0, sentence)
     if result["validated"] is True:
         lines.append("SolidCraft rebuilt the script and the bodies match.")
     elif result["validated"] is False:
@@ -66,6 +73,8 @@ class _ExecuteHandler(adsk.core.CommandEventHandler):
         ui = app.userInterface
         try:
             _export(app, ui)
+        except ExportStopped as stopped:
+            ui.messageBox(str(stopped) + "\n\nDetails:\n" + traceback.format_exc())
         except Exception:
             ui.messageBox("Export to SolidCraft failed:\n" + traceback.format_exc())
 
@@ -85,7 +94,7 @@ def run(context):
         if cmd_def is None:
             cmd_def = ui.commandDefinitions.addButtonDefinition(
                 COMMAND_ID, "Export to SolidCraft...",
-                "Export this design's timeline to a SolidCraft command script.", "",
+                "Export this design and its timeline as a SolidCraft design.", "",
             )
         created = _CreatedHandler()
         cmd_def.commandCreated.add(created)

@@ -28,6 +28,16 @@ def matrix_mm(matrix):
     return values[:12]
 
 
+def _suppressed(occurrence):
+    """Fusion states it on the occurrence's timeline entry; the occurrence itself has no flag."""
+    if getattr(occurrence, 'isSuppressed', False):
+        return True
+    try:
+        return bool(getattr(occurrence.timelineObject, 'isSuppressed', False))
+    except (AttributeError, RuntimeError):  # no timeline entry of its own
+        return False
+
+
 class ComponentTimeline:
     """Filter the design timeline while forwarding rollback to Fusion's real marker."""
     def __init__(self, timeline, entries):
@@ -136,6 +146,10 @@ def extract_assembly(app, design):
             except Exception as exc:
                 refusals.append(f"{component.name}/{joint_origin.name}: JointOrigin frame: {exc}")
 
+    # Reading a part rolls the timeline back, and that puts posed joints back to rest. So every
+    # placement and joint is read first, and the parts afterwards.
+    parts = []
+
     def contents(component, ancestry, nested_in=False):
         key = token(component)
         if key in ancestry:
@@ -144,7 +158,7 @@ def extract_assembly(app, design):
         rows = []
         for occurrence in items(getattr(component, 'occurrences', None)):
             row = dict(name=str(occurrence.name),
-                       suppressed=bool(getattr(occurrence, 'isSuppressed', False)),
+                       suppressed=_suppressed(occurrence),
                        visible=bool(occurrence.isLightBulbOn),
                        # Fusion has no isGrounded for a sub-component occurrence; only the top level can be.
                        grounded=False if nested_in else bool(occurrence.isGrounded))
@@ -157,16 +171,22 @@ def extract_assembly(app, design):
                 if nested:
                     row['children'] = nested
                     if has_part:
-                        row['children'].insert(0, dict(name=str(child.name) + ' geometry',
-                            document=definition(child), matrix_mm=IDENTITY.copy(),
-                            suppressed=False, visible=True, grounded=False))
+                        own = dict(name=str(child.name) + ' geometry', matrix_mm=IDENTITY.copy(),
+                                   suppressed=False, visible=True, grounded=False)
+                        row['children'].insert(0, own)
+                        parts.append((occurrence, own, child))
                 else:
-                    row['document'] = definition(child)
+                    parts.append((occurrence, row, child))
             except Exception as exc:
                 refusals.append(f"Occurrence {occurrence.name}: {exc}")
         return rows
 
     occurrences = contents(root, set())
+    for occurrence, row, child in parts:
+        try:
+            row['document'] = definition(child)
+        except Exception as exc:
+            refusals.append(f"Occurrence {occurrence.name}: {exc}")
     if owned.get(token(root)) or items(getattr(root, 'bRepBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))

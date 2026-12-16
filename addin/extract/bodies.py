@@ -27,6 +27,8 @@ def extract_bodies(design, ctx):
             props = _properties(body)
             out.append({
                 "name": str(body.name),
+                # A hidden body is still part of the design: it is written, then hidden.
+                "visible": bool(getattr(body, "isLightBulbOn", True)),
                 "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
                 "area_mm2": float(props.area) * units.CM2_TO_MM2,
                 "center_of_mass_mm": units.point3_mm(props.centerOfMass),

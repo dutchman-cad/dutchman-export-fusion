@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Fixed
+
+- Name the components, features, and bodies of an exported assembly after their parts: `block`, not `__inv_component_1`.
+- Hide a hidden part by the features that made it when its body has no name SolidCraft knows, such as a revolved part. It was shown before. A copy placed after a hidden one no longer gets hidden too. The export message names each hidden copy that SolidCraft still shows.
+- Name the body of a fillet or chamfer in an assembly. SolidCraft refused one when two parts had an edge at the same point while the design was built.
+- Use the newest SolidCraft found on the computer instead of the first one on `PATH`, and say which version built the design. A version older than 0.61 is refused with the version to install.
+
 ### Formats
 
 - Build sheet-metal edge flanges in SolidCraft 0.65, which refuses a rule on them. A flange's miter gap and bend relief sizes now go on its sheet's rule, where SolidCraft applies them; before, it ignored them. A flange whose sizes or thickness contradict its sheet is refused by name, and a different K-factor stays on the flange.
@@ -235,6 +242,21 @@ All notable changes to this project are listed here.
 
 ### Command line and install
 
+- `install-addin` puts the program beside the add-in, which runs it from there. Nothing has to be on `PATH`.
+
+### Fixed
+
+- **Export to SolidCraft** saves a `.sc` design under the name you choose when SolidCraft is installed. The script and model files go beside it, and no file is ever replaced. When SolidCraft is installed but does not start, as before Windows 10, the message says so instead of reporting a mismatch.
+- `install-addin` replaces an earlier add-in only once the new one is complete, and puts the earlier one back when that fails.
+- Keep assembly parts where Fusion shows them: a joint no longer turns or moves a part when SolidCraft opens the design. A joint that states a position the parts don't have is refused by name.
+- Read every part position before the timeline is rolled back, so a posed joint exports at its pose, and put posed joints and moved components back after the export.
+- Read axes, edges, and faces of a part in an assembly in the part's own space.
+- Skip suppressed features and occurrences; they were exported as active.
+- Export perpendicular and parallel sweeps as Fusion states them; the two were swapped.
+- Measure a through-all extrude that adds material on the finished feature, so it ends where Fusion ends it.
+- Refuse sketches with a curve that leaves the sketch plane instead of flattening it.
+- Keep hidden bodies hidden.
+- `validate` compares every body of an assembly where it stands, and says when a model lists no bodies to compare (`"compared": false`).
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
 - Docs: describe zip installation and batch conversion in README.md.
 

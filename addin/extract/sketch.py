@@ -77,10 +77,18 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         from .features import Unsupported
         raise Unsupported("3D sketch path/geometry has no exact SolidCraft 0.61 sketch mapping")
     ids = {}
+    flat = 1e-7  # cm
+
+    def in_plane(*ends):
+        if any(abs(getattr(p.geometry, "z", 0.0)) > flat for p in ends):
+            from .features import Unsupported
+            raise Unsupported("a 3D sketch (a curve leaves the sketch plane) is not supported yet")
+
     lines, arcs, circles, points = [], [], [], []
     occupied = []
 
     for i, ln in enumerate(items(sketch.sketchCurves.sketchLines), 1):
+        in_plane(ln.startSketchPoint, ln.endSketchPoint)
         a = units.point2_mm(ln.startSketchPoint.geometry)
         b = units.point2_mm(ln.endSketchPoint.geometry)
         eid = f"l{i}"
@@ -89,6 +97,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         occupied += [a, b]
 
     for i, arc in enumerate(items(sketch.sketchCurves.sketchArcs), 1):
+        in_plane(arc.centerSketchPoint, arc.startSketchPoint, arc.endSketchPoint)
         center = units.point2_mm(arc.centerSketchPoint.geometry)
         a = units.point2_mm(arc.startSketchPoint.geometry)
         b = units.point2_mm(arc.endSketchPoint.geometry)
@@ -107,6 +116,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         occupied += [center, a, b]
 
     for i, circ in enumerate(items(sketch.sketchCurves.sketchCircles), 1):
+        in_plane(circ.centerSketchPoint)
         center = units.point2_mm(circ.centerSketchPoint.geometry)
         eid = f"c{i}"
         ids[token(circ)] = eid
