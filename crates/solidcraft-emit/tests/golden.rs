@@ -810,6 +810,25 @@ fn visibility_commands(script: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// The feature names of each command that hides bodies by feature.
+fn hidden_features(script: &Value) -> Vec<Vec<String>> {
+    visibility_commands(script)
+        .iter()
+        .map(|command| {
+            assert_eq!(command["params"]["visible"], false);
+            arr(&command["params"]["features"])
+        })
+        .collect()
+}
+
+fn arr(names: &Value) -> Vec<String> {
+    let names = names.as_array().unwrap();
+    names
+        .iter()
+        .map(|name| name.as_str().unwrap().to_string())
+        .collect()
+}
+
 #[test]
 fn hidden_body_matches_golden() {
     check("hidden_body");
@@ -866,21 +885,29 @@ fn hidden_parent_hides_every_part_below_it() {
 }
 
 #[test]
-fn assembly_hidden_occurrence_without_body_names_stays_visible_with_info() {
+fn one_hidden_copy_without_body_names_stays_visible_and_is_named() {
+    // A feature name covers every copy, and the other copy must stay visible.
     let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
     let visible = emit(&model).unwrap();
-    model["assembly"]["occurrences"][0]["visible"] = json!(false);
-    let hidden = emit(&model).unwrap();
-    assert_eq!(hidden.script, visible.script);
-    assert!(hidden.warnings.is_empty());
-    assert!(hidden
-        .infos
-        .iter()
-        .any(|s| s.contains("block: hidden occurrence exported visible")));
+    for hidden_copy in [0, 1] {
+        let name = model["assembly"]["occurrences"][hidden_copy]["name"].clone();
+        model["assembly"]["occurrences"][hidden_copy]["visible"] = json!(false);
+        let hidden = emit(&model).unwrap();
+        assert_eq!(hidden.script, visible.script);
+        assert!(hidden.warnings.is_empty());
+        assert_eq!(
+            hidden.infos,
+            [format!(
+                "{}: hidden in the design, but SolidCraft shows it; hide it there by hand",
+                name.as_str().unwrap()
+            )]
+        );
+        model["assembly"]["occurrences"][hidden_copy]["visible"] = json!(true);
+    }
 }
 
 #[test]
-fn hidden_unnamed_body_in_referenced_part_stays_visible_with_info() {
+fn a_part_with_every_body_hidden_is_hidden_by_its_features() {
     let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
     let visible = emit(&model).unwrap();
     for (_, document) in model["assembly"]["documents"].as_object_mut().unwrap() {
@@ -890,22 +917,77 @@ fn hidden_unnamed_body_in_referenced_part_stays_visible_with_info() {
         }
     }
     let hidden = emit(&model).unwrap();
-    assert_eq!(hidden.script, visible.script);
-    assert!(hidden.warnings.is_empty());
-    assert!(hidden
-        .infos
-        .iter()
-        .any(|s| s.contains("Synthetic solid: hidden solid body exported visible")));
+    assert_eq!(
+        without_visibility(&hidden.script),
+        without_visibility(&visible.script)
+    );
+    assert_eq!(hidden_features(&hidden.script), [["Extrude1 (box)"]]);
+    assert!(hidden.warnings.is_empty() && hidden.infos.is_empty());
+    let part = emit(&model["assembly"]["documents"]["block"]).unwrap();
+    assert_eq!(hidden_features(&part.script), [["Extrude1"]]);
+    assert!(part.infos.is_empty());
 }
 
 #[test]
-fn hidden_parent_keeps_nested_geometry_with_info() {
+fn a_feature_without_a_name_gets_one_only_to_hide_its_body() {
+    let mut model = read(repo_root().join("tests/models/mirror_bodies.json"));
+    let visible = emit(&model).unwrap();
+    assert!(!visible.script.to_string().contains("mirror 1"));
+    model["bodies"] = json!([
+        {"name": "Seed", "volume_mm3": 1000.0, "visible": false},
+        {"name": "Copy", "volume_mm3": 1000.0, "visible": false}
+    ]);
+    let hidden = emit(&model).unwrap();
+    assert_eq!(hidden_features(&hidden.script), [["Seed", "mirror 1"]]);
+    assert!(hidden.infos.is_empty());
+}
+
+#[test]
+fn one_hidden_body_without_a_name_stays_visible_and_is_named() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let mut second = model["bodies"][0].clone();
+    second["name"] = json!("Cover");
+    second["visible"] = json!(false);
+    model["bodies"].as_array_mut().unwrap().push(second);
+    let hidden = emit(&model).unwrap();
+    assert!(visibility_commands(&hidden.script).is_empty());
+    assert_eq!(hidden.infos.len(), 1);
+    assert!(hidden.infos[0].starts_with("Cover: this body is hidden in the design"));
+}
+
+#[test]
+fn a_hidden_revolve_with_later_features_is_hidden() {
+    let mut model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
+    let fillet = read(repo_root().join("tests/models/box_fillet.json"));
+    model["assembly"]["documents"]["box"] = fillet;
+    let visible = emit(&model).unwrap();
+    for occurrence in model["assembly"]["occurrences"].as_array_mut().unwrap() {
+        occurrence["visible"] = json!(false);
+    }
+    let hidden = emit(&model).unwrap();
+    assert_eq!(
+        without_visibility(&hidden.script),
+        without_visibility(&visible.script)
+    );
+    let features = hidden_features(&hidden.script);
+    assert_eq!(features.len(), 2);
+    assert!(features[0].iter().any(|name| name.starts_with("Fillet1 (")));
+    assert_eq!(features[1], ["Revolve1 (revolve)"]);
+    assert!(hidden.infos.is_empty());
+}
+
+#[test]
+fn a_hidden_parent_hides_the_parts_below_it_by_their_features() {
     let mut model = read(repo_root().join("tests/models/assembly_nested.json"));
     let visible = emit(&model).unwrap();
     model["assembly"]["occurrences"][0]["visible"] = json!(false);
     let hidden = emit(&model).unwrap();
-    assert_eq!(hidden.script, visible.script);
-    assert_eq!(hidden.infos.len(), 2);
+    assert_eq!(
+        without_visibility(&hidden.script),
+        without_visibility(&visible.script)
+    );
+    assert_eq!(hidden_features(&hidden.script), [["Extrude1 (box)"]]);
+    assert!(hidden.warnings.is_empty() && hidden.infos.is_empty());
 }
 
 #[test]
@@ -1266,8 +1348,8 @@ fn assembly_sketch_names_match_golden() {
     let emitted = emit(&model).unwrap();
     let commands = emitted.script["commands"].as_array().unwrap();
     for (command, sketch) in [
-        ("solid.extrude", "Sketch1__component_1"),
-        ("solid.revolve", "Sketch1__component_2"),
+        ("solid.extrude", "Sketch1 (box)"),
+        ("solid.revolve", "Sketch1 (revolve)"),
     ] {
         let feature = commands.iter().find(|c| c["command"] == command).unwrap();
         assert_eq!(feature["params"]["sketch"], sketch);
@@ -1637,37 +1719,60 @@ fn remove_without_exact_body_correspondence_refuses_by_name() {
         && w.contains("no exact exported body identity")));
 }
 
-// Retain Fusion's original first-occurrence scenarios under the shared Info
-// contract: unknown target names cannot be hidden, but geometry is preserved.
 #[test]
-fn assembly_hidden_occurrence_reports_by_name() {
-    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
-    let visible = emit(&model).unwrap();
-    model["assembly"]["occurrences"][0]["visible"] = json!(false);
-    let hidden = emit(&model).unwrap();
-    assert_eq!(hidden.script, visible.script);
-    assert!(hidden.warnings.is_empty());
-    assert!(hidden
-        .infos
-        .iter()
-        .any(|s| s.contains("block: hidden occurrence exported visible")));
+fn components_take_their_parts_names() {
+    let mut model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
+    let mut names = |first: &str, second: &str| -> Vec<String> {
+        let documents = &mut model["assembly"]["documents"];
+        documents["box"]["source"]["document"] = json!(first);
+        documents["ring"]["source"]["document"] = json!(second);
+        let emitted = emit(&model).unwrap();
+        emitted.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["command"] == "component.create")
+            .map(|c| c["params"]["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names("block", "ring"), ["block", "ring"]);
+    assert_eq!(names("Block.ipt", " ring v1.2 "), ["Block", "ring v1.2"]);
+    assert_eq!(names("block", "Block"), ["block", "Block (2)"]);
+    assert_eq!(names("root", ""), ["root (2)", "ring"]);
 }
 
 #[test]
-fn assembly_hidden_occurrence_refuses_by_name() {
-    // Visibility loss is informational rather than a geometry refusal, and
-    // must still identify the leaf below an invisible assembly occurrence.
-    let mut model = read(repo_root().join("tests/models/assembly_nested.json"));
-    let visible = emit(&model).unwrap();
-    model["assembly"]["occurrences"][0]["visible"] = json!(false);
-    let hidden = emit(&model).unwrap();
-    assert_eq!(hidden.script, visible.script);
-    assert!(hidden.warnings.is_empty());
-    assert_eq!(hidden.infos.len(), 2);
-    assert!(hidden
-        .infos
+fn two_parts_with_the_same_names_stay_apart() {
+    let mut model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
+    for part in ["box", "ring"] {
+        model["assembly"]["documents"][part]["source"]["document"] = json!("block");
+    }
+    let emitted = emit(&model).unwrap();
+    let commands = emitted.script["commands"].as_array().unwrap();
+    let named: Vec<&str> = commands
         .iter()
-        .all(|s| s.contains("hidden occurrence exported visible")));
+        .filter_map(|c| c["params"]["name"].as_str())
+        .collect();
+    let unique: std::collections::HashSet<&str> = named.iter().copied().collect();
+    assert_eq!(named.len(), unique.len(), "{named:?}");
+    for (command, sketch) in [
+        ("solid.extrude", "Sketch1 (block)"),
+        ("solid.revolve", "Sketch1 (block (2))"),
+    ] {
+        let feature = commands.iter().find(|c| c["command"] == command).unwrap();
+        assert_eq!(feature["params"]["sketch"], sketch);
+    }
+}
+
+#[test]
+fn a_name_shared_with_a_parameter_stays_an_identifier() {
+    let mut model = read(repo_root().join("tests/models/assembly_hidden.json"));
+    model["assembly"]["documents"]["block"]["bodies"][0]["name"] = json!("L");
+    let text = model.to_string().replace("\"Plate\"", "\"L\"");
+    let emitted = emit(&serde_json::from_str(&text).unwrap()).unwrap();
+    let script = emitted.script.to_string();
+    assert!(script.contains("\"L__component_1\""));
+    assert!(!script.contains("\"L (box)\""));
 }
 
 #[test]
@@ -1681,9 +1786,13 @@ fn named_first_occurrence_hides_only_its_own_bodies() {
     assert_eq!(
         visibility[0]["params"],
         json!({
-            "items": ["Plate__component_1"], "visible": false
+            "items": ["Plate (box)"], "visible": false
         })
     );
+    // A copy takes over what is hidden, so nothing may be hidden before the last copy.
+    let order = hidden.script["commands"].as_array().unwrap();
+    let place = |command: &str| order.iter().rposition(|c| c["command"] == command);
+    assert!(place("occurrence.copy") < place("browser.visibility"));
     assert!(hidden.warnings.is_empty() && hidden.infos.is_empty());
     model["assembly"]["occurrences"][0]["visible"] = json!(true);
     let visible = emit(&model).unwrap();
