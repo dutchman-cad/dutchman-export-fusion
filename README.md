@@ -87,7 +87,7 @@ This puts the add-in and its program in Fusion's AddIns folder, replacing an old
 
 Use `--app-dir DIR` to choose another AddIns folder. With `--json` the command prints
 `{"installed":true,"path":...}` or `{"installed":false,"reason":...}`. To uninstall, stop the
-add-in in Fusion and delete its `DutchmanExport` folder.
+add-in in Fusion first. Then delete its `DutchmanExport` folder.
 
 The macOS archive targets Apple silicon; the Linux and Windows archives target x86-64.
 Fusion itself runs on Windows and macOS; the Linux program is for batch emission and
