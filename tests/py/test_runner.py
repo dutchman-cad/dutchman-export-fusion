@@ -165,6 +165,55 @@ def test_a_component_that_cannot_be_put_back_is_named():
     assert runner.restore_placements(before) == ["Pin:1"]
 
 
+class Placed:
+    """An occurrence that stands relative to its subassembly, as in Fusion: moving that moves it too."""
+
+    def __init__(self, name, x, parent=None):
+        self.name, self.x, self.parent = name, x, parent
+        self.fullPathName = f"{parent.fullPathName}+{name}" if parent else name
+
+    @property
+    def transform2(self):
+        here = self.x + (self.parent.transform2.x if self.parent else 0)
+        return NS(x=here, asArray=lambda: [1, 0, 0, here, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+
+    @transform2.setter
+    def transform2(self, matrix):
+        self.x = matrix.x - (self.parent.transform2.x if self.parent else 0)
+
+
+def test_parts_inside_a_moved_subassembly_are_put_back():
+    sub = Placed("Sub:1", 6)
+    block, pin = Placed("Block:1", 0, sub), Placed("Pin:1", 1, sub)
+    # The parts come first here: the order Fusion lists them in must not matter.
+    design = NS(rootComponent=NS(allOccurrences=[pin, block, sub]))
+    before = runner.placements(design)
+    sub.x = 0
+    assert runner.restore_placements(before) == []
+    assert (sub.x, block.x, pin.x) == (6, 0, 1)
+
+
+def test_parts_that_keep_moving_each_other_are_named():
+    class Linked(Placed):
+        other = None
+
+        @property
+        def transform2(self):
+            return Placed.transform2.fget(self)
+
+        @transform2.setter
+        def transform2(self, matrix):
+            self.x = matrix.x
+            self.other.x += 1
+
+    a, b = Linked("A:1", 2), Linked("B:1", 3)
+    a.other, b.other = b, a
+    before = runner.placements(NS(rootComponent=NS(allOccurrences=[a, b])))
+    a.x = 0
+    # Each was right the moment it was set, so only the check at the end can find it.
+    assert runner.restore_placements(before) == ["A:1"]
+
+
 def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
     cli = tmp_path / "solidcraft-cli"
     cli.write_text("")

@@ -282,21 +282,49 @@ def placements(design):
     return found
 
 
-def restore_placements(before):
-    """Put back each occurrence that moved. Returns the names of those that still stand elsewhere."""
-    def moved(occurrence, cells):
-        return any(abs(a - b) > 1e-9 for a, b in zip(occurrence.transform2.asArray(), cells))
+def _moved(occurrence, cells):
+    return any(abs(a - b) > 1e-9 for a, b in zip(occurrence.transform2.asArray(), cells))
 
-    stuck = []
-    for occurrence, matrix, cells in before:
+
+def _level(occurrence):
+    """How deep an occurrence sits: 0 at the top. Fusion joins the names on the way down with "+"."""
+    return str(getattr(occurrence, "fullPathName", "")).count("+")
+
+
+def restore_placements(before):
+    """Put back each occurrence that moved. Returns the names of those that still stand elsewhere.
+
+    A subassembly takes its parts along, so the outer ones go first. Parts in a rigid group or a
+    joint can move each other too: everything is checked again after each round.
+    """
+    order = sorted(before, key=lambda row: _level(row[0]))
+    for _ in range(4):
+        changed = False
+        for occurrence, matrix, cells in order:
+            try:
+                if _moved(occurrence, cells):
+                    occurrence.transform2 = matrix
+                    changed = True
+            except (AttributeError, RuntimeError, TypeError):
+                continue  # named below if it still stands elsewhere
+        if not changed:
+            break
+    return displaced(order)
+
+
+def displaced(before):
+    """The names of the occurrences that don't stand where they did."""
+    names = []
+    for occurrence, _, cells in before:
         try:
-            if moved(occurrence, cells):
-                occurrence.transform2 = matrix
-                if moved(occurrence, cells):
-                    stuck.append(str(occurrence.name))
+            if _moved(occurrence, cells):
+                names.append(str(occurrence.name))
         except (AttributeError, RuntimeError, TypeError):
-            stuck.append(str(getattr(occurrence, "name", "a component")))
-    return sorted(set(stuck))
+            names.append(str(getattr(occurrence, "name", "a component")))
+    return sorted(set(names))
+
+
+UNRESTORED = "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
 
 
 def extract_preserving_design(app, design, extractor=None):
@@ -316,6 +344,8 @@ def extract_preserving_design(app, design, extractor=None):
         design.timeline.markerPosition = before[0]
         # Joints first: they carry their parts along.
         stuck = restore_joint_poses(poses) + restore_placements(places)
+        # Putting a part back can turn a joint again. This sets only what still differs.
+        stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places)))
     after = design_state(design)
     if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
@@ -346,7 +376,5 @@ def extract_preserving_design(app, design, extractor=None):
     if error is not None:
         raise error.with_traceback(error.__traceback__)
     if stuck and isinstance(model, dict):
-        model.setdefault("warnings", []).append(
-            "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
-            + ", ".join(stuck))
+        model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
     return model
