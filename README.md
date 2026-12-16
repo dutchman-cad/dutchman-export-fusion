@@ -74,8 +74,7 @@ Download the zip for your system from GitHub Releases and unzip it. Start Fusion
 before the first install, so that its AddIns folder exists. Close Fusion before replacing
 an earlier add-in. Double-click **Install.command** on Mac or **Install.bat** on Windows
 in the unzipped folder. The window shows the result and stays open until you press Return
-or a key. An earlier add-in is replaced automatically. If macOS says it can't check
-Install.command, Control-click it, choose **Open**, then **Open** again.
+or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again.
 
 For the terminal fallback, run these commands from the unzipped folder:
 
