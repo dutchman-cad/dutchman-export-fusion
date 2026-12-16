@@ -1735,7 +1735,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         });
                         let emitted = if linked && refused {
                             self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
-                            emit(&json!({"timeline": [], "bodies": []}))?
+                            emit(&json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}))?
                         } else {
                             result?
                         };
@@ -2627,11 +2627,11 @@ mod refusal_tests {
                 "grounded":false, "visible":true
             })
         };
-        let model = json!({"assembly":{
+        let model = json!({"schema": MODEL_SCHEMA, "assembly":{
             "documents":{
-                "bad":{"source":{"document":"Block","linked":true},
+                "bad":{"schema": MODEL_SCHEMA, "source":{"document":"Block","linked":true},
                     "timeline":[{"kind":"unsupported","name":"Broken","reason":"unreadable"}]},
-                "good":{"source":{"document":"Other"},"timeline":[]}
+                "good":{"schema": MODEL_SCHEMA, "source":{"document":"Other"},"timeline":[]}
             },
             "occurrences":[placement("block:1","bad"),placement("other:1","good")],
             "refusals":[]
