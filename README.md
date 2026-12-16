@@ -161,6 +161,14 @@ refused because their cylinder diameters are unverified.
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
 
+## Linked components
+
+Linked components from other designs export with their own features. Nested
+linked components and repeated placements are supported. Each external design is read once at its
+end of timeline without changing its timeline marker. When its timeline cannot be read the
+export keeps its bodies. A message asks you to open that design once and export again.
+See [assemblies](docs/fusion-assemblies.md).
+
 ## Assembly construction geometry
 
 Assembly timelines preserve construction planes, including planes with no component

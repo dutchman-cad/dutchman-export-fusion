@@ -1727,10 +1727,33 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             .documents
                             .get(doc)
                             .ok_or_else(|| format!("{name}: missing document {doc}"))?;
-                        let emitted = emit(source)?;
-                        if !emitted.sidecars.is_empty() || !emitted.warnings.is_empty() {
+                        let linked = source["source"]["linked"].as_bool() == Some(true);
+                        let result = emit(source);
+                        let refused = result.as_ref().map_or(true, |part| {
+                            !part.sidecars.is_empty()
+                                || part.warnings.iter().any(|note| !note.starts_with("Info:"))
+                        });
+                        let emitted = if linked && refused {
+                            self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
+                            emit(&json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}))?
+                        } else {
+                            result?
+                        };
+                        if !emitted.sidecars.is_empty()
+                            || emitted
+                                .warnings
+                                .iter()
+                                .any(|note| !note.starts_with("Info:"))
+                        {
                             return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
                         }
+                        self.infos.extend(
+                            emitted
+                                .warnings
+                                .iter()
+                                .filter(|note| note.starts_with("Info:"))
+                                .map(|note| format!("{name}: {note}")),
+                        );
                         self.infos
                             .extend(emitted.infos.iter().map(|note| format!("{name}: {note}")));
                         self.commands.push(cmd(
@@ -2595,6 +2618,35 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn unreadable_linked_part_keeps_other_occurrences() {
+        let placement = |name: &str, document: &str| {
+            json!({
+                "name":name, "document":document, "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0],
+                "grounded":false, "visible":true
+            })
+        };
+        let model = json!({"schema": MODEL_SCHEMA, "assembly":{
+            "documents":{
+                "bad":{"schema": MODEL_SCHEMA, "source":{"document":"Block","linked":true},
+                    "timeline":[{"kind":"unsupported","name":"Broken","reason":"unreadable"}]},
+                "good":{"schema": MODEL_SCHEMA, "source":{"document":"Other"},"timeline":[]}
+            },
+            "occurrences":[placement("block:1","bad"),placement("other:1","good")],
+            "refusals":[]
+        }});
+        let result = emit(&model).unwrap();
+        assert_eq!(result.warnings, vec![
+            "Block is linked from another design and one of its features could not be read; it is left empty"]);
+        assert_eq!(
+            arr_of(&result.script, "commands")
+                .iter()
+                .filter(|command| command["command"] == "component.create")
+                .count(),
+            2
+        );
+    }
 
     #[test]
     fn fillet_refuses_partial_edge_sets_and_keeps_explicit_selection() {
