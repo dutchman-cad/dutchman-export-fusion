@@ -17,7 +17,7 @@ if _here not in sys.path:
     sys.path.insert(0, _here)
 
 from extract.runner import extract_preserving_design  # noqa: E402
-from extract.runner import SCRIPT_SUFFIX, export_files  # noqa: E402
+from extract.runner import SCRIPT_SUFFIX, export_files, save_design  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
 PANEL_ID = "SolidScriptsAddinsPanel"
@@ -51,6 +51,11 @@ def _export(app, ui):
     lines = ["Model: " + result["model_path"]]
     if result["emitted"]:
         lines.append("Script: " + result["script_path"])
+        design_path, problem = save_design(result["script_path"])
+        if design_path:
+            lines.insert(0, "Open this design in SolidCraft: " + design_path)
+        else:
+            lines.insert(0, problem)
     if result["validated"] is True:
         lines.append("SolidCraft rebuilt the script and the bodies match.")
     elif result["validated"] is False:

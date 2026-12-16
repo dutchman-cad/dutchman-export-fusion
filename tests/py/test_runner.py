@@ -162,3 +162,41 @@ def test_a_component_that_cannot_be_put_back_is_named():
     before = runner.placements(NS(rootComponent=NS(allOccurrences=[part])))
     part.cells = [0.0]
     assert runner.restore_placements(before) == ["Pin:1"]
+
+
+def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
+    cli = tmp_path / "solidcraft-cli"
+    cli.write_text("")
+
+    def fake_run(args, **kwargs):
+        assert args[:2] == [str(cli), "run"]
+        with open(args[args.index("--save") + 1], "w") as f:
+            f.write("design")
+        return NS(returncode=0, stdout="", stderr="")
+
+    script = str(tmp_path / "part.solidcraft.json")
+    save = lambda: runner.save_design(script, fake_run, {}, lambda name: None, [str(cli)])  # noqa: E731
+    assert save() == (str(tmp_path / "part.sc"), None)
+    assert save() == (str(tmp_path / "part (2).sc"), None)
+
+
+def test_a_design_solidcraft_cannot_build_says_why(tmp_path):
+    script = str(tmp_path / "part.solidcraft.json")
+    failing = lambda args, **kwargs: NS(returncode=1, stdout="", stderr="step 3\nthe fillet is too large\n")  # noqa: E731
+    path, problem = runner.save_design(script, failing, {}, lambda name: "/bin/scc", [])
+    assert path is None and problem.endswith("the fillet is too large")
+    path, problem = runner.save_design(script, failing, {}, lambda name: None, [])
+    assert path is None and "Install SolidCraft" in problem
+
+
+def test_an_installed_solidcraft_is_found_newest_first(tmp_path):
+    for name, version in (("SolidCraft 0.9.app", "0.9.0"), ("SolidCraft.app", "0.66.0")):
+        folder = tmp_path / "Applications" / name / "Contents"
+        (folder / "MacOS").mkdir(parents=True)
+        (folder / "MacOS" / "solidcraft-cli").write_text("")
+        (folder / "Info.plist").write_text("<key>CFBundleShortVersionString</key>\n<string>%s</string>" % version)
+    home = str(tmp_path / "home")
+    found = runner.installed_solidcraft_clis({}, home, str(tmp_path))
+    assert ["SolidCraft.app" in path for path in found] == [True, False]
+    windows = runner.installed_solidcraft_clis({"ProgramFiles": "pf"}, home, home)
+    assert [path.replace("\\", "/") for path in windows] == ["pf/SolidCraft/solidcraft-cli.exe"]

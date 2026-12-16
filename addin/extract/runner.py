@@ -1,8 +1,10 @@
 """Writes the model next to the export and runs the module program on it."""
 
+import glob
 import math
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -32,12 +34,59 @@ def find_program(environ=None, which=shutil.which, addin_dir=ADDIN_DIR):
     return which(PROGRAM)
 
 
-def find_solidcraft_cli(environ=None, which=shutil.which):
+def installed_solidcraft_clis(environ=None, home=None, root="/"):
+    """The places SolidCraft's installers put solidcraft-cli, newest Mac app first."""
+    env = os.environ if environ is None else environ
+    found = []
+    for name in ("ProgramFiles", "ProgramW6432", "LOCALAPPDATA"):
+        if env.get(name):
+            found.append(os.path.join(env[name], "SolidCraft", "solidcraft-cli.exe"))
+    apps = []
+    for folder in (os.path.join(root, "Applications"), os.path.join(home or os.path.expanduser("~"), "Applications")):
+        apps += glob.glob(os.path.join(glob.escape(folder), "SolidCraft*.app", "Contents", "MacOS", "solidcraft-cli"))
+
+    def version(path):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.dirname(path)), "Info.plist"), encoding="utf-8") as f:
+                text = re.search(r"<key>CFBundleShortVersionString</key>\s*<string>([\d.]+)", f.read())
+        except (OSError, UnicodeDecodeError):
+            return []
+        return [int(part) for part in text.group(1).split(".") if part] if text else []
+
+    return found + sorted(apps, key=version, reverse=True)
+
+
+def find_solidcraft_cli(environ=None, which=shutil.which, installed=None):
+    """SOLIDCRAFT_CLI, then PATH, then an installed SolidCraft (programs in Fusion rarely see the shell's PATH)."""
     env = os.environ if environ is None else environ
     explicit = env.get("SOLIDCRAFT_CLI")
     if explicit and os.path.isfile(explicit):
         return explicit
-    return which("solidcraft-cli")
+    places = installed_solidcraft_clis(env) if installed is None else installed
+    return which("solidcraft-cli") or next((path for path in places if os.path.isfile(path)), None)
+
+
+def design_path_for(script_path):
+    """`<design>.sc` beside the script, or the next free `<design> (2).sc`: never a file that exists."""
+    base = model_path_for(script_path)[: -len(".model.json")]
+    path, number = base + ".sc", 2
+    while os.path.lexists(path):
+        path, number = "%s (%d).sc" % (base, number), number + 1
+    return path
+
+
+def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
+    """Build the script in SolidCraft and save the design. Returns (path or None, a sentence for the person or None)."""
+    cli = find_solidcraft_cli(environ, which, installed)
+    if not cli:
+        return None, ("SolidCraft was not found, so there is no .sc design yet. Install SolidCraft and export again, "
+                      "or set SOLIDCRAFT_CLI to the full path of solidcraft-cli.")
+    path = design_path_for(script_path)
+    done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner)
+    if done.returncode == 0 and os.path.isfile(path):
+        return path, None
+    why = (done.stderr or "").strip().splitlines()
+    return None, "SolidCraft could not build the design: " + (why[-1] if why else "it gave no reason")
 
 
 def _run(args, runner):

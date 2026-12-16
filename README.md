@@ -104,13 +104,17 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
 2. Open a design and choose **Utilities > Export to SolidCraft...**.
 3. Pick where to save. Next to the chosen file the add-in writes `<design>.model.json`,
    then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
-4. If `solidcraft-cli` is found (`SOLIDCRAFT_CLI` or `PATH`), the add-in also runs `validate`,
+4. If SolidCraft is installed, the add-in builds the script in it and saves `<design>.sc` beside
+   the script: open that file in SolidCraft. An existing design is never replaced; the new one
+   gets the next free name, such as `<design> (2).sc`. The add-in also runs `validate`,
    which builds the script in SolidCraft and compares each body's volume, area, and center of
    mass with the numbers Fusion reported (relative tolerance 1e-4).
 
 The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
 full path) chooses another one; without either, it looks on `PATH`.
-Open the script in SolidCraft, or build it with `solidcraft-cli run script.json --save part.sc`.
+It finds SolidCraft through `SOLIDCRAFT_CLI` (the full path of `solidcraft-cli`), `PATH`, or where the
+SolidCraft installer puts it. Without SolidCraft, build the script later with
+`solidcraft-cli run design.solidcraft.json --save design.sc`.
 
 ## What is covered today
 
