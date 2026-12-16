@@ -1346,19 +1346,51 @@ fn assembly_volume(assembly: &Value, items: &[Value], depth: usize) -> Result<f6
     Ok(total)
 }
 
+/// A name for a part in the assembly's tree: the part's own name, made unique.
+/// SolidCraft finds components by name, and `root` is the design itself.
+fn component_name(document: &str, occurrence: &str, used: &mut HashSet<String>) -> String {
+    let file = document.trim();
+    let stem = match file.rsplit_once('.') {
+        Some((stem, end)) if end.eq_ignore_ascii_case("ipt") => stem.trim(),
+        _ => file,
+    };
+    let base = if stem.is_empty() {
+        occurrence.trim()
+    } else {
+        stem
+    };
+    let base = if base.is_empty() { "Part" } else { base };
+    let mut name = base.to_string();
+    let mut number = 1;
+    while name.eq_ignore_ascii_case("root") || !used.insert(name.to_lowercase()) {
+        number += 1;
+        name = format!("{base} ({number})");
+    }
+    name
+}
+
 // SolidCraft owns geometry in the active component, but name lookup can still
 // encounter another component's sketch. Qualify definitions and all name references.
-fn qualify_commands(commands: &[Value], id: u64) -> Vec<Value> {
+// Parameters are identifiers in expressions, so they (and anything that shares a
+// parameter's name) get an identifier suffix; everything else names its component.
+fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> {
     let mut names = HashMap::new();
     let mut parameters = HashMap::new();
     for command in commands {
+        if command["command"] == "parameters.add" {
+            if let Some(name) = command["params"]["name"].as_str() {
+                parameters.insert(name.to_string(), format!("{name}__component_{id}"));
+            }
+        }
+    }
+    for command in commands {
         for key in ["name", "body_name"] {
             if let Some(name) = command["params"][key].as_str() {
-                let qualified = format!("{name}__component_{id}");
-                names.insert(name.to_string(), qualified.clone());
-                if command["command"] == "parameters.add" {
-                    parameters.insert(name.to_string(), qualified);
-                }
+                let qualified = parameters
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{name} ({component})"));
+                names.insert(name.to_string(), qualified);
             }
         }
     }
@@ -1495,7 +1527,6 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         ));
     }
     struct PartBodies {
-        id: u64,
         named: Vec<String>,
         hidden: Vec<String>,
         all_named: bool,
@@ -1512,6 +1543,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         warnings: Vec<String>,
         infos: Vec<String>,
         next: u64,
+        /// Component names taken so far, in lower case.
+        used: HashSet<String>,
         occurrences: HashMap<String, String>,
     }
     impl Builder<'_> {
@@ -1540,11 +1573,10 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             let items: Vec<String> = names
                 .iter()
                 .map(|body| {
-                    let qualified = format!("{body}__component_{}", part.id);
                     if copy > 1 {
-                        format!("{qualified} ({occurrence})")
+                        format!("{body} ({occurrence})")
                     } else {
-                        qualified
+                        body.clone()
                     }
                 })
                 .collect();
@@ -1581,7 +1613,20 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     .ok_or("occurrence missing visible")?;
                 self.next += 1;
                 let id = self.next;
-                let component = format!("__inv_component_{id}");
+                let documents = self.documents;
+                let document = item["document"]
+                    .as_str()
+                    .and_then(|doc| documents.get(doc))
+                    .and_then(|source| source["source"]["document"].as_str())
+                    .unwrap_or("");
+                let known = item["document"]
+                    .as_str()
+                    .is_some_and(|doc| self.definitions.contains_key(doc));
+                let component = if known {
+                    String::new()
+                } else {
+                    component_name(document, name, &mut self.used)
+                };
                 let mut occurrence = format!("{component}:1");
                 if let Some(doc) = item["document"].as_str() {
                     if let Some(first) = self.definitions.get(doc) {
@@ -1607,7 +1652,21 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             "component.create",
                             json!({"name":component,"parent":parent,"grounded":false}),
                         ));
-                        for command in &qualify_commands(arr_of(&emitted.script, "commands"), id) {
+                        let source_commands = arr_of(&emitted.script, "commands");
+                        let commands = qualify_commands(source_commands, id, &component);
+                        // Bodies are hidden by the names the commands gave them.
+                        let qualified = |body: &String| {
+                            let shares_parameter = source_commands.iter().any(|command| {
+                                command["command"] == "parameters.add"
+                                    && command["params"]["name"].as_str() == Some(body)
+                            });
+                            if shares_parameter {
+                                format!("{body}__component_{id}")
+                            } else {
+                                format!("{body} ({component})")
+                            }
+                        };
+                        for command in &commands {
                             // Hiding is written per placement below.
                             if command["command"] == "browser.visibility" {
                                 continue;
@@ -1633,9 +1692,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         self.parts.insert(
                             doc.into(),
                             PartBodies {
-                                id,
-                                named: emitted.named_bodies.clone(),
-                                hidden: emitted.hidden_bodies.clone(),
+                                named: emitted.named_bodies.iter().map(qualified).collect(),
+                                hidden: emitted.hidden_bodies.iter().map(qualified).collect(),
                                 all_named: emitted.all_bodies_named,
                             },
                         );
@@ -1681,6 +1739,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         warnings: Vec::new(),
         infos: Vec::new(),
         next: 0,
+        used: HashSet::new(),
         occurrences: HashMap::new(),
     };
     let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];

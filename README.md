@@ -61,7 +61,7 @@ pattern, and rule edits.
 
 | Path | What it is |
 |---|---|
-| `addin/` | The Fusion add-in (Python). Adds **Export to SolidCraft...** to the Utilities tab. |
+| `addin/` | The Fusion add-in (Python). Adds **Export to SolidCraft...** under **Utilities > Add-Ins**. |
 | `addin/extract/` | Reads the design into the model. Plain functions, tested without Fusion. |
 | `model-schema/model.schema.json` | The neutral model (`dutchman-export.model/1`). CAD-neutral, shared with other exporters. |
 | `crates/solidcraft-emit` | Library: model JSON to SolidCraft command script. |
@@ -101,7 +101,7 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
 
 1. In Fusion open **Utilities > Add-Ins** (Scripts and Add-Ins), select **DutchmanExport** and press **Run**.
    Tick **Run on Startup** to keep it loaded.
-2. Open a design and choose **Utilities > Export to SolidCraft...**.
+2. Open a design and choose **Utilities > Add-Ins > Export to SolidCraft...**.
 3. Choose a name for the `.sc` design. Beside it the add-in writes `<design>.model.json`,
    then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
 4. If SolidCraft is installed, the add-in builds the script in it and saves `<design>.sc` beside
@@ -112,8 +112,9 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
 
 The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
 full path) chooses another one; without either, it looks on `PATH`.
-It finds SolidCraft through `SOLIDCRAFT_CLI` (the full path of `solidcraft-cli`), `PATH`, or where the
-SolidCraft installer puts it. Without SolidCraft, build the script later with
+It uses the newest SolidCraft it finds on `PATH` or where the SolidCraft installer puts it, and says
+which version it used. It needs SolidCraft 0.61 or newer. Set `SOLIDCRAFT_CLI` to the full path of a
+`solidcraft-cli` to choose one yourself. Without SolidCraft, build the script later with
 `solidcraft-cli run design.solidcraft.json --save design.sc`.
 
 ## What is covered today

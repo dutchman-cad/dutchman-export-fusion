@@ -1266,8 +1266,8 @@ fn assembly_sketch_names_match_golden() {
     let emitted = emit(&model).unwrap();
     let commands = emitted.script["commands"].as_array().unwrap();
     for (command, sketch) in [
-        ("solid.extrude", "Sketch1__component_1"),
-        ("solid.revolve", "Sketch1__component_2"),
+        ("solid.extrude", "Sketch1 (box)"),
+        ("solid.revolve", "Sketch1 (revolve)"),
     ] {
         let feature = commands.iter().find(|c| c["command"] == command).unwrap();
         assert_eq!(feature["params"]["sketch"], sketch);
@@ -1671,6 +1671,39 @@ fn assembly_hidden_occurrence_refuses_by_name() {
 }
 
 #[test]
+fn components_take_their_parts_names() {
+    let mut model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
+    let mut names = |first: &str, second: &str| -> Vec<String> {
+        let documents = &mut model["assembly"]["documents"];
+        documents["box"]["source"]["document"] = json!(first);
+        documents["ring"]["source"]["document"] = json!(second);
+        let emitted = emit(&model).unwrap();
+        emitted.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["command"] == "component.create")
+            .map(|c| c["params"]["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names("block", "ring"), ["block", "ring"]);
+    assert_eq!(names("Block.ipt", " ring v1.2 "), ["Block", "ring v1.2"]);
+    assert_eq!(names("block", "Block"), ["block", "Block (2)"]);
+    assert_eq!(names("root", ""), ["root (2)", "ring"]);
+}
+
+#[test]
+fn a_name_shared_with_a_parameter_stays_an_identifier() {
+    let mut model = read(repo_root().join("tests/models/assembly_hidden.json"));
+    model["assembly"]["documents"]["block"]["bodies"][0]["name"] = json!("L");
+    let text = model.to_string().replace("\"Plate\"", "\"L\"");
+    let emitted = emit(&serde_json::from_str(&text).unwrap()).unwrap();
+    let script = emitted.script.to_string();
+    assert!(script.contains("\"L__component_1\""));
+    assert!(!script.contains("\"L (box)\""));
+}
+
+#[test]
 fn named_first_occurrence_hides_only_its_own_bodies() {
     let mut model = read(repo_root().join("tests/models/assembly_hidden.json"));
     model["assembly"]["occurrences"][0]["visible"] = json!(false);
@@ -1681,7 +1714,7 @@ fn named_first_occurrence_hides_only_its_own_bodies() {
     assert_eq!(
         visibility[0]["params"],
         json!({
-            "items": ["Plate__component_1"], "visible": false
+            "items": ["Plate (box)"], "visible": false
         })
     );
     assert!(hidden.warnings.is_empty() && hidden.infos.is_empty());

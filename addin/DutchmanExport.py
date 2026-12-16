@@ -1,4 +1,4 @@
-"""Fusion add-in: Utilities > "Export to SolidCraft...".
+"""Fusion add-in: Utilities > Add-Ins > "Export to SolidCraft...".
 
 Reads the active design's timeline into the neutral Dutchman model, writes it
 next to the chosen file, then runs dutchman-export-fusion to make the SolidCraft
@@ -48,11 +48,12 @@ def _export(app, ui):
     lines = ["Model: " + result["model_path"]]
     if result["emitted"]:
         lines.append("Script: " + result["script_path"])
-        design_path, problem = save_design(result["script_path"])
+        design_path, sentence = save_design(result["script_path"])
         if design_path:
             lines.insert(0, "Open this design in SolidCraft: " + design_path)
+            lines.insert(1, sentence)
         else:
-            lines.insert(0, problem)
+            lines.insert(0, sentence)
     if result["validated"] is True:
         lines.append("SolidCraft rebuilt the script and the bodies match.")
     elif result["validated"] is False:

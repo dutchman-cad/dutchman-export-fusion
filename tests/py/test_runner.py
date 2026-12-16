@@ -171,7 +171,7 @@ def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
 
     def fake_run(args, **kwargs):
         if args[1:] == ["--version"]:
-            return NS(returncode=0, stdout="", stderr="")
+            return NS(returncode=0, stdout="solidcraft-cli 0.66.0\n", stderr="")
         assert args[:2] == [str(cli), "run"]
         with open(args[args.index("--save") + 1], "w") as f:
             f.write("design")
@@ -179,8 +179,8 @@ def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
 
     script = str(tmp_path / "part.solidcraft.json")
     save = lambda: runner.save_design(script, fake_run, {}, lambda name: None, [str(cli)])  # noqa: E731
-    assert save() == (str(tmp_path / "part.sc"), None)
-    assert save() == (str(tmp_path / "part (2).sc"), None)
+    assert save() == (str(tmp_path / "part.sc"), "SolidCraft 0.66.0 built it.")
+    assert save() == (str(tmp_path / "part (2).sc"), "SolidCraft 0.66.0 built it.")
 
 
 def test_a_design_solidcraft_cannot_build_says_why(tmp_path):
@@ -228,4 +228,41 @@ def test_a_solidcraft_that_does_not_start_is_not_reported_as_a_mismatch(tmp_path
     assert "was not checked" in result["messages"][-1]
     path, problem = runner.save_design(script, fake_run, {}, paths.get, [])
     assert path is None and "Windows 10 or newer" in problem
-    assert "exit code 3" in runner.start_problem("/bin/scc", lambda args, **kw: NS(returncode=3))
+    assert "exit code 3" in runner.ask_version("/bin/scc", lambda args, **kw: NS(returncode=3))[1]
+
+
+def _printing(versions):
+    return lambda args, **kwargs: NS(returncode=0, stdout="solidcraft-cli %s\n" % versions[args[0]], stderr="")
+
+
+def test_the_newest_solidcraft_is_used_not_the_first_on_path(tmp_path):
+    old, new = tmp_path / "old-cli", tmp_path / "new-cli"
+    for cli in (old, new):
+        cli.write_text("")
+    versions = {str(old): "0.49.0", str(new): "0.66.0"}
+    find = lambda env, which: runner.find_solidcraft(env, which, [str(new)], _printing(versions))  # noqa: E731
+    assert find({}, lambda name: str(old)) == (str(new), "SolidCraft 0.66.0", None)
+    # A SolidCraft the person names is the one that is used, old or not.
+    path, name, problem = find({"SOLIDCRAFT_CLI": str(old)}, lambda name: None)
+    assert (path, name) == (str(old), "SolidCraft 0.49.0") and "0.61 or newer" in problem
+    assert runner.find_solidcraft({}, lambda name: None, []) is None
+
+
+def test_a_solidcraft_that_is_too_old_is_named_and_nothing_is_built(tmp_path):
+    script = str(tmp_path / "part.solidcraft.json")
+    path, sentence = runner.save_design(script, _printing({"/bin/scc": "0.49.0"}), {}, lambda name: "/bin/scc", [])
+    assert path is None
+    assert sentence == ("SolidCraft 0.49.0 is too old for this exporter. Install SolidCraft 0.61 or newer and export "
+                        "again. The script is saved; there is no .sc design yet.")
+
+
+def test_a_broken_newer_solidcraft_does_not_hide_one_that_starts(tmp_path):
+    good = tmp_path / "good-cli"
+    good.write_text("")
+
+    def fake_run(args, **kwargs):
+        if args[0] == str(good):
+            return NS(returncode=0, stdout="solidcraft-cli 0.65.0", stderr="")
+        return NS(returncode=3, stdout="", stderr="")
+
+    assert runner.find_solidcraft({}, lambda name: "/bin/broken", [str(good)], fake_run)[:2] == (str(good), "SolidCraft 0.65.0")

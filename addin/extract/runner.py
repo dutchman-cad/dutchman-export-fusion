@@ -56,14 +56,41 @@ def installed_solidcraft_clis(environ=None, home=None, root="/"):
     return found + sorted(apps, key=version, reverse=True)
 
 
-def find_solidcraft_cli(environ=None, which=shutil.which, installed=None):
-    """SOLIDCRAFT_CLI, then PATH, then an installed SolidCraft (programs in Fusion rarely see the shell's PATH)."""
+OLDEST_SOLIDCRAFT = (0, 61, 0)  # the oldest one that builds everything this exporter writes
+
+
+def solidcraft_places(environ=None, which=shutil.which, installed=None):
+    """SOLIDCRAFT_CLI alone when it is set, otherwise the one on PATH and the installed ones."""
     env = os.environ if environ is None else environ
     explicit = env.get("SOLIDCRAFT_CLI")
     if explicit and os.path.isfile(explicit):
-        return explicit
+        return [explicit]
     places = installed_solidcraft_clis(env) if installed is None else installed
-    return which("solidcraft-cli") or next((path for path in places if os.path.isfile(path)), None)
+    found = [which("solidcraft-cli")] + [path for path in places if os.path.isfile(path)]
+    return list(dict.fromkeys(path for path in found if path))
+
+
+def find_solidcraft(environ=None, which=shutil.which, installed=None, runner=subprocess.run):
+    """The newest SolidCraft found, as (path, name, why it can't be used or None); None when there is none.
+
+    The name carries the version, such as "SolidCraft 0.66.0".
+    """
+    best = None
+    for path in solidcraft_places(environ, which, installed):
+        printed, problem = ask_version(path, runner)
+        match = re.search(r"(\d+)\.(\d+)\.(\d+)", printed)
+        version = tuple(int(part) for part in match.groups()) if match else ()
+        rank = (problem is None, version)
+        if best is None or rank > best[0]:
+            best = (rank, path, problem)
+    if best is None:
+        return None
+    (_, version), path, problem = best
+    name = "SolidCraft " + ".".join(map(str, version)) if version else "SolidCraft"
+    if problem is None and version and version < OLDEST_SOLIDCRAFT:
+        problem = "%s is too old for this exporter. Install SolidCraft %d.%d or newer and export again." % (
+            (name,) + OLDEST_SOLIDCRAFT[:2])
+    return path, name, problem
 
 
 def free_script_path(chosen):
@@ -91,34 +118,35 @@ def design_path_for(script_path):
     return path
 
 
-def start_problem(cli, runner=subprocess.run):
-    """Why this SolidCraft does not start, or None when it does."""
+def ask_version(cli, runner=subprocess.run):
+    """(what `--version` printed, why this SolidCraft does not start or None)."""
     try:
-        code = _run([cli, "--version"], runner).returncode
+        done = _run([cli, "--version"], runner)
     except OSError as error:
-        return "SolidCraft did not start: %s" % (error.strerror or error)
+        return "", "SolidCraft did not start: %s" % (error.strerror or error)
+    code = done.returncode
     if code == 0:
-        return None
+        return done.stdout or "", None
     if code & 0xFFFFFFFF in (0xC0000139, 0xC0000135):  # Windows lacks something SolidCraft needs
-        return "SolidCraft did not start. It needs Windows 10 or newer."
-    return "SolidCraft did not start (exit code %d). Open SolidCraft once to see why, then export again." % code
+        return "", "SolidCraft did not start. It needs Windows 10 or newer."
+    return "", "SolidCraft did not start (exit code %d). Open SolidCraft once to see why, then export again." % code
 
 
 def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
-    """Build the script in SolidCraft and save the design. Returns (path or None, a sentence for the person or None)."""
-    cli = find_solidcraft_cli(environ, which, installed)
-    if not cli:
+    """Build the script in SolidCraft and save the design. Returns (path or None, a sentence for the person)."""
+    found = find_solidcraft(environ, which, installed, runner)
+    if not found:
         return None, ("SolidCraft was not found, so there is no .sc design yet. Install SolidCraft and export again, "
                       "or set SOLIDCRAFT_CLI to the full path of solidcraft-cli.")
-    problem = start_problem(cli, runner)
+    cli, name, problem = found
     if problem:
         return None, problem + " The script is saved; there is no .sc design yet."
     path = design_path_for(script_path)
     done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner)
     if done.returncode == 0 and os.path.isfile(path):
-        return path, None
+        return path, name + " built it."
     why = (done.stderr or "").strip().splitlines()
-    return None, "SolidCraft could not build the design: " + (why[-1] if why else "it gave no reason")
+    return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
 
 
 def _run(args, runner):
@@ -160,12 +188,13 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     for line in (done.stderr or "").splitlines():
         if line.strip():
             result["messages"].append(line.strip())
-    cli = find_solidcraft_cli(environ, which)
-    if not cli:
+    found = find_solidcraft(environ, which, runner=runner)
+    if not found:
         result["messages"].append("solidcraft-cli was not found, so the script was not checked.")
         return result
-    if start_problem(cli, runner):
-        result["messages"].append("The script was not checked, because SolidCraft did not start.")
+    cli, _, problem = found
+    if problem:
+        result["messages"].append("The script was not checked: " + problem)
         return result
     checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner)
     result["validated"] = checked.returncode == 0

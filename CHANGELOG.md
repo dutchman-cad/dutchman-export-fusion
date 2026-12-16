@@ -4,6 +4,11 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Fixed
+
+- Name the components, features, and bodies of an exported assembly after their parts: `block`, not `__inv_component_1`.
+- Use the newest SolidCraft found on the computer instead of the first one on `PATH`, and say which version built the design. A version older than 0.61 is refused with the version to install.
+
 ### Formats
 
 - Build sheet-metal edge flanges in SolidCraft 0.65, which refuses a rule on them. A flange's miter gap and bend relief sizes now go on its sheet's rule, where SolidCraft applies them; before, it ignored them. A flange whose sizes or thickness contradict its sheet is refused by name, and a different K-factor stays on the flange.
