@@ -1693,6 +1693,29 @@ fn components_take_their_parts_names() {
 }
 
 #[test]
+fn two_parts_with_the_same_names_stay_apart() {
+    let mut model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
+    for part in ["box", "ring"] {
+        model["assembly"]["documents"][part]["source"]["document"] = json!("block");
+    }
+    let emitted = emit(&model).unwrap();
+    let commands = emitted.script["commands"].as_array().unwrap();
+    let named: Vec<&str> = commands
+        .iter()
+        .filter_map(|c| c["params"]["name"].as_str())
+        .collect();
+    let unique: std::collections::HashSet<&str> = named.iter().copied().collect();
+    assert_eq!(named.len(), unique.len(), "{named:?}");
+    for (command, sketch) in [
+        ("solid.extrude", "Sketch1 (block)"),
+        ("solid.revolve", "Sketch1 (block (2))"),
+    ] {
+        let feature = commands.iter().find(|c| c["command"] == command).unwrap();
+        assert_eq!(feature["params"]["sketch"], sketch);
+    }
+}
+
+#[test]
 fn a_name_shared_with_a_parameter_stays_an_identifier() {
     let mut model = read(repo_root().join("tests/models/assembly_hidden.json"));
     model["assembly"]["documents"]["block"]["bodies"][0]["name"] = json!("L");
