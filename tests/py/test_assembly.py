@@ -533,3 +533,225 @@ def test_component_ring_refuses_duplicate_evaluated_placements():
     entry = root_part['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert 'generated occurrence identities' in entry['reason']
+
+
+def test_linked_root_token_matches_host_root():
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    leaf.entityToken = root.entityToken
+    root.bRepBodies = [fakes.fake_body('Host body', 1, 6, (0, 0, 0))]
+    fakes.component_document([root], 'host')
+    source = fakes.component_document([leaf], 'linked')
+    source.rootComponent, source.timeline = leaf, ReadOnlyTimeline(design.timeline)
+    design.timeline = fakes.Timeline([])
+    design.timeline.markerPosition = 1
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert len(a['documents']) == 2
+    host, linked = a['occurrences'][:2]
+    assert host['document'] != linked['document']
+    assert a['documents'][host['document']]['timeline'] == []
+    part = a['documents'][linked['document']]
+    assert [entry['kind'] for entry in part['timeline']] == ['sketch', 'extrude']
+    assert part['bodies'][0]['volume_mm3'] == 12000
+
+
+@pytest.mark.parametrize("same_document", [False, True])
+def test_linked_copies_keep_equal_subassembly_tokens_and_placements(same_document):
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    fakes.component_document([root], 'host')
+    parents = []
+    for index in range(2):
+        child = copy.copy(leaf)
+        child.name = f'Block {index}'
+        parent = NS(name=f'Linked {index}', entityToken='root', bRepBodies=[],
+                    occurrences=[occurrence('sub', child, index + 2)])
+        # Copies have equal component tokens and ids across documents.
+        child.id = parent.id = 1
+        fakes.component_document([parent, child], 'linked' if same_document else f'copy-{index}')
+        parents.append(parent)
+    design.rootComponent.occurrences = [
+        occurrence('copy:1', parents[0], 4), occurrence('copy:2', parents[1], 8)]
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert len(a['documents']) == (1 if same_document else 2)
+    first, second = a['occurrences']
+    assert [first['matrix_mm'][3], second['matrix_mm'][3]] == [40, 80]
+    first, second = first['children'][0], second['children'][0]
+    assert [first['matrix_mm'][3], second['matrix_mm'][3]] == [20, 30]
+    assert (first['document'] == second['document']) is same_document
+
+
+def test_document_scoped_component_self_cycle_is_refused():
+    design, leaf = assembly_design()
+    fakes.component_document([design.rootComponent], 'host')
+    fakes.component_document([leaf], 'linked')
+    leaf.occurrences = [occurrence('self', leaf)]
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('Occurrence self: Block: cyclic component hierarchy' in r for r in a['refusals'])
+
+
+def test_component_key_saved_unsaved_and_missing_api():
+    from extract.common import component_key
+    first, second = NS(entityToken='same'), NS(entityToken='same')
+    fakes.component_document([first], 'saved')
+    fakes.component_document([second], 'saved')
+    assert component_key(first) == component_key(second) == (('file', 'saved'), 'same')
+    fakes.component_document([first, second])
+    assert component_key(first) == component_key(second)
+    fakes.component_document([second], name='Other')
+    assert component_key(first) != component_key(second)
+    assert component_key(NS())
+
+    class Unavailable:
+        def __getattr__(self, name):
+            raise RuntimeError('API member is unavailable')
+
+    broken = Unavailable()
+    assert component_key(broken) == (('open design', ''), id(broken))
+
+
+def test_component_key_is_stable_when_fusion_returns_new_wrappers():
+    # Fusion hands back a new wrapper object on every property read; the key must not change.
+    from extract.common import component_key
+
+    class Component:
+        entityToken = 'root'
+
+        @property
+        def parentDesign(self):
+            return NS(parentDocument=NS(name='Untitled', dataFile=None))
+
+    component = Component()
+    assert component_key(component) == component_key(component) == (('name', 'Untitled'), 'root')
+
+
+class ReadOnlyTimeline:
+    def __init__(self, timeline):
+        self.entries = list(timeline._items)
+        self.reads = 0
+        for entry in self.entries:
+            entry.rollTo = self.forbidden
+
+    def forbidden(self, *args):
+        raise AssertionError('external timeline must never roll')
+
+    @property
+    def markerPosition(self):
+        raise AssertionError('external marker must not be read or written')
+
+    @property
+    def count(self):
+        return len(self.entries)
+
+    def item(self, index):
+        self.reads += 1
+        return self.entries[index]
+
+
+def linked_fixture():
+    host, leaf = assembly_design()
+    fakes.component_document([host.rootComponent], 'host')
+    linked = fakes.component_document([leaf], 'linked')
+    linked.rootComponent = leaf
+    linked.timeline = ReadOnlyTimeline(host.timeline)
+    host.timeline = fakes.Timeline([])
+    return host, leaf, linked
+
+
+def test_linked_twice_reads_own_timeline_once_without_rollback():
+    host, leaf, linked = linked_fixture()
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert a['refusals'] == []
+    assert linked.timeline.reads == 2
+    assert len(a['documents']) == 1
+    assert [t['kind'] for t in a['documents']['c1']['timeline']] == ['sketch', 'extrude']
+
+
+def test_nested_linked_revolve_reads_each_design_once():
+    host, leaf, linked = linked_fixture()
+    nested, _ = box_design()
+    child = nested.allComponents[0]
+    child.name, child.entityToken, child.occurrences = 'Turned', 'turned', []
+    sketch = nested.timeline.item(0).entity
+    rev = fakes.obj('RevolveFeature', profile=fakes.profile_for(sketch), operation=3,
+                    axis=fakes.obj('ConstructionAxis', geometry=fakes.obj('InfiniteLine3D',
+                        direction=fakes.pt(0, 1, 0), origin=fakes.pt(0, 0, 0))),
+                    extentDefinition=fakes.obj('AngleExtentDefinition', angle=fakes.param(6.283185307179586)))
+    nested.timeline = fakes.Timeline([nested.timeline.item(0), fakes.timeline_object(rev, 'Revolve')])
+    for entry in nested.timeline._items:
+        entry.entity.parentComponent = child
+    source = fakes.component_document([child], 'nested')
+    source.rootComponent, source.timeline = child, ReadOnlyTimeline(nested.timeline)
+    leaf.occurrences = [occurrence('turned', child)]
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert a['refusals'] == []
+    assert linked.timeline.reads == source.timeline.reads == 2
+    kinds = {d['source']['document']: [t['kind'] for t in d['timeline']] for d in a['documents'].values()}
+    assert kinds == {'Block': ['sketch', 'extrude'], 'Turned': ['sketch', 'revolve']}
+
+
+def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
+    host, leaf, linked = linked_fixture()
+
+    class Unloaded:
+        @property
+        def count(self):
+            raise RuntimeError('not loaded')
+
+    linked.timeline = Unloaded()
+    model = extract_design(fakes.fake_app(), host)
+    assert model['assembly']['refusals'] == []
+    part = model['assembly']['documents']['c1']
+    assert part['timeline'] == [] and part['bodies'] == []
+    assert model['warnings'] == [
+        'Block is linked from another design and one of its features could not be read; it is left empty']
+
+
+def test_nested_linked_extrude_never_reads_rollback_only_participants():
+    host, leaf, linked = linked_fixture()
+    nested, _ = box_design()
+    child = nested.allComponents[0]
+    child.name, child.entityToken, child.occurrences = 'Nested', 'nested', []
+    original = nested.timeline.item(1).entity
+
+    class Extrude:
+        def __getattr__(self, name):
+            if name == 'participantBodies':
+                raise AssertionError("Didn't roll editing feature back")
+            return getattr(original, name)
+
+    nested.timeline.item(1).entity = Extrude()
+    for entry in nested.timeline._items:
+        entry.entity.parentComponent = child
+    source = fakes.component_document([child], 'nested')
+    source.rootComponent, source.timeline = child, ReadOnlyTimeline(nested.timeline)
+    leaf.occurrences = [occurrence('nested', child)]
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert a['refusals'] == []
+    part = next(d for d in a['documents'].values() if d['source']['document'] == 'Nested')
+    assert [t['kind'] for t in part['timeline']] == ['sketch', 'extrude']
+    assert len([w for w in part['warnings'] if w.startswith('Info:')]) == 1
+
+
+def test_unreadable_linked_feature_leaves_only_its_part_empty():
+    host, leaf, linked = linked_fixture()
+    host.rootComponent.bRepBodies = [fakes.fake_body('Host body', 1, 6, (0, 0, 0))]
+    host.timeline.markerPosition = 1
+    original = linked.timeline.entries[1].entity
+
+    class Broken:
+        def __getattr__(self, name):
+            if name == 'profile':
+                raise RuntimeError('unreadable')
+            return getattr(original, name)
+
+    linked.timeline.entries[1].entity = Broken()
+    model = extract_design(fakes.fake_app(), host)
+    assert model['assembly']['refusals'] == []
+    part = model['assembly']['documents']['c1']
+    assert model['assembly']['documents']['c2']['bodies'][0]['name'] == 'Host body'
+    assert part['timeline'] == [] and part['bodies'] == []
+    assert model['warnings'] == [
+        'Block is linked from another design and one of its features could not be read; it is left empty']
