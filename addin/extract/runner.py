@@ -38,9 +38,9 @@ def installed_solidcraft_clis(environ=None, home=None, root="/"):
     """The places SolidCraft's installers put solidcraft-cli, newest Mac app first."""
     env = os.environ if environ is None else environ
     found = []
-    for name in ("ProgramFiles", "ProgramW6432", "LOCALAPPDATA"):
+    for name, below in (("ProgramFiles", ()), ("ProgramW6432", ()), ("LOCALAPPDATA", ("Programs",))):
         if env.get(name):
-            found.append(os.path.join(env[name], "SolidCraft", "solidcraft-cli.exe"))
+            found.append(os.path.join(env[name], *below, "SolidCraft", "solidcraft-cli.exe"))
     apps = []
     for folder in (os.path.join(root, "Applications"), os.path.join(home or os.path.expanduser("~"), "Applications")):
         apps += glob.glob(os.path.join(glob.escape(folder), "SolidCraft*.app", "Contents", "MacOS", "solidcraft-cli"))

@@ -240,6 +240,7 @@ All notable changes to this project are listed here.
 ### Fixed
 
 - **Export to SolidCraft** saves a `.sc` design beside the script when SolidCraft is installed, and never replaces an existing one.
+- `install-addin` replaces an earlier add-in only once the new one is complete, and puts the earlier one back when that fails.
 - Keep assembly parts where Fusion shows them: a joint no longer turns or moves a part when SolidCraft opens the design. A joint that states a position the parts don't have is refused by name.
 - Read every part position before the timeline is rolled back, so a posed joint exports at its pose, and put posed joints and moved components back after the export.
 - Read axes, edges, and faces of a part in an assembly in the part's own space.

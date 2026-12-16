@@ -198,5 +198,6 @@ def test_an_installed_solidcraft_is_found_newest_first(tmp_path):
     home = str(tmp_path / "home")
     found = runner.installed_solidcraft_clis({}, home, str(tmp_path))
     assert ["SolidCraft.app" in path for path in found] == [True, False]
-    windows = runner.installed_solidcraft_clis({"ProgramFiles": "pf"}, home, home)
-    assert [path.replace("\\", "/") for path in windows] == ["pf/SolidCraft/solidcraft-cli.exe"]
+    windows = runner.installed_solidcraft_clis({"ProgramFiles": "pf", "LOCALAPPDATA": "local"}, home, home)
+    assert [path.replace("\\", "/") for path in windows] == [
+        "pf/SolidCraft/solidcraft-cli.exe", "local/Programs/SolidCraft/solidcraft-cli.exe"]

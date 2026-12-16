@@ -102,15 +102,37 @@ pub fn install_addin(app_dir: Option<&Path>) -> Result<PathBuf, String> {
         .and_then(fs::read)
         .map_err(|e| format!("could not read this program: {e}"))?;
     let target = addins.join(ADDIN_FOLDER);
-    if target.exists() {
-        fs::remove_dir_all(&target)
-            .map_err(|e| format!("could not replace {}: {e}", target.display()))?;
+    // The new copy is complete before the old one moves, and the old one comes back if the swap fails.
+    let fresh = addins.join(format!(".{ADDIN_FOLDER}-new"));
+    let old = addins.join(format!(".{ADDIN_FOLDER}-old"));
+    for left in [&fresh, &old] {
+        if left.exists() {
+            fs::remove_dir_all(left)
+                .map_err(|e| format!("could not remove {}: {e}", left.display()))?;
+        }
     }
-    fs::create_dir_all(&target)
-        .map_err(|e| format!("could not create {}: {e}", target.display()))?;
-    write_dir(&ADDIN, &target)
-        .map_err(|e| format!("could not write to {}: {e}", target.display()))?;
-    write_program(&program, &program_path(&target))
-        .map_err(|e| format!("could not write to {}: {e}", target.display()))?;
+    let written = fs::create_dir_all(&fresh)
+        .and_then(|()| write_dir(&ADDIN, &fresh))
+        .and_then(|()| write_program(&program, &program_path(&fresh)));
+    if let Err(e) = written {
+        let _ = fs::remove_dir_all(&fresh);
+        return Err(format!("could not write to {}: {e}", addins.display()));
+    }
+    if target.exists() {
+        if let Err(e) = fs::rename(&target, &old) {
+            let _ = fs::remove_dir_all(&fresh);
+            return Err(format!(
+                "could not replace {}: {e}. Close Fusion and try again.",
+                target.display()
+            ));
+        }
+    }
+    if let Err(e) = fs::rename(&fresh, &target) {
+        let _ = fs::rename(&old, &target);
+        let _ = fs::remove_dir_all(&fresh);
+        return Err(format!("could not write to {}: {e}", target.display()));
+    }
+    // The new add-in is in place; a leftover copy is removed by the next install.
+    let _ = fs::remove_dir_all(&old);
     Ok(target)
 }
