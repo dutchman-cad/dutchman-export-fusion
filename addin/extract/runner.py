@@ -155,13 +155,44 @@ def restore_joint_poses(poses):
     return sorted(set(stuck))
 
 
+def placements(design):
+    """Where every occurrence stands, including a move that was never captured in the timeline."""
+    from .common import items
+    found = []
+    root = getattr(design, "rootComponent", None)
+    for occurrence in items(getattr(root, "allOccurrences", None)):
+        try:
+            matrix = occurrence.transform2
+            found.append((occurrence, matrix, list(matrix.asArray())))
+        except (AttributeError, RuntimeError, TypeError):
+            continue
+    return found
+
+
+def restore_placements(before):
+    """Put back each occurrence that moved. Returns the names of those that still stand elsewhere."""
+    def moved(occurrence, cells):
+        return any(abs(a - b) > 1e-9 for a, b in zip(occurrence.transform2.asArray(), cells))
+
+    stuck = []
+    for occurrence, matrix, cells in before:
+        try:
+            if moved(occurrence, cells):
+                occurrence.transform2 = matrix
+                if moved(occurrence, cells):
+                    stuck.append(str(occurrence.name))
+        except (AttributeError, RuntimeError, TypeError):
+            stuck.append(str(getattr(occurrence, "name", "a component")))
+    return sorted(set(stuck))
+
+
 def extract_preserving_design(app, design, extractor=None):
     """ROG and the UI share this guard; errors and cancellation also run it."""
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
     before = design_state(design)
-    poses = joint_poses(design)
+    poses, places = joint_poses(design), placements(design)
     error = None
     try:
         model = extractor(app, design)
@@ -170,7 +201,8 @@ def extract_preserving_design(app, design, extractor=None):
     finally:
         # A second restoration protects callers even if an extractor fails early.
         design.timeline.markerPosition = before[0]
-        stuck = restore_joint_poses(poses)
+        # Joints first: they carry their parts along.
+        stuck = restore_joint_poses(poses) + restore_placements(places)
     after = design_state(design)
     if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
@@ -202,6 +234,6 @@ def extract_preserving_design(app, design, extractor=None):
         raise error.with_traceback(error.__traceback__)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(
-            "The export moved these joints and could not put them back; undo in Fusion to restore them: "
+            "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
             + ", ".join(stuck))
     return model

@@ -142,3 +142,23 @@ def test_a_joint_that_cannot_be_put_back_is_named():
     class Locked:
         rotationValue = property(lambda self: 0.0)
     assert runner.restore_joint_poses([(NS(name="Hinge", jointMotion=Locked()), "rotationValue", 0.5)]) == ["Hinge"]
+
+
+def test_a_component_moved_by_hand_is_put_back():
+    at = lambda x: NS(asArray=lambda: [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])  # noqa: E731
+    part, still = NS(name="Pin:1", transform2=at(6)), NS(name="Block:1", transform2=at(0))
+    before = runner.placements(NS(rootComponent=NS(allOccurrences=[part, still])))
+    part.transform2 = at(0)
+    assert runner.restore_placements(before) == []
+    assert part.transform2.asArray()[3] == 6
+
+
+def test_a_component_that_cannot_be_put_back_is_named():
+    class Fixed:
+        name = "Pin:1"
+        cells = [6.0]
+        transform2 = property(lambda self: NS(asArray=lambda: list(self.cells)))
+    part = Fixed()
+    before = runner.placements(NS(rootComponent=NS(allOccurrences=[part])))
+    part.cells = [0.0]
+    assert runner.restore_placements(before) == ["Pin:1"]
