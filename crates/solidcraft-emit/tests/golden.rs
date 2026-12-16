@@ -1789,6 +1789,10 @@ fn named_first_occurrence_hides_only_its_own_bodies() {
             "items": ["Plate (box)"], "visible": false
         })
     );
+    // A copy takes over what is hidden, so nothing may be hidden before the last copy.
+    let order = hidden.script["commands"].as_array().unwrap();
+    let place = |command: &str| order.iter().rposition(|c| c["command"] == command);
+    assert!(place("occurrence.copy") < place("browser.visibility"));
     assert!(hidden.warnings.is_empty() && hidden.infos.is_empty());
     model["assembly"]["occurrences"][0]["visible"] = json!(true);
     let visible = emit(&model).unwrap();

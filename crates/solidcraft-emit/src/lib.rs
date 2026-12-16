@@ -1617,6 +1617,9 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         shown: HashSet<String>,
         /// Documents to hide by their features.
         hidden_parts: BTreeSet<String>,
+        /// Commands that hide bodies. They run after every placement, because a
+        /// copy takes over what is hidden in the part it copies.
+        hides: Vec<Value>,
         /// Component names taken so far, in lower case.
         used: HashSet<String>,
         occurrences: HashMap<String, String>,
@@ -1662,7 +1665,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     }
                 })
                 .collect();
-            self.commands.push(cmd(
+            self.hides.push(cmd(
                 "browser.visibility",
                 json!({"items": items, "visible": false}),
             ));
@@ -1831,10 +1834,12 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         next: 0,
         shown: shown_documents(&leaves, &assembly["documents"]),
         hidden_parts: BTreeSet::new(),
+        hides: Vec::new(),
         used: HashSet::new(),
         occurrences: HashMap::new(),
     };
     builder.walk(&leaves, "root", 0)?;
+    builder.commands.append(&mut builder.hides);
     for doc in &builder.hidden_parts {
         if let Some(part) = builder.parts.get(doc) {
             builder.commands.push(cmd(
