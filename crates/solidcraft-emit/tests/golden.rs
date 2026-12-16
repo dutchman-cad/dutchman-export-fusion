@@ -1720,6 +1720,35 @@ fn remove_without_exact_body_correspondence_refuses_by_name() {
 }
 
 #[test]
+fn a_fillet_in_an_assembly_names_its_body() {
+    // Two parts built in the same place share the edge point the fillet picks.
+    let fillet_body = |named: bool| -> Vec<Value> {
+        let mut model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
+        for (document, name) in [("box", "first"), ("ring", "second")] {
+            let mut part = read(repo_root().join("tests/models/box_fillet.json"));
+            part["source"]["document"] = json!(name);
+            if named {
+                for item in part["timeline"].as_array_mut().unwrap() {
+                    if item["kind"] == "extrude" {
+                        item["body_name"] = json!("Body1");
+                    }
+                }
+            }
+            model["assembly"]["documents"][document] = part;
+        }
+        let emitted = emit(&model).unwrap();
+        let commands = emitted.script["commands"].as_array().unwrap();
+        commands
+            .iter()
+            .filter(|c| c["command"] == "solid.fillet")
+            .map(|c| c["params"]["body"].clone())
+            .collect()
+    };
+    assert_eq!(fillet_body(true), ["Body1 (first)", "Body1 (second)"]);
+    assert_eq!(fillet_body(false), [Value::Null, Value::Null]);
+}
+
+#[test]
 fn components_take_their_parts_names() {
     let mut model = read(repo_root().join("tests/models/assembly_sketch_names.json"));
     let mut names = |first: &str, second: &str| -> Vec<String> {
