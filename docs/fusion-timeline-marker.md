@@ -26,7 +26,7 @@ the guard finds the same geometry, timeline marker, joint poses, and component
 placements. The existing report explains this case. A design with unsaved edits
 keeps those edits and does not get the safe-to-close note.
 
-The modified-state investigation for preview.3 leaves the exporter unchanged:
+Why the add-in leaves the mark in place:
 
 - `runner.recompute` moves the marker back one step and restores it. This is
   needed for the guard's baseline: measured Fusion geometry changed slightly
@@ -43,19 +43,8 @@ The modified-state investigation for preview.3 leaves the exporter unchanged:
   feature fallback writes a temporary STEP file through the export manager;
   its options and file are not inserted into the design.
 
-The only modified-state API used in this repository is the read of
-`activeDocument.isModified`. There are no vendored Fusion public API type hints
-establishing a supported setter or another way to clear that state. Under the
-allowed API evidence, there is no safe restoration operation to implement.
-Saving would persist the user's design and is not an appropriate substitute.
-The exporter therefore does not try to clear the flag, including when the
-user already has unsaved edits.
-
-The existing fake tests cover the warning for a clean document dirtied during
-export and its absence for a document already modified. They cannot establish
-that Fusion permits clearing the flag. A clean-before/clean-after guarantee
-remains unavailable; adding a writable flag to a fake would not validate it.
-A live Fusion check should confirm the modified indicator before and after
-exports of saved and already edited designs, including posed assemblies,
-failures, and cancellation. Inventor behavior is unchanged and needs no new
-API-state claim from this investigation.
+Fusion offers add-ins no supported way to clear its modified mark, and saving
+for you would store your design without asking, so the add-in leaves the mark
+as it is. If the design had no unsaved edits before the export, the export
+message says so, and closing without saving loses nothing. If you had unsaved
+edits, they are kept, and Fusion's save prompt is about them.

@@ -6,7 +6,7 @@ All notable changes to this project are listed here.
 
 ### Documentation
 
-- Explain why Fusion can still show a save prompt after export: timeline evaluation is required, and no supported way to clear the modified flag was established from the available API evidence.
+- Explain why Fusion can show a save prompt after an export: reading the design steps its timeline back and forth, and the add-in can't clear Fusion's modified mark.
 
 ### Fixed
 

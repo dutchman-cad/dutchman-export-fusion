@@ -260,5 +260,5 @@ Apache-2.0. See `LICENSE`.
 Part exports respect the current [Fusion timeline marker](docs/fusion-timeline-marker.md).
 The report names later features and counts the excluded entries.
 Fusion may still show a save prompt after export because evaluating features rolls
-the timeline. See the linked document for the modified-state investigation and
-why the exporter does not clear Fusion's unsaved-change indicator.
+the timeline. The linked page says why the add-in can't clear that mark, and
+when closing without saving is safe.
