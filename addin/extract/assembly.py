@@ -67,33 +67,65 @@ def extract_assembly(app, design):
     # Component maps cross document boundaries; sketch and entity token maps in
     # each extracted part remain local to that document and still use token().
     owned = {}
-    for entry in entries:
-        if getattr(entry, 'isGroup', False):
-            continue
+
+    def collect(entries, owner_root):
+        for entry in entries:
+            if getattr(entry, 'isGroup', False):
+                continue
+            try:
+                entity = entry.entity
+                kind = type_name(entity)
+                if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
+                    continue
+                if kind in ('ConstructionAxis', 'ConstructionPoint'):
+                    notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
+                    continue
+                owner = getattr(entity, 'parentComponent', None)
+                if owner is None and kind in CONSTRUCTION_KINDS:
+                    # Construction planes, axes and points name their owner with
+                    # `component`, not `parentComponent` as features do.
+                    owner = getattr(entity, 'component', None)
+                    # Without that attribute at all, a construction plane has evaluated
+                    # geometry but no owner in Fusion's assembly timeline: keep it in the
+                    # root part. An owner that is present but empty is still refused.
+                    if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
+                        owner = owner_root
+                if owner is None:
+                    refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
+                    continue
+                owned.setdefault(component_key(owner), []).append(entry)
+            except Exception as exc:
+                warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
+
+    collect(entries, root)
+    external_designs = {}
+    unreadable = set()
+
+    def source_design(component):
+        # Use document identity rather than Fusion wrapper identity to deduplicate links.
+        key = component_key(component)[0]
         try:
-            entity = entry.entity
-            kind = type_name(entity)
-            if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
-                continue
-            if kind in ('ConstructionAxis', 'ConstructionPoint'):
-                notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
-                continue
-            owner = getattr(entity, 'parentComponent', None)
-            if owner is None and kind in CONSTRUCTION_KINDS:
-                # Construction planes, axes and points name their owner with
-                # `component`, not `parentComponent` as features do.
-                owner = getattr(entity, 'component', None)
-                # Without that attribute at all, a construction plane has evaluated
-                # geometry but no owner in Fusion's assembly timeline: keep it in the
-                # root part. An owner that is present but empty is still refused.
-                if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
-                    owner = root
-            if owner is None:
-                refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
-                continue
-            owned.setdefault(component_key(owner), []).append(entry)
-        except Exception as exc:
-            warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
+            source = component.parentDesign
+            if source is design or key == component_key(root)[0]:
+                return design, timeline, False
+            if key not in external_designs:
+                external_designs[key] = None
+                tl = source.timeline
+                linked_entries = [tl.item(i) for i in range(tl.count)]
+                collect(linked_entries, source.rootComponent)
+                external_designs[key] = (source, tl)
+            if external_designs[key] is not None:
+                source, tl = external_designs[key]
+                return source, tl, True
+        except AttributeError:
+            if not hasattr(component, "parentDesign"):
+                return design, timeline, False
+        except Exception:
+            pass
+        if component_key(component) not in unreadable:
+            unreadable.add(component_key(component))
+            warnings.append(f"{component.name} is linked from another design and its features could not be read; open that design once and export again.")
+        return design, timeline, True
 
     def definition(component):
         key = component_key(component)
@@ -101,12 +133,13 @@ def extract_assembly(app, design):
             return definitions[key]
         did = f"c{len(definitions) + 1}"
         definitions[key] = did
-        proxy = SimpleNamespace(timeline=ComponentTimeline(timeline, owned.get(key, [])),
+        source, source_timeline, read_only = source_design(component)
+        proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, owned.get(key, [])),
                                 allComponents=[component],
-                                userParameters=getattr(design, 'userParameters', []),
-                                allParameters=getattr(design, 'allParameters', []))
-        proxy.findEntityByToken = getattr(design, 'findEntityByToken', lambda _: [])
-        documents[did] = _extract_part(app, proxy)
+                                userParameters=getattr(source, 'userParameters', []),
+                                allParameters=getattr(source, 'allParameters', []))
+        proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
+        documents[did] = _extract_part(app, proxy, read_only=read_only)
         documents[did]['source']['document'] = str(component.name)
         # Assembly occurrences are exported at their evaluated placements. Replaying
         # their pattern as a part edit would duplicate instances and lose identity.
@@ -156,6 +189,7 @@ def extract_assembly(app, design):
         key = component_key(component)
         if key in ancestry:
             raise ValueError(f"{component.name}: cyclic component hierarchy")
+        source_design(component)
         inspect(component)
         rows = []
         for occurrence in items(getattr(component, 'occurrences', None)):

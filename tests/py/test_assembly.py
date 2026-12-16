@@ -622,3 +622,85 @@ def test_component_key_is_stable_when_fusion_returns_new_wrappers():
 
     component = Component()
     assert component_key(component) == component_key(component) == (('name', 'Untitled'), 'root')
+
+
+class ReadOnlyTimeline:
+    def __init__(self, timeline):
+        self.entries = list(timeline._items)
+        self.reads = 0
+        for entry in self.entries:
+            entry.rollTo = self.forbidden
+
+    def forbidden(self, *args):
+        raise AssertionError('external timeline must never roll')
+
+    @property
+    def markerPosition(self):
+        raise AssertionError('external marker must not be read or written')
+
+    @property
+    def count(self):
+        return len(self.entries)
+
+    def item(self, index):
+        self.reads += 1
+        return self.entries[index]
+
+
+def linked_fixture():
+    host, leaf = assembly_design()
+    fakes.component_document([host.rootComponent], 'host')
+    linked = fakes.component_document([leaf], 'linked')
+    linked.rootComponent = leaf
+    linked.timeline = ReadOnlyTimeline(host.timeline)
+    host.timeline = fakes.Timeline([])
+    return host, leaf, linked
+
+
+def test_linked_twice_reads_own_timeline_once_without_rollback():
+    host, leaf, linked = linked_fixture()
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert a['refusals'] == []
+    assert linked.timeline.reads == 2
+    assert len(a['documents']) == 1
+    assert [t['kind'] for t in a['documents']['c1']['timeline']] == ['sketch', 'extrude']
+
+
+def test_nested_linked_revolve_reads_each_design_once():
+    host, leaf, linked = linked_fixture()
+    nested, _ = box_design()
+    child = nested.allComponents[0]
+    child.name, child.entityToken, child.occurrences = 'Turned', 'turned', []
+    sketch = nested.timeline.item(0).entity
+    rev = fakes.obj('RevolveFeature', profile=fakes.profile_for(sketch), operation=3,
+                    axis=fakes.obj('ConstructionAxis', geometry=fakes.obj('InfiniteLine3D',
+                        direction=fakes.pt(0, 1, 0), origin=fakes.pt(0, 0, 0))),
+                    extentDefinition=fakes.obj('AngleExtentDefinition', angle=fakes.param(6.283185307179586)))
+    nested.timeline = fakes.Timeline([nested.timeline.item(0), fakes.timeline_object(rev, 'Revolve')])
+    for entry in nested.timeline._items:
+        entry.entity.parentComponent = child
+    source = fakes.component_document([child], 'nested')
+    source.rootComponent, source.timeline = child, ReadOnlyTimeline(nested.timeline)
+    leaf.occurrences = [occurrence('turned', child)]
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert a['refusals'] == []
+    assert linked.timeline.reads == source.timeline.reads == 2
+    kinds = {d['source']['document']: [t['kind'] for t in d['timeline']] for d in a['documents'].values()}
+    assert kinds == {'Block': ['sketch', 'extrude'], 'Turned': ['sketch', 'revolve']}
+
+
+def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
+    host, leaf, linked = linked_fixture()
+
+    class Unloaded:
+        @property
+        def count(self):
+            raise RuntimeError('not loaded')
+
+    linked.timeline = Unloaded()
+    model = extract_design(fakes.fake_app(), host)
+    assert model['assembly']['refusals'] == []
+    part = model['assembly']['documents']['c1']
+    assert part['timeline'] == [] and part['bodies']
+    assert model['warnings'] == [
+        'Block is linked from another design and its features could not be read; open that design once and export again.']
