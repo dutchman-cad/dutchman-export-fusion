@@ -533,3 +533,77 @@ def test_component_ring_refuses_duplicate_evaluated_placements():
     entry = root_part['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert 'generated occurrence identities' in entry['reason']
+
+
+def test_linked_root_token_matches_host_root():
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    leaf.entityToken = root.entityToken
+    root.bRepBodies = [fakes.fake_body('Host body', 1, 6, (0, 0, 0))]
+    fakes.component_document([root], 'host')
+    fakes.component_document([leaf], 'linked')
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert len(a['documents']) == 2
+    host, linked = a['occurrences'][:2]
+    assert host['document'] != linked['document']
+    assert a['documents'][host['document']]['timeline'] == []
+    part = a['documents'][linked['document']]
+    assert [entry['kind'] for entry in part['timeline']] == ['sketch', 'extrude']
+    assert part['bodies'][0]['volume_mm3'] == 12000
+
+
+@pytest.mark.parametrize("same_document", [False, True])
+def test_linked_copies_keep_equal_subassembly_tokens_and_placements(same_document):
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    fakes.component_document([root], 'host')
+    parents = []
+    for index in range(2):
+        child = copy.copy(leaf)
+        child.name = f'Block {index}'
+        parent = NS(name=f'Linked {index}', entityToken='root', bRepBodies=[],
+                    occurrences=[occurrence('sub', child, index + 2)])
+        # Copies have equal component tokens and ids across documents.
+        child.id = parent.id = 1
+        fakes.component_document([parent, child], 'linked' if same_document else f'copy-{index}')
+        parents.append(parent)
+    design.rootComponent.occurrences = [
+        occurrence('copy:1', parents[0], 4), occurrence('copy:2', parents[1], 8)]
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert a['refusals'] == []
+    assert len(a['documents']) == (1 if same_document else 2)
+    first, second = a['occurrences']
+    assert [first['matrix_mm'][3], second['matrix_mm'][3]] == [40, 80]
+    first, second = first['children'][0], second['children'][0]
+    assert [first['matrix_mm'][3], second['matrix_mm'][3]] == [20, 30]
+    assert (first['document'] == second['document']) is same_document
+
+
+def test_document_scoped_component_self_cycle_is_refused():
+    design, leaf = assembly_design()
+    fakes.component_document([design.rootComponent], 'host')
+    fakes.component_document([leaf], 'linked')
+    leaf.occurrences = [occurrence('self', leaf)]
+    a = extract_design(fakes.fake_app(), design)['assembly']
+    assert any('Occurrence self: Block: cyclic component hierarchy' in r for r in a['refusals'])
+
+
+def test_component_key_saved_unsaved_and_missing_api():
+    from extract.common import component_key
+    first, second = NS(entityToken='same'), NS(entityToken='same')
+    fakes.component_document([first], 'saved')
+    fakes.component_document([second], 'saved')
+    assert component_key(first) == component_key(second) == ('saved', 'same')
+    fakes.component_document([first, second])
+    assert component_key(first) == component_key(second)
+    fakes.component_document([second])
+    assert component_key(first) != component_key(second)
+    assert component_key(NS())
+
+    class Unavailable:
+        def __getattr__(self, name):
+            raise RuntimeError('API member is unavailable')
+
+    broken = Unavailable()
+    assert component_key(broken) == (id(broken), id(broken))

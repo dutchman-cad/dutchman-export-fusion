@@ -12,6 +12,27 @@ def token(obj):
     return t if t else id(obj)
 
 
+def component_key(component):
+    """Scope a component token to its owning document, including unsaved designs."""
+    document = None
+    try:
+        document = component.parentDesign.parentDocument
+    except Exception:  # Older Fusion objects may omit or refuse these properties.
+        pass
+    document_key = id(document) if document is not None else id(component)
+    try:
+        file_id = document.dataFile.id
+        if file_id:
+            document_key = file_id
+    except Exception:
+        pass
+    try:
+        entity_key = token(component)
+    except Exception:
+        entity_key = id(component)
+    return document_key, entity_key
+
+
 _PLACED_TYPES = ("Occurrence", "Joint", "AsBuiltJoint", "JointOrigin")
 
 

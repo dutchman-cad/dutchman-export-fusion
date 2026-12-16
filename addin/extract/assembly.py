@@ -2,7 +2,7 @@
 import math
 from types import SimpleNamespace
 
-from .common import items, token, type_name
+from .common import component_key, items, type_name
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -64,6 +64,8 @@ def extract_assembly(app, design):
     warnings = []
     timeline = design.timeline
     entries = [timeline.item(i) for i in range(timeline.count)]
+    # Component maps cross document boundaries; sketch and entity token maps in
+    # each extracted part remain local to that document and still use token().
     owned = {}
     for entry in entries:
         if getattr(entry, 'isGroup', False):
@@ -89,12 +91,12 @@ def extract_assembly(app, design):
             if owner is None:
                 refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
                 continue
-            owned.setdefault(token(owner), []).append(entry)
+            owned.setdefault(component_key(owner), []).append(entry)
         except Exception as exc:
             warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
 
     def definition(component):
-        key = token(component)
+        key = component_key(component)
         if key in definitions:
             return definitions[key]
         did = f"c{len(definitions) + 1}"
@@ -121,7 +123,7 @@ def extract_assembly(app, design):
     joints = []
 
     def inspect(component):
-        key = token(component)
+        key = component_key(component)
         if key in inspected:
             return
         inspected.add(key)
@@ -151,7 +153,7 @@ def extract_assembly(app, design):
     parts = []
 
     def contents(component, ancestry, nested_in=False):
-        key = token(component)
+        key = component_key(component)
         if key in ancestry:
             raise ValueError(f"{component.name}: cyclic component hierarchy")
         inspect(component)
@@ -167,7 +169,7 @@ def extract_assembly(app, design):
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
                 nested = contents(child, ancestry | {key}, True)
-                has_part = bool(owned.get(token(child))) or bool(items(getattr(child, 'bRepBodies', None)))
+                has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None)))
                 if nested:
                     row['children'] = nested
                     if has_part:
@@ -187,7 +189,7 @@ def extract_assembly(app, design):
             row['document'] = definition(child)
         except Exception as exc:
             refusals.append(f"Occurrence {occurrence.name}: {exc}")
-    if owned.get(token(root)) or items(getattr(root, 'bRepBodies', None)):
+    if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
