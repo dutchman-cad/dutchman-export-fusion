@@ -1575,46 +1575,6 @@ fn name_body_features(commands: &mut [Value], suffix: &str) -> Vec<String> {
     features
 }
 
-/// Name the body whose edges a part's fillets and chamfers pick. Every part is built
-/// where it was designed and moved afterwards, so a point can lie on edges of two parts,
-/// and SolidCraft then asks for the body. Only done while the part has a single body with
-/// a known name; a feature that can make a second body, or rename one, ends that.
-fn name_edge_bodies(commands: &[Value]) -> Vec<Value> {
-    let mut only: Option<String> = None;
-    let mut certain = true;
-    let mut out = commands.to_vec();
-    for command in &mut out {
-        if !is_body_feature(command) {
-            let kind = command["command"].as_str().unwrap_or("");
-            certain &= !["file.", "body.", "component."]
-                .iter()
-                .any(|group| kind.starts_with(group));
-            continue;
-        }
-        let kind = command["command"].as_str().unwrap_or("").to_string();
-        match kind.as_str() {
-            "solid.fillet" | "solid.chamfer" => {
-                let named = command["params"].get("body").is_some();
-                if let Some(body) = only.as_ref().filter(|_| certain && !named) {
-                    command["params"]["body"] = json!(body);
-                }
-            }
-            "solid.hole" | "solid.shell" | "solid.draft" | "solid.thread" | "solid.offset_face" => {
-            }
-            "solid.extrude" | "solid.revolve" | "solid.sweep" | "solid.loft" => {
-                let operation = command["params"]["operation"].as_str().unwrap_or("new");
-                if operation != "join" && operation != "cut" {
-                    let body = command["params"]["body_name"].as_str();
-                    certain &= operation == "new" && only.is_none() && body.is_some();
-                    only = body.map(str::to_string);
-                }
-            }
-            _ => certain = false,
-        }
-    }
-    out
-}
-
 /// The documents with a placement that shows in the design.
 fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
     leaves
@@ -1777,8 +1737,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             "component.create",
                             json!({"name":component,"parent":parent,"grounded":false}),
                         ));
-                        let source_commands =
-                            &name_edge_bodies(arr_of(&emitted.script, "commands"));
+                        let source_commands = arr_of(&emitted.script, "commands");
                         let mut commands = qualify_commands(source_commands, id, &component);
                         let features = if self.shown.contains(doc) || emitted.all_bodies_named {
                             Vec::new()

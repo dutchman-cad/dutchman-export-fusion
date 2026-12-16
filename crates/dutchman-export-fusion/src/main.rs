@@ -2,6 +2,7 @@
 //!
 //! Subcommands: `info`, `install-addin`, `open-docs`, `emit`, `validate`.
 
+mod edge_bodies;
 mod install;
 mod validate;
 
@@ -83,6 +84,9 @@ fn read_json(path: &Path) -> Result<Value, String> {
 fn run_emit(model: &Path, output: &Path) -> Result<(), String> {
     let model = read_json(model)?;
     let mut emitted = solidcraft_emit::emit(&model)?;
+    if let Some(commands) = emitted.script["commands"].as_array_mut() {
+        edge_bodies::name(commands);
+    }
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
     let stem = output
         .file_name()
