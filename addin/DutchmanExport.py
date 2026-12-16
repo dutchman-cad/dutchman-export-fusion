@@ -16,7 +16,7 @@ _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 
-from extract.runner import UNRESTORED, extract_preserving_design  # noqa: E402
+from extract.runner import MODIFIED, UNRESTORED, extract_preserving_design  # noqa: E402
 from extract.runner import export_files, free_script_path, save_design  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
@@ -44,7 +44,7 @@ def _export(app, ui):
     path = _ask_for_path(ui, model["source"]["document"])
     if not path:
         # Nothing was saved, but the user still has to know when a part couldn't be put back.
-        moved = [line for line in model["warnings"] if line.startswith(UNRESTORED)]
+        moved = [line for line in model["warnings"] if line.startswith(UNRESTORED) or line == MODIFIED]
         if moved:
             ui.messageBox("\n".join(moved))
         return

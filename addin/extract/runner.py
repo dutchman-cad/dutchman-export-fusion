@@ -324,6 +324,28 @@ def displaced(before):
     return sorted(set(names))
 
 
+def posed_off(poses):
+    """The names of the joints whose position differs from the one saved in `poses`."""
+    names = []
+    for joint, name, value in poses:
+        try:
+            if abs(float(getattr(joint.jointMotion, name)) - value) > 1e-9:
+                names.append(str(getattr(joint, "name", "a joint")))
+        except (AttributeError, RuntimeError, TypeError):
+            names.append(str(getattr(joint, "name", "a joint")))
+    return sorted(set(names))
+
+
+def _modified(app):
+    """Whether Fusion marks the open document as having unsaved changes; None when it can't say."""
+    try:
+        return bool(app.activeDocument.isModified)
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+
+
+MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
+            "rolled its timeline back and forward, so you can close it without saving.")
 UNRESTORED = "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
 
 
@@ -334,6 +356,7 @@ def extract_preserving_design(app, design, extractor=None):
         extractor = extract_design
     before = design_state(design)
     poses, places = joint_poses(design), placements(design)
+    was_modified = _modified(app)
     error = None
     try:
         model = extractor(app, design)
@@ -345,7 +368,7 @@ def extract_preserving_design(app, design, extractor=None):
         # Joints first: they carry their parts along.
         stuck = restore_joint_poses(poses) + restore_placements(places)
         # Putting a part back can turn a joint again. This sets only what still differs.
-        stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places)))
+        stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
     after = design_state(design)
     if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
@@ -377,4 +400,6 @@ def extract_preserving_design(app, design, extractor=None):
         raise error.with_traceback(error.__traceback__)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
+    elif was_modified is False and _modified(app) and isinstance(model, dict):
+        model.setdefault("warnings", []).append(MODIFIED)
     return model

@@ -214,6 +214,48 @@ def test_parts_that_keep_moving_each_other_are_named():
     assert runner.restore_placements(before) == ["A:1"]
 
 
+def _guarded(document, moves=None, motion=None):
+    """Run the guard on a one-joint design; `moves` changes the design during the export."""
+    motion = motion or NS(rotationValue=0.5)
+    timeline = NS(markerPosition=3, count=3)
+    joint = NS(name="Hinge", jointMotion=motion)
+    design = NS(timeline=timeline, allComponents=[NS(joints=[joint], bRepBodies=[])],
+                rootComponent=NS(allOccurrences=[]))
+    app = NS(activeDocument=document, version="test")
+
+    def extractor(app, design):
+        document.isModified = True
+        if moves:
+            moves(motion)
+        return {"warnings": []}
+
+    return runner.extract_preserving_design(app, design, extractor)
+
+
+def test_a_saved_design_marked_as_changed_is_said_to_be_safe_to_close():
+    model = _guarded(NS(isModified=False, name="Saved"))
+    assert model["warnings"] == [runner.MODIFIED]
+
+
+def test_a_design_with_unsaved_changes_gets_no_note():
+    assert _guarded(NS(isModified=True, name="Draft"))["warnings"] == []
+
+
+def test_a_joint_that_stays_turned_is_named_and_the_design_not_called_unchanged():
+    def jam(motion):
+        # From now on the joint stays at rest, whatever the guard sets.
+        motion.rotationValue = 0.0
+        motion.jammed = True
+
+    class Motion(NS):
+        def __setattr__(self, name, value):
+            if not getattr(self, "jammed", False):
+                super().__setattr__(name, value)
+
+    warnings = _guarded(NS(isModified=False, name="Saved"), jam, Motion(rotationValue=0.5))["warnings"]
+    assert warnings == [runner.UNRESTORED + "Hinge"]
+
+
 def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
     cli = tmp_path / "solidcraft-cli"
     cli.write_text("")
