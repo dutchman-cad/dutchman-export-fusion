@@ -3,7 +3,7 @@
     {
       "command": "component.create",
       "params": {
-        "name": "__inv_component_1",
+        "name": "Block",
         "parent": "root",
         "grounded": false
       }
@@ -19,7 +19,7 @@
       "command": "sketch.create",
       "params": {
         "plane": "XY",
-        "name": "Sketch1__component_1"
+        "name": "Sketch1 (Block)"
       }
     },
     {
@@ -101,8 +101,8 @@
     {
       "command": "solid.extrude",
       "params": {
-        "sketch": "Sketch1__component_1",
-        "name": "Extrude1__component_1",
+        "sketch": "Sketch1 (Block)",
+        "name": "Extrude1 (Block)",
         "operation": "new",
         "distance": 10.0,
         "direction": "positive",
@@ -121,7 +121,7 @@
     {
       "command": "occurrence.move",
       "params": {
-        "occurrence": "__inv_component_1:1",
+        "occurrence": "Block:1",
         "to_matrix": [
           1,
           0,
@@ -142,21 +142,21 @@
     {
       "command": "occurrence.ground",
       "params": {
-        "occurrence": "__inv_component_1:1",
+        "occurrence": "Block:1",
         "grounded": true
       }
     },
     {
       "command": "occurrence.copy",
       "params": {
-        "component": "__inv_component_1",
+        "component": "Block",
         "parent": "root"
       }
     },
     {
       "command": "occurrence.move",
       "params": {
-        "occurrence": "__inv_component_1:2",
+        "occurrence": "Block:2",
         "to_matrix": [
           1,
           0,
@@ -177,7 +177,7 @@
     {
       "command": "occurrence.ground",
       "params": {
-        "occurrence": "__inv_component_1:2",
+        "occurrence": "Block:2",
         "grounded": false
       }
     },
@@ -193,7 +193,7 @@
         "name": "joint_cylindrical",
         "type": "cylindrical",
         "a": {
-          "occurrence": "__inv_component_1:1",
+          "occurrence": "Block:1",
           "point": [
             0,
             0,
@@ -211,7 +211,7 @@
           ]
         },
         "b": {
-          "occurrence": "__inv_component_1:2",
+          "occurrence": "Block:2",
           "point": [
             0,
             0,
