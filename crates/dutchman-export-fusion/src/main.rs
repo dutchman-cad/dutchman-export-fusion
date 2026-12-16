@@ -99,7 +99,7 @@ fn run_emit(model: &Path, output: &Path) -> Result<(), String> {
         std::fs::write(parent.join(&relative), &sidecar.text)
             .map_err(|e| format!("cannot write STEP sidecar {}: {e}", sidecar.path))?;
     }
-    for w in &emitted.warnings {
+    for w in emitted.warnings.iter().chain(&emitted.infos) {
         eprintln!("warning: {w}");
     }
     let mut text = serde_json::to_string_pretty(&emitted.script).map_err(|e| e.to_string())?;

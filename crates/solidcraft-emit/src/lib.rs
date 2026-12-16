@@ -5,7 +5,7 @@
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The schema string a model must carry.
 pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
@@ -1518,6 +1518,42 @@ fn flatten_placements(
     Ok(leaves)
 }
 
+/// Whether the model records every solid body as hidden.
+fn all_hidden(model: &Value) -> bool {
+    let bodies = arr_of(model, "bodies");
+    !bodies.is_empty()
+        && bodies
+            .iter()
+            .all(|body| body["visible"].as_bool() == Some(false))
+}
+
+/// The names of the features that make bodies. SolidCraft hides a body by any of
+/// them, and takes features that only change a body beside the one that made it.
+fn body_features(commands: &[Value]) -> Vec<String> {
+    commands
+        .iter()
+        .filter(|command| {
+            let kind = command["command"].as_str().unwrap_or("");
+            ["solid.", "sheet.", "surface."]
+                .iter()
+                .any(|group| kind.starts_with(group))
+                && kind != "sheet.manage_rules"
+        })
+        .filter_map(|command| command["params"]["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The documents with a placement that shows in the design.
+fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
+    leaves
+        .iter()
+        .filter(|leaf| leaf["visible"].as_bool() != Some(false))
+        .filter_map(|leaf| leaf["document"].as_str())
+        .filter(|doc| !documents.get(doc).is_some_and(all_hidden))
+        .map(str::to_string)
+        .collect()
+}
+
 fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
     if !refusals.is_empty() {
@@ -1530,6 +1566,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         named: Vec<String>,
         hidden: Vec<String>,
         all_named: bool,
+        /// The features that make the part's bodies.
+        features: Vec<String>,
     }
     struct Builder<'a> {
         documents: &'a Value,
@@ -1543,22 +1581,34 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         warnings: Vec<String>,
         infos: Vec<String>,
         next: u64,
+        /// Documents with a visible placement.
+        shown: HashSet<String>,
+        /// Documents to hide by their features.
+        hidden_parts: BTreeSet<String>,
         /// Component names taken so far, in lower case.
         used: HashSet<String>,
         occurrences: HashMap<String, String>,
     }
     impl Builder<'_> {
-        /// Hide a placement's bodies, which SolidCraft addresses by name: the
-        /// part's hidden bodies, or all of them when the placement is hidden.
-        /// A body with no known name stays visible, with an Info note.
+        /// Hide a placement's bodies: the part's hidden bodies, or all of them when
+        /// the placement or every body of the part is hidden. SolidCraft finds a body
+        /// by its name, or by the feature that made it. A feature name covers every
+        /// placement of the part, so it only serves a part with no visible placement;
+        /// what can't be hidden stays visible, with a note.
         fn hide(&mut self, name: &str, doc: &str, occurrence: &str, visible: bool) {
             let Some(part) = self.parts.get(doc) else {
                 return;
             };
+            let visible = visible && !self.documents.get(doc).is_some_and(all_hidden);
             let whole = !visible && part.all_named;
             if !visible && !part.all_named {
+                if !self.shown.contains(doc) && !part.features.is_empty() {
+                    // Once for the part, after its last placement.
+                    self.hidden_parts.insert(doc.into());
+                    return;
+                }
                 self.infos.push(format!(
-                    "{name}: hidden occurrence exported visible; its bodies have no known names in the target"
+                    "{name}: hidden in the design, but SolidCraft shows it; hide it there by hand"
                 ));
             }
             let names = if whole { &part.named } else { &part.hidden };
@@ -1695,6 +1745,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                 named: emitted.named_bodies.iter().map(qualified).collect(),
                                 hidden: emitted.hidden_bodies.iter().map(qualified).collect(),
                                 all_named: emitted.all_bodies_named,
+                                features: body_features(&commands),
                             },
                         );
                     }
@@ -1729,6 +1780,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             Ok(())
         }
     }
+    let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let leaves = flatten_placements(arr_of(assembly, "occurrences"), &identity, "", 0, true)?;
     let mut builder = Builder {
         documents: &assembly["documents"],
         definitions: HashMap::new(),
@@ -1739,12 +1792,20 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         warnings: Vec::new(),
         infos: Vec::new(),
         next: 0,
+        shown: shown_documents(&leaves, &assembly["documents"]),
+        hidden_parts: BTreeSet::new(),
         used: HashSet::new(),
         occurrences: HashMap::new(),
     };
-    let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-    let leaves = flatten_placements(arr_of(assembly, "occurrences"), &identity, "", 0, true)?;
     builder.walk(&leaves, "root", 0)?;
+    for doc in &builder.hidden_parts {
+        if let Some(part) = builder.parts.get(doc) {
+            builder.commands.push(cmd(
+                "browser.visibility",
+                json!({"features": part.features, "visible": false}),
+            ));
+        }
+    }
     builder
         .commands
         .push(cmd("component.activate", json!({"component":"root"})));
@@ -2415,13 +2476,13 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     }
 
     // Hidden solids are written like visible ones and then hidden, so geometry and
-    // mass match. SolidCraft addresses a body by name, and only bodies that a
-    // command created under a known name have one here; the rest stay visible
-    // with an Info note.
+    // mass match. SolidCraft finds a body by name, and only bodies that a command
+    // created under a known name have one here. When every body is hidden, the
+    // features that made them name them; else the rest stay visible, with a note.
     let solids = arr_of(model, "bodies");
     let mut named: Vec<String> = Vec::new();
     let mut hidden_bodies: Vec<String> = Vec::new();
-    let mut infos = Vec::new();
+    let mut unnamed_hidden: Vec<&str> = Vec::new();
     for body in solids {
         let name = str_of(body, "name").unwrap_or("unnamed body");
         let known = named_bodies.contains(name);
@@ -2432,11 +2493,22 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             if known {
                 hidden_bodies.push(name.to_string());
             } else {
-                infos.push(format!(
-                    "{name}: hidden solid body exported visible; its name in the target is not known"
-                ));
+                unnamed_hidden.push(name);
             }
         }
+    }
+    let mut infos = Vec::new();
+    let features = body_features(&commands);
+    if !unnamed_hidden.is_empty() && all_hidden(model) && !features.is_empty() {
+        commands.push(cmd(
+            "browser.visibility",
+            json!({"features": features, "visible": false}),
+        ));
+        hidden_bodies.clear();
+    } else {
+        infos.extend(unnamed_hidden.iter().map(|name| {
+            format!("{name}: this body is hidden in the design, but SolidCraft shows it; hide it there by hand")
+        }));
     }
     if !hidden_bodies.is_empty() {
         commands.push(cmd(
