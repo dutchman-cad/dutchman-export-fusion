@@ -893,7 +893,7 @@ fn one_hidden_copy_without_body_names_stays_visible_and_is_named() {
         let name = model["assembly"]["occurrences"][hidden_copy]["name"].clone();
         model["assembly"]["occurrences"][hidden_copy]["visible"] = json!(false);
         let hidden = emit(&model).unwrap();
-        assert_eq!(hidden.script, visible.script);
+        assert_eq!(hidden.script["commands"], visible.script["commands"]);
         assert!(hidden.warnings.is_empty());
         assert_eq!(
             hidden.infos,
@@ -1956,4 +1956,32 @@ fn edge_flange_relief_sizes_reach_the_sheet_rule() {
     let rules = sheet_commands(&emitted.script, "sheet.manage_rules");
     assert_eq!(rules[0]["relief_width"], json!(1.0));
     assert_eq!(rules[0]["relief_depth"], json!(2.5));
+}
+
+#[test]
+fn placement_visibility_records_build_results_for_top_level_and_nested_parts() {
+    let mut model = read(repo_root().join("tests/models/assembly_hidden.json"));
+    for nested in [false, true] {
+        let mut input = model.clone();
+        if nested {
+            let children = input["assembly"]["occurrences"].take();
+            input["assembly"]["occurrences"] = json!([{
+                "name":"parent", "visible":false, "grounded":false,
+                "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0], "children":children
+            }]);
+        }
+        let emitted = emit(&input).unwrap();
+        let visibility = &emitted.script["occurrence_visibility"];
+        let indices = visibility["placements"].as_array().unwrap();
+        assert_eq!(indices.len(), if nested { 2 } else { 1 });
+        for index in indices {
+            let command = &emitted.script["commands"][index.as_u64().unwrap() as usize]["command"];
+            assert!(command == "component.create" || command == "occurrence.copy");
+        }
+    }
+    model["assembly"]["occurrences"][1]["visible"] = json!(true);
+    model["assembly"]["documents"]["block"]["bodies"][0]["visible"] = json!(false);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.script.get("occurrence_visibility").is_none());
+    assert!(!visibility_commands(&emitted.script).is_empty());
 }

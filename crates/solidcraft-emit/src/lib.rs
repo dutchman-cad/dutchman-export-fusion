@@ -1620,6 +1620,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         /// Commands that hide bodies. They run after every placement, because a
         /// copy takes over what is hidden in the part it copies.
         hides: Vec<Value>,
+        hidden_placements: Vec<usize>,
+        body_hides: Vec<Value>,
         /// Component names taken so far, in lower case.
         used: HashSet<String>,
         occurrences: HashMap<String, String>,
@@ -1836,8 +1838,21 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     "occurrence.ground",
                     json!({"occurrence":occurrence,"grounded":grounded}),
                 ));
+                if !visible {
+                    // The placement command returns the actual occurrence id.
+                    if let Some(index) = self.commands.iter().rposition(|command| {
+                        command["command"] == "component.create"
+                            || command["command"] == "occurrence.copy"
+                    }) {
+                        self.hidden_placements.push(index);
+                    }
+                }
                 if let Some(doc) = item["document"].as_str() {
+                    let start = self.hides.len();
                     self.hide(name, doc, &occurrence, visible);
+                    if visible {
+                        self.body_hides.extend_from_slice(&self.hides[start..]);
+                    }
                 }
             }
             Ok(())
@@ -1858,19 +1873,30 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         shown: shown_documents(&leaves, &assembly["documents"]),
         hidden_parts: BTreeSet::new(),
         hides: Vec::new(),
+        hidden_placements: Vec::new(),
+        body_hides: Vec::new(),
         used: HashSet::new(),
         occurrences: HashMap::new(),
     };
     builder.walk(&leaves, "root", 0)?;
+    let fallback_start = builder.commands.len();
     builder.commands.append(&mut builder.hides);
     for doc in &builder.hidden_parts {
         if let Some(part) = builder.parts.get(doc) {
-            builder.commands.push(cmd(
+            let hide = cmd(
                 "browser.visibility",
                 json!({"features": part.features, "visible": false}),
-            ));
+            );
+            if leaves.iter().any(|leaf| {
+                leaf["document"].as_str() == Some(doc.as_str())
+                    && leaf["visible"].as_bool() == Some(true)
+            }) {
+                builder.body_hides.push(hide.clone());
+            }
+            builder.commands.push(hide);
         }
     }
+    let fallback_end = builder.commands.len();
     builder
         .commands
         .push(cmd("component.activate", json!({"component":"root"})));
@@ -1988,8 +2014,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             params,
         ));
     }
+    let mut script = json!({"commands":builder.commands});
+    if !builder.hidden_placements.is_empty() {
+        script["occurrence_visibility"] = json!({
+            "placements": builder.hidden_placements,
+            "body_hides": builder.body_hides,
+            "fallback_start": fallback_start,
+            "fallback_end": fallback_end,
+        });
+    }
     Ok(Emitted {
-        script: json!({"commands":builder.commands}),
+        script,
         warnings: builder.warnings,
         infos: builder.infos,
         sidecars: Vec::new(),
