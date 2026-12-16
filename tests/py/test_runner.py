@@ -117,3 +117,28 @@ def test_the_program_beside_the_addin_comes_before_path(tmp_path):
     chosen = tmp_path / "chosen"
     chosen.write_text("")
     assert find_program({"DUTCHMAN_EXPORT_FUSION": str(chosen)}, on_path, str(tmp_path)) == str(chosen)
+
+
+def test_a_model_without_bodies_is_not_called_a_mismatch(tmp_path):
+    def fake_run(args, **kwargs):
+        failed = args[1] == "validate"
+        return NS(returncode=1 if failed else 0, stdout='{"ok": false, "compared": false}' if failed else "", stderr="")
+
+    paths = {"dutchman-export-fusion": "/bin/dxf", "solidcraft-cli": "/bin/scc"}
+    result = runner.export_files({}, str(tmp_path / "a.solidcraft.json"), runner=fake_run, environ={}, which=paths.get)
+    assert result["validated"] is None
+    assert "nothing to compare" in result["messages"][-1]
+
+
+def test_posed_joints_are_put_back():
+    motion = NS(rotationValue=0.5, slideValue=3.0)
+    poses = runner.joint_poses(NS(allComponents=[NS(joints=[NS(name="Hinge", jointMotion=motion)])]))
+    motion.rotationValue = motion.slideValue = 0.0
+    assert runner.restore_joint_poses(poses) == []
+    assert (motion.rotationValue, motion.slideValue) == (0.5, 3.0)
+
+
+def test_a_joint_that_cannot_be_put_back_is_named():
+    class Locked:
+        rotationValue = property(lambda self: 0.0)
+    assert runner.restore_joint_poses([(NS(name="Hinge", jointMotion=Locked()), "rotationValue", 0.5)]) == ["Hinge"]

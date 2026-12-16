@@ -236,6 +236,18 @@ All notable changes to this project are listed here.
 ### Command line and install
 
 - `install-addin` puts the program beside the add-in, which runs it from there. Nothing has to be on `PATH`.
+
+### Fixed
+
+- Keep assembly parts where Fusion shows them: a joint no longer turns or moves a part when SolidCraft opens the design. A joint that states a position the parts don't have is refused by name.
+- Read every part position before the timeline is rolled back, so a posed joint exports at its pose, and put posed joints back after the export.
+- Read axes, edges, and faces of a part in an assembly in the part's own space.
+- Skip suppressed features and occurrences; they were exported as active.
+- Export perpendicular and parallel sweeps as Fusion states them; the two were swapped.
+- Measure a through-all extrude that adds material on the finished feature, so it ends where Fusion ends it.
+- Refuse sketches with a curve that leaves the sketch plane instead of flattening it.
+- Keep hidden bodies hidden.
+- `validate` compares every body of an assembly where it stands, and says when a model lists no bodies to compare (`"compared": false`).
 - Add per-OS release zips, SHA256 checksums, prerelease publishing, and offline packaging checks.
 - Docs: describe zip installation and batch conversion in README.md.
 

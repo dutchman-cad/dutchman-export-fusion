@@ -36,18 +36,162 @@ fn bbox_diagonal(body: &Value) -> f64 {
     }
 }
 
+fn list(v: &Value, key: &str) -> Vec<Value> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A row-major 3x4 placement, or identity when the model states none.
+fn placement(v: &Value) -> [f64; 12] {
+    let mut m = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    if let Some(values) = v.get("matrix_mm").and_then(Value::as_array) {
+        for (slot, value) in m.iter_mut().zip(values) {
+            *slot = value.as_f64().unwrap_or(f64::NAN);
+        }
+    }
+    m
+}
+
+fn compose(a: &[f64; 12], b: &[f64; 12]) -> [f64; 12] {
+    let mut m = [0.0; 12];
+    for row in 0..3 {
+        for col in 0..4 {
+            m[row * 4 + col] = (0..3).map(|k| a[row * 4 + k] * b[k * 4 + col]).sum::<f64>()
+                + if col == 3 { a[row * 4 + 3] } else { 0.0 };
+        }
+    }
+    m
+}
+
+/// Add the bodies of every placed part, each at its place in the assembly.
+fn placed_bodies(
+    occurrences: &[Value],
+    documents: &Value,
+    parent: &[f64; 12],
+    depth: usize,
+    out: &mut Vec<Value>,
+) {
+    if depth > 60 {
+        return;
+    }
+    for occurrence in occurrences {
+        if occurrence["suppressed"].as_bool() == Some(true) {
+            continue;
+        }
+        let world = compose(parent, &placement(occurrence));
+        if let Some(id) = occurrence["document"].as_str() {
+            let part = occurrence["name"].as_str().unwrap_or("?");
+            for mut body in list(&documents[id], "bodies") {
+                let name = body["name"].as_str().unwrap_or("?").to_string();
+                body["name"] = json!(format!("{part}/{name}"));
+                if let Some(c) = vec3(body.get("center_of_mass_mm")) {
+                    let at = |r: usize| {
+                        world[r] * c[0] + world[r + 1] * c[1] + world[r + 2] * c[2] + world[r + 3]
+                    };
+                    body["center_of_mass_mm"] = json!([at(0), at(4), at(8)]);
+                }
+                out.push(body);
+            }
+        }
+        placed_bodies(
+            &list(occurrence, "children"),
+            documents,
+            &world,
+            depth + 1,
+            out,
+        );
+    }
+}
+
+/// The bodies the script must build: the part's own, or those of every placed part.
+fn expected_bodies(model: &Value) -> Vec<Value> {
+    let mut bodies = list(model, "bodies");
+    if let Some(assembly) = model.get("assembly") {
+        if bodies.is_empty() {
+            placed_bodies(
+                &list(assembly, "occurrences"),
+                &assembly["documents"],
+                &placement(&Value::Null),
+                0,
+                &mut bodies,
+            );
+        }
+    }
+    bodies
+}
+
+/// How far apart two bodies are: the largest difference among volume, area and center.
+fn distance(expected: &Value, actual: &Value) -> f64 {
+    let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
+    let mut worst: f64 = 0.0;
+    for key in ["volume_mm3", "area_mm2"] {
+        match (number(expected, key), number(actual, key)) {
+            (Some(e), Some(a)) => worst = worst.max(rel_error(a, e)),
+            _ => return f64::INFINITY,
+        }
+    }
+    match (
+        vec3(expected.get("center_of_mass_mm")),
+        vec3(actual.get("center_of_mass")),
+    ) {
+        (Some(e), Some(a)) => {
+            let scale = bbox_diagonal(actual).max(1e-9);
+            (0..3)
+                .map(|k| (a[k] - e[k]).abs() / scale)
+                .fold(worst, f64::max)
+        }
+        _ => f64::INFINITY,
+    }
+}
+
+/// Put the built bodies in the model's order: SolidCraft lists an assembly's in its own.
+fn in_model_order(expected: &[Value], mut actual: Vec<Value>) -> Vec<Value> {
+    let mut order: Vec<Option<Value>> = vec![None; expected.len()];
+    // Exact matches first, so that one wrong body does not take a right one's partner.
+    for pass in [TOLERANCE, f64::INFINITY] {
+        for (slot, e) in order.iter_mut().zip(expected) {
+            if slot.is_some() {
+                continue;
+            }
+            let best = actual
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (i, distance(e, a)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((i, d)) = best {
+                if d <= pass {
+                    *slot = Some(actual.remove(i));
+                }
+            }
+        }
+    }
+    order.into_iter().flatten().chain(actual).collect()
+}
+
 /// Compare the model's bodies with the bodies in `solidcraft-cli eval` output.
 pub fn compare(model: &Value, eval: &Value) -> Report {
-    let expected: Vec<Value> = model
-        .get("bodies")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let actual: Vec<Value> = eval
-        .get("bodies")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let expected = expected_bodies(model);
+    let mut actual = list(eval, "bodies");
+    if expected.is_empty() {
+        return Report {
+            ok: false,
+            json: json!({
+                "ok": false,
+                "compared": false,
+                "tolerance": TOLERANCE,
+                "bodies": [],
+                "problems": [format!(
+                    "the model lists no bodies, so there was nothing to compare; SolidCraft built {}",
+                    actual.len()
+                )],
+            }),
+        };
+    }
+    if model.get("assembly").is_some() {
+        actual = in_model_order(&expected, actual);
+    }
     let mut problems: Vec<String> = Vec::new();
     if expected.len() != actual.len() {
         problems.push(format!(
@@ -105,6 +249,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         ok,
         json: json!({
             "ok": ok,
+            "compared": true,
             "tolerance": TOLERANCE,
             "bodies": bodies,
             "problems": problems,
@@ -140,6 +285,7 @@ pub fn run(model: &Path, script: &Path, cli: Option<&Path>) -> Result<Report, St
             ok: false,
             json: json!({
                 "ok": false,
+                "compared": true,
                 "tolerance": TOLERANCE,
                 "bodies": [],
                 "problems": [format!("solidcraft-cli eval failed: {}", stderr.trim())],
@@ -176,6 +322,50 @@ mod tests {
         let report = compare(&model(), &eval(11000.0));
         assert!(!report.ok);
         assert_eq!(report.json["bodies"][0]["ok"], json!(false));
+    }
+
+    fn assembly(second: Value) -> Value {
+        let part = model();
+        json!({"bodies": [], "assembly": {"documents": {"c1": part}, "occurrences": [
+            {"name": "A:1", "document": "c1", "suppressed": false,
+             "matrix_mm": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]},
+            {"name": "Sub:1", "suppressed": false,
+             "matrix_mm": [1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 0],
+             "children": [{"name": "A:2", "document": "c1", "suppressed": false,
+                           "matrix_mm": second}]}]}})
+    }
+
+    fn built(centers: &[[f64; 3]]) -> Value {
+        let bodies: Vec<Value> = centers
+            .iter()
+            .map(|c| {
+                json!({"volume_mm3": 12000.0, "area_mm2": 3800.0, "center_of_mass": c,
+                    "bbox": {"min": [0.0, 0.0, 0.0], "max": [40.0, 30.0, 10.0]}})
+            })
+            .collect();
+        json!({ "bodies": bodies })
+    }
+
+    #[test]
+    fn an_assembly_compares_each_part_where_it_stands() {
+        // The nested part is turned a quarter about Z: (20, 15, 5) goes to (-15, 20, 5).
+        let model = assembly(json!([0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]));
+        let right = built(&[[85.0, 20.0, 5.0], [20.0, 15.0, 5.0]]);
+        let report = compare(&model, &right);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(report.json["bodies"][1]["name"], json!("A:2/Body1"));
+        let moved = built(&[[85.0, 20.0, 35.0], [20.0, 15.0, 5.0]]);
+        let report = compare(&model, &moved);
+        assert!(!report.ok);
+        assert_eq!(report.json["bodies"][0]["ok"], json!(true));
+        assert_eq!(report.json["bodies"][1]["ok"], json!(false));
+    }
+
+    #[test]
+    fn nothing_to_compare_is_neither_a_pass_nor_a_mismatch() {
+        let report = compare(&json!({"bodies": []}), &eval(12000.0));
+        assert!(!report.ok);
+        assert_eq!(report.json["compared"], json!(false));
     }
 
     #[test]

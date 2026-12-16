@@ -76,7 +76,7 @@ def test_sweep_snapshots_model_edge_chain(monkeypatch):
              obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0,0,1), endPoint=pt(1,0,1))),
              obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(1,0,1), endPoint=pt(1,1,1)))]
     ctx = NS(sketch_ids={}, entity_ids={})
-    feature = NS(profile=None, path=[NS(entity=e) for e in edges], orientation=1, operation=3)
+    feature = NS(profile=None, path=[NS(entity=e) for e in edges], orientation=0, operation=3)
     item = extract_sweep(feature, 's', 'Sweep', False, ctx)
     assert item['orientation'] == 'parallel'
     assert item['path'] == [{'sketch': f's-path-{i}-edge-1', 'curve': 'e1'} for i in (1,2,3)]

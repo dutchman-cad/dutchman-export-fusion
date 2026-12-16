@@ -2,7 +2,7 @@
 
 from . import features
 from .bodies import extract_bodies
-from .common import Context, type_name
+from .common import Context, native, type_name
 from .parameters import extract_parameters
 from .sketch import extract_sketch
 
@@ -70,9 +70,9 @@ def _extract_timeline(design, ctx, marker):
         n += 1
         tid = f"t{n}"
         name = str(tobj.name)
-        suppressed = bool(getattr(tobj, "isSuspended", False))
+        suppressed = bool(getattr(tobj, "isSuppressed", False))
         try:
-            entity = tobj.entity
+            entity = native(tobj.entity)
             ftype = type_name(entity) or "Unknown"
         except Exception as exc:
             entry = _unsupported(tid, name, suppressed, "Unknown")
@@ -124,6 +124,10 @@ def _extract_timeline(design, ctx, marker):
                     if tobj.rollTo(False) is False:
                         raise RuntimeError("timeline rollback failed")
                     entry["body_name"] = features._body_name(entity)
+                if entry.pop("_ends_on_model", False) and not suppressed:
+                    if tobj.rollTo(False) is False:
+                        raise RuntimeError("timeline rollback failed")
+                    features.fill_through_all_end(entity, entry)
                 if entry.get("kind") == "sheet_face" and not suppressed:
                     # The sheet metal rule may only exist once the base flange has been made.
                     if tobj.rollTo(False) is False:

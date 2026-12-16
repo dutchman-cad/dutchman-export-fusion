@@ -1,4 +1,9 @@
-"""Lossless point-frame mapping for Fusion assembly joints (cm/radians to mm/degrees)."""
+"""Lossless point-frame mapping for Fusion assembly joints (cm/radians to mm/degrees).
+
+Fusion moves `occurrenceOne` along and about the axes of `occurrenceTwo`. SolidCraft moves side
+`b` along and about the axes of side `a`. So side `a` is written from `occurrenceTwo`, and every
+offset, value and limit keeps its sign.
+"""
 import math
 
 TYPES = ('rigid', 'revolute', 'slider', 'cylindrical', 'pin_slot', 'planar', 'ball')
@@ -51,6 +56,51 @@ def origin(geometry, occurrence):
     return dict(occurrence=str(required(occurrence, 'name')), point=point, z=z, x=x)
 
 
+def _dot(a, b):
+    return sum(p*q for p, q in zip(a, b))
+
+
+def seat(row):
+    """Check the joint against the placed parts, and write the alignment SolidCraft expects.
+
+    SolidCraft solves a joint again when it opens the design. A joint that states anything other
+    than the parts' real placement would move them, so such a joint is refused.
+    """
+    fixed, moving, kind = row['a'], row['b'], row['type']
+    axis, x = fixed['z'], fixed['x']
+    y = _cross(axis, x)
+    facing = _dot(axis, moving['z'])
+    if abs(abs(facing) - 1) > 1e-7:
+        raise ValueError('joint axes are not parallel where the parts stand')
+    values = row.get('values') or []
+    if kind == 'ball' and any(abs(v) > 1e-9 for v in values):
+        raise ValueError('ball joint away from its rest position is not supported yet')
+    slide, turn = [0.0]*3, 0.0
+    if row.get('values'):
+        if kind == 'slider':
+            slide[2] = values[0]
+        elif kind == 'cylindrical':
+            turn, slide[2] = values
+        elif kind == 'pin_slot':
+            turn, slide[0] = values
+        elif kind == 'planar':
+            slide[0], slide[1], turn = values
+        elif kind == 'revolute':
+            turn = values[0]
+    slide[2] += row['offset']
+    apart = [p - q for p, q in zip(moving['point'], fixed['point'])]
+    for along, stated in zip((x, y, axis), slide):
+        if abs(_dot(apart, along) - stated) > 1e-4:
+            raise ValueError('joint position does not match where the parts stand')
+    # SolidCraft's `flip` keeps the two axes pointing the same way; without it they face each other.
+    row['flip'] = facing > 0
+    # The moving side's X only marks zero for the turn. Fusion can report it unturned, so take it
+    # from the turn the joint states.
+    angle = math.radians(turn + row['angle'])
+    moving['x'] = [math.cos(angle)*p + math.sin(angle)*q + 0.0 for p, q in zip(x, y)]
+    return row
+
+
 def slide_axis(row, direction):
     """Rotate a frame so the requested slide axis becomes its Z (X->Z: x'=y, Y->Z: x'=z)."""
     if direction == 2:
@@ -98,7 +148,7 @@ def extract_joint(joint, as_built=False):
     else:
         oa = origin(required(joint, 'geometryOrOriginOne'), a)
         ob = origin(required(joint, 'geometryOrOriginTwo'), b)
-    row = dict(name=str(joint.name), type=TYPES[kind], a=oa, b=ob, as_built=as_built)
+    row = dict(name=str(joint.name), type=TYPES[kind], a=ob, b=oa, as_built=as_built)
     limits = []
     values = []
     angular = 180/math.pi
@@ -123,7 +173,7 @@ def extract_joint(joint, as_built=False):
     if not as_built and values:
         row['values'] = values
     if not as_built:
-        row['flip'] = bool(required(joint, 'isFlipped'))
+        row['flip'] = bool(required(joint, 'isFlipped'))  # checked below, then set by seat()
         for source, target, scale in [('offset', 'offset', 10), ('angle', 'angle', 180/math.pi)]:
             value = float(required(required(joint, source), 'value'))*scale
             if not math.isfinite(value):
@@ -146,4 +196,4 @@ def extract_joint(joint, as_built=False):
                      z[0]*x[1]-z[1]*x[0]]
                 # Cyclic permutations preserve handedness and positive travel.
                 frame['x'], frame['z'] = (y, x) if direction == 0 else (z, y)
-    return row
+    return row if as_built else seat(row)

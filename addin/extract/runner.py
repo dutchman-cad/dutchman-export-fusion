@@ -86,7 +86,15 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner)
     result["validated"] = checked.returncode == 0
     if checked.returncode != 0:
-        result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
+        try:
+            compared = json.loads(checked.stdout).get("compared", True)
+        except (TypeError, ValueError):
+            compared = True
+        if not compared:
+            result["validated"] = None
+            result["messages"].append("The model lists no bodies, so there was nothing to compare in SolidCraft.")
+        else:
+            result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
     return result
 
 
@@ -115,12 +123,45 @@ def _same_bodies(a, b):
                 for u, v in zip(x[2], y[2])) for x, y in zip(a, b))
 
 
+_POSES = ("rotationValue", "slideValue", "primarySlideValue", "secondarySlideValue",
+          "pitchValue", "rollValue", "yawValue")
+
+
+def joint_poses(design):
+    """Every joint's current position. Rolling the timeline back puts posed joints to rest."""
+    from .common import items
+    poses = []
+    for component in items(getattr(design, "allComponents", None)):
+        for joint in items(getattr(component, "joints", None)):
+            motion = getattr(joint, "jointMotion", None)
+            for name in _POSES:
+                try:
+                    poses.append((joint, name, float(getattr(motion, name))))
+                except (AttributeError, RuntimeError, TypeError):
+                    continue  # this kind of joint has no such motion
+    return poses
+
+
+def restore_joint_poses(poses):
+    """Put back each position that changed. Returns the names of the joints it could not move."""
+    stuck = []
+    for joint, name, value in poses:
+        try:
+            motion = joint.jointMotion
+            if abs(float(getattr(motion, name)) - value) > 1e-9:
+                setattr(motion, name, value)
+        except (AttributeError, RuntimeError, TypeError):
+            stuck.append(str(getattr(joint, "name", "a joint")))
+    return sorted(set(stuck))
+
+
 def extract_preserving_design(app, design, extractor=None):
     """ROG and the UI share this guard; errors and cancellation also run it."""
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
     before = design_state(design)
+    poses = joint_poses(design)
     error = None
     try:
         model = extractor(app, design)
@@ -129,6 +170,7 @@ def extract_preserving_design(app, design, extractor=None):
     finally:
         # A second restoration protects callers even if an extractor fails early.
         design.timeline.markerPosition = before[0]
+        stuck = restore_joint_poses(poses)
     after = design_state(design)
     if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
@@ -158,4 +200,8 @@ def extract_preserving_design(app, design, extractor=None):
 
     if error is not None:
         raise error.with_traceback(error.__traceback__)
+    if stuck and isinstance(model, dict):
+        model.setdefault("warnings", []).append(
+            "The export moved these joints and could not put them back; undo in Fusion to restore them: "
+            + ", ".join(stuck))
     return model

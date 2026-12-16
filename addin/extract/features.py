@@ -7,7 +7,7 @@ sentence the caller turns into an "unsupported" entry plus a warning.
 import math
 
 from . import geometry, units
-from .common import items, param_value, token, type_name
+from .common import items, native, param_value, token, type_name
 
 
 class Unsupported(Exception):
@@ -32,7 +32,7 @@ def _operation(feature, ctx, name):
 
 
 def _target_point(definition):
-    target = getattr(definition, "entity", None) or getattr(definition, "toEntity", None)
+    target = native(getattr(definition, "entity", None) or getattr(definition, "toEntity", None))
     if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
         raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
     point = getattr(target, "pointOnFace", None)
@@ -47,9 +47,9 @@ def _revolve_target_point(definition):
     """Read point targets without substituting a plane's arbitrary origin."""
     extent = type_name(definition)
     try:
-        target = getattr(definition, "entity", None)
+        target = native(getattr(definition, "entity", None))
         if target is None:
-            target = getattr(definition, "toEntity", None)
+            target = native(getattr(definition, "toEntity", None))
     except RuntimeError:
         raise Unsupported(f"revolve extent {extent}: target entity is unavailable before the feature") from None
     kind = type_name(target) or ("missing target" if target is None else "unknown target kind")
@@ -73,7 +73,7 @@ def _revolve_plane_angle(definition, sketch, refs, axis_model):
     Linear profile boundaries attain extrema at vertices. Only a unique
     contact angle is accepted; curved boundaries need a separate solver.
     """
-    target = getattr(definition, "entity", None) or getattr(definition, "toEntity", None)
+    target = native(getattr(definition, "entity", None) or getattr(definition, "toEntity", None))
     if type_name(target) != "ConstructionPlane":
         return None
     prefix = "revolve target ConstructionPlane: "
@@ -277,7 +277,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if type_name(start) == "OffsetStartDefinition":
         start_offset = units.cm_to_mm(param_value(start.offset))
     elif type_name(start) == "FromEntityStartDefinition":
-        plane = getattr(getattr(start, "entity", None), "geometry", None)
+        plane = getattr(native(getattr(start, "entity", None)), "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("from-entity start has no evaluated plane")
         origin, _x, _y, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
@@ -292,6 +292,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
 
     extent = None
+    ends_on_model = False
     two = bool(getattr(feature, "hasTwoExtents", False))
     both_through = two and all(type_name(e) == "ThroughAllExtentDefinition" for e in (feature.extentOne, feature.extentTwo))
     if two and not both_through:
@@ -311,7 +312,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            target = getattr(defn, "entity", None)
+            target = native(getattr(defn, "entity", None))
             plane = getattr(target, "geometry", None)
             if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
                 extent = {"type": "to_entity", "point_mm": _target_point(defn),
@@ -334,6 +335,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 direction = int(getattr(defn, "direction", 0))
                 extent = {"type": "through_all", "direction": "symmetric" if two or direction == 2 else
                           "negative" if bool(getattr(defn, "isFlipDirection", False)) or direction == 1 else "positive"}
+                ends_on_model = int(feature.operation) in (0, 3, 4)
             else:
                 bodies = items(getattr(feature, "participantBodies", None))
                 if not bodies:
@@ -412,15 +414,46 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
         **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
         **({"thin": thin} if thin else {}),
+        **({"_ends_on_model": True} if ends_on_model else {}),
         "body_name": _body_name(feature),
         "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
     }
 
 
+def fill_through_all_end(feature, entry):
+    """Added material goes "through all" only as far as the model reaches. Measure that length on
+    the finished feature: SolidCraft's through-all runs past the model."""
+    both = entry["extent"]["direction"] == "symmetric"
+    if entry["taper_deg"]:
+        raise Unsupported("extrude: a tapered through-all is supported for cuts only")
+    origin, _x, _y, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
+    origin = units.point3_mm(origin)
+    normal = geometry.normalize(units.vector3(normal))
+    ends = set()
+    faces = items(getattr(feature, "endFaces", None))
+    if both:
+        faces += items(getattr(feature, "startFaces", None))
+    for face in faces:
+        plane = getattr(face, "geometry", None)
+        if (type_name(plane) != "Plane" or abs(abs(geometry.dot(
+                geometry.normalize(units.vector3(plane.normal)), normal)) - 1.0) > 1e-8):
+            raise Unsupported("extrude: a through-all that ends on a slanted or curved face is not supported yet")
+        ends.add(round(geometry.dot(_sub(units.point3_mm(plane.origin), origin), normal)
+                       - entry["start_offset_mm"], 6))
+    extent = None
+    if both and len(ends) == 2 and min(ends) < 0 < max(ends):
+        extent = geometry.extrude_extent("two_sides", max(ends), min(ends))
+    elif not both and len(ends) == 1:
+        extent = geometry.extrude_extent("one_side", ends.pop())
+    if extent is None:
+        raise Unsupported("extrude: a through-all without one flat end is not supported yet")
+    entry["extent"] = extent
+
+
 def extract_revolve(feature, tid, name, suppressed, ctx):
     sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
-    axis = feature.axis
+    axis = native(feature.axis)
     axis_model = None
     if type_name(axis) == "SketchLine":
         axis_id = ctx.entity_ids.get(token(axis))
@@ -518,6 +551,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     for field, expected in (("distanceOne", 1.0), ("distanceTwo", 0.0)):
         if abs(param_value(getattr(feature, field, None), expected) - expected) > 1e-12:
             raise Unsupported("partial or two-sided sweep path has no verified exact translation")
+    # adsk.fusion.SweepOrientationTypes: parallel 0, perpendicular 1.
     orientation = int(feature.orientation)
     if orientation not in (0, 1):
         raise Unsupported("sweep orientation " + str(orientation))
@@ -525,7 +559,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     path = []
     path_sketches = []
     for index, entry in enumerate(items(feature.path)):
-        curve = getattr(entry, "entity", None)
+        curve = native(getattr(entry, "entity", None))
         parent = getattr(curve, "parentSketch", None)
         if parent is not None and bool(getattr(parent, "is3D", False)):
             raise Unsupported("sweep path 3D sketch curve " + type_name(curve) +
@@ -557,7 +591,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     return {"id": tid, "name": name, "kind": "sweep", "suppressed": suppressed,
             "sketch": sketch_id, "profiles": refs, "path": path,
             "_path_sketches": path_sketches,
-            "orientation": "perpendicular" if orientation == 0 else "parallel",
+            "orientation": "parallel" if orientation == 0 else "perpendicular",
             "twist_deg": twist,
             "operation": _operation(feature, ctx, name), "body_name": _body_name(feature),
             "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
@@ -663,7 +697,7 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     extent_def = feature.extentDefinition
     if type_name(extent_def) == "OneSideToExtentDefinition":
         # Hole to-extent definitions expose toEntity directly, not extent.
-        target = getattr(extent_def, "toEntity", None)
+        target = native(getattr(extent_def, "toEntity", None))
         if target is None:
             raise Unsupported("one-side to-entity hole: Fusion did not provide a target entity")
     kind = type_name(extent_def)
@@ -672,7 +706,7 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     elif kind in ("ThroughAllExtentDefinition", "AllHoleExtentDefinition", "AllExtentDefinition"):
         extent = {"type": "through_all"}
     elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition", "OneSideToExtentDefinition"):
-        plane = getattr(getattr(extent_def, "toEntity", None) or getattr(extent_def, "entity", None), "geometry", None)
+        plane = getattr(native(getattr(extent_def, "toEntity", None) or getattr(extent_def, "entity", None)), "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("to-entity hole target has no evaluated plane")
         normal = geometry.normalize(units.vector3(plane.normal))
@@ -782,7 +816,7 @@ def extract_occurrence(feature, tid, name, suppressed, ctx):
 
 
 def extract_mirror(feature, tid, name, suppressed, ctx):
-    plane = getattr(getattr(feature, "mirrorPlane", None), "geometry", None)
+    plane = getattr(native(getattr(feature, "mirrorPlane", None)), "geometry", None)
     if plane is None or not hasattr(plane, "normal"):
         raise Unsupported("mirror plane has no evaluated planar geometry")
     entities = items(feature.inputEntities)
@@ -834,7 +868,7 @@ def extract_move(feature, tid, name, suppressed, ctx):
 
 def extract_split_face(feature, tid, name, suppressed, ctx):
     """Refuse until tool semantics and pre-split face picks can be preserved."""
-    tool = getattr(feature, "splittingTool", None)
+    tool = native(getattr(feature, "splittingTool", None))
     if tool is None:
         raise Unsupported("split face: splittingTool is unavailable; tool type cannot be determined")
     tool_type = type_name(tool)
@@ -847,7 +881,7 @@ def extract_split_face(feature, tid, name, suppressed, ctx):
 
 
 def extract_split(feature, tid, name, suppressed, ctx):
-    tool = getattr(feature, "splittingTool", None)
+    tool = native(getattr(feature, "splittingTool", None))
     plane = getattr(tool, "geometry", None)
     body = getattr(feature, "splitBody", None)
     if plane is None and hasattr(tool, "normal"):
@@ -1005,7 +1039,7 @@ def _pattern_count(value):
 
 
 def _pattern_axis(entity):
-    axis = getattr(entity, 'geometry', None)
+    axis = getattr(native(entity), 'geometry', None)
     if axis is None or not hasattr(axis, 'direction'):
         raise Unsupported('pattern direction requires a straight line or construction axis')
     direction = geometry.normalize(units.vector3(axis.direction))
@@ -1084,7 +1118,7 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     if len(path) != 1:
         raise Unsupported('PathPatternFeature path placement: requires one straight path entity')
     pe = path[0]
-    curve = getattr(pe, 'entity', None)
+    curve = native(getattr(pe, 'entity', None))
     g = getattr(curve, 'worldGeometry', None)
     if type_name(curve) == 'BRepEdge':
         g = getattr(curve, 'geometry', None)
@@ -1407,7 +1441,7 @@ def extract_draft(feature, tid, name, suppressed, ctx):
 def _loft_chain(path, ctx):
     curves, sid = [], None
     for entity in items(path):
-        curve = getattr(entity, 'entity', entity)
+        curve = native(getattr(entity, 'entity', entity))
         current = ctx.resolve(ctx.sketch_ids, getattr(curve, 'parentSketch', None))
         eid = ctx.resolve(ctx.entity_ids, curve)
         if current is None or eid is None or sid not in (None, current):
@@ -1616,7 +1650,7 @@ def extract_sheet_contour(feature, tid, name, suppressed, ctx):
     path = items(getattr(definition, 'path', None))
     refs, sid, endpoints = [], None, []
     for entry in path:
-        curve = getattr(entry, 'entity', None)
+        curve = native(getattr(entry, 'entity', None))
         parent = getattr(curve, 'parentSketch', None)
         current = ctx.sketch_ids.get(token(parent))
         eid = ctx.entity_ids.get(token(curve))

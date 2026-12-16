@@ -74,7 +74,7 @@ def param(value):
 
 
 def timeline_object(entity, name, suspended=False):
-    return NS(entity=entity, name=name, isSuspended=suspended)
+    return NS(entity=entity, name=name, isSuppressed=suspended)
 
 
 class Timeline:
