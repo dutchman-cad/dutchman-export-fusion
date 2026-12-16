@@ -541,7 +541,10 @@ def test_linked_root_token_matches_host_root():
     leaf.entityToken = root.entityToken
     root.bRepBodies = [fakes.fake_body('Host body', 1, 6, (0, 0, 0))]
     fakes.component_document([root], 'host')
-    fakes.component_document([leaf], 'linked')
+    source = fakes.component_document([leaf], 'linked')
+    source.rootComponent, source.timeline = leaf, ReadOnlyTimeline(design.timeline)
+    design.timeline = fakes.Timeline([])
+    design.timeline.markerPosition = 1
     a = extract_design(fakes.fake_app(), design)['assembly']
     assert a['refusals'] == []
     assert len(a['documents']) == 2
@@ -701,6 +704,54 @@ def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
     model = extract_design(fakes.fake_app(), host)
     assert model['assembly']['refusals'] == []
     part = model['assembly']['documents']['c1']
-    assert part['timeline'] == [] and part['bodies']
+    assert part['timeline'] == [] and part['bodies'] == []
     assert model['warnings'] == [
-        'Block is linked from another design and its features could not be read; open that design once and export again.']
+        'Block is linked from another design and one of its features could not be read; it is left empty']
+
+
+def test_nested_linked_extrude_never_reads_rollback_only_participants():
+    host, leaf, linked = linked_fixture()
+    nested, _ = box_design()
+    child = nested.allComponents[0]
+    child.name, child.entityToken, child.occurrences = 'Nested', 'nested', []
+    original = nested.timeline.item(1).entity
+
+    class Extrude:
+        def __getattr__(self, name):
+            if name == 'participantBodies':
+                raise AssertionError("Didn't roll editing feature back")
+            return getattr(original, name)
+
+    nested.timeline.item(1).entity = Extrude()
+    for entry in nested.timeline._items:
+        entry.entity.parentComponent = child
+    source = fakes.component_document([child], 'nested')
+    source.rootComponent, source.timeline = child, ReadOnlyTimeline(nested.timeline)
+    leaf.occurrences = [occurrence('nested', child)]
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert a['refusals'] == []
+    part = next(d for d in a['documents'].values() if d['source']['document'] == 'Nested')
+    assert [t['kind'] for t in part['timeline']] == ['sketch', 'extrude']
+    assert len([w for w in part['warnings'] if w.startswith('Info:')]) == 1
+
+
+def test_unreadable_linked_feature_leaves_only_its_part_empty():
+    host, leaf, linked = linked_fixture()
+    host.rootComponent.bRepBodies = [fakes.fake_body('Host body', 1, 6, (0, 0, 0))]
+    host.timeline.markerPosition = 1
+    original = linked.timeline.entries[1].entity
+
+    class Broken:
+        def __getattr__(self, name):
+            if name == 'profile':
+                raise RuntimeError('unreadable')
+            return getattr(original, name)
+
+    linked.timeline.entries[1].entity = Broken()
+    model = extract_design(fakes.fake_app(), host)
+    assert model['assembly']['refusals'] == []
+    part = model['assembly']['documents']['c1']
+    assert model['assembly']['documents']['c2']['bodies'][0]['name'] == 'Host body'
+    assert part['timeline'] == [] and part['bodies'] == []
+    assert model['warnings'] == [
+        'Block is linked from another design and one of its features could not be read; it is left empty']

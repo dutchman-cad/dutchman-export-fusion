@@ -189,6 +189,7 @@ def _extract_part(app, design, *, read_only=False):
     """Return the neutral model of `design` as a dict."""
     ctx = Context()
     ctx.design = design
+    ctx.read_only = read_only
     parameters = extract_parameters(design)
     timeline = (_extract_timeline(design, ctx, design.timeline.count, read_only=True)
                 if read_only else extract_timeline(design, ctx))

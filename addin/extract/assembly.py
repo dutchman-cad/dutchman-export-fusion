@@ -141,6 +141,17 @@ def extract_assembly(app, design):
         proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
         documents[did] = _extract_part(app, proxy, read_only=read_only)
         documents[did]['source']['document'] = str(component.name)
+        if read_only:
+            documents[did]['source']['linked'] = True
+            if key in unreadable or any(
+                    item.get('kind') == 'unsupported' and not item.get('suppressed')
+                    for item in documents[did]['timeline']):
+                documents[did].update(timeline=[], bodies=[], warnings=[])
+                # No BRep sidecar exporter is available for linked designs.
+                warnings[:] = [w for w in warnings if not w.startswith(
+                    f"{component.name} is linked from another design")]
+                warnings.append(f"{component.name} is linked from another design and one of its features could not be read; it is left empty")
+
         # Assembly occurrences are exported at their evaluated placements. Replaying
         # their pattern as a part edit would duplicate instances and lose identity.
         for item in documents[did]['timeline']:
