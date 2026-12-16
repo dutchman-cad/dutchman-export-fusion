@@ -17,7 +17,7 @@ if _here not in sys.path:
     sys.path.insert(0, _here)
 
 from extract.runner import extract_preserving_design  # noqa: E402
-from extract.runner import SCRIPT_SUFFIX, export_files, save_design  # noqa: E402
+from extract.runner import export_files, free_script_path, save_design  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
 PANEL_ID = "SolidScriptsAddinsPanel"
@@ -28,14 +28,11 @@ _handlers = []
 def _ask_for_path(ui, design_name):
     dlg = ui.createFileDialog()
     dlg.title = "Export to SolidCraft"
-    dlg.filter = "SolidCraft script (*" + SCRIPT_SUFFIX + ")"
-    dlg.initialFilename = design_name + SCRIPT_SUFFIX
+    dlg.filter = "SolidCraft design (*.sc)"
+    dlg.initialFilename = design_name + ".sc"
     if dlg.showSave() != adsk.core.DialogResults.DialogOK:
         return None
-    path = dlg.filename
-    if not path.endswith(SCRIPT_SUFFIX):
-        path = os.path.splitext(path)[0] + SCRIPT_SUFFIX
-    return path
+    return free_script_path(dlg.filename)
 
 
 def _export(app, ui):
@@ -90,7 +87,7 @@ def run(context):
         if cmd_def is None:
             cmd_def = ui.commandDefinitions.addButtonDefinition(
                 COMMAND_ID, "Export to SolidCraft...",
-                "Export this design's timeline to a SolidCraft command script.", "",
+                "Export this design and its timeline as a SolidCraft design.", "",
             )
         created = _CreatedHandler()
         cmd_def.commandCreated.add(created)

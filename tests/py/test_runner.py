@@ -201,3 +201,13 @@ def test_an_installed_solidcraft_is_found_newest_first(tmp_path):
     windows = runner.installed_solidcraft_clis({"ProgramFiles": "pf", "LOCALAPPDATA": "local"}, home, home)
     assert [path.replace("\\", "/") for path in windows] == [
         "pf/SolidCraft/solidcraft-cli.exe", "local/Programs/SolidCraft/solidcraft-cli.exe"]
+
+
+def test_an_export_never_replaces_a_file_and_keeps_dots_in_the_name(tmp_path):
+    base = str(tmp_path / "part v1.2")
+    assert runner.free_script_path(base + ".sc") == base + ".solidcraft.json"
+    assert runner.free_script_path(base) == base + ".solidcraft.json"
+    (tmp_path / "part v1.2.sc").write_text("")
+    assert runner.free_script_path(base + ".SC") == base + " (2).solidcraft.json"
+    (tmp_path / "part v1.2 (2).model.json").write_text("")
+    assert runner.free_script_path(base + ".sc") == base + " (3).solidcraft.json"

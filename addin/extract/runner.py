@@ -66,6 +66,22 @@ def find_solidcraft_cli(environ=None, which=shutil.which, installed=None):
     return which("solidcraft-cli") or next((path for path in places if os.path.isfile(path)), None)
 
 
+def free_script_path(chosen):
+    """The script path for the .sc name the person chose: the same name, or the next free `name (2)`.
+
+    Neither the design nor the two files beside it replace anything.
+    """
+    base = chosen
+    for suffix in (".sc", SCRIPT_SUFFIX):
+        if base.lower().endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    free, number = base, 2
+    while any(os.path.lexists(free + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json")):
+        free, number = "%s (%d)" % (base, number), number + 1
+    return free + SCRIPT_SUFFIX
+
+
 def design_path_for(script_path):
     """`<design>.sc` beside the script, or the next free `<design> (2).sc`: never a file that exists."""
     base = model_path_for(script_path)[: -len(".model.json")]
