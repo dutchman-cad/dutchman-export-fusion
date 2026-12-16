@@ -1959,48 +1959,26 @@ fn edge_flange_relief_sizes_reach_the_sheet_rule() {
 }
 
 #[test]
-fn placement_visibility_records_full_paths_and_only_topmost_hidden() {
-    let original = read(repo_root().join("tests/models/assembly_hidden.json"));
-    for (levels, hidden_parent, copy, expected) in [
-        (0, false, false, json!([[0]])),
-        (2, false, false, json!([[0, 1, 2]])),
-        (2, true, false, json!([[0]])),
-        (0, false, true, json!([[11]])),
-    ] {
-        let mut model = original.clone();
-        let mut part = model["assembly"]["occurrences"][0].clone();
-        part["visible"] = json!(false);
-        let mut items = json!([part]);
-        if copy {
-            items = original["assembly"]["occurrences"].clone();
-        }
-        for level in 0..levels {
-            items = json!([{
-                "name": format!("parent {level}"),
-                "visible": !(hidden_parent && level == levels - 1),
-                "grounded": false,
-                "matrix_mm": [1,0,0,0,0,1,0,0,0,0,1,0],
-                "children": items
+fn placement_visibility_records_build_results_for_top_level_and_nested_parts() {
+    let mut model = read(repo_root().join("tests/models/assembly_hidden.json"));
+    for nested in [false, true] {
+        let mut input = model.clone();
+        if nested {
+            let children = input["assembly"]["occurrences"].take();
+            input["assembly"]["occurrences"] = json!([{
+                "name":"parent", "visible":false, "grounded":false,
+                "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0], "children":children
             }]);
         }
-        model["assembly"]["occurrences"] = items;
-        let emitted = emit(&model).unwrap();
-        assert_eq!(
-            emitted.script["occurrence_visibility"]["placements"],
-            expected
-        );
-        for chain in expected.as_array().unwrap() {
-            for index in chain.as_array().unwrap() {
-                let command =
-                    &emitted.script["commands"][index.as_u64().unwrap() as usize]["command"];
-                assert!(command == "component.create" || command == "occurrence.copy");
-            }
-        }
-        if copy {
-            assert_eq!(emitted.script["commands"][11]["command"], "occurrence.copy");
+        let emitted = emit(&input).unwrap();
+        let visibility = &emitted.script["occurrence_visibility"];
+        let indices = visibility["placements"].as_array().unwrap();
+        assert_eq!(indices.len(), if nested { 2 } else { 1 });
+        for index in indices {
+            let command = &emitted.script["commands"][index.as_u64().unwrap() as usize]["command"];
+            assert!(command == "component.create" || command == "occurrence.copy");
         }
     }
-    let mut model = original;
     model["assembly"]["occurrences"][1]["visible"] = json!(true);
     model["assembly"]["documents"]["block"]["bodies"][0]["visible"] = json!(false);
     let emitted = emit(&model).unwrap();

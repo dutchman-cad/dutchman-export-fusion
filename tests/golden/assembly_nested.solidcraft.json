@@ -3,23 +3,15 @@
     {
       "command": "component.create",
       "params": {
-        "name": "sub",
-        "parent": "root",
-        "grounded": false
-      }
-    },
-    {
-      "command": "component.create",
-      "params": {
         "name": "box",
-        "parent": "sub",
+        "parent": "root",
         "grounded": false
       }
     },
     {
       "command": "parameters.add",
       "params": {
-        "name": "L__component_2",
+        "name": "L__component_1",
         "expression": "40 mm"
       }
     },
@@ -134,7 +126,7 @@
           1,
           0,
           0,
-          0,
+          60,
           0,
           1,
           0,
@@ -158,7 +150,7 @@
       "command": "occurrence.copy",
       "params": {
         "component": "box",
-        "parent": "sub"
+        "parent": "root"
       }
     },
     {
@@ -169,7 +161,7 @@
           0,
           -1,
           0,
-          40,
+          100,
           1,
           0,
           0,
@@ -186,34 +178,6 @@
       "command": "occurrence.ground",
       "params": {
         "occurrence": "box:2",
-        "grounded": false
-      }
-    },
-    {
-      "command": "occurrence.move",
-      "params": {
-        "occurrence": "sub:1",
-        "to_matrix": [
-          1,
-          0,
-          0,
-          60,
-          0,
-          1,
-          0,
-          0,
-          0,
-          0,
-          1,
-          0
-        ],
-        "move_grounded": true
-      }
-    },
-    {
-      "command": "occurrence.ground",
-      "params": {
-        "occurrence": "sub:1",
         "grounded": false
       }
     },

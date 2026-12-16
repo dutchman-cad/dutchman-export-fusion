@@ -1620,7 +1620,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         /// Commands that hide bodies. They run after every placement, because a
         /// copy takes over what is hidden in the part it copies.
         hides: Vec<Value>,
-        hidden_placements: Vec<Vec<usize>>,
+        hidden_placements: Vec<usize>,
         body_hides: Vec<Value>,
         /// Component names taken so far, in lower case.
         used: HashSet<String>,
@@ -1673,25 +1673,12 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             ));
         }
 
-        fn walk(
-            &mut self,
-            items: &[Value],
-            parent: &str,
-            depth: usize,
-            ancestors: &[usize],
-            ancestor_hidden: bool,
-            path: &str,
-        ) -> Result<(), String> {
+        fn walk(&mut self, items: &[Value], parent: &str, depth: usize) -> Result<(), String> {
             if depth > 60 {
                 return Err("assembly nesting exceeds 60".into());
             }
             for item in items {
                 let name = need_str(item, "name", "occurrence")?;
-                let full_name = if path.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{path}/{name}")
-                };
                 if item["suppressed"].as_bool() == Some(true) {
                     continue;
                 }
@@ -1710,8 +1697,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     .ok_or("occurrence missing grounded")?;
                 let visible = item["visible"]
                     .as_bool()
-                    .ok_or("occurrence missing visible")?
-                    && !ancestor_hidden;
+                    .ok_or("occurrence missing visible")?;
                 self.next += 1;
                 let id = self.next;
                 let documents = self.documents;
@@ -1729,9 +1715,6 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     component_name(document, name, &mut self.used)
                 };
                 let mut occurrence = format!("{component}:1");
-                // Every branch places this level before emitting its bodies or children.
-                let mut chain = ancestors.to_vec();
-                chain.push(self.commands.len());
                 if let Some(doc) = item["document"].as_str() {
                     if let Some(first) = self.definitions.get(doc) {
                         let count = self.copies.entry(doc.into()).or_insert(1);
@@ -1813,20 +1796,14 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         "component.create",
                         json!({"name":component,"parent":parent,"grounded":false}),
                     ));
-                    self.walk(
-                        arr_of(item, "children"),
-                        &component,
-                        depth + 1,
-                        &chain,
-                        !visible,
-                        &full_name,
-                    )?;
+                    self.walk(arr_of(item, "children"), &component, depth + 1)?;
                 }
 
-                if self
-                    .occurrences
-                    .insert(full_name, occurrence.clone())
-                    .is_some()
+                if depth == 0
+                    && self
+                        .occurrences
+                        .insert(name.into(), occurrence.clone())
+                        .is_some()
                 {
                     return Err(format!("{name}: ambiguous occurrence name"));
                 }
@@ -1838,8 +1815,14 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     "occurrence.ground",
                     json!({"occurrence":occurrence,"grounded":grounded}),
                 ));
-                if !visible && !ancestor_hidden {
-                    self.hidden_placements.push(chain);
+                if !visible {
+                    // The placement command returns the actual occurrence id.
+                    if let Some(index) = self.commands.iter().rposition(|command| {
+                        command["command"] == "component.create"
+                            || command["command"] == "occurrence.copy"
+                    }) {
+                        self.hidden_placements.push(index);
+                    }
                 }
                 if let Some(doc) = item["document"].as_str() {
                     let start = self.hides.len();
@@ -1872,7 +1855,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         used: HashSet::new(),
         occurrences: HashMap::new(),
     };
-    builder.walk(arr_of(assembly, "occurrences"), "root", 0, &[], false, "")?;
+    builder.walk(&leaves, "root", 0)?;
     let fallback_start = builder.commands.len();
     builder.commands.append(&mut builder.hides);
     for doc in &builder.hidden_parts {
