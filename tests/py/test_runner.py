@@ -71,6 +71,68 @@ def test_guard_noise_and_real_change():
     json.dumps(error, allow_nan=False)
 
 
+class _RecomputingTimeline:
+    """A timeline whose first roll re-evaluates a body, as Fusion does for a modeled thread's area."""
+    count = 3
+
+    def __init__(self, body):
+        self.position, self.body, self.rolls = 3, body, []
+
+    @property
+    def markerPosition(self):
+        return self.position
+
+    @markerPosition.setter
+    def markerPosition(self, value):
+        self.rolls.append(value)
+        if self.position != value and not self.body.recomputed:
+            self.body.recomputed = True
+            self.body.physicalProperties.area *= 1 - 1.6e-6
+        self.position = value
+
+
+def _recomputing_design():
+    import fakes
+    body = fakes.fake_body('thread', 1, 1, (0, 0, 0))
+    body.recomputed = False
+    design = fakes.fake_design([], [body])
+    design.timeline = _RecomputingTimeline(body)
+    return design, body
+
+
+def test_a_body_fusion_recomputes_on_the_first_roll_is_not_called_changed():
+    import fakes
+    design, body = _recomputing_design()
+
+    def export(app, design):
+        design.timeline.markerPosition = 1   # the export rolls the timeline
+        design.timeline.markerPosition = 3
+        return {'ok': True}
+
+    assert runner.extract_preserving_design(fakes.fake_app(), design, export) == {'ok': True}
+    assert design.timeline.rolls[:2] == [2, 3]   # one step back and forward before measuring
+    assert design.timeline.markerPosition == 3
+
+
+def test_a_real_change_after_the_recompute_is_still_caught():
+    import fakes
+    design, body = _recomputing_design()
+
+    def change(app, design):
+        body.physicalProperties.area *= 1 + 1e-6
+
+    error = runner.extract_preserving_design(fakes.fake_app(), design, change)
+    assert 'area_mm2' in error['error']
+
+
+def test_the_recompute_leaves_an_empty_timeline_alone():
+    import fakes
+    design = fakes.fake_design([])
+    design.timeline = NS(markerPosition=0, count=0)
+    runner.recompute(design)
+    assert design.timeline.markerPosition == 0
+
+
 def test_guard_marker_off_by_one():
     # A marker setter that fails to restore must still fail the exact guard.
     import fakes

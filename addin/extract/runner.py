@@ -225,6 +225,17 @@ def design_state(design):
     return (design.timeline.markerPosition, design.timeline.count, bodies)
 
 
+def recompute(design):
+    """Roll the timeline one step back and forward, as the export does, so every body is measured
+    on recomputed geometry. The marker ends where it was; a design with nothing in its timeline
+    before the marker is left alone."""
+    timeline = design.timeline
+    marker = timeline.markerPosition
+    if marker:
+        timeline.markerPosition = marker - 1
+        timeline.markerPosition = marker
+
+
 def _same_bodies(a, b):
     # Real Fusion: full extraction recomputation moved volume ~2e-11 mm3
     # (relative 3e-15..3e-14), area 0, COM <=4e-11 mm. Roll/restore alone
@@ -362,22 +373,31 @@ def extract_preserving_design(app, design, extractor=None):
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
-    before = design_state(design)
+    marker = design.timeline.markerPosition
     poses, places = joint_poses(design), placements(design)
     was_modified = _modified(app)
+    before = None
     error = None
     try:
+        # Measure "before" on recomputed geometry: Fusion re-evaluates some bodies (a modeled
+        # thread's area moved 1.6e-6) the first time the timeline rolls after opening, and the
+        # export rolls it. Without this the guard called an unchanged design changed.
+        recompute(design)
+        before = (marker,) + design_state(design)[1:]
         model = extractor(app, design)
     except BaseException as exc:
         error = exc
     finally:
         # A second restoration protects callers even if an extractor fails early.
-        design.timeline.markerPosition = before[0]
+        design.timeline.markerPosition = marker
         # Joints first: they carry their parts along.
         stuck = restore_joint_poses(poses) + restore_placements(places)
         # Putting a part back can turn a joint again. This sets only what still differs.
         stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
     after = design_state(design)
+    if before is None:
+        # The recompute itself failed: only the marker can be compared, and the error is raised below.
+        before = (marker,) + after[1:]
     if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
         changed = [label for label, a, b in zip(labels, before, after) if a != b]
