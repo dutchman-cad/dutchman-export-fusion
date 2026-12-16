@@ -1527,20 +1527,52 @@ fn all_hidden(model: &Value) -> bool {
             .all(|body| body["visible"].as_bool() == Some(false))
 }
 
-/// The names of the features that make bodies. SolidCraft hides a body by any of
-/// them, and takes features that only change a body beside the one that made it.
-fn body_features(commands: &[Value]) -> Vec<String> {
-    commands
+/// Whether a command is a feature that can make or change a body.
+fn is_body_feature(command: &Value) -> bool {
+    let kind = command["command"].as_str().unwrap_or("");
+    ["solid.", "sheet.", "surface."]
         .iter()
-        .filter(|command| {
-            let kind = command["command"].as_str().unwrap_or("");
-            ["solid.", "sheet.", "surface."]
-                .iter()
-                .any(|group| kind.starts_with(group))
-                && kind != "sheet.manage_rules"
-        })
+        .any(|group| kind.starts_with(group))
+        && kind != "sheet.manage_rules"
+}
+
+/// The names of a part's features, which together hide all its bodies. A feature
+/// written without a name gets one here, because SolidCraft would leave its body
+/// visible. SolidCraft takes features that only change a body beside the one that
+/// made it. Empty when a body comes from a file, which has no feature name.
+fn name_body_features(commands: &mut [Value], suffix: &str) -> Vec<String> {
+    let from_file = commands.iter().any(|command| {
+        command["command"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("file."))
+    });
+    if from_file {
+        return Vec::new();
+    }
+    let mut taken: HashSet<String> = commands
+        .iter()
         .filter_map(|command| command["params"]["name"].as_str().map(str::to_string))
-        .collect()
+        .collect();
+    let mut features = Vec::new();
+    for command in commands.iter_mut().filter(|c| is_body_feature(c)) {
+        if let Some(name) = command["params"]["name"].as_str() {
+            features.push(name.to_string());
+            continue;
+        }
+        let kind = command["command"].as_str().unwrap_or("");
+        let kind = kind.rsplit('.').next().unwrap_or(kind).replace('_', " ");
+        let mut number = 1;
+        let name = loop {
+            let name = format!("{kind} {number}{suffix}");
+            if taken.insert(name.clone()) {
+                break name;
+            }
+            number += 1;
+        };
+        command["params"]["name"] = json!(name);
+        features.push(name);
+    }
+    features
 }
 
 /// The documents with a placement that shows in the design.
@@ -1566,7 +1598,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         named: Vec<String>,
         hidden: Vec<String>,
         all_named: bool,
-        /// The features that make the part's bodies.
+        /// The features that hide the whole part, when only they can.
         features: Vec<String>,
     }
     struct Builder<'a> {
@@ -1602,7 +1634,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             let visible = visible && !self.documents.get(doc).is_some_and(all_hidden);
             let whole = !visible && part.all_named;
             if !visible && !part.all_named {
-                if !self.shown.contains(doc) && !part.features.is_empty() {
+                if !part.features.is_empty() {
                     // Once for the part, after its last placement.
                     self.hidden_parts.insert(doc.into());
                     return;
@@ -1703,7 +1735,12 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             json!({"name":component,"parent":parent,"grounded":false}),
                         ));
                         let source_commands = arr_of(&emitted.script, "commands");
-                        let commands = qualify_commands(source_commands, id, &component);
+                        let mut commands = qualify_commands(source_commands, id, &component);
+                        let features = if self.shown.contains(doc) || emitted.all_bodies_named {
+                            Vec::new()
+                        } else {
+                            name_body_features(&mut commands, &format!(" ({component})"))
+                        };
                         // Bodies are hidden by the names the commands gave them.
                         let qualified = |body: &String| {
                             let shares_parameter = source_commands.iter().any(|command| {
@@ -1745,7 +1782,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                 named: emitted.named_bodies.iter().map(qualified).collect(),
                                 hidden: emitted.hidden_bodies.iter().map(qualified).collect(),
                                 all_named: emitted.all_bodies_named,
-                                features: body_features(&commands),
+                                features,
                             },
                         );
                     }
@@ -2498,8 +2535,12 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         }
     }
     let mut infos = Vec::new();
-    let features = body_features(&commands);
-    if !unnamed_hidden.is_empty() && all_hidden(model) && !features.is_empty() {
+    let features = if !unnamed_hidden.is_empty() && all_hidden(model) {
+        name_body_features(&mut commands, "")
+    } else {
+        Vec::new()
+    };
+    if !features.is_empty() {
         commands.push(cmd(
             "browser.visibility",
             json!({"features": features, "visible": false}),

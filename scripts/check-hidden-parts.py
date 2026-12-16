@@ -34,6 +34,15 @@ def with_fillet(model):
     return model
 
 
+def with_part(name):
+    """The assembly with this part in place of the ring, hidden."""
+    model = load("assembly_sketch_names")
+    part = load(name)
+    part["bodies"] = part["bodies"] or [{"name": body, "volume_mm3": 1000.0} for body in ("Seed", "Copy")]
+    model["assembly"]["documents"]["ring"] = part
+    return placed(model, "ring")
+
+
 def all_bodies_hidden(model):
     for document in model["assembly"]["documents"].values():
         for body in document["bodies"]:
@@ -45,6 +54,9 @@ def all_bodies_hidden(model):
 CASES = [
     ("a hidden part made by a revolve", placed(load("assembly_sketch_names"), "ring"), 2, 1, []),
     ("a hidden part changed by a fillet", placed(with_fillet(load("assembly_sketch_names")), "box"), 2, 1, []),
+    ("a hidden part with a mirrored body", with_part("mirror_bodies"), 3, 2, []),
+    ("a hidden part with a split body", with_part("split"), 3, 2, []),
+    ("a hidden part with two coil bodies", with_part("coil_native"), 3, 2, []),
     ("a hidden subassembly", placed(load("assembly_nested"), "sub"), 2, 2, []),
     ("every copy hidden", placed(load("assembly_instances"), "block", "block2"), 2, 2, []),
     ("every body of the part hidden", all_bodies_hidden(load("assembly_instances")), 2, 2, []),

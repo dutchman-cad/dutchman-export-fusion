@@ -929,6 +929,20 @@ fn a_part_with_every_body_hidden_is_hidden_by_its_features() {
 }
 
 #[test]
+fn a_feature_without_a_name_gets_one_only_to_hide_its_body() {
+    let mut model = read(repo_root().join("tests/models/mirror_bodies.json"));
+    let visible = emit(&model).unwrap();
+    assert!(!visible.script.to_string().contains("mirror 1"));
+    model["bodies"] = json!([
+        {"name": "Seed", "volume_mm3": 1000.0, "visible": false},
+        {"name": "Copy", "volume_mm3": 1000.0, "visible": false}
+    ]);
+    let hidden = emit(&model).unwrap();
+    assert_eq!(hidden_features(&hidden.script), [["Seed", "mirror 1"]]);
+    assert!(hidden.infos.is_empty());
+}
+
+#[test]
 fn one_hidden_body_without_a_name_stays_visible_and_is_named() {
     let mut model = read(repo_root().join("tests/models/box.json"));
     let mut second = model["bodies"][0].clone();
