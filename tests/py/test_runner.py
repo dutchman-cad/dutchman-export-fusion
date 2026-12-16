@@ -456,13 +456,20 @@ def test_a_broken_newer_solidcraft_does_not_hide_one_that_starts(tmp_path):
     assert runner.find_solidcraft({}, lambda name: "/bin/broken", [str(good)], fake_run)[:2] == (str(good), "SolidCraft 0.65.0")
 
 @pytest.mark.parametrize('supports_paths', [False, True])
-def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, supports_paths):
+@pytest.mark.parametrize('placements, commands, expected', [
+    ([[0]], ['component.create'], [[42]]),
+    ([[0, 1, 2]], ['component.create'] * 3, [[42, 43, 44]]),
+    ([[0]], ['component.create'] * 2, [[42]]),
+    ([[1]], ['component.create', 'occurrence.copy'], [[43]]),
+])
+def test_occurrence_visibility_runs_after_build_with_actual_ids(
+        tmp_path, supports_paths, placements, commands, expected):
     script = tmp_path / 'part.solidcraft.json'
-    script.write_text(json.dumps({'commands': [
-        {'command': 'component.create', 'params': {'name': 'part'}},
+    build_commands = [{'command': command, 'params': {}} for command in commands]
+    script.write_text(json.dumps({'commands': build_commands + [
         {'command': 'browser.visibility', 'params': {'items': ['body'], 'visible': False}},
-    ], 'occurrence_visibility': {'placements': [0], 'fallback_start': 1,
-                                 'fallback_end': 2, 'body_hides': []}}))
+    ], 'occurrence_visibility': {'placements': placements, 'fallback_start': len(commands),
+                                 'fallback_end': len(commands) + 1, 'body_hides': []}}))
     runs = []
 
     def fake(args, **kwargs):
@@ -475,14 +482,15 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
         runs.append(data['commands'])
         with open(args[args.index('--save') + 1], 'w') as target:
             target.write('design')
-        return NS(returncode=0, stdout='[{"occurrence":42}]', stderr='')
+        return NS(returncode=0, stdout=json.dumps([{'occurrence': 42 + i}
+                                                       for i in range(len(commands))]), stderr='')
 
     path, message = runner.save_design(str(script), fake, {}, lambda name: '/cli', [])
     assert path and 'built it' in message
     if supports_paths:
         assert len(runs) == 2
-        assert len(runs[0]) == 1
+        assert runs[0] == build_commands
         assert runs[1] == [{'command': 'browser.visibility',
-                            'params': {'paths': [[42]], 'visible': False}}]
+                            'params': {'paths': expected, 'visible': False}}]
     else:
-        assert len(runs) == 1 and len(runs[0]) == 2
+        assert len(runs) == 1 and len(runs[0]) == len(commands) + 1

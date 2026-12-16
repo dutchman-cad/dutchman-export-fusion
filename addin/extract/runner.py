@@ -165,7 +165,8 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
             if done.returncode != 0:
                 raise ValueError((done.stderr or "SolidCraft could not build the parts").strip())
             results = json.loads(done.stdout)
-            paths = [[results[index]["occurrence"]] for index in visibility["placements"]]
+            paths = [[results[index]["occurrence"] for index in chain]
+                     for chain in visibility["placements"]]
             hides = visibility["body_hides"] + [{"command": "browser.visibility",
                                                 "params": {"paths": paths, "visible": False}}]
             hide_path = script_path + ".visibility.json"

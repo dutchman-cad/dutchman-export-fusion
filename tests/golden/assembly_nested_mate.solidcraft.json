@@ -3,15 +3,31 @@
     {
       "command": "component.create",
       "params": {
-        "name": "box",
+        "name": "outer",
         "parent": "root",
+        "grounded": false
+      }
+    },
+    {
+      "command": "component.create",
+      "params": {
+        "name": "inner",
+        "parent": "outer",
+        "grounded": false
+      }
+    },
+    {
+      "command": "component.create",
+      "params": {
+        "name": "box",
+        "parent": "inner",
         "grounded": false
       }
     },
     {
       "command": "parameters.add",
       "params": {
-        "name": "L__component_1",
+        "name": "L__component_3",
         "expression": "40 mm"
       }
     },
@@ -123,18 +139,18 @@
       "params": {
         "occurrence": "box:1",
         "to_matrix": [
+          1,
           0,
-          -1,
           0,
-          95,
           0,
           0,
           1,
-          30,
-          -1,
           0,
           0,
-          32
+          0,
+          0,
+          1,
+          0
         ],
         "move_grounded": true
       }
@@ -150,7 +166,7 @@
       "command": "occurrence.copy",
       "params": {
         "component": "box",
-        "parent": "root"
+        "parent": "inner"
       }
     },
     {
@@ -158,18 +174,18 @@
       "params": {
         "occurrence": "box:2",
         "to_matrix": [
+          0,
           -1,
           0,
+          40,
+          1,
           0,
-          95,
+          0,
+          0,
           0,
           0,
           1,
-          30,
-          0,
-          1,
-          0,
-          -8
+          0
         ],
         "move_grounded": true
       }
@@ -178,6 +194,62 @@
       "command": "occurrence.ground",
       "params": {
         "occurrence": "box:2",
+        "grounded": false
+      }
+    },
+    {
+      "command": "occurrence.move",
+      "params": {
+        "occurrence": "inner:1",
+        "to_matrix": [
+          0,
+          0,
+          1,
+          10,
+          0,
+          1,
+          0,
+          5,
+          -1,
+          0,
+          0,
+          2
+        ],
+        "move_grounded": true
+      }
+    },
+    {
+      "command": "occurrence.ground",
+      "params": {
+        "occurrence": "inner:1",
+        "grounded": false
+      }
+    },
+    {
+      "command": "occurrence.move",
+      "params": {
+        "occurrence": "outer:1",
+        "to_matrix": [
+          0,
+          -1,
+          0,
+          100,
+          1,
+          0,
+          0,
+          20,
+          0,
+          0,
+          1,
+          30
+        ],
+        "move_grounded": true
+      }
+    },
+    {
+      "command": "occurrence.ground",
+      "params": {
+        "occurrence": "outer:1",
         "grounded": false
       }
     },
