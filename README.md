@@ -79,10 +79,12 @@ or a key. An earlier add-in is replaced automatically. If macOS says "Install.co
 For the terminal fallback, run these commands from the unzipped folder:
 
 - **Windows** (PowerShell): `.\bin\dutchman-export-fusion.exe install-addin`
-- **Mac** (Terminal): `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
+- **Mac** (Terminal): `bash Install.command`
 
-The first part of the Mac command clears the download mark: the program isn't signed by
-Apple, and macOS stops it otherwise. Check the zip against `SHA256SUMS` first.
+On Mac, the installer runs a copy of the program from a temporary folder, so it never changes
+the unzipped download folder: macOS may not let Terminal write in Downloads. The program isn't
+signed by Apple, and macOS stops the downloaded copy otherwise. Check the zip against
+`SHA256SUMS` first.
 
 This puts the add-in and its program in Fusion's AddIns folder, replacing an older version:
 
