@@ -4,6 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+### Documentation
+
+- Explain why Fusion can show a save prompt after an export: reading the design steps its timeline back and forth, and the add-in can't clear Fusion's modified mark.
+
 ### Fixed
 
 - Hide exported assembly parts in the SolidCraft browser after the build when placement visibility is supported; keep body-level hiding for older targets.
