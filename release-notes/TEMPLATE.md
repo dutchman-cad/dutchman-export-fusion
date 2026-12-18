@@ -6,7 +6,7 @@ Describe the changes in this preview here.
 system. Double-click **Install.command** on Mac or **Install.bat** on Windows.
 The installer replaces an earlier add-in and keeps the result window open.
 
-If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. Or run from the unzipped folder in a terminal:
+If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. If Windows shows **Open File - Security Warning** for Install.bat, choose **Run**. Or run from the unzipped folder in a terminal:
 
 - Windows (PowerShell): `.\bin\dutchman-export-fusion.exe install-addin`
 - Mac (Terminal): `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
