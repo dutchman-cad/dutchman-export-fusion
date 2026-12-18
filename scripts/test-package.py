@@ -92,6 +92,18 @@ class Packaging(unittest.TestCase):
             self.assertNotEqual(ran_from.parent, package / 'bin')
             self.assertEqual(sorted(p.name for p in package.rglob('*')), ['Install.command', 'bin', 'dutchman-export-fusion'])
             self.assertEqual(list(stage.iterdir()), [])
+            # macOS not letting Terminal read the folder: say what to do instead.
+            if os.geteuid() != 0:
+                program.chmod(0o000)
+                try:
+                    run = subprocess.run(['bash', str(package / 'Install.command')], env=env,
+                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                finally:
+                    program.chmod(0o755)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn('move the unzipped folder into your', run.stdout)
+                self.assertIn('Installation failed', run.stdout)
+                self.assertEqual(list(stage.iterdir()), [])
 
     def test_notes(self):
         (ROOT / '.lane').mkdir(exist_ok=True)

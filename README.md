@@ -74,7 +74,7 @@ Download the zip for your system from GitHub Releases and unzip it. Start Fusion
 before the first install, so that its AddIns folder exists. Close Fusion before replacing
 an earlier add-in. Double-click **Install.command** on Mac or **Install.bat** on Windows
 in the unzipped folder. The window shows the result and stays open until you press Return
-or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
+or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. If the window says macOS did not let Terminal read the folder, move the unzipped folder into your home folder and double-click Install.command there, or turn on **Downloads Folder** for Terminal in **System Settings > Privacy & Security > Files & Folders**. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
 
 For the terminal fallback, run these commands from the unzipped folder:
 

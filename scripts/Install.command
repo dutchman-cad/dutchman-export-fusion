@@ -10,7 +10,10 @@ if [ -z "$stage" ]; then
     echo "Could not make a temporary folder for the installer. Free some disk space and try again."
     status=1
 elif ! cat ./bin/dutchman-export-fusion > "$stage/dutchman-export-fusion" || ! chmod 755 "$stage/dutchman-export-fusion"; then
-    echo "Could not read the program in the bin folder. Unzip the download again and try again."
+    echo "macOS did not let Terminal read this folder. Either move the unzipped folder into your"
+    echo "home folder (not Downloads, Desktop or Documents) and double-click Install.command there,"
+    echo "or open System Settings > Privacy & Security > Files & Folders, turn on Downloads Folder"
+    echo "for Terminal, and double-click Install.command again."
     status=1
 else
     "$stage/dutchman-export-fusion" install-addin
