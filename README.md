@@ -70,9 +70,8 @@ pattern, and rule edits.
 
 ## Install
 
-The easiest way is from Dutchman, with no download or terminal: start Fusion once, then in
-Dutchman (0.6.1 or newer) open **Settings** and, under **Export from inside Fusion and
-Inventor**, choose **Install Fusion add-in**. Dutchman downloads the newest release, checks it
+The easiest way is from Dutchman, without a terminal: start Fusion once, then in Dutchman
+(0.6.1 or newer) open **Settings** and choose **Install Fusion add-in**. Dutchman downloads the newest release, checks it
 against the release's checksums, and writes it into Fusion's AddIns folder.
 
 Without Dutchman, download the zip for your system from GitHub Releases and unzip it. Start Fusion once
