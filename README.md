@@ -70,11 +70,16 @@ pattern, and rule edits.
 
 ## Install
 
-Download the zip for your system from GitHub Releases and unzip it. Start Fusion once
+The easiest way is from Dutchman, with no download or terminal: start Fusion once, then in
+Dutchman (0.6.1 or newer) open **Settings** and, under **Export from inside Fusion and
+Inventor**, choose **Install Fusion add-in**. Dutchman downloads the newest release, checks it
+against the release's checksums, and writes it into Fusion's AddIns folder.
+
+Without Dutchman, download the zip for your system from GitHub Releases and unzip it. Start Fusion once
 before the first install, so that its AddIns folder exists. Close Fusion before replacing
 an earlier add-in. Double-click **Install.command** on Mac or **Install.bat** on Windows
 in the unzipped folder. The window shows the result and stays open until you press Return
-or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. If the window says macOS did not let Terminal read the folder, move the unzipped folder into your home folder and double-click Install.command there, or turn on **Downloads Folder** for Terminal in **System Settings > Privacy & Security > Files & Folders**. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
+or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. The first time, macOS may ask whether Terminal may access files in your Downloads folder: choose **Allow**. If the window says macOS did not let Terminal read the folder, move the unzipped folder into your home folder and double-click Install.command there, or turn on **Downloads Folder** for Terminal in **System Settings > Privacy & Security > Files & Folders**. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
 
 For the terminal fallback, run these commands from the unzipped folder:
 
