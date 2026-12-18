@@ -14,7 +14,7 @@ elif ! cat ./bin/dutchman-export-fusion > "$stage/dutchman-export-fusion" || ! c
     echo "home folder (not Downloads, Desktop or Documents) and double-click Install.command there,"
     echo "or open System Settings > Privacy & Security > Files & Folders, turn on Downloads Folder"
     echo "for Terminal, and double-click Install.command again."
-    status=1
+    status=2
 else
     "$stage/dutchman-export-fusion" install-addin
     status=$?
@@ -29,7 +29,7 @@ if [ "$status" -eq 0 ]; then
     if [ -d "$addin" ] && ! xattr -dr com.apple.quarantine "$addin" 2> /dev/null; then
         echo "Note: could not clear the download mark on the installed add-in. If Fusion can't start it, run: xattr -dr com.apple.quarantine \"$addin\""
     fi
-else
+elif [ "$status" -ne 2 ]; then
     echo "Installation failed. Close Fusion and try again, or use the terminal steps in README.md."
 fi
 read -r -p "Press Return to close this window."

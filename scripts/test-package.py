@@ -100,9 +100,9 @@ class Packaging(unittest.TestCase):
                                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
                 finally:
                     program.chmod(0o755)
-                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.returncode, 2)
                 self.assertIn('move the unzipped folder into your', run.stdout)
-                self.assertIn('Installation failed', run.stdout)
+                self.assertNotIn('Close Fusion', run.stdout)
                 self.assertEqual(list(stage.iterdir()), [])
 
     def test_notes(self):
