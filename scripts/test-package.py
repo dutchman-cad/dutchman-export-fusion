@@ -34,6 +34,9 @@ class Packaging(unittest.TestCase):
                     executable = prefix + 'bin/dutchman-export-fusion' + ('.exe' if os_name == 'windows' else '')
                     self.assertEqual(z.read(executable), binary.read_bytes())
                     self.assertTrue(z.getinfo(executable).external_attr >> 16 & 0o111)
+                    self.assertTrue(z.getinfo(prefix + 'Install.command').external_attr >> 16 & 0o111)
+                    for script in ('Install.command', 'Install.bat'):
+                        self.assertEqual(z.read(prefix + script), (ROOT / 'scripts' / script).read_bytes())
                     for file in ('README.md', 'LICENSE', 'model-schema/model.schema.json',
                                  'DutchmanExport/DutchmanExport.py',
                                  'DutchmanExport/DutchmanExport.manifest',

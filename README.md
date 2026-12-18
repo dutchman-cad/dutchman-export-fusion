@@ -71,8 +71,12 @@ pattern, and rule edits.
 ## Install
 
 Download the zip for your system from GitHub Releases and unzip it. Start Fusion once
-before the first install, so that its AddIns folder exists. Then open a terminal in the
-unzipped folder and run:
+before the first install, so that its AddIns folder exists. Close Fusion before replacing
+an earlier add-in. Double-click **Install.command** on Mac or **Install.bat** on Windows
+in the unzipped folder. The window shows the result and stays open until you press Return
+or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
+
+For the terminal fallback, run these commands from the unzipped folder:
 
 - **Windows** (PowerShell): `.\bin\dutchman-export-fusion.exe install-addin`
 - **Mac** (Terminal): `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`

@@ -8,6 +8,9 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'scripts/package.py'
+      - 'scripts/Install.command'
+      - 'scripts/Install.bat'
+      - 'scripts/test-package.py'
       - 'scripts/release-notes.py'
       - 'scripts/check-installed-addin.py'
       - 'addin/**'
