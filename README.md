@@ -70,19 +70,25 @@ pattern, and rule edits.
 
 ## Install
 
-Download the zip for your system from GitHub Releases and unzip it. Start Fusion once
+The easiest way is from Dutchman, without a terminal: start Fusion once, then in Dutchman
+(0.6.1 or newer) open **Settings** and choose **Install Fusion add-in**. Dutchman downloads the newest release, checks it
+against the release's checksums, and writes it into Fusion's AddIns folder.
+
+Without Dutchman, download the zip for your system from GitHub Releases and unzip it. Start Fusion once
 before the first install, so that its AddIns folder exists. Close Fusion before replacing
 an earlier add-in. Double-click **Install.command** on Mac or **Install.bat** on Windows
 in the unzipped folder. The window shows the result and stays open until you press Return
-or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
+or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. The first time, macOS may ask whether Terminal may access files in your Downloads folder: choose **Allow**. If the window says macOS did not let Terminal read the folder, move the unzipped folder into your home folder and double-click Install.command there, or turn on **Downloads Folder** for Terminal in **System Settings > Privacy & Security > Files & Folders**. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
 
 For the terminal fallback, run these commands from the unzipped folder:
 
 - **Windows** (PowerShell): `.\bin\dutchman-export-fusion.exe install-addin`
-- **Mac** (Terminal): `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
+- **Mac** (Terminal): `bash Install.command`
 
-The first part of the Mac command clears the download mark: the program isn't signed by
-Apple, and macOS stops it otherwise. Check the zip against `SHA256SUMS` first.
+On Mac, the installer runs a copy of the program from a temporary folder, so it never changes
+the unzipped download folder: macOS may not let Terminal write in Downloads. The program isn't
+signed by Apple, and macOS stops the downloaded copy otherwise. Check the zip against
+`SHA256SUMS` first.
 
 This puts the add-in and its program in Fusion's AddIns folder, replacing an older version:
 
