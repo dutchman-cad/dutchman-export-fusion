@@ -10,6 +10,7 @@ All notable changes to this project are listed here.
 
 ### Fixed
 
+- Export assemblies with captured positions instead of refusing their timeline items; occurrence transforms already carry their positions.
 - Install the add-in on Mac when Terminal may not change files in Downloads. Install.command stopped with "Could not clear the download mark"; it now leaves the download folder alone and runs a copy of the program from a temporary folder. When macOS doesn't let Terminal read the folder at all, the window says how to fix it.
 - Hide exported assembly parts in the SolidCraft browser after the build when placement visibility is supported; keep body-level hiding for older targets.
 

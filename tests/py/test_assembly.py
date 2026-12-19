@@ -47,6 +47,43 @@ def test_shared_assembly_reuses_component_part_path():
     assert design.timeline.markerPosition == original_marker
 
 
+def test_captured_positions_skipped_without_changing_model():
+    design, _ = assembly_design()
+    expected = extract_design(fakes.fake_app(), design)
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    names = ['Position1', 'Position2']
+    for index, name in enumerate(names):
+        entries.insert(index * 2, fakes.timeline_object(fakes.obj('Snapshot'), name))
+    design.timeline = fakes.Timeline(entries)
+    original_marker = design.timeline.markerPosition
+
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['assembly']['refusals'] == []
+    notes = [f"Info: {name}: captured position skipped; occurrence positions are read from the occurrences"
+             for name in names]
+    assert model['warnings'] == notes
+    expected['warnings'] = notes
+    assert model == expected
+    assert design.timeline.markerPosition == original_marker
+
+
+def test_unreadable_captured_position_keeps_warning():
+    class UnreadableEntry:
+        name = 'Position1'
+
+        @property
+        def entity(self):
+            raise RuntimeError('entity unavailable')
+
+    design, _ = assembly_design()
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    design.timeline = fakes.Timeline(entries + [UnreadableEntry()])
+    model = extract_design(fakes.fake_app(), design)
+    assert model['warnings'] == [
+        'Position1: timeline item refused: component ownership is unavailable: entity unavailable']
+
+
 def test_nested_placements_and_container_geometry():
     design, leaf = assembly_design()
     parent = copy.copy(leaf)
