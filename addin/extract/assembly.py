@@ -77,6 +77,9 @@ def extract_assembly(app, design):
                 kind = type_name(entity)
                 if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
                     continue
+                if kind == 'Snapshot':
+                    notes.append(f"Info: {entry.name}: captured position skipped; occurrence positions are read from the occurrences")
+                    continue
                 if kind in ('ConstructionAxis', 'ConstructionPoint'):
                     notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
                     continue
