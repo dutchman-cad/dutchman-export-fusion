@@ -269,14 +269,23 @@ def recompute(design):
         timeline.markerPosition = marker
 
 
+_MASS_REL_TOL = 1e-5
+
+
+def _center_tolerance(body):
+    # Volume is in cm3; use the baseline body's characteristic length in cm.
+    return max(1e-7, _MASS_REL_TOL * abs(body[0]) ** (1 / 3))
+
+
 def _same_bodies(a, b):
-    # Real Fusion: full extraction recomputation moved volume ~2e-11 mm3
-    # (relative 3e-15..3e-14), area 0, COM <=4e-11 mm. Roll/restore alone
-    # was byte-identical. These tolerances allow that recomputation noise.
+    # Fusion roll/restore recomputation has shown relative volume noise 4.4e-7,
+    # area noise 3.2e-6, and COM coordinate noise 6e-8 / 2.8e-7 / 8.1e-8.
+    # Allow mass-property noise and scale COM tolerance to the body's size,
+    # retaining the absolute floor for tiny and zero-volume bodies.
     return len(a) == len(b) and all(
-        math.isclose(x[0], y[0], rel_tol=1e-9, abs_tol=0.0)
-        and math.isclose(x[1], y[1], rel_tol=1e-9, abs_tol=0.0)
-        and all(math.isclose(u, v, rel_tol=0.0, abs_tol=1e-7)  # cm: 1e-6 mm
+        math.isclose(x[0], y[0], rel_tol=_MASS_REL_TOL, abs_tol=0.0)
+        and math.isclose(x[1], y[1], rel_tol=_MASS_REL_TOL, abs_tol=0.0)
+        and all(math.isclose(u, v, rel_tol=0.0, abs_tol=_center_tolerance(x))
                 for u, v in zip(x[2], y[2])) for x, y in zip(a, b))
 
 
@@ -442,13 +451,20 @@ def extract_preserving_design(app, design, extractor=None):
             a, b = before[2][i], after[2][i]
             if a == b:
                 continue
-            for label, old, new in zip(
+            for index, (label, old, new) in enumerate(zip(
                 ("volume_mm3", "area_mm2", "center_x_mm", "center_y_mm", "center_z_mm"),
                 (a[0]*1000, a[1]*100, *(v*10 for v in a[2])),
-                (b[0]*1000, b[1]*100, *(v*10 for v in b[2]))):
+                (b[0]*1000, b[1]*100, *(v*10 for v in b[2])))):
                 delta = abs(new - old)
                 relative = delta / abs(old) if old else (0.0 if not delta else "undefined (zero baseline)")
-                details.append(f"body[{i}] {label}: before={old!r} after={new!r} abs={delta!r} rel={relative}")
+                tolerance = (_MASS_REL_TOL * max(abs(old), abs(new)) if index < 2
+                             else _center_tolerance(a) * 10)
+                if math.isclose(old, new, rel_tol=_MASS_REL_TOL if index < 2 else 0.0,
+                                abs_tol=0.0 if index < 2 else tolerance):
+                    continue
+                kind = f"rel_tol={_MASS_REL_TOL}" if index < 2 else f"abs_tol_mm={tolerance!r}"
+                details.append(f"body[{i}] {label}: before={old!r} after={new!r} abs={delta!r} "
+                               f"rel={relative}; exceeded {kind} (allowed_abs={tolerance!r})")
         message = "Export changed the design: " + ", ".join(changed) + "; " + "; ".join(details)
         # Return a serializable failure, so callers that open model.json before
         # extracting cannot leave an empty artifact when the guard trips.

@@ -58,16 +58,19 @@ def test_a_failed_emit_is_reported(tmp_path):
 
 def test_guard_noise_and_real_change():
     import fakes
-    body = fakes.fake_body('box', 1, 1, (0, 0, 0))
+    body = fakes.fake_body('box', 1, 1, (1, 1, 1))
     design = fakes.fake_design([], [body])
     def noise(app, design):
-        body.physicalProperties.volume *= 1 + 3e-14
+        body.physicalProperties.volume *= 1 + 4.4e-7
+        body.physicalProperties.area *= 1 + 3.2e-6
+        body.physicalProperties.centerOfMass = NS(x=1 + 6e-8, y=1 + 2.8e-7, z=1 + 8.1e-8)
         return {'ok': True}
     assert runner.extract_preserving_design(fakes.fake_app(), design, noise) == {'ok': True}
     def change(app, design):
-        body.physicalProperties.volume *= 1 + 1e-6
+        body.physicalProperties.volume *= 1 + 1e-3
     error = runner.extract_preserving_design(fakes.fake_app(), design, change)
     assert 'volume_mm3' in error['error']
+    assert 'exceeded rel_tol=1e-05' in error['error']
     json.dumps(error, allow_nan=False)
 
 
@@ -119,7 +122,7 @@ def test_a_real_change_after_the_recompute_is_still_caught():
     design, body = _recomputing_design()
 
     def change(app, design):
-        body.physicalProperties.area *= 1 + 1e-6
+        body.physicalProperties.area *= 1 + 1e-3
 
     error = runner.extract_preserving_design(fakes.fake_app(), design, change)
     assert 'area_mm2' in error['error']
@@ -161,7 +164,7 @@ def test_error_model_is_written_without_emitting(tmp_path):
 
 def test_guard_center_tolerance_and_exact_count():
     assert runner._same_bodies([(1, 1, (0, 0, 0))], [(1, 1, (4e-12, 0, 0))])
-    assert not runner._same_bodies([(1, 1, (0, 0, 0))], [(1, 1, (2e-7, 0, 0))])
+    assert not runner._same_bodies([(1, 1, (0, 0, 0))], [(1, 1, (2e-5, 0, 0))])
     import fakes
     design = fakes.fake_design([])
     def change_count(app, design):
@@ -486,3 +489,30 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
                             'params': {'paths': [[42]], 'visible': False}}]
     else:
         assert len(runs) == 1 and len(runs[0]) == 2
+
+
+@pytest.mark.parametrize("volume,tolerance", [(8, 2e-5), (1e-12, 1e-7), (0, 1e-7)])
+def test_guard_center_scales_with_body_size(volume, tolerance):
+    before = [(volume, 1, (0, 0, 0))]
+    assert runner._same_bodies(before, [(volume, 1, (tolerance * 0.9, 0, 0))])
+    assert not runner._same_bodies(before, [(volume, 1, (tolerance * 1.1, 0, 0))])
+
+
+@pytest.mark.parametrize("added", [True, False])
+def test_guard_body_count_is_exact(added):
+    body = (1, 1, (0, 0, 0))
+    assert not runner._same_bodies([body], [body, body] if added else [])
+
+
+def test_guard_center_failure_reports_tolerance():
+    import fakes
+    body = fakes.fake_body('box', 8, 1, (0, 0, 0))
+    design = fakes.fake_design([], [body])
+
+    def change(app, design):
+        body.physicalProperties.centerOfMass.x = 3e-5
+
+    error = runner.extract_preserving_design(fakes.fake_app(), design, change)['error']
+    assert 'center_x_mm' in error
+    assert 'exceeded abs_tol_mm=' in error
+    assert 'allowed_abs=' in error
