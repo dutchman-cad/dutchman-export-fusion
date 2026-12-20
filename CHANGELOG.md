@@ -10,6 +10,8 @@ All notable changes to this project are listed here.
 
 ### Fixed
 
+- Capture planar model-face extrude profiles with outer and inner loops, and read explicit offset-face input selections with signed distances; retain specific refusals when exact inputs are unavailable.
+
 - Keep stored geometry and feature refusal notes for assembly parts, with separate sidecars for each referenced document.
 
 - Export assemblies containing component mirrors: skip their creation records while exporting the mirrored components as parts.

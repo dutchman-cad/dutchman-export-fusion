@@ -232,6 +232,69 @@ def _body_name(feature):
     return None
 
 
+def _profile_frame(profile):
+    if type_name(profile) != "BRepFace":
+        return profile.parentSketch.transform.getAsCoordinateSystem()
+    from types import SimpleNamespace
+    from .wire import cross
+    plane = profile.geometry
+    if type_name(plane) != "Plane":
+        raise Unsupported("the profile is a BRepFace that isn't planar")
+    n = geometry.normalize(units.vector3(plane.normal))
+    if getattr(profile, "isParamReversed", False):
+        n = [-v for v in n]
+    x = geometry.normalize(cross([1, 0, 0] if abs(n[0]) < .9 else [0, 1, 0], n))
+    y = cross(n, x)
+    vector = lambda v: SimpleNamespace(x=v[0], y=v[1], z=v[2])
+    return plane.origin, vector(x), vector(y), vector(n)
+
+
+def _face_profile(face, tid):
+    """Snapshot trimmed input loops as exact planar sketch curves."""
+    origin, x, y, normal = _profile_frame(face)
+    o = units.point3_mm(origin)
+    x, y, n = map(units.vector3, (x, y, normal))
+    def project(point):
+        delta = [a-b for a, b in zip(units.point3_mm(point), o)]
+        if abs(geometry.dot(delta, n)) > 1e-6:
+            raise Unsupported("model face profile boundary leaves its plane")
+        return [geometry.dot(delta, axis) for axis in (x, y)]
+    sketch = dict(kind="sketch", id=tid + "_profile", name="Model face profile",
+                  suppressed=False, plane=dict(origin=o, x_dir=x, y_dir=y),
+                  lines=[], arcs=[], circles=[], points=[])
+    loops = []
+    for loop in items(face.loops):
+        curves = []
+        for edge in items(loop.edges):
+            g = edge.geometry
+            kind = type_name(g)
+            eid = "e" + str(sum(len(sketch[k]) for k in ("lines", "arcs", "circles")) + 1)
+            curves.append(eid)
+            if kind == "Line3D":
+                sketch["lines"].append(dict(id=eid, start=project(g.startPoint), end=project(g.endPoint), construction=False))
+            elif kind in ("Circle3D", "Arc3D"):
+                if abs(abs(geometry.dot(geometry.normalize(units.vector3(g.normal)), n)) - 1) > 1e-8:
+                    raise Unsupported("model face profile circular boundary leaves its plane")
+                center = project(g.center)
+                radius = units.cm_to_mm(g.radius)
+                if kind == "Circle3D":
+                    sketch["circles"].append(dict(id=eid, center=center, radius_mm=radius, construction=False))
+                else:
+                    sweep = units.rad_to_deg(g.endAngle-g.startAngle)
+                    if geometry.dot(units.vector3(g.normal), n) < 0:
+                        sweep = -sweep
+                    sketch["arcs"].append(dict(id=eid, center=center, radius_mm=radius,
+                        start=project(g.startPoint), end=project(g.endPoint), sweep_deg=sweep, construction=False))
+            else:
+                raise Unsupported("model face profile boundary geometry " + kind + ": exact sketch translation unavailable")
+        if not curves:
+            raise Unsupported("model face profile has an empty evaluated loop")
+        loops.append(dict(outer=bool(loop.isOuter), curves=curves))
+    if not loops or sum(loop["outer"] for loop in loops) != 1:
+        raise Unsupported("model face profile requires one evaluated outer loop")
+    return sketch, [{"loops": loops}]
+
+
 def extract_extrude(feature, tid, name, suppressed, ctx):
     read_only = getattr(ctx, "read_only", False)
     if read_only and not getattr(ctx, "linked_extrude_note", False):
@@ -274,7 +337,16 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             if second != thickness or getattr(feature, "thinExtrudeWallLocationTwo", None) not in values.get("center", []):
                 raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
         thin = {"thickness_mm": thickness, "side": "center"}
-    sketch_id, refs = _profile_refs(feature.profile, ctx)
+    face_sketch = None
+    profiles = items(feature.profile)
+    if any(type_name(p) == "BRepFace" for p in profiles):
+        if len(profiles) != 1:
+            raise Unsupported("model face profile requires a single planar face")
+        face_sketch, refs = _face_profile(profiles[0], tid)
+        sketch_id = face_sketch["id"]
+        ctx.warn("Extrude profile captured from a model face")
+    else:
+        sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
     start = getattr(feature, "startExtent", None)
     start_offset = 0.0
@@ -284,7 +356,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         plane = getattr(native(getattr(start, "entity", None)), "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("from-entity start has no evaluated plane")
-        origin, _x, _y, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
+        origin, _x, _y, normal = _profile_frame(items(feature.profile)[0])
         n = geometry.normalize(units.vector3(normal))
         pn = geometry.normalize(units.vector3(plane.normal))
         if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
@@ -323,7 +395,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                           "extend_to_face": bool(getattr(defn, "isExtended", False))}
             else:
                 prof = items(feature.profile)[0]
-                origin, _x, _y, normal = prof.parentSketch.transform.getAsCoordinateSystem()
+                origin, _x, _y, normal = _profile_frame(prof)
                 n = geometry.normalize(units.vector3(normal))
                 pn = geometry.normalize(units.vector3(plane.normal))
                 dot = lambda a, b: sum(x*y for x, y in zip(a, b))
@@ -344,7 +416,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 bodies = [] if read_only else items(getattr(feature, "participantBodies", None))
                 if not bodies:
                     bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
-                origin, _, _, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
+                origin, _, _, normal = _profile_frame(items(feature.profile)[0])
                 origin = units.point3_mm(origin)
                 normal = geometry.normalize(units.vector3(normal))
                 import itertools
@@ -415,6 +487,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs, "operation": operation,
+        **({"_path_sketches": [face_sketch]} if face_sketch else {}),
         "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
         **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
         **({"thin": thin} if thin else {}),
@@ -430,7 +503,7 @@ def fill_through_all_end(feature, entry):
     both = entry["extent"]["direction"] == "symmetric"
     if entry["taper_deg"]:
         raise Unsupported("extrude: a tapered through-all is supported for cuts only")
-    origin, _x, _y, normal = items(feature.profile)[0].parentSketch.transform.getAsCoordinateSystem()
+    origin, _x, _y, normal = _profile_frame(items(feature.profile)[0])
     origin = units.point3_mm(origin)
     normal = geometry.normalize(units.vector3(normal))
     ends = set()
@@ -1227,15 +1300,27 @@ def extract_combine(feature, tid, name, suppressed, ctx):
 
 def extract_offset_faces(feature, tid, name, suppressed, ctx):
     import math
-    faces = items(getattr(feature, "faces", None))
+    faces = []
+    for key in ("inputFaces", "inputEntities", "entities", "faces"):
+        try:
+            faces = items(getattr(feature, key, None))
+        except RuntimeError:
+            continue
+        if faces:
+            break
     if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
-        raise Unsupported("OffsetFaces explicit evaluated face selections are required")
+        raise Unsupported("OffsetFaces face selections missing: inputFaces/inputEntities/entities/faces unavailable")
     distance = param_value(getattr(feature, "distance", None))
     if distance is None or not math.isfinite(distance):
         raise Unsupported("OffsetFaces signed distance is unavailable or non-finite")
+    try:
+        points = [units.point3_mm(f.pointOnFace) for f in faces]
+    except RuntimeError:
+        raise Unsupported("OffsetFaces selected input faces have no evaluated points before the feature") from None
+    if any(not math.isfinite(v) for p in points for v in p):
+        raise Unsupported("OffsetFaces selected input face points are non-finite")
     return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
-            "distance_mm": units.cm_to_mm(distance),
-            "faces": [units.point3_mm(f.pointOnFace) for f in faces]}
+            "distance_mm": units.cm_to_mm(distance), "faces": points}
 
 
 def _required(feature, key):
