@@ -318,8 +318,9 @@ def test_a_joint_that_stays_turned_is_named_and_the_design_not_called_unchanged(
             if not getattr(self, "jammed", False):
                 super().__setattr__(name, value)
 
-    warnings = _guarded(NS(isModified=False, name="Saved"), jam, Motion(rotationValue=0.5))["warnings"]
-    assert warnings == [runner.UNRESTORED + "Hinge"]
+    model = _guarded(NS(isModified=False, name="Saved"), jam, Motion(rotationValue=0.5))
+    assert runner.UNRESTORED + "Hinge" in model["error"]
+    assert "Undo in Fusion" in model["error"]
 
 
 def test_an_export_that_fails_still_names_what_stayed_moved():

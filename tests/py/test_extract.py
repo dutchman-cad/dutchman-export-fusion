@@ -819,9 +819,14 @@ def test_fusion_equal_chamfer_matches_shared_model():
 ])
 def test_new_readers_refuse_unrepresentable_options(feature):
     design, _ = box_design([fakes.timeline_object(feature, 'NamedEdit')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'unsupported'
-    assert entry['reason']
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    if feature.objectType.split('::')[-1] in ('Joint', 'AsBuiltJoint'):
+        assert entry['kind'] == 'extrude'
+        assert any('NamedEdit' in note and 'skipped' in note for note in model['warnings'])
+    else:
+        assert entry['kind'] == 'unsupported'
+        assert entry['reason']
 
 
 def test_timeline_uses_only_count_and_item():

@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Continue past refused features and joints, preserve available stored geometry, and show a grouped export report with a copy option.
+
 ### Documentation
 
 - Explain why Fusion can show a save prompt after an export: reading the design steps its timeline back and forth, and the add-in can't clear Fusion's modified mark.
