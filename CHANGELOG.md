@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Hide stored-geometry placements by occurrence path and name unnamed imported STEP solids so individual hidden bodies can be hidden.
+- Export extrudes whose profile is several flat faces in one plane. Holes and shared edges are kept. A curved face, or faces in different planes, are refused with that reason.
 
 - Export Delete Face input face picks and explicit healing through SolidCraft `face.delete`; refuse unavailable selections or healing settings.
 

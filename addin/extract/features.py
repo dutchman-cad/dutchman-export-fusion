@@ -239,7 +239,7 @@ def _profile_frame(profile):
     from .wire import cross
     plane = profile.geometry
     if type_name(plane) != "Plane":
-        raise Unsupported("the profile is a BRepFace that isn't planar")
+        raise Unsupported("a profile face is curved")
     n = geometry.normalize(units.vector3(plane.normal))
     if getattr(profile, "isParamReversed", False):
         n = [-v for v in n]
@@ -249,9 +249,9 @@ def _profile_frame(profile):
     return plane.origin, vector(x), vector(y), vector(n)
 
 
-def _face_profile(face, tid):
+def _face_profile(face, tid, frame=None, sketch=None):
     """Snapshot trimmed input loops as exact planar sketch curves."""
-    origin, x, y, normal = _profile_frame(face)
+    origin, x, y, normal = frame or _profile_frame(face)
     o = units.point3_mm(origin)
     x, y, n = map(units.vector3, (x, y, normal))
     def project(point):
@@ -259,7 +259,7 @@ def _face_profile(face, tid):
         if abs(geometry.dot(delta, n)) > 1e-6:
             raise Unsupported("model face profile boundary leaves its plane")
         return [geometry.dot(delta, axis) for axis in (x, y)]
-    sketch = dict(kind="sketch", id=tid + "_profile", name="Model face profile",
+    sketch = sketch if sketch is not None else dict(kind="sketch", id=tid + "_profile", name="Model face profile",
                   suppressed=False, plane=dict(origin=o, x_dir=x, y_dir=y),
                   lines=[], arcs=[], circles=[], points=[])
     loops = []
@@ -340,9 +340,44 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     face_sketch = None
     profiles = items(feature.profile)
     if any(type_name(p) == "BRepFace" for p in profiles):
-        if len(profiles) != 1:
-            raise Unsupported("model face profile requires a single planar face")
-        face_sketch, refs = _face_profile(profiles[0], tid)
+        if any(type_name(p) != "BRepFace" for p in profiles):
+            raise Unsupported("model face profile mixes faces and sketch profiles")
+        # All regions use the first face's frame, including oppositely oriented faces.
+        frames = [_profile_frame(p) for p in profiles]
+        frame = frames[0]
+        origin, _x, _y, normal = frame
+        n = units.vector3(normal)
+        refs = []
+        for face, other in zip(profiles, frames):
+            delta = [a-b for a, b in zip(units.point3_mm(other[0]), units.point3_mm(origin))]
+            if (abs(abs(geometry.dot(n, units.vector3(other[3]))) - 1) > 1e-8
+                    or abs(geometry.dot(delta, n)) > 1e-6):
+                raise Unsupported("the profile faces are not in one plane")
+            face_sketch, regions = _face_profile(face, tid, frame, face_sketch)
+            refs.extend(regions)
+        # Adjacent regions share sketch entities, as evaluated sketch profiles do.
+        aliases = {}
+        for kind in ("lines", "arcs", "circles"):
+            canonical = []
+            def signature(curve):
+                return {k: v for k, v in curve.items() if k != "id"}
+            for curve in face_sketch[kind]:
+                shape = signature(curve)
+                reverse = dict(shape)
+                if kind != "circles":
+                    reverse["start"], reverse["end"] = shape["end"], shape["start"]
+                if kind == "arcs":
+                    reverse["sweep_deg"] = -shape["sweep_deg"]
+                same = next((old for old in canonical
+                             if signature(old) in (shape, reverse)), None)
+                if same is None:
+                    canonical.append(curve)
+                else:
+                    aliases[curve["id"]] = same["id"]
+            face_sketch[kind] = canonical
+        for region in refs:
+            for loop in region["loops"]:
+                loop["curves"] = [aliases.get(c, c) for c in loop["curves"]]
         sketch_id = face_sketch["id"]
         ctx.warn("Extrude profile captured from a model face")
     else:

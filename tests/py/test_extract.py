@@ -2526,7 +2526,7 @@ def test_nonplanar_model_face_extrude_refuses():
     design, _ = box_design([fakes.timeline_object(feature, 'Face extrusion')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
-    assert "isn't planar" in entry['reason']
+    assert "a profile face is curved" in entry['reason']
 
 
 @pytest.mark.parametrize('key', ['inputFaces', 'inputEntities', 'entities'])
@@ -2674,3 +2674,37 @@ def test_delete_faces_without_a_readable_heal_setting_heal(attrs):
     entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
     assert entry["kind"] == "delete_faces"
     assert entry["heal"] is True
+
+
+@pytest.mark.parametrize('separation', [0, 2])
+@pytest.mark.parametrize('offset,normal,reason', [
+    (0, (0, 0, -1), None),
+    (1, (0, 0, 1), 'the profile faces are not in one plane'),
+    (0, (0, 1, 0), 'the profile faces are not in one plane'),
+])
+def test_multiple_model_faces_use_common_frame(offset, normal, reason, separation):
+    def face(vertices, z, n):
+        return obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, z), normal=pt(*n)),
+                   loops=[obj('BRepLoop', isOuter=True, edges=[
+                       obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(*a, z), endPoint=pt(*b, z)))
+                       for a, b in zip(vertices, vertices[1:] + vertices[:1])])])
+    a = face([(0, 0), (1, 0), (1, 1), (0, 1)], 0, (0, 0, 1))
+    b = face([(1+separation, 0), (2+separation, 0),
+              (2+separation, 1), (1+separation, 1)], offset, normal)
+    a.loops.append(obj('BRepLoop', isOuter=False, edges=[obj('BRepEdge', geometry=obj(
+        'Circle3D', center=pt(.5, .5, 0), normal=pt(0, 0, 1), radius=.1))]))
+    feature = obj('ExtrudeFeature', profile=[a, b], operation=0,
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(.5)))
+    design, _ = box_design([fakes.timeline_object(feature, 'Synthetic extrusion')])
+    model = extract_design(fakes.fake_app(), design)
+    if reason:
+        assert reason in model['timeline'][-1]['reason']
+        return
+    sketch, entry = model['timeline'][-2:]
+    assert len(entry['profiles']) == 2
+    assert len(sketch['lines']) == (8 if separation else 7)
+    assert entry['profiles'][0]['loops'][1]['outer'] is False
+    assert len(sketch['circles']) == 1
+    picks = [set(p['loops'][0]['curves']) for p in entry['profiles']]
+    assert len(picks[0] & picks[1]) == (0 if separation else 1)
+    validate(model)
