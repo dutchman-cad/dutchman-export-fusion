@@ -4,13 +4,14 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export extrudes whose profile is a flat model face, and offset faces whose chosen faces Fusion provides; otherwise the feature is still refused with the reason.
+- Continue past refused features and joints, preserve available stored geometry, and show a grouped export report with a copy option.
+
 ### Documentation
 
 - Explain why Fusion can show a save prompt after an export: reading the design steps its timeline back and forth, and the add-in can't clear Fusion's modified mark.
 
 ### Fixed
-
-- Capture planar model-face extrude profiles with outer and inner loops, and read explicit offset-face input selections with signed distances; retain specific refusals when exact inputs are unavailable.
 
 - Keep stored geometry and feature refusal notes for assembly parts, with separate sidecars for each referenced document.
 

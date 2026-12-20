@@ -71,11 +71,13 @@ def extract_assembly(app, design):
     def collect(entries, owner_root):
         for entry in entries:
             if getattr(entry, 'isGroup', False):
+                notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
                 continue
             try:
                 entity = entry.entity
                 kind = type_name(entity)
                 if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
+                    notes.append(f"Info: {owner_root.name}/{entry.name}: {kind} timeline item skipped; placements and joints read separately")
                     continue
                 if kind == 'MirrorFeature':
                     selections = items(entity.inputEntities)
@@ -151,7 +153,21 @@ def extract_assembly(app, design):
                                 userParameters=getattr(source, 'userParameters', []),
                                 allParameters=getattr(source, 'allParameters', []))
         proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
-        documents[did] = _extract_part(app, proxy, read_only=read_only)
+        try:
+            documents[did] = _extract_part(app, proxy, read_only=read_only)
+        except Exception as exc:
+            from .common import Context
+            from .features import extract_base
+            ctx = Context()
+            try:
+                stored = extract_base(SimpleNamespace(bodies=component.bRepBodies,
+                    parentComponent=component), 'stored', str(component.name), False, ctx)
+                history, outcome = [stored], 'kept as stored geometry'
+            except Exception as stored_error:
+                history, outcome = [], f'left native: {stored_error}'
+            documents[did] = dict(schema=MODEL_SCHEMA, source={}, units='mm',
+                parameters=[], timeline=history, bodies=[],
+                warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
         documents[did]['source']['document'] = str(component.name)
         if read_only:
             documents[did]['source']['linked'] = True
@@ -194,7 +210,7 @@ def extract_assembly(app, design):
                         raise ValueError('nested-component joint frames require placement context')
                     joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
                 except Exception as exc:
-                    refusals.append(f"{component.name}/{joint.name}: origin frames, limits and offsets: {exc}")
+                    notes.append(f"Info: {component.name}/{joint.name}: origin frames, limits and offsets: {exc}; skipped")
         for joint_origin in items(getattr(component, 'jointOrigins', None)):
             # A joint origin is the frame joints reference; derive it once so one that cannot be
             # read exactly is still refused by name.
@@ -202,7 +218,7 @@ def extract_assembly(app, design):
                 from .joints import origin
                 origin(joint_origin, SimpleNamespace(name=component.name))
             except Exception as exc:
-                refusals.append(f"{component.name}/{joint_origin.name}: JointOrigin frame: {exc}")
+                notes.append(f"Info: {component.name}/{joint_origin.name}: JointOrigin frame: {exc}; skipped")
 
     # Reading a part rolls the timeline back, and that puts posed joints back to rest. So every
     # placement and joint is read first, and the parts afterwards.
@@ -237,7 +253,8 @@ def extract_assembly(app, design):
                 else:
                     parts.append((occurrence, row, child))
             except Exception as exc:
-                refusals.append(f"Occurrence {occurrence.name}: {exc}")
+                rows.remove(row)
+                refusals.append(f"{component.name}/Occurrence {occurrence.name}: {exc}; left native")
         return rows
 
     occurrences = contents(root, set())

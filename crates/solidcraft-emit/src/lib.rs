@@ -1607,12 +1607,6 @@ fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
 
 fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
-    if !refusals.is_empty() {
-        return Err(format!(
-            "assembly relationships refused: {}",
-            serde_json::to_string(&refusals).unwrap()
-        ));
-    }
     struct PartBodies {
         named: Vec<String>,
         hidden: Vec<String>,
@@ -1934,7 +1928,11 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         parameters: HashMap::new(),
         copies: HashMap::new(),
         commands: Vec::new(),
-        warnings: Vec::new(),
+        warnings: refusals
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|note| format!("Info: {note}; skipped"))
+            .collect(),
         sidecars: Vec::new(),
         infos: Vec::new(),
         next: 0,
@@ -1969,118 +1967,126 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         .commands
         .push(cmd("component.activate", json!({"component":"root"})));
     for joint in arr_of(assembly, "joints") {
-        let name = need_str(joint, "name", "joint")?;
-        let kind = need_str(joint, "type", name)?;
-        if ![
-            "rigid",
-            "revolute",
-            "slider",
-            "cylindrical",
-            "pin_slot",
-            "planar",
-            "ball",
-        ]
-        .contains(&kind)
-        {
-            return Err(format!("{name}: unsupported joint type {kind}"));
-        }
-        let mut origins = Vec::new();
-        for side in ["a", "b"] {
-            let mut origin = joint[side].clone();
-            let source = need_str(&origin, "occurrence", name)?;
-            let target = builder
-                .occurrences
-                .get(source)
-                .ok_or_else(|| format!("{name}: missing or suppressed occurrence {source}"))?;
-            for key in ["point", "x", "z"] {
-                let v = origin[key]
-                    .as_array()
-                    .ok_or_else(|| format!("{name}: missing origin {key}"))?;
-                if v.len() != 3
-                    || v.iter()
-                        .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
-                {
-                    return Err(format!("{name}: invalid origin {key}"));
-                }
-            }
-            let x: Vec<f64> = origin["x"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect();
-            let z: Vec<f64> = origin["z"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect();
-            if (x.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
-                || (z.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
-                || x.iter().zip(&z).map(|(a, b)| a * b).sum::<f64>().abs() > 1e-7
+        let result = (|| -> Result<(), String> {
+            let name = need_str(joint, "name", "joint")?;
+            let kind = need_str(joint, "type", name)?;
+            if ![
+                "rigid",
+                "revolute",
+                "slider",
+                "cylindrical",
+                "pin_slot",
+                "planar",
+                "ball",
+            ]
+            .contains(&kind)
             {
-                return Err(format!("{name}: origin axes must be orthonormal"));
+                return Err(format!("{name}: unsupported joint type {kind}"));
             }
-            origin["occurrence"] = json!(target);
-            origins.push(origin);
-        }
-        let as_built = joint["as_built"]
-            .as_bool()
-            .ok_or_else(|| format!("{name}: missing as_built"))?;
-        if let Some(limits) = joint.get("limits") {
-            let expected = match kind {
-                "rigid" => 0,
-                "revolute" | "slider" => 1,
-                "cylindrical" | "pin_slot" => 2,
-                _ => 3,
-            };
-            let limits = limits
-                .as_array()
-                .ok_or_else(|| format!("{name}: invalid limits"))?;
-            if limits.len() != expected {
-                return Err(format!("{name}: wrong number of limit channels"));
-            }
-            for bounds in limits {
-                if bounds.is_null() {
-                    continue;
+            let mut origins = Vec::new();
+            for side in ["a", "b"] {
+                let mut origin = joint[side].clone();
+                let source = need_str(&origin, "occurrence", name)?;
+                let target = builder
+                    .occurrences
+                    .get(source)
+                    .ok_or_else(|| format!("{name}: missing or suppressed occurrence {source}"))?;
+                for key in ["point", "x", "z"] {
+                    let v = origin[key]
+                        .as_array()
+                        .ok_or_else(|| format!("{name}: missing origin {key}"))?;
+                    if v.len() != 3
+                        || v.iter()
+                            .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
+                    {
+                        return Err(format!("{name}: invalid origin {key}"));
+                    }
                 }
-                let bounds = bounds
+                let x: Vec<f64> = origin["x"]
                     .as_array()
-                    .ok_or_else(|| format!("{name}: invalid limit bounds"))?;
-                if bounds.len() != 2
-                    || bounds
-                        .iter()
-                        .any(|v| v.as_f64().map_or(true, |v| !v.is_finite()))
-                    || bounds[0].as_f64().unwrap() > bounds[1].as_f64().unwrap()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect();
+                let z: Vec<f64> = origin["z"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect();
+                if (x.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
+                    || (z.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
+                    || x.iter().zip(&z).map(|(a, b)| a * b).sum::<f64>().abs() > 1e-7
                 {
-                    return Err(format!("{name}: invalid limit bounds"));
+                    return Err(format!("{name}: origin axes must be orthonormal"));
+                }
+                origin["occurrence"] = json!(target);
+                origins.push(origin);
+            }
+            let as_built = joint["as_built"]
+                .as_bool()
+                .ok_or_else(|| format!("{name}: missing as_built"))?;
+            if let Some(limits) = joint.get("limits") {
+                let expected = match kind {
+                    "rigid" => 0,
+                    "revolute" | "slider" => 1,
+                    "cylindrical" | "pin_slot" => 2,
+                    _ => 3,
+                };
+                let limits = limits
+                    .as_array()
+                    .ok_or_else(|| format!("{name}: invalid limits"))?;
+                if limits.len() != expected {
+                    return Err(format!("{name}: wrong number of limit channels"));
+                }
+                for bounds in limits {
+                    if bounds.is_null() {
+                        continue;
+                    }
+                    let bounds = bounds
+                        .as_array()
+                        .ok_or_else(|| format!("{name}: invalid limit bounds"))?;
+                    if bounds.len() != 2
+                        || bounds
+                            .iter()
+                            .any(|v| v.as_f64().map_or(true, |v| !v.is_finite()))
+                        || bounds[0].as_f64().unwrap() > bounds[1].as_f64().unwrap()
+                    {
+                        return Err(format!("{name}: invalid limit bounds"));
+                    }
                 }
             }
-        }
-        let mut params = json!({"name":name,"type":kind,"a":origins[0],"b":origins[1]});
-        if as_built {
-            params["a"] = origins[0]["occurrence"].clone();
-            params["b"] = origins[1]["occurrence"].clone();
-            params["at"] = origins[0].clone();
-        }
-        for key in [
-            "limits", "values", "offset", "offset_x", "offset_y", "angle", "flip",
-        ] {
-            if let Some(value) = joint.get(key) {
-                if as_built && key != "limits" {
-                    return Err(format!("{name}: as-built joint cannot carry {key}"));
-                }
-                params[key] = value.clone();
-            }
-        }
-        builder.commands.push(cmd(
+            let mut params = json!({"name":name,"type":kind,"a":origins[0],"b":origins[1]});
             if as_built {
-                "joint.as_built"
-            } else {
-                "joint.create"
-            },
-            params,
-        ));
+                params["a"] = origins[0]["occurrence"].clone();
+                params["b"] = origins[1]["occurrence"].clone();
+                params["at"] = origins[0].clone();
+            }
+            for key in [
+                "limits", "values", "offset", "offset_x", "offset_y", "angle", "flip",
+            ] {
+                if let Some(value) = joint.get(key) {
+                    if as_built && key != "limits" {
+                        return Err(format!("{name}: as-built joint cannot carry {key}"));
+                    }
+                    params[key] = value.clone();
+                }
+            }
+            builder.commands.push(cmd(
+                if as_built {
+                    "joint.as_built"
+                } else {
+                    "joint.create"
+                },
+                params,
+            ));
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            builder
+                .warnings
+                .push(format!("Info: joint {}: {reason}; skipped", joint["name"]));
+        }
     }
     let mut script = json!({"commands":builder.commands});
     if !builder.hidden_placements.is_empty() {
@@ -2623,16 +2629,6 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         if let Err(reason) = result {
             commands.truncate(checkpoint);
             named_bodies = body_checkpoint;
-            if model
-                .get("require_complete_timeline")
-                .and_then(Value::as_bool)
-                == Some(true)
-                || reason.contains("two-sided extrusion extents must have opposite directions")
-                || reason.contains("extrude_new_body_result_unverified")
-                || reason.contains("zero coil axis")
-            {
-                return Err(format!("{name}: {reason}"));
-            }
             warnings.push(format!("{kind} {name}: {reason}; skipped"));
         } else {
             for c in &commands[checkpoint..] {
@@ -2721,6 +2717,18 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn relationship_refusals_and_bad_joints_do_not_abort() {
+        let model = json!({"schema": MODEL_SCHEMA, "assembly": {
+            "documents": {}, "occurrences": [],
+            "refusals": ["Component A/item: unavailable", "Component B/item: unreadable"],
+            "joints": [{"name": "broken", "type": "unknown"}]
+        }});
+        let result = emit(&model).unwrap();
+        assert_eq!(result.warnings.len(), 3);
+        assert!(result.warnings.iter().any(|note| note.contains("broken")));
+    }
 
     #[test]
     fn referenced_refusals_keep_sidecars_and_other_part_history() {

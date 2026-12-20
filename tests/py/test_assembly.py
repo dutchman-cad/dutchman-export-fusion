@@ -145,10 +145,11 @@ def test_named_joint_origin_and_placement_refusals():
     leaf.joints = [fakes.obj('Joint', name='Hinge')]
     leaf.jointOrigins = [fakes.obj('JointOrigin', name='Pin origin')]  # no readable frame
     design.rootComponent.occurrences[0].transform2 = NS(asArray=lambda: [1]*16)
-    a = extract_design(fakes.fake_app(), design)['assembly']
+    model = extract_design(fakes.fake_app(), design)
+    a = model['assembly']
     assert any('Block:1' in r for r in a['refusals'])
-    assert any('Hinge' in r and 'limits and offsets' in r for r in a['refusals'])
-    assert sum('Pin origin' in r for r in a['refusals']) == 1
+    assert any('Hinge' in r and 'limits and offsets' in r for r in model['warnings'])
+    assert sum('Pin origin' in r for r in model['warnings']) == 1
 
 
 def test_visibility_suppression_and_cycles():
