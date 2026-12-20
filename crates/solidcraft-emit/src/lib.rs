@@ -2737,13 +2737,11 @@ mod refusal_tests {
                 "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0], "grounded":false, "visible":true
             })
         };
+        let mut copy = placement("first");
+        copy["name"] = json!("first copy");
         let model = json!({"schema":MODEL_SCHEMA, "assembly":{
             "documents":{"first":refused, "second":base},
-            "occurrences":[placement("first"),placement("second"),{
-                let mut copy = placement("first");
-                copy["name"] = json!("first copy");
-                copy
-            }],
+            "occurrences":[placement("first"),placement("second"),copy],
             "refusals":[]
         }});
         let result = emit(&model).unwrap_or_else(|error| panic!("emit refused: {error}"));
