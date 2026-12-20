@@ -188,6 +188,7 @@ def extract_timeline(design, ctx):
 
 def _extract_part(app, design, *, read_only=False):
     """Return the neutral model of `design` as a dict."""
+    from .common import items
     ctx = Context()
     ctx.design = design
     ctx.read_only = read_only
@@ -218,6 +219,10 @@ def _extract_part(app, design, *, read_only=False):
         # Never replay a partial feature history alongside the evaluated final shape.
         if stored:
             timeline = stored
+    for component in items(design.allComponents):
+        for mesh in features.extract_meshes(component, ctx):
+            timeline.append(mesh)
+            bodies.append({"name": mesh["body_name"], "visible": mesh["visible"], "kind": "mesh"})
     try:
         document = str(app.activeDocument.name)
     except Exception:

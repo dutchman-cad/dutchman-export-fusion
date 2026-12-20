@@ -1345,7 +1345,7 @@ fn assembly_volume(assembly: &Value, items: &[Value], depth: usize) -> Result<f6
             let bodies = source["bodies"]
                 .as_array()
                 .ok_or("assembly volume: missing bodies")?;
-            for body in bodies {
+            for body in bodies.iter().filter(|b| str_of(b, "kind") != Some("mesh")) {
                 let volume = need_num(body, "volume_mm3", "assembly volume")?;
                 if !volume.is_finite() || volume < 0.0 {
                     return Err("assembly volume: invalid part volume".into());
@@ -1838,16 +1838,25 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         for sidecar in &emitted.sidecars {
                             let path = format!("document-{id}/{}", sidecar.path);
                             let body_name = qualified(&sidecar.body_name);
-                            let (head, solid) = sidecar
-                                .text
-                                .split_once("MANIFOLD_SOLID_BREP(")
-                                .ok_or("sidecar missing certified solid")?;
-                            let old = format!("'{}',", sidecar.body_name.replace('\'', "''"));
-                            let new = format!("'{}',", body_name.replace('\'', "''"));
-                            let text = format!(
-                                "{head}MANIFOLD_SOLID_BREP({}",
-                                solid.replacen(&old, &new, 1)
-                            );
+                            let text = if sidecar.path.ends_with(".obj") {
+                                let (_, geometry) = sidecar
+                                    .text
+                                    .split_once('\n')
+                                    .ok_or("mesh missing object label")?;
+                                format!("o {body_name}\n{geometry}")
+                            } else {
+                                let (head, solid) = sidecar
+                                    .text
+                                    .split_once("MANIFOLD_SOLID_BREP(")
+                                    .ok_or("sidecar missing certified solid")?;
+                                let old = format!("'{}',", sidecar.body_name.replace('\'', "''"));
+                                let new = format!("'{}',", body_name.replace('\'', "''"));
+                                let text = format!(
+                                    "{head}MANIFOLD_SOLID_BREP({}",
+                                    solid.replacen(&old, &new, 1)
+                                );
+                                text
+                            };
                             self.sidecars.push(Sidecar {
                                 path: path.clone(),
                                 text,
@@ -1855,8 +1864,12 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             });
                             for (source, command) in source_commands.iter().zip(commands.iter_mut())
                             {
-                                if source.get("command").and_then(Value::as_str)
-                                    == Some("file.insert_step")
+                                if source
+                                    .get("command")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|id| {
+                                        matches!(id, "file.insert_step" | "file.insert_mesh")
+                                    })
                                     && source
                                         .get("params")
                                         .and_then(|p| p.get("path"))
@@ -2210,7 +2223,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             let bodies = arr_of(model, "bodies");
             if !bodies.is_empty() {
                 let mut expected = 0.0;
-                for body in bodies {
+                for body in bodies.iter().filter(|b| str_of(b, "kind") != Some("mesh")) {
                     expected += need_num(body, "volume_mm3", "assembly volume")?;
                     if let Some(bounds) = body.get("range_box_mm") {
                         for key in ["min", "max"] {
@@ -2720,6 +2733,34 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         );
                     }
                 }
+                "base_mesh" => {
+                    let body = need_str(item, "body_name", "mesh")?;
+                    if body.is_empty() || body.contains(['\n', '\r']) || named_bodies.contains(body)
+                    {
+                        return Err(format!(
+                            "{name}: mesh body name is empty, multiline or already used"
+                        ));
+                    }
+                    let geometry = need_str(item, "obj_text", "mesh")?;
+                    let path = format!("mesh-{index}.obj");
+                    commands.push(cmd(
+                        "file.insert_mesh",
+                        json!({
+                            "path":path, "name":format!("__mesh_{index}"), "units":"mm"
+                        }),
+                    ));
+                    commands.push(cmd(
+                        "component.move_bodies",
+                        json!({"bodies":[body],"component":"root"}),
+                    ));
+                    commands.push(cmd("component.activate", json!({"component":"root"})));
+                    sidecars.push(Sidecar {
+                        path,
+                        text: format!("o {body}\n{geometry}"),
+                        body_name: body.into(),
+                    });
+                    named_bodies.insert(body.into());
+                }
                 "base_step" => {
                     let (steps, files) = base_steps(item, index)?;
                     for file in &files {
@@ -2837,6 +2878,48 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    fn mesh_part() -> Value {
+        json!({"schema":MODEL_SCHEMA,"timeline":[{"kind":"base_mesh", "name":"Mesh",
+            "body_name":"Mesh", "obj_text":"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"}],
+            "bodies":[{"name":"Mesh","kind":"mesh","visible":false}]})
+    }
+
+    #[test]
+    fn hidden_mesh_is_named_and_hidden() {
+        let emitted = emit(&mesh_part()).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        assert!(emitted.infos.is_empty());
+        assert_eq!(emitted.named_bodies, vec!["Mesh"]);
+        assert!(emitted.sidecars[0].text.starts_with("o Mesh\n"));
+        assert!(arr_of(&emitted.script, "commands")
+            .iter()
+            .any(|c| c["command"] == "browser.visibility"
+                && c["params"]["items"] == json!(["Mesh"])
+                && c["params"]["visible"] == false));
+        assert!(arr_of(&emitted.script, "commands")
+            .iter()
+            .any(|c| c["command"] == "file.insert_mesh"));
+    }
+
+    #[test]
+    fn assembly_mesh_label_matches_qualified_visibility() {
+        let model = json!({"schema":MODEL_SCHEMA,"assembly":{"documents":{"part":mesh_part()},
+            "occurrences":[{"name":"Placed", "document":"part", "visible":true,
+                "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0]}]}});
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        assert!(emitted.infos.is_empty(), "{:?}", emitted.infos);
+        let sidecar = &emitted.sidecars[0];
+        assert!(sidecar.path.starts_with("document-1/mesh-"));
+        assert!(sidecar
+            .text
+            .starts_with(&format!("o {}\n", sidecar.body_name)));
+        assert!(arr_of(&emitted.script, "commands")
+            .iter()
+            .any(|c| c["command"] == "browser.visibility"
+                && c["params"]["items"] == json!([sidecar.body_name])));
+    }
 
     #[test]
     fn relationship_refusals_and_bad_joints_do_not_abort() {

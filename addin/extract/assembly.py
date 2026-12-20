@@ -242,7 +242,7 @@ def extract_assembly(app, design):
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
                 nested = contents(child, ancestry | {key}, True)
-                has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None)))
+                has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None))) or bool(items(getattr(child, 'meshBodies', None)))
                 if nested:
                     row['children'] = nested
                     if has_part:
@@ -263,7 +263,7 @@ def extract_assembly(app, design):
             row['document'] = definition(child)
         except Exception as exc:
             refusals.append(f"Occurrence {occurrence.name}: {exc}")
-    if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)):
+    if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)) or items(getattr(root, 'meshBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),

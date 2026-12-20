@@ -2442,3 +2442,30 @@ def extract_sheet_hem(feature, tid, name, suppressed, ctx):
         points.append(units.point3_mm(edge.pointOnEdge))
     return _native_item(tid, name, suppressed, 'sheet_hem',
                         dict(name=name, edges=points, length=length, gap=gap, flip=bool(flip)))
+
+
+def extract_meshes(component, ctx):
+    """Keep each mesh independently addressable, including hidden meshes."""
+    out = []
+    for index, body in enumerate(items(getattr(component, "meshBodies", None))):
+        try:
+            mesh = body.mesh
+            vertices = items(mesh.nodeCoordinates)
+            indices = list(mesh.nodeIndices)
+            if not vertices or not indices or len(indices) % 3:
+                raise Unsupported("mesh has no complete triangles")
+            lines = []
+            for vertex in vertices:
+                lines.append("v " + " ".join(str(v) for v in units.point3_mm(vertex)))
+            for start in range(0, len(indices), 3):
+                face = indices[start:start + 3]
+                if any(i < 0 or i >= len(vertices) for i in face):
+                    raise Unsupported("mesh triangle index is out of range")
+                lines.append("f " + " ".join(str(i + 1) for i in face))
+            out.append({"kind": "base_mesh", "name": str(body.name),
+                        "id": f"mesh{index}", "body_name": str(body.name),
+                        "visible": bool(getattr(body, "isLightBulbOn", True)),
+                        "obj_text": "\n".join(lines) + "\n"})
+        except Exception as exc:
+            ctx.warn(f"{getattr(body, 'name', 'mesh')}: mesh unavailable: {exc}; left native")
+    return out

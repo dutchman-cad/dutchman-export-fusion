@@ -267,10 +267,7 @@
     "body": {
       "type": "object",
       "required": [
-        "name",
-        "volume_mm3",
-        "area_mm2",
-        "center_of_mass_mm"
+        "name"
       ],
       "properties": {
         "name": {
@@ -300,7 +297,29 @@
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "mesh"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {},
+          "else": {
+            "required": [
+              "volume_mm3",
+              "area_mm2",
+              "center_of_mass_mm"
+            ]
+          }
+        }
+      ]
     },
     "timelineItem": {
       "type": "object",
@@ -357,7 +376,8 @@
             "rib",
             "web",
             "sheet_unfold",
-            "sheet_refold"
+            "sheet_refold",
+            "base_mesh"
           ]
         },
         "suppressed": {
@@ -512,6 +532,26 @@
         },
         {
           "$ref": "#/$defs/sheet_refold"
+        },
+        {
+          "type": "object",
+          "required": [
+            "body_name",
+            "obj_text"
+          ],
+          "properties": {
+            "kind": {
+              "const": "base_mesh"
+            },
+            "body_name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "obj_text": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       ]
     },
@@ -1656,13 +1696,25 @@
     },
     "delete_faces": {
       "type": "object",
-      "required": ["kind", "faces", "heal"],
+      "required": [
+        "kind",
+        "faces",
+        "heal"
+      ],
       "properties": {
-        "kind": {"const": "delete_faces"},
-        "heal": {"type": "boolean"},
+        "kind": {
+          "const": "delete_faces"
+        },
+        "heal": {
+          "type": "boolean"
+        },
         "faces": {
-          "type": "array", "minItems": 1, "maxItems": 4096,
-          "items": {"$ref": "#/$defs/point3"}
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
         }
       }
     },
