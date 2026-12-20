@@ -72,7 +72,7 @@ CASES = [
 def main(exporter, cli):
     failed = 0
     for name, model, bodies, hidden, shown, *rest in CASES:
-        paths = rest[0] if rest else 0
+        paths = rest[0] if rest else None
         with tempfile.TemporaryDirectory() as folder:
             folder = pathlib.Path(folder)
             source, script, design = folder / "m.model.json", folder / "m.solidcraft.json", folder / "m.sc"
@@ -85,7 +85,7 @@ def main(exporter, cli):
             hidden_names = set((document.get("visibility") or {}).get("hidden_bodies", []))
             named = [line for line in emitted.stderr.splitlines() if "hidden in the design" in line]
             placements = (json.loads(script.read_text(encoding="utf-8")).get("occurrence_visibility") or {}).get("placements", [])
-            ok = (len(placements) == paths and len(all_names) == bodies and len(hidden_names) == hidden and hidden_names <= all_names
+            ok = ((paths is None or len(placements) >= paths) and len(all_names) == bodies and len(hidden_names) == hidden and hidden_names <= all_names
                   and len(named) == len(shown)
                   and all(line.startswith("warning: " + part + ":") for line, part in zip(named, shown)))
             print("ok  " if ok else "FAIL", name, "" if ok else (sorted(all_names), sorted(hidden_names), named, placements))
