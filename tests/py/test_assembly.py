@@ -68,6 +68,49 @@ def test_captured_positions_skipped_without_changing_model():
     assert design.timeline.markerPosition == original_marker
 
 
+@pytest.mark.parametrize('separate_component', [False, True])
+def test_component_mirror_exports_evaluated_occurrences(separate_component):
+    design, leaf = assembly_design()
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    if separate_component:
+        mirrored = copy.deepcopy(leaf)
+        mirrored.name, mirrored.entityToken = 'Mirrored', 'mirrored'
+        design.allComponents.append(mirrored)
+        design.rootComponent.occurrences[1].component = mirrored
+        for entry in list(entries):
+            mirrored_entry = copy.deepcopy(entry)
+            mirrored_entry.entity.parentComponent = mirrored
+            entries.append(mirrored_entry)
+        design.timeline = fakes.Timeline(entries)
+    expected = extract_design(fakes.fake_app(), design)
+    mirror = fakes.obj('MirrorFeature', inputEntities=[
+        fakes.obj('Occurrence', component=leaf)])
+    # No owner or plane is needed for an assembly creation record.
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(mirror, 'MirrorComponents')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    expected['warnings'] = [
+        'Info: MirrorComponents: mirror of components skipped; the mirrored components are exported as their own parts']
+    assert model == expected
+    assert model['assembly']['refusals'] == []
+    assert len(model['assembly']['documents']) == (2 if separate_component else 1)
+    assert all(part['bodies'] for part in model['assembly']['documents'].values())
+
+
+def test_mixed_component_body_mirror_still_refused():
+    design, leaf = assembly_design()
+    mirror = fakes.obj('MirrorFeature', parentComponent=leaf,
+                       mirrorPlane=NS(geometry=NS(origin=fakes.pt(0, 0, 0), normal=fakes.pt(1, 0, 0))),
+                       inputEntities=[fakes.obj('Occurrence', component=leaf),
+                                      fakes.obj('BRepBody', name='Body1')])
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(mirror, 'MixedMirror')])
+    model = extract_design(fakes.fake_app(), design)
+    part = next(iter(model['assembly']['documents'].values()))
+    assert any('mirror requires all bodies or all features' in warning for warning in part['warnings'])
+    assert not any('mirror of components skipped' in warning for warning in model['warnings'])
+
+
 def test_unreadable_captured_position_keeps_warning():
     class UnreadableEntry:
         name = 'Position1'
