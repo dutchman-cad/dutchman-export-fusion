@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Explain Delete Face refusals explicitly: SolidCraft has no delete-face command yet; available stored geometry is retained.
+
 - Recover assembly occurrences and document failures independently, preserve multi-body evaluated geometry, and separate unique recovery counts from Info notices.
 
 - Continue past refused features and joints, preserve available stored geometry, and show a grouped export report with a copy option.

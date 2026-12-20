@@ -86,6 +86,30 @@ def test_suppressed_flag_is_carried():
     assert model["timeline"][1]["suppressed"] is True
 
 
+@pytest.mark.parametrize("suppressed", [False, True])
+def test_delete_faces_report_missing_command(suppressed):
+    from extract.common import Context
+    from extract.model import extract_timeline
+
+    entries = [fakes.timeline_object(obj("DeleteFaceFeature"), f"DeleteFace{i}")
+               for i in range(1, 4)]
+    for entry in entries:
+        entry.isSuppressed = suppressed
+    design, _ = box_design(entries)
+    ctx = Context()
+    timeline = extract_timeline(design, ctx)
+    refused = timeline[-3:]
+    assert len(refused) == 3
+    for entry in refused:
+        assert entry["kind"] == "unsupported"
+        assert entry["fusion_type"] == "DeleteFaceFeature"
+        assert entry["suppressed"] is suppressed
+        assert entry["reason"] == "SolidCraft has no delete-face command yet"
+    model = extract_design(fakes.fake_app(), design)
+    assert any("SolidCraft has no delete-face command yet" in warning
+               for warning in model["warnings"])
+
+
 def test_tapered_extrude_is_preserved():
     design, _ = box_design()
     design.timeline.item(1).entity.taperAngle = fakes.param(math.radians(5))

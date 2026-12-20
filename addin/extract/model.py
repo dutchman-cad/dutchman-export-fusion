@@ -156,9 +156,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 timeline.append(entry)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
-                entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
+                entry["reason"] = ("SolidCraft has no delete-face command yet"
+                                   if ftype == "DeleteFaceFeature" else
+                                   f"{ftype}: no geometry-preserving timeline translation is available")
                 timeline.append(entry)
-                ctx.warn(f"{name}: {ftype} is not supported yet")
+                if ftype == "DeleteFaceFeature":
+                    ctx.warn(f"{name}: {ftype}: {entry['reason']}")
+                else:
+                    ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
             # Most refusals already start with "<type> <name>: "; never repeat it.
