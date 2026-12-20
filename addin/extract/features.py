@@ -872,15 +872,34 @@ def extract_base(feature, tid, name, suppressed, ctx):
             # when that component contains exactly this base feature's body.
             component = feature.parentComponent
             component_bodies = items(getattr(component, "bRepBodies", None))
-            if len(bodies) != 1 or len(component_bodies) != 1 or token(component_bodies[0]) != token(body):
-                raise Unsupported("base feature STEP export requires an isolated single-body component")
+            temporary = None
+            base = None
             try:
+                if len(component_bodies) != 1 or token(component_bodies[0]) != token(body):
+                    import adsk.core
+                    import adsk.fusion
+                    design = component.parentDesign
+                    temporary = design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+                    isolated = temporary.component
+                    base = isolated.features.baseFeatures.add()
+                    base.startEdit()
+                    copied = adsk.fusion.TemporaryBRepManager.get().copy(body)
+                    stored_body = isolated.bRepBodies.add(copied, base)
+                    stored_body.name = str(body.name)
+                    base.finishEdit()
+                    base = None
+                    component = isolated
                 options = manager.createSTEPExportOptions(path, component)
                 exported = manager.execute(options)
-            except Exception:
-                raise Unsupported("base feature STEP export: Fusion rejected the component geometry") from None
-            if not exported:
-                raise Unsupported("base feature STEP export failed for the isolated component")
+                if not exported:
+                    raise Unsupported("base feature STEP export failed for the isolated component")
+            finally:
+                try:
+                    if base is not None:
+                        base.finishEdit()
+                finally:
+                    if temporary is not None:
+                        temporary.deleteMe()
             with open(path, encoding="utf-8") as stream:
                 payloads.append({"name": str(body.name), "step_text": stream.read()})
     return {"id": tid, "name": name, "kind": "base_step", "suppressed": suppressed,

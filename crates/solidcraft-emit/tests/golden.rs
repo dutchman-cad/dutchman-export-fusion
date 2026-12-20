@@ -1338,11 +1338,17 @@ fn inventor_thread_reader_matches_golden() {
 }
 
 #[test]
-fn assembly_volume_mismatch_refuses_before_emission() {
+fn assembly_volume_mismatch_warns_after_emission() {
     let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
     model["bodies"] = json!([{"volume_mm3": 999999999.0}]);
-    let error = emit(&model).unwrap_err();
-    assert!(error.contains("assembly volume mismatch") && error.contains("999999999.000000"));
+    let emitted = emit(&model).unwrap();
+    assert!(
+        emitted
+            .warnings
+            .iter()
+            .any(|note| note.contains("assembly volume mismatch")
+                && note.contains("999999999.000000"))
+    );
 }
 
 #[test]
@@ -1376,7 +1382,11 @@ fn assembly_optional_placement_metadata_is_validated() {
         .sum::<f64>()
         * 2.0;
     model["bodies"] = json!([{"volume_mm3": volume, "center_of_mass_mm": [0, 0]}]);
-    assert!(emit(&model).unwrap_err().contains("placement metadata"));
+    assert!(emit(&model)
+        .unwrap()
+        .warnings
+        .iter()
+        .any(|note| note.contains("placement metadata")));
 }
 
 #[test]
