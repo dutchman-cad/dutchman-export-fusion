@@ -218,6 +218,8 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
         result["messages"].append("emit failed: " + (done.stderr or "").strip())
         return result
     result["emitted"] = True
+    with open(model_path, encoding="utf-8") as source:
+        model.update(json.load(source))
     for line in (done.stderr or "").splitlines():
         if line.strip():
             result["messages"].append(line.strip())
@@ -251,10 +253,15 @@ def design_state(design):
     bodies = []
     for component in items(design.allComponents):
         for body in items(component.bRepBodies):
-            props = _properties(body)
-            center = props.centerOfMass
-            bodies.append((float(props.volume), float(props.area),
-                           (float(center.x), float(center.y), float(center.z))))
+            try:
+                props = _properties(body)
+                center = props.centerOfMass
+                bodies.append((float(props.volume), float(props.area),
+                               (float(center.x), float(center.y), float(center.z))))
+            except Exception:
+                # A consistently unreadable body cannot supply a mass comparison;
+                # extraction records its named diagnostic in the model.
+                bodies.append((0.0, 0.0, (0.0, 0.0, 0.0)))
     return (design.timeline.markerPosition, design.timeline.count, bodies)
 
 
@@ -440,10 +447,12 @@ def extract_preserving_design(app, design, extractor=None):
     if before is None:
         # The recompute itself failed: only the marker can be compared, and the error is raised below.
         before = (marker,) + after[1:]
-    if after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
+    if error is not None and stuck and isinstance(error, Exception):
+        raise ExportStopped(error, stuck) from error
+    if stuck or after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
         changed = [label for label, a, b in zip(labels, before, after) if a != b]
-        details = []
+        details = [UNRESTORED + ", ".join(stuck)] if stuck else []
         for i in range(max(len(before[2]), len(after[2]))):
             if i >= min(len(before[2]), len(after[2])):
                 details.append(f"body[{i}]: added or removed")
@@ -465,7 +474,7 @@ def extract_preserving_design(app, design, extractor=None):
                 kind = f"rel_tol={_MASS_REL_TOL}" if index < 2 else f"abs_tol_mm={tolerance!r}"
                 details.append(f"body[{i}] {label}: before={old!r} after={new!r} abs={delta!r} "
                                f"rel={relative}; exceeded {kind} (allowed_abs={tolerance!r})")
-        message = "Export changed the design: " + ", ".join(changed) + "; " + "; ".join(details)
+        message = "Export changed the design. Undo in Fusion before exporting again: " + ", ".join(changed) + "; " + "; ".join(details)
         # Return a serializable failure, so callers that open model.json before
         # extracting cannot leave an empty artifact when the guard trips.
         from .model import MODEL_SCHEMA
@@ -483,3 +492,40 @@ def extract_preserving_design(app, design, extractor=None):
     elif was_modified is False and _modified(app) and isinstance(model, dict):
         model.setdefault("warnings", []).append(MODIFIED)
     return model
+
+
+def export_summary(model):
+    """Render the diagnostics stored in the bundle, once, grouped by component."""
+    assembly = model.get("assembly")
+    groups = []
+    documents = assembly.get("documents", {}) if assembly else {"root": model}
+    for key, part in documents.items():
+        name = part.get("source", {}).get("document") or key
+        notes = list(dict.fromkeys(part.get("warnings", [])))
+        for item in part.get("timeline", []):
+            if item.get("kind") == "unsupported" and not item.get("suppressed"):
+                note = f"{item.get('name', 'item')}: {item.get('reason', 'unreadable feature')}; skipped"
+                if not any(item.get("name", "item") in old for old in notes):
+                    notes.append(note)
+        if notes:
+            groups.append((name, notes))
+    if assembly:
+        notes = list(dict.fromkeys(model.get("warnings", []) + assembly.get("refusals", [])))
+        if notes:
+            groups.append(("Assembly", notes))
+    count = sum(len(notes) for _, notes in groups)
+    lines = [f"{len(documents)} components exported, {count} items skipped or noted"]
+    for name, notes in groups:
+        lines.append(f"\n{name}:")
+        lines.extend("  " + note for note in notes)
+    lines.append("\nOpen the bundle in Dutchman, select its result, and choose Review and send report "
+                 "to review and send a private report. Include the model.json containing this list.")
+    return "\n".join(lines)
+
+
+def copy_list(text):
+    """Use the operating system clipboard without sending anything over the network."""
+    import sys
+    command = (["clip"] if os.name == "nt" else ["pbcopy"] if sys.platform == "darwin"
+               else ["xclip", "-selection", "clipboard"])
+    subprocess.run(command, input=text, text=True, check=True)

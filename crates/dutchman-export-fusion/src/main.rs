@@ -81,8 +81,8 @@ fn read_json(path: &Path) -> Result<Value, String> {
 // Sidecars belong to the output, never to a temporary extraction directory.
 // Numeric names avoid treating Fusion feature/body names as filesystem paths.
 
-fn run_emit(model: &Path, output: &Path) -> Result<(), String> {
-    let model = read_json(model)?;
+fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
+    let mut model = read_json(model_path)?;
     let mut emitted = solidcraft_emit::emit(&model)?;
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
         edge_bodies::name(commands);
@@ -100,9 +100,25 @@ fn run_emit(model: &Path, output: &Path) -> Result<(), String> {
                 command["params"]["path"] = json!(relative);
             }
         }
-        std::fs::write(parent.join(&relative), &sidecar.text)
+        let destination = parent.join(&relative);
+        if let Some(directory) = destination.parent() {
+            std::fs::create_dir_all(directory)
+                .map_err(|e| format!("cannot create sidecar directory: {e}"))?;
+        }
+        std::fs::write(destination, &sidecar.text)
             .map_err(|e| format!("cannot write STEP sidecar {}: {e}", sidecar.path))?;
     }
+    // Persist emitter diagnostics in the same model the add-in and private report read.
+    let mut notes: Vec<Value> = model["warnings"].as_array().cloned().unwrap_or_default();
+    for note in emitted.warnings.iter().chain(&emitted.infos) {
+        let value = json!(note);
+        if !notes.contains(&value) {
+            notes.push(value);
+        }
+    }
+    model["warnings"] = Value::Array(notes);
+    let model_text = serde_json::to_string_pretty(&model).map_err(|e| e.to_string())?;
+    std::fs::write(model_path, model_text).map_err(|e| format!("cannot save export notes: {e}"))?;
     for w in emitted.warnings.iter().chain(&emitted.infos) {
         eprintln!("warning: {w}");
     }

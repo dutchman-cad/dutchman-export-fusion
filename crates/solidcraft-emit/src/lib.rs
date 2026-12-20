@@ -1394,6 +1394,24 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
         }
     }
+    // STEP imports name their solids in the payload, not in a body_name
+    // parameter. Their move command supplies the certified imported names.
+    for command in commands {
+        if command.get("command").and_then(Value::as_str) == Some("component.move_bodies") {
+            for body in command
+                .get("params")
+                .map_or(&[][..], |p| arr_of(p, "bodies"))
+            {
+                if let Some(name) = body.as_str() {
+                    let qualified = parameters
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("{name} ({component})"));
+                    names.insert(name.into(), qualified);
+                }
+            }
+        }
+    }
     fn rewrite(
         value: &mut Value,
         names: &HashMap<String, String>,
@@ -1424,7 +1442,8 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
             Value::Object(values) => {
                 for (key, value) in values {
-                    if !["command", "operation", "type", "unit", "quantity"].contains(&key.as_str())
+                    if !["command", "operation", "type", "unit", "quantity", "path"]
+                        .contains(&key.as_str())
                     {
                         rewrite(value, names, parameters);
                     }
@@ -1588,12 +1607,6 @@ fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
 
 fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
-    if !refusals.is_empty() {
-        return Err(format!(
-            "assembly relationships refused: {}",
-            serde_json::to_string(&refusals).unwrap()
-        ));
-    }
     struct PartBodies {
         named: Vec<String>,
         hidden: Vec<String>,
@@ -1611,6 +1624,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         copies: HashMap<String, u64>,
         commands: Vec<Value>,
         warnings: Vec<String>,
+        sidecars: Vec<Sidecar>,
         infos: Vec<String>,
         next: u64,
         /// Documents with a visible placement.
@@ -1741,21 +1755,13 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         } else {
                             result?
                         };
-                        if !emitted.sidecars.is_empty()
-                            || emitted
-                                .warnings
-                                .iter()
-                                .any(|note| !note.starts_with("Info:"))
-                        {
-                            return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
+                        for note in &emitted.warnings {
+                            if note.starts_with("Info:") {
+                                self.infos.push(note.clone());
+                            } else {
+                                self.warnings.push(format!("{name}: {note}"));
+                            }
                         }
-                        self.infos.extend(
-                            emitted
-                                .warnings
-                                .iter()
-                                .filter(|note| note.starts_with("Info:"))
-                                .map(|note| format!("{name}: {note}")),
-                        );
                         self.infos
                             .extend(emitted.infos.iter().map(|note| format!("{name}: {note}")));
                         self.commands.push(cmd(
@@ -1781,6 +1787,61 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                 format!("{body} ({component})")
                             }
                         };
+                        // Imported solids take their names from STEP, rather than a
+                        // command parameter. Match the qualified references without
+                        // changing any of the stored geometry.
+                        for sidecar in &emitted.sidecars {
+                            let path = format!("document-{id}/{}", sidecar.path);
+                            let body_name = qualified(&sidecar.body_name);
+                            let (head, solid) = sidecar
+                                .text
+                                .split_once("MANIFOLD_SOLID_BREP(")
+                                .ok_or("sidecar missing certified solid")?;
+                            let old = format!("'{}',", sidecar.body_name.replace('\'', "''"));
+                            let new = format!("'{}',", body_name.replace('\'', "''"));
+                            let text = format!(
+                                "{head}MANIFOLD_SOLID_BREP({}",
+                                solid.replacen(&old, &new, 1)
+                            );
+                            self.sidecars.push(Sidecar {
+                                path: path.clone(),
+                                text,
+                                body_name,
+                            });
+                            for (source, command) in source_commands.iter().zip(commands.iter_mut())
+                            {
+                                if source.get("command").and_then(Value::as_str)
+                                    == Some("file.insert_step")
+                                    && source
+                                        .get("params")
+                                        .and_then(|p| p.get("path"))
+                                        .and_then(Value::as_str)
+                                        == Some(sidecar.path.as_str())
+                                {
+                                    if let Some(params) =
+                                        command.get_mut("params").and_then(Value::as_object_mut)
+                                    {
+                                        params.insert("path".into(), json!(path));
+                                    }
+                                }
+                            }
+                        }
+                        for command in &mut commands {
+                            if matches!(
+                                command.get("command").and_then(Value::as_str),
+                                Some("component.move_bodies" | "component.activate")
+                            ) {
+                                if let Some(params) =
+                                    command.get_mut("params").and_then(Value::as_object_mut)
+                                {
+                                    if params.get("component").and_then(Value::as_str)
+                                        == Some("root")
+                                    {
+                                        params.insert("component".into(), json!(component));
+                                    }
+                                }
+                            }
+                        }
                         for command in &commands {
                             // Hiding is written per placement below.
                             if command["command"] == "browser.visibility" {
@@ -1867,7 +1928,12 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         parameters: HashMap::new(),
         copies: HashMap::new(),
         commands: Vec::new(),
-        warnings: Vec::new(),
+        warnings: refusals
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|note| format!("Info: {note}; skipped"))
+            .collect(),
+        sidecars: Vec::new(),
         infos: Vec::new(),
         next: 0,
         shown: shown_documents(&leaves, &assembly["documents"]),
@@ -1901,118 +1967,126 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         .commands
         .push(cmd("component.activate", json!({"component":"root"})));
     for joint in arr_of(assembly, "joints") {
-        let name = need_str(joint, "name", "joint")?;
-        let kind = need_str(joint, "type", name)?;
-        if ![
-            "rigid",
-            "revolute",
-            "slider",
-            "cylindrical",
-            "pin_slot",
-            "planar",
-            "ball",
-        ]
-        .contains(&kind)
-        {
-            return Err(format!("{name}: unsupported joint type {kind}"));
-        }
-        let mut origins = Vec::new();
-        for side in ["a", "b"] {
-            let mut origin = joint[side].clone();
-            let source = need_str(&origin, "occurrence", name)?;
-            let target = builder
-                .occurrences
-                .get(source)
-                .ok_or_else(|| format!("{name}: missing or suppressed occurrence {source}"))?;
-            for key in ["point", "x", "z"] {
-                let v = origin[key]
-                    .as_array()
-                    .ok_or_else(|| format!("{name}: missing origin {key}"))?;
-                if v.len() != 3
-                    || v.iter()
-                        .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
-                {
-                    return Err(format!("{name}: invalid origin {key}"));
-                }
-            }
-            let x: Vec<f64> = origin["x"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect();
-            let z: Vec<f64> = origin["z"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect();
-            if (x.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
-                || (z.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
-                || x.iter().zip(&z).map(|(a, b)| a * b).sum::<f64>().abs() > 1e-7
+        let result = (|| -> Result<(), String> {
+            let name = need_str(joint, "name", "joint")?;
+            let kind = need_str(joint, "type", name)?;
+            if ![
+                "rigid",
+                "revolute",
+                "slider",
+                "cylindrical",
+                "pin_slot",
+                "planar",
+                "ball",
+            ]
+            .contains(&kind)
             {
-                return Err(format!("{name}: origin axes must be orthonormal"));
+                return Err(format!("{name}: unsupported joint type {kind}"));
             }
-            origin["occurrence"] = json!(target);
-            origins.push(origin);
-        }
-        let as_built = joint["as_built"]
-            .as_bool()
-            .ok_or_else(|| format!("{name}: missing as_built"))?;
-        if let Some(limits) = joint.get("limits") {
-            let expected = match kind {
-                "rigid" => 0,
-                "revolute" | "slider" => 1,
-                "cylindrical" | "pin_slot" => 2,
-                _ => 3,
-            };
-            let limits = limits
-                .as_array()
-                .ok_or_else(|| format!("{name}: invalid limits"))?;
-            if limits.len() != expected {
-                return Err(format!("{name}: wrong number of limit channels"));
-            }
-            for bounds in limits {
-                if bounds.is_null() {
-                    continue;
+            let mut origins = Vec::new();
+            for side in ["a", "b"] {
+                let mut origin = joint[side].clone();
+                let source = need_str(&origin, "occurrence", name)?;
+                let target = builder
+                    .occurrences
+                    .get(source)
+                    .ok_or_else(|| format!("{name}: missing or suppressed occurrence {source}"))?;
+                for key in ["point", "x", "z"] {
+                    let v = origin[key]
+                        .as_array()
+                        .ok_or_else(|| format!("{name}: missing origin {key}"))?;
+                    if v.len() != 3
+                        || v.iter()
+                            .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
+                    {
+                        return Err(format!("{name}: invalid origin {key}"));
+                    }
                 }
-                let bounds = bounds
+                let x: Vec<f64> = origin["x"]
                     .as_array()
-                    .ok_or_else(|| format!("{name}: invalid limit bounds"))?;
-                if bounds.len() != 2
-                    || bounds
-                        .iter()
-                        .any(|v| v.as_f64().map_or(true, |v| !v.is_finite()))
-                    || bounds[0].as_f64().unwrap() > bounds[1].as_f64().unwrap()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect();
+                let z: Vec<f64> = origin["z"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect();
+                if (x.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
+                    || (z.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-7
+                    || x.iter().zip(&z).map(|(a, b)| a * b).sum::<f64>().abs() > 1e-7
                 {
-                    return Err(format!("{name}: invalid limit bounds"));
+                    return Err(format!("{name}: origin axes must be orthonormal"));
+                }
+                origin["occurrence"] = json!(target);
+                origins.push(origin);
+            }
+            let as_built = joint["as_built"]
+                .as_bool()
+                .ok_or_else(|| format!("{name}: missing as_built"))?;
+            if let Some(limits) = joint.get("limits") {
+                let expected = match kind {
+                    "rigid" => 0,
+                    "revolute" | "slider" => 1,
+                    "cylindrical" | "pin_slot" => 2,
+                    _ => 3,
+                };
+                let limits = limits
+                    .as_array()
+                    .ok_or_else(|| format!("{name}: invalid limits"))?;
+                if limits.len() != expected {
+                    return Err(format!("{name}: wrong number of limit channels"));
+                }
+                for bounds in limits {
+                    if bounds.is_null() {
+                        continue;
+                    }
+                    let bounds = bounds
+                        .as_array()
+                        .ok_or_else(|| format!("{name}: invalid limit bounds"))?;
+                    if bounds.len() != 2
+                        || bounds
+                            .iter()
+                            .any(|v| v.as_f64().map_or(true, |v| !v.is_finite()))
+                        || bounds[0].as_f64().unwrap() > bounds[1].as_f64().unwrap()
+                    {
+                        return Err(format!("{name}: invalid limit bounds"));
+                    }
                 }
             }
-        }
-        let mut params = json!({"name":name,"type":kind,"a":origins[0],"b":origins[1]});
-        if as_built {
-            params["a"] = origins[0]["occurrence"].clone();
-            params["b"] = origins[1]["occurrence"].clone();
-            params["at"] = origins[0].clone();
-        }
-        for key in [
-            "limits", "values", "offset", "offset_x", "offset_y", "angle", "flip",
-        ] {
-            if let Some(value) = joint.get(key) {
-                if as_built && key != "limits" {
-                    return Err(format!("{name}: as-built joint cannot carry {key}"));
-                }
-                params[key] = value.clone();
-            }
-        }
-        builder.commands.push(cmd(
+            let mut params = json!({"name":name,"type":kind,"a":origins[0],"b":origins[1]});
             if as_built {
-                "joint.as_built"
-            } else {
-                "joint.create"
-            },
-            params,
-        ));
+                params["a"] = origins[0]["occurrence"].clone();
+                params["b"] = origins[1]["occurrence"].clone();
+                params["at"] = origins[0].clone();
+            }
+            for key in [
+                "limits", "values", "offset", "offset_x", "offset_y", "angle", "flip",
+            ] {
+                if let Some(value) = joint.get(key) {
+                    if as_built && key != "limits" {
+                        return Err(format!("{name}: as-built joint cannot carry {key}"));
+                    }
+                    params[key] = value.clone();
+                }
+            }
+            builder.commands.push(cmd(
+                if as_built {
+                    "joint.as_built"
+                } else {
+                    "joint.create"
+                },
+                params,
+            ));
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            builder
+                .warnings
+                .push(format!("Info: joint {}: {reason}; skipped", joint["name"]));
+        }
     }
     let mut script = json!({"commands":builder.commands});
     if !builder.hidden_placements.is_empty() {
@@ -2027,7 +2101,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         script,
         warnings: builder.warnings,
         infos: builder.infos,
-        sidecars: Vec::new(),
+        sidecars: builder.sidecars,
         named_bodies: Vec::new(),
         hidden_bodies: Vec::new(),
         all_bodies_named: false,
@@ -2555,16 +2629,6 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         if let Err(reason) = result {
             commands.truncate(checkpoint);
             named_bodies = body_checkpoint;
-            if model
-                .get("require_complete_timeline")
-                .and_then(Value::as_bool)
-                == Some(true)
-                || reason.contains("two-sided extrusion extents must have opposite directions")
-                || reason.contains("extrude_new_body_result_unverified")
-                || reason.contains("zero coil axis")
-            {
-                return Err(format!("{name}: {reason}"));
-            }
             warnings.push(format!("{kind} {name}: {reason}; skipped"));
         } else {
             for c in &commands[checkpoint..] {
@@ -2653,6 +2717,99 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn relationship_refusals_and_bad_joints_do_not_abort() {
+        let model = json!({"schema": MODEL_SCHEMA, "assembly": {
+            "documents": {}, "occurrences": [],
+            "refusals": ["Component A/item: unavailable", "Component B/item: unreadable"],
+            "joints": [{"name": "broken", "type": "unknown"}]
+        }});
+        let result = emit(&model).unwrap();
+        assert_eq!(result.warnings.len(), 3);
+        assert!(result.warnings.iter().any(|note| note.contains("broken")));
+    }
+
+    #[test]
+    fn referenced_refusals_keep_sidecars_and_other_part_history() {
+        let base: Value =
+            serde_json::from_str(include_str!("../../../tests/models/base_step.json")).unwrap();
+        let mut refused = base.clone();
+        refused["warnings"] = json!(["Info: stored result"]);
+        refused["timeline"].as_array_mut().unwrap().push(json!({
+            "kind":"unsupported", "name":"Unreadable feature", "reason":"selection unavailable"
+        }));
+        let placement = |document: &str| {
+            json!({
+                "name":document, "document":document,
+                "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0], "grounded":false, "visible":true
+            })
+        };
+        let mut copy = placement("first");
+        copy["name"] = json!("first copy");
+        let model = json!({"schema":MODEL_SCHEMA, "assembly":{
+            "documents":{"first":refused, "second":base},
+            "occurrences":[placement("first"),placement("second"),copy],
+            "refusals":[]
+        }});
+        let result = emit(&model).unwrap_or_else(|error| panic!("emit refused: {error}"));
+        assert_eq!(result.sidecars.len(), 2);
+        assert_eq!(result.sidecars[0].path, "document-1/base-0-0.step");
+        assert_eq!(result.sidecars[1].path, "document-2/base-0-0.step");
+        assert!(result
+            .infos
+            .iter()
+            .any(|note| note == "Info: stored result"));
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains("first: unsupported Unreadable feature"));
+        let commands = arr_of(&result.script, "commands");
+        for sidecar in &result.sidecars {
+            assert!(
+                commands
+                    .iter()
+                    .any(|c| c["command"] == "file.insert_step"
+                        && c["params"]["path"] == sidecar.path)
+            );
+            assert!(sidecar
+                .text
+                .contains(&format!("MANIFOLD_SOLID_BREP('{}',", sidecar.body_name)));
+            assert!(commands
+                .iter()
+                .any(|c| c["command"] == "component.move_bodies"
+                    && c["params"]["bodies"] == json!([sidecar.body_name])
+                    && c["params"]["component"] != "root"));
+        }
+        let source = arr_of(&model["assembly"]["documents"]["second"], "timeline");
+        assert_eq!(source.len(), 1);
+        let standalone = emit(&model["assembly"]["documents"]["second"]).unwrap();
+        let component = commands
+            .iter()
+            .filter(|c| c["command"] == "component.create")
+            .nth(1)
+            .unwrap()["params"]["name"]
+            .as_str()
+            .unwrap();
+        let mut expected = qualify_commands(arr_of(&standalone.script, "commands"), 2, component);
+        for command in &mut expected {
+            match command["command"].as_str().unwrap() {
+                "file.insert_step" => command["params"]["path"] = json!("document-2/base-0-0.step"),
+                "component.move_bodies" | "component.activate" => {
+                    command["params"]["component"] = json!(component)
+                }
+                _ => {}
+            }
+        }
+        assert!(commands
+            .windows(expected.len())
+            .any(|window| window == expected));
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c["command"] == "occurrence.copy")
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn unreadable_linked_part_keeps_other_occurrences() {

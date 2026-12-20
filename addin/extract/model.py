@@ -90,7 +90,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
                 timeline.append(entry)
                 ctx.sketch_entries[tid] = entry
-            elif ftype == "JointOrigin":
+            elif ftype in ("JointOrigin", "Joint", "AsBuiltJoint", "Snapshot", "ConstructionAxis", "ConstructionPoint"):
+                ctx.warn(f"Info: {name}: {ftype} carries no geometry; skipped")
                 # A joint origin only defines a frame for joints (read where a joint uses it);
                 # it makes no geometry, so the part path has nothing to translate.
                 n -= 1
@@ -178,8 +179,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
 def extract_timeline(design, ctx):
     marker = design.timeline.markerPosition
     try:
-        if marker == 0:
-            raise ValueError("timeline marker is at the very start: nothing to export")
+        if marker == 0 and design.timeline.count:
+            raise ValueError("timeline marker is at the very start: nothing to export; move the marker forward and export again")
         return _extract_timeline(design, ctx, marker)
     finally:
         design.timeline.markerPosition = marker
@@ -190,10 +191,33 @@ def _extract_part(app, design, *, read_only=False):
     ctx = Context()
     ctx.design = design
     ctx.read_only = read_only
-    parameters = extract_parameters(design)
+    try:
+        parameters = extract_parameters(design)
+    except Exception as exc:
+        parameters = []
+        ctx.warn(f"parameters: {exc}; left native")
     timeline = (_extract_timeline(design, ctx, design.timeline.count, read_only=True)
                 if read_only else extract_timeline(design, ctx))
     bodies = extract_bodies(design, ctx)
+    refused = [item for item in timeline if item.get("kind") == "unsupported"
+               and not item.get("suppressed")]
+    if refused:
+        from types import SimpleNamespace
+        from .common import items
+        stored = []
+        for component in items(design.allComponents):
+            try:
+                stored.append(features.extract_base(SimpleNamespace(
+                    bodies=component.bRepBodies, parentComponent=component),
+                    f"stored{len(stored) + 1}", str(component.name), False, ctx))
+                outcome = "kept as stored geometry"
+            except Exception as exc:
+                outcome = f"left native; stored geometry unavailable: {exc}"
+            for item in refused:
+                ctx.warn(f"{getattr(component, 'name', 'Component')}/{item['name']}: {item.get('reason', 'unreadable feature')}; {outcome}")
+        # Never replay a partial feature history alongside the evaluated final shape.
+        if stored:
+            timeline = stored
     try:
         document = str(app.activeDocument.name)
     except Exception:
@@ -213,6 +237,8 @@ def extract_design(app, design):
     """Keep the part path unchanged unless the root contains occurrences."""
     from .common import items
     root = getattr(design, "rootComponent", None)
+    if root is None and hasattr(design, "rootComponent"):
+        raise ValueError("No root component. Open a readable Fusion design and export again.")
     if not items(getattr(root, "occurrences", None)):
         return _extract_part(app, design)
     from .assembly import extract_assembly

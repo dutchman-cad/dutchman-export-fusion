@@ -17,7 +17,7 @@ if _here not in sys.path:
     sys.path.insert(0, _here)
 
 from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
-from extract.runner import export_files, free_script_path, save_design  # noqa: E402
+from extract.runner import export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
 PANEL_ID = "SolidScriptsAddinsPanel"
@@ -63,8 +63,15 @@ def _export(app, ui):
     elif result["validated"] is False:
         lines.append("SolidCraft rebuilt the script and the bodies do NOT match.")
     lines += result["messages"]
-    lines += model["warnings"]
-    ui.messageBox("\n".join(lines))
+    summary = export_summary(model)
+    lines.append(summary)
+    answer = ui.messageBox("\n".join(lines) + "\n\nCopy list? Choose Yes to copy the full list.",
+                           "Export summary", adsk.core.MessageBoxButtonTypes.YesNoButtonType)
+    if answer == adsk.core.DialogResults.DialogYes:
+        try:
+            copy_list(summary)
+        except Exception as exc:
+            ui.messageBox("Could not copy the list. The full list is saved in model.json: " + str(exc))
 
 
 class _ExecuteHandler(adsk.core.CommandEventHandler):
