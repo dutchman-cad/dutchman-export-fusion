@@ -10,7 +10,7 @@ def test_summary_lists_every_component_item_and_reason():
             'Feature C: unknown type; kept as stored geometry']},
     }, 'refusals': []}}
     text = export_summary(model)
-    assert '2 components exported, 3 items skipped or noted' in text
+    assert '2 components exported, 1 items skipped, 2 kept as stored geometry, 0 Info notices' in text
     for part in model['assembly']['documents'].values():
         assert part['source']['document'] in text
         for note in part['warnings']:
@@ -52,3 +52,9 @@ def test_several_unreadable_features_across_components():
     assert 'Unreadable feature' in summary
     for part in model['assembly']['documents'].values():
         assert any('Unreadable feature' in note for note in part['warnings'])
+
+
+def test_summary_counts_items_once_and_separates_info():
+    text = export_summary({'warnings': ['Item: first; skipped', 'Item: second; skipped',
+                                      'Info: metadata omitted']})
+    assert '1 items skipped, 0 kept as stored geometry, 1 Info notices' in text

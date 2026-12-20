@@ -2470,3 +2470,45 @@ def test_two_offsets_straight_requires_matching_body_rule(change):
     else:
         assert result[-1]['kind'] == 'unsupported'
         assert 'Straight' in result[-1]['reason'] and 'not supported yet' in result[-1]['reason']
+
+
+def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch):
+    import sys
+    from extract.features import extract_base
+    from extract.common import Context
+    deleted = []
+    exported = []
+    class Bodies(list):
+        def add(self, body, base):
+            self.append(body)
+            return body
+    class Base:
+        def startEdit(self): pass
+        def finishEdit(self): pass
+    class Occurrences:
+        def addNewComponent(self, matrix):
+            component = NS(bRepBodies=Bodies(), features=NS(baseFeatures=NS(add=Base)))
+            return NS(component=component, deleteMe=lambda: deleted.append(component))
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            assert len(component.bRepBodies) == 1
+            exported.append(component.bRepBodies[0].name)
+            return path
+        def execute(self, path):
+            with open(path, 'w') as stream:
+                stream.write('stored')
+            return True
+    core = NS(Matrix3D=NS(create=lambda: None))
+    fusion = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=lambda body: body)))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    bodies = [NS(name='First'), NS(name='Second')]
+    component = NS(bRepBodies=bodies, parentDesign=NS(exportManager=Manager(),
+                   rootComponent=NS(occurrences=Occurrences())))
+    ctx = Context()
+    ctx.step_directory = str(tmp_path)
+    result = extract_base(NS(bodies=bodies, parentComponent=component), 't1', 'Stored', False, ctx)
+    assert [entry['name'] for entry in result['step_bodies']] == exported == ['First', 'Second']
+    assert len(deleted) == 2
+    assert list(tmp_path.iterdir()) == []

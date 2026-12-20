@@ -513,8 +513,19 @@ def export_summary(model):
         notes = list(dict.fromkeys(model.get("warnings", []) + assembly.get("refusals", [])))
         if notes:
             groups.append(("Assembly", notes))
-    count = sum(len(notes) for _, notes in groups)
-    lines = [f"{len(documents)} components exported, {count} items skipped or noted"]
+    skipped, stored, infos = set(), set(), set()
+    for group, notes in groups:
+        for note in notes:
+            identity = (group, note.removeprefix("Info: ").split(":", 1)[0])
+            if note.startswith("Info:") and not any(word in note for word in ("; skipped", "left native", "kept as stored geometry")):
+                infos.add((group, note))
+            elif "kept as stored geometry" in note:
+                stored.add(identity)
+            else:
+                skipped.add(identity)
+    skipped -= stored
+    lines = [f"{len(documents)} components exported, {len(skipped)} items skipped, "
+             f"{len(stored)} kept as stored geometry, {len(infos)} Info notices"]
     for name, notes in groups:
         lines.append(f"\n{name}:")
         lines.extend("  " + note for note in notes)
