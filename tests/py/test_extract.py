@@ -2644,10 +2644,6 @@ def test_delete_faces_input_state(heal, property_name, selection_name):
     ({"deletedFaces": []}, "deleted faces unavailable"),
     ({"deletedFaces": [obj("BRepFace", pointOnFace=pt(float('nan'), 0, 0))]},
      "deleted faces unavailable"),
-    ({"deletedFaces": [obj("BRepFace", pointOnFace=pt(0, 0, 0))]},
-     "healing setting unavailable"),
-    ({"deletedFaces": [obj("BRepFace", pointOnFace=pt(0, 0, 0))], "heal": 1},
-     "healing setting unavailable"),
 ])
 def test_delete_faces_invalid_inputs(attrs, reason):
     feature = obj("DeleteFaceFeature", **attrs)
@@ -2669,3 +2665,12 @@ def test_delete_faces_unreadable_heal_falls_back():
             raise RuntimeError("unavailable")
 
     assert extract_delete_faces(Delete(), "t1", "Delete", False, None)["heal"] is False
+
+
+@pytest.mark.parametrize("attrs", [{}, {"heal": 1}])
+def test_delete_faces_without_a_readable_heal_setting_heal(attrs):
+    feature = obj("DeleteFaceFeature", deletedFaces=[obj("BRepFace", pointOnFace=pt(0, 0, 0))], **attrs)
+    design, _ = box_design([fakes.timeline_object(feature, "Delete")])
+    entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert entry["kind"] == "delete_faces"
+    assert entry["heal"] is True

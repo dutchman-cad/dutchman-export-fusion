@@ -1355,7 +1355,10 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
             heal = value
             break
     if heal is None:
-        raise Unsupported("DeleteFaceFeature: healing setting unavailable")
+        # Fusion's Delete Face always heals (leaving the gap open is the patch
+        # workspace's Delete), and some versions don't report the setting. The
+        # rebuild check still compares the result with Fusion's bodies.
+        heal = True
     return {"id": tid, "name": name, "kind": "delete_faces", "suppressed": suppressed,
             "faces": points, "heal": heal}
 
