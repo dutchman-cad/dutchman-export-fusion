@@ -2739,7 +2739,11 @@ mod refusal_tests {
         };
         let model = json!({"schema":MODEL_SCHEMA, "assembly":{
             "documents":{"first":refused, "second":base},
-            "occurrences":[placement("first"),placement("second"),placement("first")],
+            "occurrences":[placement("first"),placement("second"),{
+                let mut copy = placement("first");
+                copy["name"] = json!("first copy");
+                copy
+            }],
             "refusals":[]
         }});
         let result = emit(&model).unwrap_or_else(|error| panic!("emit refused: {error}"));
