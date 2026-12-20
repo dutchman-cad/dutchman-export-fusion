@@ -2413,6 +2413,32 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }
                     }
                 }
+                "delete_faces" => {
+                    let faces = arr_of(item, "faces");
+                    if faces.is_empty()
+                        || faces.len() > 4096
+                        || faces.iter().any(|p| {
+                            p.as_array().map_or(true, |a| {
+                                a.len() != 3
+                                    || a.iter().any(|v| {
+                                        v.as_f64()
+                                            .map_or(true, |n| !n.is_finite() || n.abs() >= 1e9)
+                                    })
+                            })
+                        })
+                    {
+                        return Err("delete_faces: explicit numeric face points required".into());
+                    }
+                    let heal = item
+                        .get("heal")
+                        .and_then(Value::as_bool)
+                        .ok_or("delete_faces: heal must be explicit")?;
+                    commands.push(cmd(
+                        "face.delete",
+                        json!({"name": name,
+                        "faces": faces, "heal": heal}),
+                    ));
+                }
                 "offset_faces" => {
                     let faces = arr_of(item, "faces");
                     if faces.is_empty()
@@ -3144,5 +3170,30 @@ mod assembly_recovery_tests {
             .warnings
             .iter()
             .any(|s| s.contains("metadata")));
+    }
+}
+
+#[cfg(test)]
+mod delete_face_tests {
+    use super::*;
+
+    #[test]
+    fn emits_delete_faces_with_explicit_healing() {
+        for heal in [true, false] {
+            let model = json!({"schema": MODEL_SCHEMA, "timeline": [
+                {"id":"t1", "name":"Delete", "kind":"delete_faces",
+                 "faces":[[20,15,10],[10,0,0]], "heal":heal}
+            ]});
+            let output = emit(&model).unwrap();
+            let command = arr_of(&output.script, "commands")
+                .iter()
+                .find(|c| c["command"] == "face.delete")
+                .unwrap();
+            assert_eq!(
+                command["params"],
+                json!({"name":"Delete",
+                "faces":[[20,15,10],[10,0,0]], "heal":heal})
+            );
+        }
     }
 }

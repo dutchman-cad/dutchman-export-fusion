@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Explain Delete Face refusals explicitly: SolidCraft has no delete-face command yet; available stored geometry is retained.
+- Export Delete Face input face picks and explicit healing through SolidCraft `face.delete`; refuse unavailable selections or healing settings.
 
 - Recover assembly occurrences and document failures independently, preserve multi-body evaluated geometry, and separate unique recovery counts from Info notices.
 
