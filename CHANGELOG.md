@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Export coplanar model-face extrude selections as several profile regions, preserving holes and shared boundaries; explain curved and noncoplanar refusals.
+- Export extrudes whose profile is several flat faces in one plane. Holes and shared edges are kept. A curved face, or faces in different planes, are refused with that reason.
 
 - Export Delete Face input face picks and explicit healing through SolidCraft `face.delete`; refuse unavailable selections or healing settings.
 
