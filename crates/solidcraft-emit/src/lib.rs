@@ -2738,7 +2738,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     if body.is_empty() || body.contains(['\n', '\r']) || named_bodies.contains(body)
                     {
                         return Err(format!(
-                            "{name}: mesh body name is empty, multiline or already used"
+                            "{name}: mesh body name is empty, multiline, or already used"
                         ));
                     }
                     let geometry = need_str(item, "obj_text", "mesh")?;
@@ -2905,7 +2905,7 @@ mod refusal_tests {
     #[test]
     fn assembly_mesh_label_matches_qualified_visibility() {
         let model = json!({"schema":MODEL_SCHEMA,"assembly":{"documents":{"part":mesh_part()},
-            "occurrences":[{"name":"Placed", "document":"part", "visible":true,
+            "occurrences":[{"name":"Placed", "document":"part", "visible":true, "grounded":true,
                 "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0]}]}});
         let emitted = emit(&model).unwrap();
         assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
