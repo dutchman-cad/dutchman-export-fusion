@@ -2496,6 +2496,77 @@ def test_two_offsets_straight_requires_matching_body_rule(change):
         assert 'Straight' in result[-1]['reason'] and 'not supported yet' in result[-1]['reason']
 
 
+def test_model_face_extrude_captures_outer_and_inner_input_loops():
+    outer = obj('BRepLoop', isOuter=True, edges=[
+        obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0, 0, 2), endPoint=pt(4, 0, 2))),
+        obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(4, 0, 2), endPoint=pt(0, 3, 2))),
+        obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0, 3, 2), endPoint=pt(0, 0, 2)))])
+    inner = obj('BRepLoop', isOuter=False, edges=[obj('BRepEdge', geometry=obj(
+        'Circle3D', center=pt(1, 1, 2), normal=pt(0, 0, 1), radius=.2))])
+    face = obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 2), normal=pt(0, 0, 1)),
+               loops=[outer, inner])
+    feature = obj('ExtrudeFeature', profile=face, operation=0,
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(.5)))
+    design, _ = box_design([fakes.timeline_object(feature, 'Face extrusion')])
+    model = extract_design(fakes.fake_app(), design)
+    sketch, entry = model['timeline'][-2:]
+    assert sketch['kind'] == 'sketch' and entry['kind'] == 'extrude'
+    assert entry['sketch'] == sketch['id']
+    assert sketch['plane']['origin'] == [0, 0, 20]
+    assert len(sketch['lines']) == 3 and sketch['circles'][0]['radius_mm'] == 2
+    assert entry['profiles'] == [{'loops': [
+        {'outer': True, 'curves': ['e1', 'e2', 'e3']},
+        {'outer': False, 'curves': ['e4']}]}]
+    assert any('from a model face' in w for w in model['warnings'])
+    validate(model)
+
+
+def test_nonplanar_model_face_extrude_refuses():
+    feature = obj('ExtrudeFeature', profile=obj('BRepFace', geometry=obj('Cylinder')))
+    design, _ = box_design([fakes.timeline_object(feature, 'Face extrusion')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert "isn't planar" in entry['reason']
+
+
+@pytest.mark.parametrize('key', ['inputFaces', 'inputEntities', 'entities'])
+@pytest.mark.parametrize('distance', [-.2, .2])
+def test_offset_faces_input_selection_preserves_signed_side(key, distance):
+    face = obj('BRepFace', pointOnFace=pt(1, 2, 3))
+    feature = obj('OffsetFacesFeature', distance=fakes.param(distance), **{key: [face]})
+    design, _ = box_design([fakes.timeline_object(feature, 'Offset')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'offset_faces'
+    assert entry['faces'] == [[10, 20, 30]]
+    assert entry['distance_mm'] == distance * 10
+
+
+def test_offset_faces_native_input_and_missing_distance():
+    from extract.features import extract_offset_faces, Unsupported
+    face = obj('BRepFace', pointOnFace=pt(1, 2, 3))
+    proxy = obj('BRepFace', assemblyContext=NS(), nativeObject=face,
+                pointOnFace=pt(9, 9, 9))
+    feature = obj('OffsetFacesFeature', inputFaces=[proxy], distance=-.1)
+    assert extract_offset_faces(feature, 'f', 'Offset', False, NS())['faces'] == [[10, 20, 30]]
+    feature.distance = None
+    with pytest.raises(Unsupported, match='signed distance'):
+        extract_offset_faces(feature, 'f', 'Offset', False, NS())
+
+
+def test_model_face_profile_reversed_tilted_arc():
+    from extract.features import _face_profile
+    face = obj('BRepFace', isParamReversed=True,
+        geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)),
+        loops=[NS(isOuter=True, edges=[NS(geometry=obj('Arc3D', center=pt(2, 0, 0),
+            normal=pt(1, 0, 0), startPoint=pt(2, 1, 0), endPoint=pt(2, 0, 1),
+            radius=1, startAngle=0, endAngle=math.pi/2)),
+            NS(geometry=obj('Line3D', startPoint=pt(2, 0, 1), endPoint=pt(2, 1, 0)))])])
+    sketch, refs = _face_profile(face, 'f')
+    assert sketch['arcs'][0]['sweep_deg'] == -90
+    assert sketch['arcs'][0]['radius_mm'] == 10
+    assert refs[0]['loops'][0]['curves'] == ['e1', 'e2']
+
+
 def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch):
     import sys
     from extract.features import extract_base
