@@ -98,7 +98,10 @@ fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
             .as_array_mut()
             .ok_or("the emitted script has no command list")?;
         for command in commands {
-            if command["command"] == "file.insert_step" && command["params"]["path"] == sidecar.path
+            if matches!(
+                command["command"].as_str(),
+                Some("file.insert_step" | "file.insert_mesh")
+            ) && command["params"]["path"] == sidecar.path
             {
                 command["params"]["path"] = json!(relative);
             }

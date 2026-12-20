@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Preserve mesh body names and hide hidden meshes in parts and assemblies using named OBJ imports.
+
 - Hide stored-geometry placements by occurrence path and name unnamed imported STEP solids so individual hidden bodies can be hidden.
 - Export extrudes whose profile is several flat faces in one plane. Holes and shared edges are kept. A curved face, or faces in different planes, are refused with that reason.
 
