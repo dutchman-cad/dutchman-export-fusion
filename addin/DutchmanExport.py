@@ -18,6 +18,7 @@ if _here not in sys.path:
 
 from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
 from extract.runner import export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
+from extract.runner import summary_box_text  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
 PANEL_ID = "SolidScriptsAddinsPanel"
@@ -64,8 +65,7 @@ def _export(app, ui):
         lines.append("SolidCraft rebuilt the script and the bodies do NOT match.")
     lines += result["messages"]
     summary = export_summary(model)
-    lines.append(summary)
-    answer = ui.messageBox("\n".join(lines) + "\n\nCopy list? Choose Yes to copy the full list.",
+    answer = ui.messageBox(summary_box_text(lines, summary),
                            "Export summary", adsk.core.MessageBoxButtonTypes.YesNoButtonType)
     if answer == adsk.core.DialogResults.DialogYes:
         try:

@@ -94,7 +94,10 @@ fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
         .ok_or("output filename is not UTF-8")?;
     for sidecar in &emitted.sidecars {
         let relative = format!("{stem}.{}", sidecar.path);
-        for command in emitted.script["commands"].as_array_mut().unwrap() {
+        let commands = emitted.script["commands"]
+            .as_array_mut()
+            .ok_or("the emitted script has no command list")?;
+        for command in commands {
             if command["command"] == "file.insert_step" && command["params"]["path"] == sidecar.path
             {
                 command["params"]["path"] = json!(relative);
@@ -116,9 +119,19 @@ fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
             notes.push(value);
         }
     }
-    model["warnings"] = Value::Array(notes);
-    let model_text = serde_json::to_string_pretty(&model).map_err(|e| e.to_string())?;
-    std::fs::write(model_path, model_text).map_err(|e| format!("cannot save export notes: {e}"))?;
+    // Save the notes into the model only when they add something, and replace the
+    // file in one step, so a reader never sees a half-written model.
+    let unchanged = model["warnings"].as_array().map(Vec::len).unwrap_or(0) == notes.len();
+    if !unchanged {
+        model["warnings"] = Value::Array(notes);
+        let mut model_text = serde_json::to_string_pretty(&model).map_err(|e| e.to_string())?;
+        model_text.push('\n');
+        let staged = model_path.with_extension("json.notes-tmp");
+        std::fs::write(&staged, model_text)
+            .map_err(|e| format!("cannot save export notes: {e}"))?;
+        std::fs::rename(&staged, model_path)
+            .map_err(|e| format!("cannot save export notes: {e}"))?;
+    }
     for w in emitted.warnings.iter().chain(&emitted.infos) {
         eprintln!("warning: {w}");
     }
