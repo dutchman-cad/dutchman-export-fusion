@@ -2742,7 +2742,7 @@ mod refusal_tests {
             "occurrences":[placement("first"),placement("second"),placement("first")],
             "refusals":[]
         }});
-        let result = emit(&model).unwrap();
+        let result = emit(&model).unwrap_or_else(|error| panic!("emit refused: {error}"));
         assert_eq!(result.sidecars.len(), 2);
         assert_eq!(result.sidecars[0].path, "document-1/base-0-0.step");
         assert_eq!(result.sidecars[1].path, "document-2/base-0-0.step");
