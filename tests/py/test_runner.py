@@ -517,3 +517,36 @@ def test_guard_center_failure_reports_tolerance():
     assert 'center_x_mm' in error
     assert 'exceeded abs_tol_mm=' in error
     assert 'allowed_abs=' in error
+
+
+def test_summary_box_puts_the_question_first_and_caps_a_long_list():
+    summary = "\n".join(f"item {n}" for n in range(40))
+    text = runner.summary_box_text(["Model: m.json"], summary, shown=25)
+    rows = text.splitlines()
+    assert rows[0] == runner.COPY_QUESTION
+    assert "item 24" in rows and "item 25" not in rows
+    assert rows[-1].startswith("... 15 more lines not shown")
+
+
+def test_summary_box_shows_a_short_list_whole():
+    text = runner.summary_box_text([], "a\nb", shown=25)
+    assert text.splitlines()[-2:] == ["a", "b"]
+
+
+def test_solidcraft_runs_from_the_script_folder(tmp_path):
+    script = tmp_path / "part.solidcraft.json"
+    script.write_text('{"commands": []}')
+    seen = []
+
+    def fake_run(args, **kwargs):
+        seen.append((args, kwargs.get("cwd")))
+        class Done:
+            returncode = 0
+            stdout = "{}"
+            stderr = ""
+        return Done()
+
+    runner.export_files({}, str(script), runner=fake_run, environ={},
+                        which={"dutchman-export-fusion": "/x/def", "solidcraft-cli": "/x/sc"}.get)
+    validates = [cwd for args, cwd in seen if "validate" in args]
+    assert validates == [str(tmp_path)]

@@ -141,6 +141,8 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
     cli, name, problem = found
     if problem:
         return None, problem + " The script is saved; there is no .sc design yet."
+    script_path = os.path.abspath(script_path)
+    folder = os.path.dirname(script_path)
     path = design_path_for(script_path)
     try:
         script = {}
@@ -161,7 +163,7 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
             build_path = script_path + ".build.json"
             with open(build_path, "w", encoding="utf-8") as target:
                 json.dump(build, target)
-            done = _run([cli, "run", build_path, "--save", path, "--results", "--quiet"], runner)
+            done = _run([cli, "run", build_path, "--save", path, "--results", "--quiet"], runner, folder)
             if done.returncode != 0:
                 raise ValueError((done.stderr or "SolidCraft could not build the parts").strip())
             results = json.loads(done.stdout)
@@ -171,9 +173,9 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
             hide_path = script_path + ".visibility.json"
             with open(hide_path, "w", encoding="utf-8") as target:
                 json.dump({"commands": hides}, target)
-            done = _run([cli, "run", hide_path, "--in", path, "--save", path, "--quiet"], runner)
+            done = _run([cli, "run", hide_path, "--in", path, "--save", path, "--quiet"], runner, folder)
         else:
-            done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner)
+            done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         return None, name + " could not apply visibility: %s. Export again after checking SolidCraft." % error
     if done.returncode == 0 and os.path.isfile(path):
@@ -182,8 +184,12 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
     return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
 
 
-def _run(args, runner):
+def _run(args, runner, cwd=None):
+    """Run a helper. `cwd` is the script's folder for SolidCraft, which reads a
+    script's stored-geometry STEP files relative to its working folder."""
     kwargs = {"capture_output": True, "text": True}
+    if cwd:
+        kwargs["cwd"] = cwd
     if os.name == "nt":
         kwargs["creationflags"] = 0x08000000  # no console window
     return runner(args, **kwargs)
@@ -195,6 +201,8 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     Returns a dict: model_path, script_path, emitted, validated (True, False or
     None when it did not run), messages (sentences for the person).
     """
+    script_path = os.path.abspath(script_path)
+    folder = os.path.dirname(script_path)
     model_path = model_path_for(script_path)
     with open(model_path, "w", encoding="utf-8") as f:
         json.dump(model, f, indent=2)
@@ -231,7 +239,7 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     if problem:
         result["messages"].append("The script was not checked: " + problem)
         return result
-    checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner)
+    checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner, folder)
     result["validated"] = checked.returncode == 0
     if checked.returncode != 0:
         try:
@@ -532,6 +540,21 @@ def export_summary(model):
     lines.append("\nOpen the bundle in Dutchman, select its result, and choose Review and send report "
                  "to review and send a private report. Include the model.json containing this list.")
     return "\n".join(lines)
+
+
+SUMMARY_LINES_SHOWN = 25
+COPY_QUESTION = "Copy the full list? Choose Yes to copy it, No to close."
+
+
+def summary_box_text(lines, summary, shown=SUMMARY_LINES_SHOWN):
+    """The message-box text: the question first, so a long list can't push it out of
+    sight, then the result lines, then at most `shown` lines of the list."""
+    rows = summary.splitlines()
+    kept = rows[:shown]
+    if len(rows) > shown:
+        cut = len(rows) - shown
+        kept.append(f"... {cut} more line{'s' if cut != 1 else ''} not shown here; Yes copies the full list.")
+    return "\n".join([COPY_QUESTION, ""] + list(lines) + kept)
 
 
 def copy_list(text):
