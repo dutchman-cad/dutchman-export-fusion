@@ -1477,61 +1477,73 @@ fn compose_placement(parent: &[f64; 12], child: &[f64; 12]) -> [f64; 12] {
     out
 }
 
-fn flatten_placements(
+fn flatten_placements_recover(
     items: &[Value],
     parent: &[f64; 12],
     path: &str,
     depth: usize,
     shown: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<Value>, String> {
     if depth > 60 {
-        return Err("assembly nesting exceeds 60".into());
+        warnings.push(format!("{path}: assembly nesting exceeds 60; skipped"));
+        return Ok(Vec::new());
     }
     let mut leaves = Vec::new();
     for item in items {
         if item["suppressed"].as_bool() == Some(true) {
             continue;
         }
-        let name = need_str(item, "name", "occurrence")?;
-        let name = if path.is_empty() {
-            name.to_string()
-        } else {
-            format!("{path}/{name}")
-        };
-        let shown = shown
-            && item["visible"]
-                .as_bool()
-                .ok_or_else(|| format!("{name}: occurrence missing visible"))?;
-        let values = item["matrix_mm"]
-            .as_array()
-            .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
-        if values.len() != 12 {
-            return Err(format!("{name}: expected finite row-major 3x4 matrix"));
-        }
-        let mut local = [0.0; 12];
-        for (i, value) in values.iter().enumerate() {
-            local[i] = value
-                .as_f64()
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| format!("{name}: non-finite matrix"))?;
-        }
-        let world = compose_placement(parent, &local);
-        if item["document"].as_str().is_some() {
-            let mut leaf = item.clone();
-            leaf["name"] = json!(name);
-            leaf["matrix_mm"] = json!(world);
-            // Propagate ancestor visibility through every nesting level, including
-            // visible children of a hidden assembly occurrence.
-            leaf["visible"] = json!(shown);
-            leaves.push(leaf);
-        } else {
-            leaves.extend(flatten_placements(
-                arr_of(item, "children"),
-                &world,
-                &name,
-                depth + 1,
-                shown,
-            )?);
+        let result = (|| -> Result<(), String> {
+            let name = need_str(item, "name", "occurrence")?;
+            let name = if path.is_empty() {
+                name.to_string()
+            } else {
+                format!("{path}/{name}")
+            };
+            let shown = shown
+                && item["visible"]
+                    .as_bool()
+                    .ok_or_else(|| format!("{name}: occurrence missing visible"))?;
+            let values = item["matrix_mm"]
+                .as_array()
+                .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
+            if values.len() != 12 {
+                return Err(format!("{name}: expected finite row-major 3x4 matrix"));
+            }
+            let mut local = [0.0; 12];
+            for (slot, value) in local.iter_mut().zip(values) {
+                *slot = value
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("{name}: non-finite matrix"))?;
+            }
+            let world = compose_placement(parent, &local);
+            if item["document"].as_str().is_some() {
+                let mut leaf = item.clone();
+                leaf["name"] = json!(name);
+                leaf["matrix_mm"] = json!(world);
+                // Propagate ancestor visibility through every nesting level, including
+                // visible children of a hidden assembly occurrence.
+                leaf["visible"] = json!(shown);
+                leaves.push(leaf);
+            } else {
+                leaves.extend(flatten_placements_recover(
+                    arr_of(item, "children"),
+                    &world,
+                    &name,
+                    depth + 1,
+                    shown,
+                    warnings,
+                )?);
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            warnings.push(format!(
+                "{}: {reason}; skipped",
+                item["name"].as_str().unwrap_or("occurrence")
+            ));
         }
     }
     Ok(leaves)
@@ -1607,6 +1619,7 @@ fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
 
 fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
+    #[derive(Clone)]
     struct PartBodies {
         named: Vec<String>,
         hidden: Vec<String>,
@@ -1614,6 +1627,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         /// The features that hide the whole part, when only they can.
         features: Vec<String>,
     }
+    #[derive(Clone)]
     struct Builder<'a> {
         documents: &'a Value,
         definitions: HashMap<String, String>,
@@ -1739,10 +1753,16 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             json!({"component":first,"parent":parent}),
                         ));
                     } else {
-                        let source = self
-                            .documents
-                            .get(doc)
-                            .ok_or_else(|| format!("{name}: missing document {doc}"))?;
+                        let empty = json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []});
+                        let source = match self.documents.get(doc) {
+                            Some(source) => source,
+                            None => {
+                                self.warnings.push(format!(
+                                    "{name}: missing document; occurrence left empty"
+                                ));
+                                &empty
+                            }
+                        };
                         let linked = source["source"]["linked"].as_bool() == Some(true);
                         let result = emit(source);
                         let refused = result.as_ref().map_or(true, |part| {
@@ -1753,7 +1773,16 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
                             emit(&json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}))?
                         } else {
-                            result?
+                            match result {
+                                Ok(emitted) => emitted,
+                                Err(reason) => {
+                                    self.warnings
+                                        .push(format!("{name}: {reason}; document left empty"));
+                                    emit(
+                                        &json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}),
+                                    )?
+                                }
+                            }
                         };
                         for note in &emitted.warnings {
                             if note.starts_with("Info:") {
@@ -1853,9 +1882,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                     .ok_or("parameter missing name")?;
                                 if let Some(previous) = self.parameters.get(key) {
                                     if previous != &command["params"] {
-                                        return Err(format!(
-                                            "{name}: conflicting assembly parameter {key}"
-                                        ));
+                                        self.infos.push(format!("{name}: conflicting assembly parameter {key}; kept first value"));
                                     }
                                     continue;
                                 }
@@ -1920,7 +1947,30 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         }
     }
     let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-    let leaves = flatten_placements(arr_of(assembly, "occurrences"), &identity, "", 0, true)?;
+    let mut placement_warnings = Vec::new();
+    let mut leaves = flatten_placements_recover(
+        arr_of(assembly, "occurrences"),
+        &identity,
+        "",
+        0,
+        true,
+        &mut placement_warnings,
+    )?;
+    let mut used_names = HashSet::new();
+    let mut rename_notes = Vec::new();
+    for leaf in &mut leaves {
+        let base = leaf["name"].as_str().unwrap_or("occurrence").to_string();
+        let mut name = base.clone();
+        let mut suffix = 1;
+        while !used_names.insert(name.clone()) {
+            suffix += 1;
+            name = format!("{base} ({suffix})");
+        }
+        if name != base {
+            rename_notes.push(format!("{base}: renamed duplicate occurrence to {name}"));
+        }
+        leaf["name"] = json!(name);
+    }
     let mut builder = Builder {
         documents: &assembly["documents"],
         definitions: HashMap::new(),
@@ -1944,7 +1994,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         used: HashSet::new(),
         occurrences: HashMap::new(),
     };
-    builder.walk(&leaves, "root", 0)?;
+    builder.warnings.extend(placement_warnings);
+    builder.infos.extend(rename_notes);
+    for leaf in &leaves {
+        let checkpoint = builder.clone();
+        if let Err(reason) = builder.walk(std::slice::from_ref(leaf), "root", 0) {
+            builder = checkpoint;
+            builder
+                .warnings
+                .push(format!("{}: {reason}; skipped", leaf["name"]));
+        }
+    }
     let fallback_start = builder.commands.len();
     builder.commands.append(&mut builder.hides);
     for doc in &builder.hidden_parts {
@@ -2119,62 +2179,70 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         ));
     }
     if let Some(assembly) = model.get("assembly") {
-        // Older synthetic models have no assembly mass record.
-        let bodies = arr_of(model, "bodies");
-        if !bodies.is_empty() {
-            let mut expected = 0.0;
-            for body in bodies {
-                expected += need_num(body, "volume_mm3", "assembly volume")?;
-                if let Some(bounds) = body.get("range_box_mm") {
-                    for key in ["min", "max"] {
-                        if bounds.get(key).is_none() {
+        let metadata_result = (|| -> Result<(), String> {
+            // Older synthetic models have no assembly mass record.
+            let bodies = arr_of(model, "bodies");
+            if !bodies.is_empty() {
+                let mut expected = 0.0;
+                for body in bodies {
+                    expected += need_num(body, "volume_mm3", "assembly volume")?;
+                    if let Some(bounds) = body.get("range_box_mm") {
+                        for key in ["min", "max"] {
+                            if bounds.get(key).is_none() {
+                                return Err(
+                                    "assembly placement metadata: range box requires min and max"
+                                        .into(),
+                                );
+                            }
+                        }
+                        let min = bounds["min"].as_array();
+                        let max = bounds["max"].as_array();
+                        if let (Some(min), Some(max)) = (min, max) {
+                            if min.iter().zip(max).any(|(a, b)| {
+                                a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| a > b)
+                            }) {
+                                return Err(
+                                    "assembly placement metadata: inverted range box".into()
+                                );
+                            }
+                        }
+                    }
+                    for point in [
+                        body.get("center_of_mass_mm"),
+                        body.pointer("/range_box_mm/min"),
+                        body.pointer("/range_box_mm/max"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if point.as_array().map_or(true, |p| {
+                            p.len() != 3
+                                || p.iter()
+                                    .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
+                        }) {
                             return Err(
-                                "assembly placement metadata: range box requires min and max"
+                                "assembly placement metadata: expected three finite mm coordinates"
                                     .into(),
                             );
                         }
                     }
-                    let min = bounds["min"].as_array();
-                    let max = bounds["max"].as_array();
-                    if let (Some(min), Some(max)) = (min, max) {
-                        if min
-                            .iter()
-                            .zip(max)
-                            .any(|(a, b)| a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| a > b))
-                        {
-                            return Err("assembly placement metadata: inverted range box".into());
-                        }
-                    }
                 }
-                for point in [
-                    body.get("center_of_mass_mm"),
-                    body.pointer("/range_box_mm/min"),
-                    body.pointer("/range_box_mm/max"),
-                ]
-                .into_iter()
-                .flatten()
+                let actual = assembly_volume(assembly, arr_of(assembly, "occurrences"), 0)?;
+                if !expected.is_finite()
+                    || expected < 0.0
+                    || (actual - expected).abs() > 1e-4 * expected.abs().max(1e-12)
                 {
-                    if point.as_array().map_or(true, |p| {
-                        p.len() != 3
-                            || p.iter()
-                                .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
-                    }) {
-                        return Err(
-                            "assembly placement metadata: expected three finite mm coordinates"
-                                .into(),
-                        );
-                    }
+                    return Err(format!("assembly volume mismatch: exported {actual:.6} mm3, Inventor {expected:.6} mm3 (relative tolerance 0.0001)"));
                 }
             }
-            let actual = assembly_volume(assembly, arr_of(assembly, "occurrences"), 0)?;
-            if !expected.is_finite()
-                || expected < 0.0
-                || (actual - expected).abs() > 1e-4 * expected.abs().max(1e-12)
-            {
-                return Err(format!("assembly volume mismatch: exported {actual:.6} mm3, Inventor {expected:.6} mm3 (relative tolerance 0.0001)"));
-            }
-        }
+            Ok(())
+        })();
         let mut emitted = emit_assembly(assembly)?;
+        if let Err(reason) = metadata_result {
+            emitted
+                .warnings
+                .push(format!("Assembly metadata: {reason}; validation omitted"));
+        }
         emitted.warnings.extend(
             arr_of(model, "warnings")
                 .iter()
@@ -3020,7 +3088,15 @@ mod nested_placement_tests {
             {"name":"middle", "visible":true,"matrix_mm":b,"children":[
                 {"name":"leaf", "visible":true,"grounded":false,"matrix_mm":c,"document":"part"}]}]}]);
         let identity = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-        let leaves = flatten_placements(tree.as_array().unwrap(), &identity, "", 0, true).unwrap();
+        let leaves = flatten_placements_recover(
+            tree.as_array().unwrap(),
+            &identity,
+            "",
+            0,
+            true,
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0]["visible"], json!(false));
         assert_eq!(leaves[0]["name"], "outer/middle/leaf");
@@ -3028,5 +3104,45 @@ mod nested_placement_tests {
             leaves[0]["matrix_mm"],
             json!([-1., 0., 0., 14., 0., 0., 1., 27., 0., 1., 0., 40.])
         );
+    }
+}
+
+#[cfg(test)]
+mod assembly_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_placement_does_not_lose_sibling_and_duplicates_are_unique() {
+        let matrix = json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+        let leaf = json!({"name":"Item", "document":"missing", "matrix_mm":matrix,
+                          "visible":true, "grounded":false});
+        let bad = json!({"name":"Bad", "matrix_mm":[]});
+        let model = json!({"schema":MODEL_SCHEMA, "assembly":{
+            "documents":{}, "occurrences":[bad, leaf.clone(), leaf]}});
+        let emitted = emit(&model).unwrap();
+        assert!(emitted
+            .warnings
+            .iter()
+            .any(|s| s.contains("Bad") && s.contains("skipped")));
+        assert!(emitted.warnings.iter().any(|s| s.contains("left empty")));
+        assert!(emitted.infos.iter().any(|s| s.contains("Item (2)")));
+        assert_eq!(
+            arr_of(&emitted.script, "commands")
+                .iter()
+                .filter(|c| c["command"] == "occurrence.move")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn metadata_errors_are_diagnostics() {
+        let model = json!({"schema":MODEL_SCHEMA, "bodies":[{"volume_mm3":-1}],
+            "assembly":{"documents":{}, "occurrences":[]}});
+        assert!(emit(&model)
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|s| s.contains("metadata")));
     }
 }
