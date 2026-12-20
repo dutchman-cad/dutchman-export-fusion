@@ -411,13 +411,14 @@ def test_start_offset():
     assert extract_design(fakes.fake_app(), design)['timeline'][1]['start_offset_mm'] == 5
 
 
-def test_planar_feature_mirror_and_split():
+@pytest.mark.parametrize('entity_kind,selection', [('ExtrudeFeature', 'features'), ('BRepBody', 'bodies')])
+def test_planar_feature_mirror_and_split(entity_kind, selection):
     plane = NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))
-    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj('ExtrudeFeature', name='Extrude1')])
+    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj(entity_kind, name='Extrude1')])
     split = obj('SplitBodyFeature', splittingTool=plane, splitBody=NS(name='Body1'))
     design, _ = box_design([fakes.timeline_object(mirror, 'Mirror'), fakes.timeline_object(split, 'Split')])
     entries = extract_design(fakes.fake_app(), design)['timeline']
-    assert entries[-2]['features'] == ['Extrude1']
+    assert entries[-2][selection] == ['Extrude1']
     assert entries[-1]['kind'] == 'split'
     validate(extract_design(fakes.fake_app(), design))
 

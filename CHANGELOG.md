@@ -10,6 +10,8 @@ All notable changes to this project are listed here.
 
 ### Fixed
 
+- Export assemblies containing component mirrors: skip their creation records while exporting the mirrored components as parts.
+
 - Allow Fusion mass-property recomputation noise during export while still detecting design changes, and report the exceeded tolerance when the guard fails.
 
 - Export assemblies with captured positions instead of refusing their timeline items; occurrence transforms already carry their positions.

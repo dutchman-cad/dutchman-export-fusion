@@ -77,6 +77,15 @@ def extract_assembly(app, design):
                 kind = type_name(entity)
                 if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
                     continue
+                if kind == 'MirrorFeature':
+                    selections = items(entity.inputEntities)
+                    if selections and all(type_name(e) == 'Occurrence' for e in selections):
+                        # Component mirrors create occurrences with their own component
+                        # bodies. contents() exports those evaluated placements; this
+                        # timeline entry must not be replayed as a part geometry edit.
+                        # Mixed body/component inputs still need geometry extraction.
+                        notes.append(f"Info: {entry.name}: mirror of components skipped; the mirrored components are exported as their own parts")
+                        continue
                 if kind == 'Snapshot':
                     notes.append(f"Info: {entry.name}: captured position skipped; occurrence positions are read from the occurrences")
                     continue
