@@ -1571,6 +1571,12 @@
             "flip"
           ],
           "properties": {
+            "hem_type": { "type": "string", "enum": ["single", "double", "teardrop", "rolled"] },
+            "radius": { "type": "number", "description": "Source hem section radius in mm, when available." },
+            "angle": { "type": "number", "description": "Source hem section angle in degrees, when available." },
+            "bend_radius": { "type": "number", "description": "Source bend radius in mm, when available." },
+            "use_sheet_bend_radius": { "type": "boolean" },
+            "edge_side": { "type": "string", "enum": ["edge", "opposite"] },
             "edges": {
               "type": "array",
               "minItems": 1,
