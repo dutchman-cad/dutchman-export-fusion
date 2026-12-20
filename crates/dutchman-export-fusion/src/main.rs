@@ -100,7 +100,12 @@ fn run_emit(model: &Path, output: &Path) -> Result<(), String> {
                 command["params"]["path"] = json!(relative);
             }
         }
-        std::fs::write(parent.join(&relative), &sidecar.text)
+        let destination = parent.join(&relative);
+        if let Some(directory) = destination.parent() {
+            std::fs::create_dir_all(directory)
+                .map_err(|e| format!("cannot create sidecar directory: {e}"))?;
+        }
+        std::fs::write(destination, &sidecar.text)
             .map_err(|e| format!("cannot write STEP sidecar {}: {e}", sidecar.path))?;
     }
     for w in emitted.warnings.iter().chain(&emitted.infos) {

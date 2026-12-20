@@ -10,6 +10,8 @@ All notable changes to this project are listed here.
 
 ### Fixed
 
+- Keep stored geometry and feature refusal notes for assembly parts, with separate sidecars for each referenced document.
+
 - Export assemblies containing component mirrors: skip their creation records while exporting the mirrored components as parts.
 
 - Allow Fusion mass-property recomputation noise during export while still detecting design changes, and report the exceeded tolerance when the guard fails.

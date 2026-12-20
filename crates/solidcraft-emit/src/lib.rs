@@ -1394,6 +1394,24 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
         }
     }
+    // STEP imports name their solids in the payload, not in a body_name
+    // parameter. Their move command supplies the certified imported names.
+    for command in commands {
+        if command.get("command").and_then(Value::as_str) == Some("component.move_bodies") {
+            for body in command
+                .get("params")
+                .map_or(&[][..], |p| arr_of(p, "bodies"))
+            {
+                if let Some(name) = body.as_str() {
+                    let qualified = parameters
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| format!("{name} ({component})"));
+                    names.insert(name.into(), qualified);
+                }
+            }
+        }
+    }
     fn rewrite(
         value: &mut Value,
         names: &HashMap<String, String>,
@@ -1424,7 +1442,8 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
             Value::Object(values) => {
                 for (key, value) in values {
-                    if !["command", "operation", "type", "unit", "quantity"].contains(&key.as_str())
+                    if !["command", "operation", "type", "unit", "quantity", "path"]
+                        .contains(&key.as_str())
                     {
                         rewrite(value, names, parameters);
                     }
@@ -1611,6 +1630,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         copies: HashMap<String, u64>,
         commands: Vec<Value>,
         warnings: Vec<String>,
+        sidecars: Vec<Sidecar>,
         infos: Vec<String>,
         next: u64,
         /// Documents with a visible placement.
@@ -1741,21 +1761,13 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         } else {
                             result?
                         };
-                        if !emitted.sidecars.is_empty()
-                            || emitted
-                                .warnings
-                                .iter()
-                                .any(|note| !note.starts_with("Info:"))
-                        {
-                            return Err(format!("{name}: referenced part requires sidecars or has refused features: {:?}", emitted.warnings));
+                        for note in &emitted.warnings {
+                            if note.starts_with("Info:") {
+                                self.infos.push(note.clone());
+                            } else {
+                                self.warnings.push(format!("{name}: {note}"));
+                            }
                         }
-                        self.infos.extend(
-                            emitted
-                                .warnings
-                                .iter()
-                                .filter(|note| note.starts_with("Info:"))
-                                .map(|note| format!("{name}: {note}")),
-                        );
                         self.infos
                             .extend(emitted.infos.iter().map(|note| format!("{name}: {note}")));
                         self.commands.push(cmd(
@@ -1781,6 +1793,61 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                 format!("{body} ({component})")
                             }
                         };
+                        // Imported solids take their names from STEP, rather than a
+                        // command parameter. Match the qualified references without
+                        // changing any of the stored geometry.
+                        for sidecar in &emitted.sidecars {
+                            let path = format!("document-{id}/{}", sidecar.path);
+                            let body_name = qualified(&sidecar.body_name);
+                            let (head, solid) = sidecar
+                                .text
+                                .split_once("MANIFOLD_SOLID_BREP(")
+                                .ok_or("sidecar missing certified solid")?;
+                            let old = format!("'{}',", sidecar.body_name.replace('\'', "''"));
+                            let new = format!("'{}',", body_name.replace('\'', "''"));
+                            let text = format!(
+                                "{head}MANIFOLD_SOLID_BREP({}",
+                                solid.replacen(&old, &new, 1)
+                            );
+                            self.sidecars.push(Sidecar {
+                                path: path.clone(),
+                                text,
+                                body_name,
+                            });
+                            for (source, command) in source_commands.iter().zip(commands.iter_mut())
+                            {
+                                if source.get("command").and_then(Value::as_str)
+                                    == Some("file.insert_step")
+                                    && source
+                                        .get("params")
+                                        .and_then(|p| p.get("path"))
+                                        .and_then(Value::as_str)
+                                        == Some(sidecar.path.as_str())
+                                {
+                                    if let Some(params) =
+                                        command.get_mut("params").and_then(Value::as_object_mut)
+                                    {
+                                        params.insert("path".into(), json!(path));
+                                    }
+                                }
+                            }
+                        }
+                        for command in &mut commands {
+                            if matches!(
+                                command.get("command").and_then(Value::as_str),
+                                Some("component.move_bodies" | "component.activate")
+                            ) {
+                                if let Some(params) =
+                                    command.get_mut("params").and_then(Value::as_object_mut)
+                                {
+                                    if params.get("component").and_then(Value::as_str)
+                                        == Some("root")
+                                    {
+                                        params.insert("component".into(), json!(component));
+                                    }
+                                }
+                            }
+                        }
                         for command in &commands {
                             // Hiding is written per placement below.
                             if command["command"] == "browser.visibility" {
@@ -1868,6 +1935,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         copies: HashMap::new(),
         commands: Vec::new(),
         warnings: Vec::new(),
+        sidecars: Vec::new(),
         infos: Vec::new(),
         next: 0,
         shown: shown_documents(&leaves, &assembly["documents"]),
@@ -2027,7 +2095,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         script,
         warnings: builder.warnings,
         infos: builder.infos,
-        sidecars: Vec::new(),
+        sidecars: builder.sidecars,
         named_bodies: Vec::new(),
         hidden_bodies: Vec::new(),
         all_bodies_named: false,
@@ -2653,6 +2721,85 @@ pub fn normalize_numbers(v: &Value) -> Value {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn referenced_refusals_keep_sidecars_and_other_part_history() {
+        let base: Value =
+            serde_json::from_str(include_str!("../../../tests/models/base_step.json")).unwrap();
+        let mut refused = base.clone();
+        refused["warnings"] = json!(["Info: stored result"]);
+        refused["timeline"].as_array_mut().unwrap().push(json!({
+            "kind":"unsupported", "name":"Unreadable feature", "reason":"selection unavailable"
+        }));
+        let placement = |document: &str| {
+            json!({
+                "name":document, "document":document,
+                "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0], "grounded":false, "visible":true
+            })
+        };
+        let model = json!({"schema":MODEL_SCHEMA, "assembly":{
+            "documents":{"first":refused, "second":base},
+            "occurrences":[placement("first"),placement("second"),placement("first")],
+            "refusals":[]
+        }});
+        let result = emit(&model).unwrap();
+        assert_eq!(result.sidecars.len(), 2);
+        assert_eq!(result.sidecars[0].path, "document-1/base-0-0.step");
+        assert_eq!(result.sidecars[1].path, "document-2/base-0-0.step");
+        assert!(result
+            .infos
+            .iter()
+            .any(|note| note == "Info: stored result"));
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains("first: unsupported Unreadable feature"));
+        let commands = arr_of(&result.script, "commands");
+        for sidecar in &result.sidecars {
+            assert!(
+                commands
+                    .iter()
+                    .any(|c| c["command"] == "file.insert_step"
+                        && c["params"]["path"] == sidecar.path)
+            );
+            assert!(sidecar
+                .text
+                .contains(&format!("MANIFOLD_SOLID_BREP('{}',", sidecar.body_name)));
+            assert!(commands
+                .iter()
+                .any(|c| c["command"] == "component.move_bodies"
+                    && c["params"]["bodies"] == json!([sidecar.body_name])
+                    && c["params"]["component"] != "root"));
+        }
+        let source = arr_of(&model["assembly"]["documents"]["second"], "timeline");
+        assert_eq!(source.len(), 1);
+        let standalone = emit(&model["assembly"]["documents"]["second"]).unwrap();
+        let component = commands
+            .iter()
+            .filter(|c| c["command"] == "component.create")
+            .nth(1)
+            .unwrap()["params"]["name"]
+            .as_str()
+            .unwrap();
+        let mut expected = qualify_commands(arr_of(&standalone.script, "commands"), 2, component);
+        for command in &mut expected {
+            match command["command"].as_str().unwrap() {
+                "file.insert_step" => command["params"]["path"] = json!("document-2/base-0-0.step"),
+                "component.move_bodies" | "component.activate" => {
+                    command["params"]["component"] = json!(component)
+                }
+                _ => {}
+            }
+        }
+        assert!(commands
+            .windows(expected.len())
+            .any(|window| window == expected));
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c["command"] == "occurrence.copy")
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn unreadable_linked_part_keeps_other_occurrences() {
