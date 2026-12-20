@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Hide stored-geometry placements by occurrence path and name unnamed imported STEP solids so individual hidden bodies can be hidden.
+
 - Export Delete Face input face picks and explicit healing through SolidCraft `face.delete`; refuse unavailable selections or healing settings.
 
 - Export extrudes whose profile is a flat model face, and offset faces whose chosen faces Fusion provides; otherwise the feature is still refused with the reason.

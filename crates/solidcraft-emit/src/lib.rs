@@ -51,9 +51,25 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
         let text = need_str(body, "step_text", name)?;
         let solids: Vec<_> = text.split("MANIFOLD_SOLID_BREP(").skip(1).collect();
         let prefix = format!("'{}',", name.replace('\'', "''"));
-        if name.is_empty() || solids.len() != 1 || !solids[0].trim_start().starts_with(&prefix) {
+        let solid = solids.first().copied().unwrap_or("").trim_start();
+        let unnamed = solid.starts_with("'',");
+        if name.is_empty() || solids.len() != 1 || !(solid.starts_with(&prefix) || unnamed) {
             return Err(format!("base STEP body {name:?}: requires exactly one MANIFOLD_SOLID_BREP with the Fusion body name; root body identity cannot be certified"));
         }
+        // names:solid below makes this certified single solid addressable.
+        // An empty STEP label has no importer-stable name; assign the model's
+        // body name in the payload before importing it.
+        let text = if unnamed {
+            let (head, _) = text
+                .split_once("MANIFOLD_SOLID_BREP(")
+                .ok_or("base STEP missing solid")?;
+            format!(
+                "{head}MANIFOLD_SOLID_BREP({}",
+                solid.replacen("'',", &prefix, 1)
+            )
+        } else {
+            text.to_owned()
+        };
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");
         commands.push(cmd(
@@ -67,7 +83,7 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
         commands.push(cmd("component.activate", json!({"component":"root"})));
         sidecars.push(Sidecar {
             path,
-            text: text.into(),
+            text,
             body_name: name.into(),
         });
     }
@@ -1659,8 +1675,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         /// the placement or every body of the part is hidden. SolidCraft finds a body
         /// by its name, or by the feature that made it. A feature name covers every
         /// placement of the part, so it only serves a part with no visible placement;
-        /// what can't be hidden stays visible, with a note.
-        fn hide(&mut self, name: &str, doc: &str, occurrence: &str, visible: bool) {
+        /// stored geometry is hidden by the recorded occurrence path.
+        fn hide(&mut self, _name: &str, doc: &str, occurrence: &str, visible: bool) {
             let Some(part) = self.parts.get(doc) else {
                 return;
             };
@@ -1672,9 +1688,9 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     self.hidden_parts.insert(doc.into());
                     return;
                 }
-                self.infos.push(format!(
-                    "{name}: hidden in the design, but SolidCraft shows it; hide it there by hand"
-                ));
+                // The placement is recorded in occurrence_visibility even when
+                // stored geometry has no addressable bodies or features.
+                return;
             }
             let names = if whole { &part.named } else { &part.hidden };
             if names.is_empty() {
@@ -1926,7 +1942,17 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     "occurrence.ground",
                     json!({"occurrence":occurrence,"grounded":grounded}),
                 ));
-                if !visible {
+                let hidden_stored_part =
+                    item.get("document")
+                        .and_then(Value::as_str)
+                        .is_some_and(|doc| {
+                            self.documents.get(doc).is_some_and(all_hidden)
+                                && self
+                                    .parts
+                                    .get(doc)
+                                    .is_some_and(|part| !part.all_named && part.features.is_empty())
+                        });
+                if !visible || hidden_stored_part {
                     // The placement command returns the actual occurrence id.
                     if let Some(index) = self.commands.iter().rposition(|command| {
                         command["command"] == "component.create"
@@ -2769,7 +2795,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         hidden_bodies.clear();
     } else {
         infos.extend(unnamed_hidden.iter().map(|name| {
-            format!("{name}: this body is hidden in the design, but SolidCraft shows it; hide it there by hand")
+            format!("{name}: this body is hidden in the design, but SolidCraft cannot address it: no exported body name or whole-part feature target; hide it there by hand")
         }));
     }
     if !hidden_bodies.is_empty() {
