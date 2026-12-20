@@ -560,6 +560,13 @@ def summary_box_text(lines, summary, shown=SUMMARY_LINES_SHOWN):
 def copy_list(text):
     """Use the operating system clipboard without sending anything over the network."""
     import sys
-    command = (["clip"] if os.name == "nt" else ["pbcopy"] if sys.platform == "darwin"
-               else ["xclip", "-selection", "clipboard"])
-    subprocess.run(command, input=text, text=True, check=True)
+    # Bytes, not text=True: that encodes with the Windows ANSI code page, so a name
+    # with a character outside it (a symbol, an emoji, CJK) failed with "'charmap' codec".
+    # clip.exe reads UTF-16LE with a byte-order mark as Unicode; pbcopy and xclip read UTF-8.
+    if os.name == "nt":
+        subprocess.run(["clip"], input=b"\xff\xfe" + text.encode("utf-16-le"), check=True)
+    elif sys.platform == "darwin":
+        env = dict(os.environ, LANG="en_US.UTF-8", LC_CTYPE="en_US.UTF-8")
+        subprocess.run(["pbcopy"], input=text.encode("utf-8"), env=env, check=True)
+    else:
+        subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode("utf-8"), check=True)

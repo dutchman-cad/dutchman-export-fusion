@@ -550,3 +550,24 @@ def test_solidcraft_runs_from_the_script_folder(tmp_path):
                         which={"dutchman-export-fusion": "/x/def", "solidcraft-cli": "/x/sc"}.get)
     validates = [cwd for args, cwd in seen if "validate" in args]
     assert validates == [str(tmp_path)]
+
+
+def _copied(monkeypatch, name, platform):
+    seen = {}
+    monkeypatch.setattr(runner.os, "name", name)
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setattr(runner.subprocess, "run",
+                        lambda cmd, input=None, check=False, env=None: seen.update(cmd=cmd, input=input, env=env))
+    runner.copy_list("Hole \u2300 5 mm \U0001F600 \u540d")
+    return seen
+
+
+def test_the_list_is_copied_with_any_characters(monkeypatch):
+    text = "Hole \u2300 5 mm \U0001F600 \u540d"
+    win = _copied(monkeypatch, "nt", "win32")
+    assert win["cmd"] == ["clip"] and win["input"] == b"\xff\xfe" + text.encode("utf-16-le")
+    mac = _copied(monkeypatch, "posix", "darwin")
+    assert mac["cmd"] == ["pbcopy"] and mac["input"] == text.encode("utf-8")
+    assert mac["env"]["LC_CTYPE"] == "en_US.UTF-8"
+    lin = _copied(monkeypatch, "posix", "linux")
+    assert lin["cmd"][0] == "xclip" and lin["input"] == text.encode("utf-8")
