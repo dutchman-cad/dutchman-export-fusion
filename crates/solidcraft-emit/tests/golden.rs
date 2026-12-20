@@ -889,22 +889,28 @@ fn hidden_parent_hides_every_part_below_it() {
 }
 
 #[test]
-fn one_hidden_copy_without_body_names_stays_visible_and_is_named() {
+fn one_hidden_copy_without_body_names_is_hidden_by_occurrence_path() {
     // A feature name covers every copy, and the other copy must stay visible.
     let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
     let visible = emit(&model).unwrap();
     for hidden_copy in [0, 1] {
-        let name = model["assembly"]["occurrences"][hidden_copy]["name"].clone();
         model["assembly"]["occurrences"][hidden_copy]["visible"] = json!(false);
         let hidden = emit(&model).unwrap();
         assert_eq!(hidden.script["commands"], visible.script["commands"]);
         assert!(hidden.warnings.is_empty());
+        assert!(hidden.infos.is_empty());
+        let placements = hidden.script["occurrence_visibility"]["placements"]
+            .as_array()
+            .unwrap();
+        assert_eq!(placements.len(), 1);
+        let index = placements[0].as_u64().unwrap() as usize;
         assert_eq!(
-            hidden.infos,
-            [format!(
-                "{}: hidden in the design, but SolidCraft shows it; hide it there by hand",
-                name.as_str().unwrap()
-            )]
+            hidden.script["commands"][index]["command"],
+            if hidden_copy == 0 {
+                "component.create"
+            } else {
+                "occurrence.copy"
+            }
         );
         model["assembly"]["occurrences"][hidden_copy]["visible"] = json!(true);
     }
@@ -2006,4 +2012,60 @@ fn placement_visibility_records_build_results_for_top_level_and_nested_parts() {
     let emitted = emit(&model).unwrap();
     assert!(emitted.script.get("occurrence_visibility").is_none());
     assert!(!visibility_commands(&emitted.script).is_empty());
+}
+
+#[test]
+fn unnamed_stored_solids_receive_names_and_hidden_bodies_are_hidden() {
+    let mut model = read(repo_root().join("tests/models/base_step.json"));
+    let mut second = model["timeline"][0]["step_bodies"][0].clone();
+    second["name"] = json!("Cover");
+    let text = second["step_text"]
+        .as_str()
+        .unwrap()
+        .replace("MANIFOLD_SOLID_BREP('Seed',", "MANIFOLD_SOLID_BREP('',");
+    second["step_text"] = json!(text);
+    model["timeline"][0]["step_bodies"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    model["bodies"] = json!([{"name":"Seed","visible":true}, {"name":"Cover","visible":false}]);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty() && emitted.infos.is_empty());
+    assert!(emitted.all_bodies_named);
+    assert!(emitted.sidecars[1]
+        .text
+        .contains("MANIFOLD_SOLID_BREP('Cover',"));
+    assert_eq!(
+        visibility_commands(&emitted.script)[0]["params"],
+        json!({"items":["Cover"],"visible":false})
+    );
+    for command in emitted.script["commands"].as_array().unwrap() {
+        if command["command"] == "file.insert_step" {
+            assert_eq!(command["params"]["names"], "solid");
+        }
+    }
+}
+
+#[test]
+fn hidden_stored_placement_without_addressable_bodies_has_no_manual_hide_note() {
+    let mut part = read(repo_root().join("tests/models/base_step.json"));
+    // Synthetic legacy metadata lacks the imported solid's addressable name.
+    part["bodies"] = json!([{"name":"Legacy solid","visible":true}]);
+    let model = json!({"schema":solidcraft_emit::MODEL_SCHEMA,"assembly":{
+        "documents":{"stored":part},
+        "occurrences":[{"name":"Stored placement","document":"stored",
+            "visible":false,"grounded":false,
+            "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0]}]
+    }});
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty() && emitted.infos.is_empty());
+    let placements = emitted.script["occurrence_visibility"]["placements"]
+        .as_array()
+        .unwrap();
+    assert_eq!(placements.len(), 1);
+    let index = placements[0].as_u64().unwrap() as usize;
+    assert_eq!(
+        emitted.script["commands"][index]["command"],
+        "component.create"
+    );
 }
