@@ -252,3 +252,5 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull
+
+_FEATURES["DeleteFaceFeature"] = features.extract_delete_faces

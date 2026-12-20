@@ -347,6 +347,7 @@
             "sheet_hem",
             "combine",
             "offset_faces",
+            "delete_faces",
             "thicken",
             "coil_native",
             "thread",
@@ -475,6 +476,9 @@
         },
         {
           "$ref": "#/$defs/combine"
+        },
+        {
+          "$ref": "#/$defs/delete_faces"
         },
         {
           "$ref": "#/$defs/offset_faces"
@@ -1647,6 +1651,18 @@
         },
         "keep_tools": {
           "type": "boolean"
+        }
+      }
+    },
+    "delete_faces": {
+      "type": "object",
+      "required": ["kind", "faces", "heal"],
+      "properties": {
+        "kind": {"const": "delete_faces"},
+        "heal": {"type": "boolean"},
+        "faces": {
+          "type": "array", "minItems": 1, "maxItems": 4096,
+          "items": {"$ref": "#/$defs/point3"}
         }
       }
     },

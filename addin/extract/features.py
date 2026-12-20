@@ -1317,6 +1317,49 @@ def extract_combine(feature, tid, name, suppressed, ctx):
             "keep_tools": bool(feature.isKeepToolBodies)}
 
 
+def extract_delete_faces(feature, tid, name, suppressed, ctx):
+    # The timeline reader rolls before this feature, where deleted faces still exist.
+    try:
+        faces = []
+        for key in ("deletedFaces", "faces", "inputFaces"):
+            try:
+                selection = getattr(feature, key)
+            except Exception:
+                continue
+            if selection is not None:
+                faces = items(selection)
+                break
+        if not 1 <= len(faces) <= 4096:
+            raise ValueError("invalid selection count")
+        points = []
+        for face in faces:
+            face = native(face)
+            if type_name(face) != "BRepFace":
+                raise ValueError("not a face")
+            point = face.pointOnFace
+            if not all(hasattr(point, axis) for axis in ("x", "y", "z")):
+                raise ValueError("incomplete point")
+            pick = units.point3_mm(point)
+            if not all(math.isfinite(v) and abs(v) < 1e9 for v in pick):
+                raise ValueError("invalid point")
+            points.append(pick)
+    except Exception:
+        raise Unsupported("DeleteFaceFeature: deleted faces unavailable in the input state") from None
+    heal = None
+    for key in ("isHealing", "heal", "isHeal"):
+        try:
+            value = getattr(feature, key)
+        except Exception:
+            continue
+        if isinstance(value, bool):
+            heal = value
+            break
+    if heal is None:
+        raise Unsupported("DeleteFaceFeature: healing setting unavailable")
+    return {"id": tid, "name": name, "kind": "delete_faces", "suppressed": suppressed,
+            "faces": points, "heal": heal}
+
+
 def extract_offset_faces(feature, tid, name, suppressed, ctx):
     import math
     faces = []

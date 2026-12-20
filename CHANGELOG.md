@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export Delete Face input face picks and explicit healing through SolidCraft `face.delete`; refuse unavailable selections or healing settings.
+
 - Export extrudes whose profile is a flat model face, and offset faces whose chosen faces Fusion provides; otherwise the feature is still refused with the reason.
 - Fix the rebuild check and design save failing with "cannot find the path specified" when a part keeps features as stored geometry: SolidCraft now runs from the script's folder. The export summary asks its question first and shows at most 25 lines of the list.
 - Recover assembly occurrences and document failures independently, preserve multi-body evaluated geometry, and separate unique recovery counts from Info notices.

@@ -53,6 +53,7 @@ impl Part {
                     "solid.",
                     "sheet.",
                     "surface.",
+                    "face.",
                     "file.",
                     "body.",
                     "component.",

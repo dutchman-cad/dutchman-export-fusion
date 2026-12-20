@@ -86,6 +86,30 @@ def test_suppressed_flag_is_carried():
     assert model["timeline"][1]["suppressed"] is True
 
 
+@pytest.mark.parametrize("suppressed", [False, True])
+def test_delete_faces_report_missing_inputs(suppressed):
+    from extract.common import Context
+    from extract.model import extract_timeline
+
+    entries = [fakes.timeline_object(obj("DeleteFaceFeature"), f"DeleteFace{i}")
+               for i in range(1, 4)]
+    for entry in entries:
+        entry.isSuppressed = suppressed
+    design, _ = box_design(entries)
+    ctx = Context()
+    timeline = extract_timeline(design, ctx)
+    refused = timeline[-3:]
+    assert len(refused) == 3
+    for entry in refused:
+        assert entry["kind"] == "unsupported"
+        assert entry["fusion_type"] == "DeleteFaceFeature"
+        assert entry["suppressed"] is suppressed
+        assert "deleted faces unavailable in the input state" in entry["reason"]
+    model = extract_design(fakes.fake_app(), design)
+    assert any("deleted faces unavailable in the input state" in warning
+               for warning in model["warnings"])
+
+
 def test_tapered_extrude_is_preserved():
     design, _ = box_design()
     design.timeline.item(1).entity.taperAngle = fakes.param(math.radians(5))
@@ -2583,3 +2607,65 @@ def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch)
     assert [entry['name'] for entry in result['step_bodies']] == exported == ['First', 'Second']
     assert len(deleted) == 2
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("heal", [True, False])
+@pytest.mark.parametrize("property_name", ["isHealing", "heal", "isHeal"])
+@pytest.mark.parametrize("selection_name", ["deletedFaces", "faces", "inputFaces"])
+def test_delete_faces_input_state(heal, property_name, selection_name):
+    design, _ = box_design()
+    marker = design.timeline.markerPosition
+
+    class Delete:
+        objectType = "adsk::fusion::DeleteFaceFeature"
+
+        @property
+        def picks(self):
+            assert design.timeline.markerPosition == marker
+            return [obj("BRepFace", pointOnFace=pt(2, 1.5, 1)),
+                    obj("BRepFace", pointOnFace=pt(1, 0, 0))]
+
+    setattr(Delete, selection_name, Delete.picks)
+    feature = Delete()
+    setattr(feature, property_name, heal)
+    entries = list(design.timeline._items)
+    entries.append(fakes.timeline_object(feature, "Delete"))
+    design.timeline = fakes.Timeline(entries)
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "delete_faces"
+    assert entry["heal"] is heal
+    assert entry["faces"] == [[20, 15, 10], [10, 0, 0]]
+    assert design.timeline.markerPosition == marker + 1
+    validate(model)
+
+
+@pytest.mark.parametrize("attrs,reason", [
+    ({"deletedFaces": []}, "deleted faces unavailable"),
+    ({"deletedFaces": [obj("BRepFace", pointOnFace=pt(float('nan'), 0, 0))]},
+     "deleted faces unavailable"),
+    ({"deletedFaces": [obj("BRepFace", pointOnFace=pt(0, 0, 0))]},
+     "healing setting unavailable"),
+    ({"deletedFaces": [obj("BRepFace", pointOnFace=pt(0, 0, 0))], "heal": 1},
+     "healing setting unavailable"),
+])
+def test_delete_faces_invalid_inputs(attrs, reason):
+    feature = obj("DeleteFaceFeature", **attrs)
+    design, _ = box_design([fakes.timeline_object(feature, "Delete")])
+    entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert reason in entry["reason"]
+
+
+def test_delete_faces_unreadable_heal_falls_back():
+    from extract.features import extract_delete_faces
+
+    class Delete:
+        deletedFaces = [obj("BRepFace", pointOnFace=pt(0, 0, 0))]
+        heal = False
+
+        @property
+        def isHealing(self):
+            raise RuntimeError("unavailable")
+
+    assert extract_delete_faces(Delete(), "t1", "Delete", False, None)["heal"] is False
