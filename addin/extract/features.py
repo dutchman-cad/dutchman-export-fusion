@@ -2469,3 +2469,47 @@ def extract_meshes(component, ctx):
         except Exception as exc:
             ctx.warn(f"{getattr(body, 'name', 'mesh')}: mesh unavailable: {exc}; left native")
     return out
+
+
+def refuse_primitive(feature, tid, name, suppressed, ctx):
+    raise Unsupported(f"{type_name(feature)} {name}: primitive operand dimensions and placement "
+                      "are not exposed by this reader; result bounds cannot recover the original operand")
+
+
+def extract_box(feature, tid, name, suppressed, ctx):
+    """Recover only an exact rectangular operand, never a boolean result's bounds."""
+    operation = _operation(feature, ctx, name)
+    if operation != "new":
+        raise Unsupported("box join/cut/intersect: original box operand placement and dimensions unavailable")
+    bodies = items(getattr(feature, "bodies", None))
+    if len(bodies) != 1:
+        raise Unsupported("box: one evaluated solid body is required")
+    body = bodies[0]
+    faces = items(getattr(body, "faces", None))
+    edges = items(getattr(body, "edges", None))
+    vertices = items(getattr(body, "vertices", None))
+    if (len(faces) != 6 or len(edges) != 12 or len(vertices) != 8
+            or any(type_name(f.geometry) != "Plane" for f in faces)
+            or any(type_name(e.geometry) != "Line3D" for e in edges)):
+        raise Unsupported("box: six planar faces, twelve straight edges and eight corners unavailable")
+    points = [units.point3_mm(v.geometry) for v in vertices]
+    lo = [min(p[i] for p in points) for i in range(3)]
+    hi = [max(p[i] for p in points) for i in range(3)]
+    import itertools
+    corners = list(itertools.product(*zip(lo, hi)))
+    if any(b-a <= 1e-8 for a, b in zip(lo, hi)) or any(
+            sum(all(abs(a-b) < 1e-7 for a, b in zip(p, c)) for p in points) != 1
+            for c in corners):
+        raise Unsupported("box: rotated operand placement is not supported yet")
+    w, d, h = [b-a for a, b in zip(lo, hi)]
+    outline = [[0, 0], [w, 0], [w, d], [0, d]]
+    lines = [dict(id=f"e{i}", start=a, end=b, construction=False)
+             for i, (a, b) in enumerate(zip(outline, outline[1:]+outline[:1]))]
+    sketch = dict(id=tid+"_profile", name=name+" profile", kind="sketch", suppressed=suppressed,
+                  plane=dict(origin=lo, x_dir=[1, 0, 0], y_dir=[0, 1, 0]),
+                  lines=lines, arcs=[], circles=[], points=[])
+    return dict(id=tid, name=name, kind="extrude", suppressed=suppressed,
+                sketch=sketch["id"], profiles=[dict(loops=[dict(outer=True, curves=[l["id"] for l in lines])])],
+                operation=operation, extent=dict(type="distance", distance_mm=h, direction="positive"),
+                taper_deg=0, start_offset_mm=0, body_name=_body_name(feature), targets=[],
+                _path_sketches=[sketch])

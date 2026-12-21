@@ -53,6 +53,18 @@ def _unsupported(tid, name, suppressed, fusion_type):
     }
 
 
+def _roll_for_read(timeline, obj, before, marker, ctx, name):
+    for _ in range(2):
+        try:
+            if obj.rollTo(before) is not False:
+                return True
+        except RuntimeError:
+            pass
+        timeline.markerPosition = marker
+    ctx.warn(f"Info: {name}: timeline rollback unavailable; reading stated feature definition")
+    return False
+
+
 def _extract_timeline(design, ctx, marker, *, read_only=False):
     # Linked designs are evaluated at their own end; never roll their timeline.
     timeline = []
@@ -83,9 +95,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             continue
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
-                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature")
-                if not read_only and tobj.rollTo(before) is False:
-                    raise RuntimeError("timeline rollback failed")
+                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature", "BoxFeature")
+                if not read_only:
+                    positioned = _roll_for_read(tl, tobj, before, marker, ctx, name)
+                    if not positioned and ftype == "BoxFeature":
+                        raise features.Unsupported("box: creation-time operand geometry unavailable without rollback")
             if ftype == "Sketch":
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
                 timeline.append(entry)
@@ -123,35 +137,35 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
-                    if not read_only and tobj.rollTo(False) is False:
-                        raise RuntimeError("timeline rollback failed")
+                    if not read_only:
+                        _roll_for_read(tl, tobj, False, marker, ctx, name)
                     entry["body_name"] = features._body_name(entity)
                 if entry.pop("_ends_on_model", False) and not suppressed:
-                    if not read_only and tobj.rollTo(False) is False:
-                        raise RuntimeError("timeline rollback failed")
+                    if not read_only:
+                        _roll_for_read(tl, tobj, False, marker, ctx, name)
                     features.fill_through_all_end(entity, entry)
                 if entry.get("kind") == "sheet_face" and not suppressed:
                     # The sheet metal rule may only exist once the base flange has been made.
-                    if not read_only and tobj.rollTo(False) is False:
-                        raise RuntimeError("timeline rollback failed")
+                    if not read_only:
+                        _roll_for_read(tl, tobj, False, marker, ctx, name)
                     features.fill_sheet_face_rule(entity, entry)
                     ctx.sheet_bases.append(entry)
                     if not hasattr(ctx, 'sheet_rule_records'):
                         ctx.sheet_rule_records = {}
                     ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
                 if entry.get("kind") == "sheet_contour" and not suppressed:
-                    if not read_only and tobj.rollTo(False) is False:
-                        raise RuntimeError("timeline rollback failed")
+                    if not read_only:
+                        _roll_for_read(tl, tobj, False, marker, ctx, name)
                     features.fill_sheet_contour_rule(entity, entry)
                 if "_width" in entry and not suppressed:
                     # The bend the width is measured from only exists after the feature.
-                    if not read_only and tobj.rollTo(False) is False:
-                        raise RuntimeError("timeline rollback failed")
+                    if not read_only:
+                        _roll_for_read(tl, tobj, False, marker, ctx, name)
                     features.fill_sheet_flange_width(entity, entry, ctx)
                 entry.pop("_width", None)
                 if entry.get("kind") == "split" and not suppressed:
-                    if not read_only and tobj.rollTo(False) is False:
-                        raise RuntimeError("timeline rollback failed")
+                    if not read_only:
+                        _roll_for_read(tl, tobj, False, marker, ctx, name)
                     entry["result_bodies"] = features.split_result_bodies(entity)
                 timeline.append(entry)
             else:
@@ -171,6 +185,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
+        finally:
+            if not read_only:
+                tl.markerPosition = marker
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
     return timeline
@@ -259,3 +276,8 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 _FEATURES["PressPullFeature"] = features.extract_press_pull
 
 _FEATURES["DeleteFaceFeature"] = features.extract_delete_faces
+
+_FEATURES.update(BoxFeature=features.extract_box,
+                 CylinderFeature=features.refuse_primitive,
+                 SphereFeature=features.refuse_primitive,
+                 TorusFeature=features.refuse_primitive)
