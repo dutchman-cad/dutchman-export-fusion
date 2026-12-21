@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- The copied list no longer starts with an invisible character on Windows.
 - Copy the export list on Windows when a body or feature name has a symbol, an emoji, or another character outside the Windows code page; the copy failed with "'charmap' codec can't encode characters".
 - Preserve mesh body names and hide hidden meshes in parts and assemblies using named OBJ imports.
 
@@ -127,6 +128,9 @@ All notable changes to this project are listed here.
 - Read delete-face input selections past empty result collections.
 - Resolve removed body proxies to their bodies, including the bodies of occurrences.
 - Group mirror proxies by their native component owner.
+- Recover rotated and boolean box operands from creation-time feature planes and corners; export cylindrical, spherical, and ring-torus operands from analytic feature faces as extrusions or revolves. Refuse incomplete or inconsistent face sets.
+- Restore the timeline marker after every feature read, retry failed rolls once, and try stated definitions when rollback remains unavailable.
+- Translate box primitives to sketches and extrudes, and keep the existing coil reader.
 
 - Map single hems using the verified Fusion outer-apex length datum.
 - Docs: derive the exact hem conversion in docs/fusion-hem.md.
