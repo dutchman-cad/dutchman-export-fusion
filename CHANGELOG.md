@@ -124,6 +124,8 @@ All notable changes to this project are listed here.
 - Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
 ### History
 
+- Export zero-offset slanted and analytic curved extrude face targets when their interior pick is proven inside the profile sweep.
+
 - Export mixed distance/to-entity extrudes as two distances when the target plane is parallel.
   Recover from failed target reads using the alternative entity property and name unsupported
   face/body limits and mixed point-target sides explicitly.

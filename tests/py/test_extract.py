@@ -2738,7 +2738,7 @@ def test_extrude_slanted_target_names_missing_limit_support():
         entity=obj('BRepFace', geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 1, 1))))
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
-    assert 'face/body limit' in entry['reason']
+    assert 'target face has no evaluated interior point' in entry['reason']
 
 
 class UnavailableExtrudeTarget:
@@ -2786,3 +2786,27 @@ def test_extrude_body_target_names_missing_limit_support():
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'face/body limit references are unsupported' in entry['reason']
+
+
+@pytest.mark.parametrize('surface', ['Plane', 'Cylinder', 'Cone', 'Sphere', 'Torus'])
+def test_extrude_evaluated_terminal_face(surface):
+    from extract.features import _extrude_to_entity
+    points = [pt(0, 0, 0), pt(4, 0, 0), pt(4, 4, 0), pt(0, 4, 0), pt(0, 0, 0)]
+    evaluator = NS(getParameterExtents=lambda: (True, 0, 1),
+                   getStrokes=lambda *args: (True, points))
+    profile = fakes.profile_for(fakes.box_sketch())
+    profile.profileLoops = [NS(profileCurves=[NS(geometry=NS(evaluator=evaluator))])]
+    geometry = obj(surface)
+    if surface == 'Plane':
+        geometry.origin, geometry.normal = pt(0, 0, 2), pt(0, 1, 1)
+    target = obj('BRepFace', geometry=geometry, pointOnFace=pt(2, 2, 2))
+    definition = obj('ToEntityExtentDefinition', entity=target)
+    assert _extrude_to_entity(definition, profile, 0) == {
+        'type': 'to_entity', 'point_mm': [20, 20, 20], 'extend_to_face': False}
+    target.pointOnFace = pt(5, 2, 2)
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported, match='profile sweep'):
+        _extrude_to_entity(definition, profile, 0)
+    target.geometry = obj('NurbsSurface')
+    with pytest.raises(Unsupported, match='unsupported terminal surface NurbsSurface'):
+        _extrude_to_entity(definition, profile, 0)

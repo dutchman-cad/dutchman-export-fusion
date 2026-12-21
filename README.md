@@ -130,7 +130,7 @@ which version it used. It needs SolidCraft 0.61 or newer. Set `SOLIDCRAFT_CLI` t
 ## What is covered today
 
 Mixed distance/to-entity extrudes export as two distance sides when the target is a parallel
-plane. Nonparallel face/body limits and mixed point-target sides retain explicit refusals.
+plane. Zero-offset slanted and analytic curved face limits export when an interior target pick is inside the profile sweep. Body limits, face offsets, and mixed point-target sides retain explicit refusals.
 
 Read from the timeline, in order:
 
