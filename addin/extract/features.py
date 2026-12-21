@@ -72,10 +72,58 @@ def _face_extent(definition, target, profile, start_offset, direction):
     # The runner refuses versions older than 0.61, which includes both the
     # slanted-face (0.44) and analytic terminal-face (0.52) capabilities.
     point = _extrude_face_pick(target, profile, start_offset, direction)
-    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
-        raise Unsupported("to-entity offset: To Object requires a to_offset emitter field")
-    return {"type": "to_entity", "point_mm": units.point3_mm(point),
-            "extend_to_face": bool(getattr(definition, "isExtended", False))}
+    return _object_extent(definition, point)
+
+
+def _object_extent(definition, point):
+    result = {"type": "to_entity", "point_mm": units.point3_mm(point),
+              "extend_to_face": bool(getattr(definition, "isExtended", False))}
+    # Fusion's signed offset is along the termination direction, as in To Object.
+    offset = units.cm_to_mm(param_value(getattr(definition, "offset", None), 0.0))
+    if offset:
+        result["to_offset"] = offset
+    return result
+
+
+def _body_extent(definition, body, profile, start_offset, direction):
+    try:
+        import adsk.core
+        import adsk.fusion
+    except ImportError:
+        raise Unsupported("to-entity body: evaluated ray hits are unavailable") from None
+    origin, x, y, normal = _profile_frame(profile)
+    n = geometry.normalize(units.vector3(normal))
+    ray = adsk.core.Vector3D.create(*(direction * v for v in n))
+
+    def hits(local):
+        base = [o + local.x * a + local.y * b + start_offset / 10 * c
+                for o, a, b, c in zip(units.vector3(origin), units.vector3(x),
+                                       units.vector3(y), n)]
+        points = adsk.core.ObjectCollection.create()
+        body.findByRay(adsk.core.Point3D.create(*base), ray,
+                       adsk.fusion.BRepEntityTypes.BRepFaceEntityType, -1, points)
+        reached = []
+        for point in items(points):
+            travel = direction * geometry.dot(
+                [v - o for v, o in zip(units.vector3(point), base)], n)
+            if math.isfinite(travel) and travel > 1e-8:
+                reached.append((travel, point))
+        return reached
+
+    try:
+        reached = hits(profile.areaProperties().centroid)
+        if not reached:
+            for loop in items(profile.profileLoops):
+                for curve in items(loop.profileCurves):
+                    entity = curve.sketchEntity
+                    for vertex in (entity.startSketchPoint, entity.endSketchPoint):
+                        reached.extend(hits(vertex.geometry))
+        if reached:
+            _travel, point = min(reached, key=lambda hit: next(iter(hit)))
+            return _object_extent(definition, point)
+    except (AttributeError, RuntimeError, TypeError):
+        raise Unsupported("to-entity body: evaluated ray hits are unavailable") from None
+    raise Unsupported("to-entity body: no ray hits ahead of the profile")
 
 
 def _extrude_to_entity(definition, profile, start_offset, direction=1):
@@ -91,6 +139,8 @@ def _extrude_to_entity(definition, profile, start_offset, direction=1):
     if target is None:
         raise Unsupported("to-entity extrude: target entity is unavailable")
     try:
+        if type_name(target) == "BRepBody":
+            return _body_extent(definition, target, profile, start_offset, direction)
         plane = getattr(target, "geometry", None)
         if type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin")):
             return _face_extent(definition, target, profile, start_offset, direction)

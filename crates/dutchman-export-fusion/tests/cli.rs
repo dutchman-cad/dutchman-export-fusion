@@ -4,7 +4,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
 
-const MODELS: [&str; 5] = [
+const MODELS: [&str; 6] = [
+    "extrude_object_offset",
     "box",
     "revolve",
     "box_fillet",

@@ -2069,3 +2069,8 @@ fn hidden_stored_placement_without_addressable_bodies_has_no_manual_hide_note() 
         "component.create"
     );
 }
+
+#[test]
+fn extrude_object_offset_matches_golden() {
+    check("extrude_object_offset");
+}
