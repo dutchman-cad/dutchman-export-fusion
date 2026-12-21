@@ -124,6 +124,9 @@ All notable changes to this project are listed here.
 - Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
 ### History
 
+- Read delete-face input selections past empty result collections, resolve removed body
+  proxies and occurrence bodies, and group mirror proxies by their native component owner.
+
 - Map single hems using the verified Fusion outer-apex length datum.
 - Docs: derive the exact hem conversion in docs/fusion-hem.md.
 

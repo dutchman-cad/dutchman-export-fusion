@@ -1028,11 +1028,31 @@ def extract_split(feature, tid, name, suppressed, ctx):
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):
-    bodies = items(getattr(feature, "bodies", None))
-    if not bodies or any(type_name(b) != "BRepBody" or not getattr(b, "name", None) for b in bodies):
+    # RemoveFeature.entity can be a body proxy or an entire occurrence.
+    entities = items(getattr(feature, "bodies", None))
+    if not entities:
+        entities = items(getattr(feature, "entity", None))
+    bodies = []
+    for entity in entities:
+        if type_name(entity) == "Occurrence":
+            selected = items(getattr(entity, "bRepBodies", None))
+            if not selected:
+                raise Unsupported("remove occurrence: readable named bodies are unavailable")
+        else:
+            selected = [entity]
+        for body in selected:
+            body = getattr(body, "nativeObject", None) or body
+            if type_name(body) != "BRepBody" or not getattr(body, "name", None):
+                raise Unsupported("remove body requires named BRepBody inputs; input kind or native body identity is unsupported")
+            if token(body) not in {token(b) for b in bodies}:
+                bodies.append(body)
+    if not bodies:
         raise Unsupported("remove body requires named BRepBody inputs")
+    names = [str(b.name) for b in bodies]
+    if len(set(names)) != len(names):
+        raise Unsupported("remove body: distinct native bodies have ambiguous exported names")
     return {"id": tid, "name": name, "kind": "remove", "suppressed": suppressed,
-            "bodies": [str(b.name) for b in bodies]}
+            "bodies": names}
 
 
 def split_result_bodies(feature):
@@ -1356,14 +1376,15 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
     # The timeline reader rolls before this feature, where deleted faces still exist.
     try:
         faces = []
-        for key in ("deletedFaces", "faces", "inputFaces"):
+        for key in ("deletedFaces", "faces", "inputFaces", "inputEntities"):
             try:
                 selection = getattr(feature, key)
             except Exception:
                 continue
             if selection is not None:
                 faces = items(selection)
-                break
+                if faces:
+                    break
         if not 1 <= len(faces) <= 4096:
             raise ValueError("invalid selection count")
         points = []

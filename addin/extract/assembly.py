@@ -2,7 +2,7 @@
 import math
 from types import SimpleNamespace
 
-from .common import component_key, items, type_name
+from .common import component_key, items, native, type_name
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -74,7 +74,7 @@ def extract_assembly(app, design):
                 notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
                 continue
             try:
-                entity = entry.entity
+                entity = native(entry.entity)
                 kind = type_name(entity)
                 if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
                     notes.append(f"Info: {owner_root.name}/{entry.name}: {kind} timeline item skipped; placements and joints read separately")
