@@ -151,8 +151,10 @@ def test_guard_marker_off_by_one():
             self.position = value - 1
     design = fakes.fake_design([])
     design.timeline = Timeline()
-    error = runner.extract_preserving_design(fakes.fake_app(), design, lambda a, d: {})
-    assert 'timeline marker' in error['error']
+    with pytest.raises(runner.ExportStopped) as stopped:
+        runner.extract_preserving_design(fakes.fake_app(), design, lambda a, d: {})
+    assert "now at position 1" in str(stopped.value)
+    assert "was at position 2 of 2" in str(stopped.value)
 
 
 def test_error_model_is_written_without_emitting(tmp_path):
@@ -621,3 +623,63 @@ def test_windows_clipboard_contains_exact_text_without_bom(monkeypatch, text, fa
     user.CloseClipboard.assert_called_once()
     kernel.GlobalFree.assert_not_called()
     clip.assert_not_called()
+
+
+@pytest.mark.parametrize('mode,cancel', [
+    ('once', False), ('end', False), ('never', False), ('never', True),
+])
+def test_marker_recovery_always_restores_joint_and_placement(mode, cancel):
+    class Timeline:
+        count = 3
+        position = 3
+        broken = False
+        attempts = 0
+        end_calls = 0
+
+        @property
+        def markerPosition(self):
+            return self.position
+
+        @markerPosition.setter
+        def markerPosition(self, value):
+            if self.broken:
+                self.attempts += 1
+                if mode != 'once' or self.attempts == 1:
+                    raise RuntimeError('synthetic marker failure')
+            self.position = value
+
+        def moveToEnd(self):
+            self.end_calls += 1
+            if mode == 'end':
+                self.position = self.count
+
+    timeline = Timeline()
+    motion = NS(rotationValue=.5)
+    part = Placed('Part:1', 6)
+    design = NS(timeline=timeline,
+                allComponents=[NS(joints=[NS(name='Hinge', jointMotion=motion)], bRepBodies=[])],
+                rootComponent=NS(allOccurrences=[part]))
+    def extract(app, design):
+        motion.rotationValue = 0
+        part.x = 0
+        timeline.position = 1
+        timeline.broken = True
+        if cancel:
+            raise KeyboardInterrupt()
+        return {'ok': True}
+
+    if mode == 'never':
+        with pytest.raises(runner.ExportStopped) as stopped:
+            runner.extract_preserving_design(NS(), design, extract)
+        assert "now at position 1" in str(stopped.value)
+        assert "was at position 3 of 3" in str(stopped.value)
+        assert "Drag the marker back" in str(stopped.value)
+        if cancel:
+            assert isinstance(stopped.value.__cause__, KeyboardInterrupt)
+    else:
+        assert runner.extract_preserving_design(NS(), design, extract) == {'ok': True}
+        assert timeline.position == 3
+    assert motion.rotationValue == .5
+    assert part.x == 6
+    assert timeline.attempts == 2
+    assert timeline.end_calls == (0 if mode == 'once' else 1)

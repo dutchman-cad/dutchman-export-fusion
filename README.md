@@ -279,6 +279,11 @@ to the model's mass properties.
 Apache-2.0. See `LICENSE`.
 
 Part exports respect the current [Fusion timeline marker](docs/fusion-timeline-marker.md).
+A refused timeline roll is retried once. If it still fails, geometry-dependent
+features are refused with a named reason; sketches and construction planes can
+still be read with an Info note. Export stops if the marker cannot be restored. The message gives its original
+and current positions. Joint poses and component
+placements are restored even when export fails or is cancelled.
 The report names later features and counts the excluded entries.
 Fusion may still show a save prompt after export because evaluating features rolls
 the timeline. The linked page says why the add-in can't clear that mark, and

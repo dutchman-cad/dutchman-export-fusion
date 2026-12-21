@@ -13,8 +13,20 @@ export behavior is unchanged. With the marker at the very start, export refuses
 with "timeline marker is at the very start: nothing to export".
 
 The extraction walk temporarily rolls the timeline to evaluate active features.
-It restores the original marker even if extraction raises or is cancelled. Body
-measurements are read after restoration, at the user's marker position.
+A refused roll is retried once from the user's marker. If both attempts fail,
+features that depend on geometry are refused with a named reason; their stated
+definitions cannot safely be read from the finished design. Sketches and
+construction planes hold their own evaluated result and can still be read, with
+an Info note. Reads of resulting body names, through-all ends, sheet rules,
+flange widths, and split bodies also require a successful roll just after the
+feature.
+
+The marker is reset after a refused roll and once at the end of extraction,
+rather than after each successful feature read. The guard retries restoration,
+then tries moving to the end when that was the original position. It always
+restores joint poses and component placements even on errors or cancellation. If the marker stays moved, export stops with a message naming its
+original and current positions and explaining how to restore it. Body
+measurements are read only after restoration, at the user's marker position.
 
 Fake-object coverage lives in tests/py/test_extract.py. Real Fusion validation of
 rolled-back recipes F10a-h remains necessary.
