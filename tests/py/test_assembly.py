@@ -965,6 +965,37 @@ def test_linked_shape_copies_native_bodies_once_and_cleans_host(monkeypatch, tmp
     assert result['step_bodies'][0]['names'] == ['部品', 'Hidden']
 
 
+def test_linked_shape_in_a_design_without_a_timeline_needs_no_base_feature(monkeypatch):
+    import sys
+    from extract.assembly import export_linked_shape
+    added = []
+    class Bodies(list):
+        def add(self, *arguments):
+            added.append(len(arguments))
+            self.append(NS(name=arguments[0].name))
+            return self[-1]
+    def refuse():
+        raise RuntimeError('no base features without a timeline')
+    isolated = NS(bRepBodies=Bodies(), features=NS(baseFeatures=NS(add=refuse)))
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            return path
+        def execute(self, path):
+            Path(path).write_text('stored shape', encoding='utf-8')
+            return True
+    host = NS(designType=0, exportManager=Manager(), rootComponent=NS(occurrences=NS(
+        addNewComponent=lambda matrix: NS(component=isolated, deleteMe=lambda: True))))
+    core = NS(Matrix3D=NS(create=lambda: 'identity'))
+    fusion = NS(DesignTypes=NS(DirectDesignType=0), TemporaryBRepManager=NS(
+        get=lambda: NS(copy=lambda body: body)))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    result = export_linked_shape(host, NS(name='Part', bRepBodies=[NS(name='Body')]))
+    assert added == [1]
+    assert result['step_bodies'][0]['names'] == ['Body']
+
+
 def test_linked_mesh_survives_unreadable_history(monkeypatch):
     host, leaf, linked = linked_fixture()
     leaf.bRepBodies = []

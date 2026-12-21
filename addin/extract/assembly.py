@@ -312,21 +312,26 @@ def export_linked_shape(host, component):
     base = None
     try:
         isolated = temporary.component
-        base = isolated.features.baseFeatures.add()
-        base.startEdit()
+        # A design without a timeline has no base features; its bodies are added directly.
+        direct = getattr(getattr(adsk.fusion, 'DesignTypes', None), 'DirectDesignType', None)
+        if direct is None or getattr(host, 'designType', None) != direct:
+            base = isolated.features.baseFeatures.add()
+            base.startEdit()
         names, failures = [], []
         for body in bodies:
             try:
                 copied = adsk.fusion.TemporaryBRepManager.get().copy(native(body))
-                stored = isolated.bRepBodies.add(copied, base)
+                stored = (isolated.bRepBodies.add(copied, base) if base
+                          else isolated.bRepBodies.add(copied))
                 stored.name = str(body.name)
                 names.append(str(body.name))
             except Exception as exc:
                 failures.append(f"{getattr(body, 'name', 'Body')}: body unreadable: {exc}")
         if not names:
             raise ValueError('; '.join(failures))
-        base.finishEdit()
-        base = None
+        if base:
+            base.finishEdit()
+            base = None
         with tempfile.TemporaryDirectory(prefix='linked-step-') as directory:
             path = os.path.join(directory, 'shape.step')
             manager = host.exportManager
