@@ -58,7 +58,11 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
                 .collect::<Result<_, _>>()?,
             None => vec![name],
         };
-        if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
+        if names
+            .iter()
+            .enumerate()
+            .any(|(i, n)| names[..i].contains(n))
+        {
             return Err("base STEP has duplicate body names".into());
         }
         let solids: Vec<_> = text.split("MANIFOLD_SOLID_BREP(").skip(1).collect();
