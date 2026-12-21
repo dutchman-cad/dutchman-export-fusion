@@ -2493,7 +2493,7 @@ def extract_box(feature, tid, name, suppressed, ctx):
     if (len(faces) != 6 or len(edges) != 12 or len(vertices) != 8
             or any(type_name(f.geometry) != "Plane" for f in faces)
             or any(type_name(e.geometry) != "Line3D" for e in edges)):
-        raise Unsupported("box: six planar faces, twelve straight edges and eight corners unavailable")
+        raise Unsupported("box: six planar faces, twelve straight edges, and eight corners unavailable")
     points = [units.point3_mm(v.geometry) for v in vertices]
     lo = [min(p[i] for p in points) for i in range(3)]
     hi = [max(p[i] for p in points) for i in range(3)]
