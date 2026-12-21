@@ -129,6 +129,9 @@ which version it used. It needs SolidCraft 0.61 or newer. Set `SOLIDCRAFT_CLI` t
 
 ## What is covered today
 
+Mixed distance/to-entity extrudes export as two distance sides when the target is a parallel
+plane. Slanted and analytic curved face limits export with signed offsets when an interior target pick is inside the profile sweep. Body limits use the nearest positive evaluated ray hit from the profile centroid, falling back to loop vertices. Bodies with no hit and mixed point-target sides retain explicit refusals.
+
 Read from the timeline, in order:
 
 - **Sketch**: plane, lines, arcs, circles, and free points. Constraints and dimensions are

@@ -2710,6 +2710,153 @@ def test_multiple_model_faces_use_common_frame(offset, normal, reason, separatio
     validate(model)
 
 
+@pytest.mark.parametrize('target_side', [0, 1])
+@pytest.mark.parametrize('operation', [0, 1, 2, 3])
+def test_extrude_mixed_planar_extents(target_side, operation):
+    design, _ = box_design()
+    feature = design.timeline.item(1).entity
+    feature.operation = operation
+    feature.hasTwoExtents = True
+    feature.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.2))
+    sides = [obj('DistanceExtentDefinition', distance=fakes.param(.7)) for _ in range(2)]
+    sides[target_side] = obj('ToEntityExtentDefinition', entity=obj('ConstructionPlane',
+        geometry=NS(origin=pt(0, 0, 1.2 if target_side == 0 else -.8), normal=pt(0, 0, -1))),
+        offset=fakes.param(.1))
+    feature.extentOne, feature.extentTwo = sides
+    result = extract_design(fakes.fake_app(), design)
+    entry = result['timeline'][1]
+    assert entry['extent'] == {'type': 'two_sides',
+        'distance_mm': 11 if target_side == 0 else 7,
+        'distance2_mm': 11 if target_side == 1 else 7}
+    assert entry['operation'] == {0: 'join', 1: 'cut', 2: 'intersect', 3: 'new'}[operation]
+    validate(result)
+
+
+def test_extrude_slanted_target_names_missing_limit_support():
+    design, _ = box_design()
+    design.timeline.item(1).entity.extentOne = obj('ToEntityExtentDefinition',
+        entity=obj('BRepFace', geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 1, 1))))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'target face has no evaluated interior point' in entry['reason']
+
+
+class UnavailableExtrudeTarget:
+    objectType = 'adsk::fusion::ToEntityExtentDefinition'
+    offset = fakes.param(.1)
+
+    @property
+    def entity(self):
+        raise RuntimeError('InternalValidationError targets.size()')
+
+
+@pytest.mark.parametrize('fallback', [True, False])
+def test_extrude_target_validation_failure(fallback):
+    design, _ = box_design()
+    definition = UnavailableExtrudeTarget()
+    if fallback:
+        definition.toEntity = obj('ConstructionPlane',
+            geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1)))
+    design.timeline.item(1).entity.extentOne = definition
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    if fallback:
+        assert entry['extent'] == {'type': 'distance', 'distance_mm': 21, 'direction': 'positive'}
+    else:
+        assert entry['kind'] == 'unsupported'
+        assert entry['reason'] == 'ExtrudeFeature Extrude1: to-entity extrude: target entity is unavailable'
+
+
+@pytest.mark.parametrize('target_side', [0, 1])
+def test_extrude_mixed_point_target_names_missing_second_kind(target_side):
+    design, _ = box_design()
+    feature = design.timeline.item(1).entity
+    feature.hasTwoExtents = True
+    sides = [obj('DistanceExtentDefinition', distance=fakes.param(.7)) for _ in range(2)]
+    sides[target_side] = obj('ToEntityExtentDefinition', entity=NS(pointOnFace=pt(0, 0, 2)))
+    feature.extentOne, feature.extentTwo = sides
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'] == ('ExtrudeFeature Extrude1: two-sided extrude: mixed point-target and distance extents '
+                               'are unsupported; SolidCraft requires two distance sides')
+
+
+def test_extrude_body_target_names_missing_limit_support():
+    design, _ = box_design()
+    design.timeline.item(1).entity.extentOne = obj('ToEntityExtentDefinition', entity=obj('BRepBody'))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'evaluated ray hits are unavailable' in entry['reason']
+
+
+@pytest.mark.parametrize('surface', ['Plane', 'Cylinder', 'Cone', 'Sphere', 'Torus'])
+def test_extrude_evaluated_terminal_face(surface):
+    from extract.features import _extrude_to_entity
+    points = [pt(0, 0, 0), pt(4, 0, 0), pt(4, 4, 0), pt(0, 4, 0), pt(0, 0, 0)]
+    evaluator = NS(getParameterExtents=lambda: (True, 0, 1),
+                   getStrokes=lambda *args: (True, points))
+    profile = fakes.profile_for(fakes.box_sketch())
+    profile.profileLoops = [NS(profileCurves=[NS(geometry=NS(evaluator=evaluator))])]
+    geometry = obj(surface)
+    if surface == 'Plane':
+        geometry.origin, geometry.normal = pt(0, 0, 2), pt(0, 1, 1)
+    target = obj('BRepFace', geometry=geometry, pointOnFace=pt(2, 2, 2))
+    definition = obj('ToEntityExtentDefinition', entity=target)
+    assert _extrude_to_entity(definition, profile, 0) == {
+        'type': 'to_entity', 'point_mm': [20, 20, 20], 'extend_to_face': False}
+    target.pointOnFace = pt(5, 2, 2)
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported, match='profile sweep'):
+        _extrude_to_entity(definition, profile, 0)
+    target.geometry = obj('NurbsSurface')
+    with pytest.raises(Unsupported, match='unsupported terminal surface NurbsSurface'):
+        _extrude_to_entity(definition, profile, 0)
+
+
+@pytest.mark.parametrize('offset', [-.3, .2])
+def test_slanted_face_offset(offset):
+    from extract.features import _extrude_to_entity
+    profile = fakes.profile_for(fakes.box_sketch())
+    points = [pt(0, 0, 0), pt(4, 0, 0), pt(4, 4, 0), pt(0, 4, 0), pt(0, 0, 0)]
+    evaluator = NS(getParameterExtents=lambda: (True, 0, 1), getStrokes=lambda *args: (True, points))
+    profile.profileLoops = [NS(profileCurves=[NS(geometry=NS(evaluator=evaluator))])]
+    target = obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 2), normal=pt(0, 1, 1)),
+                 pointOnFace=pt(2, 2, 2))
+    result = _extrude_to_entity(obj('ToEntityExtentDefinition', entity=target, offset=fakes.param(offset)), profile, 0)
+    assert result['to_offset'] == pytest.approx(offset * 10)
+    assert result['point_mm'] == [20, 20, 20]
+
+
+@pytest.mark.parametrize('fallback,miss,direction', [(False, False, 1), (True, False, 1),
+                                                   (False, True, 1), (False, False, -1)])
+def test_body_ray_target(monkeypatch, fallback, miss, direction):
+    import sys
+    from extract.features import _extrude_to_entity, Unsupported
+    core = NS(Point3D=NS(create=pt), Vector3D=NS(create=pt), ObjectCollection=NS(create=list))
+    fusion = NS(BRepEntityTypes=NS(BRepFaceEntityType=1))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    calls = []
+    def cast(origin, ray, kind, tolerance, points):
+        calls.append(origin)
+        assert ray.z == direction
+        if not miss and (not fallback or len(calls) > 1):
+            points.extend([pt(origin.x, origin.y, direction * z) for z in (5, -2, 3)])
+        return []
+    profile = fakes.profile_for(fakes.box_sketch())
+    profile.areaProperties = lambda: NS(centroid=pt(1, 1, 0))
+    entity = NS(startSketchPoint=NS(geometry=pt(0, 0, 0)), endSketchPoint=NS(geometry=pt(2, 0, 0)))
+    profile.profileLoops = [NS(profileCurves=[NS(sketchEntity=entity)])]
+    definition = obj('ToEntityExtentDefinition', entity=obj('BRepBody', findByRay=cast))
+    if miss:
+        with pytest.raises(Unsupported, match='no ray hits'):
+            _extrude_to_entity(definition, profile, 0, direction)
+    else:
+        result = _extrude_to_entity(definition, profile, 0, direction)
+        assert result['point_mm'][2] == direction * 30
+        assert len(calls) == (3 if fallback else 1)
+
+
 @pytest.mark.parametrize('selection', ['inputEntities', 'inputFaces'])
 def test_delete_faces_skips_empty_result_selection(selection):
     feature = obj('DeleteFaceFeature', deletedFaces=[], faces=[])

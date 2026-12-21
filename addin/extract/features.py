@@ -43,6 +43,134 @@ def _target_point(definition):
     return units.point3_mm(point)
 
 
+def _extrude_face_pick(target, profile, start_offset, direction=1):
+    """Use an interior face pick only when its projection lies in the swept region."""
+    from types import SimpleNamespace
+    origin, x, y, normal = _profile_frame(profile)
+    point = getattr(target, "pointOnFace", None)
+    if point is None:
+        raise Unsupported("to-entity extrude: target face has no evaluated interior point")
+    delta = [a-b for a, b in zip(units.point3_mm(point), units.point3_mm(origin))]
+    travel = geometry.dot(delta, geometry.normalize(units.vector3(normal))) - start_offset
+    local = SimpleNamespace(x=geometry.dot(delta, units.vector3(x))/10,
+                            y=geometry.dot(delta, units.vector3(y))/10)
+    try:
+        reached = _profile_contains(profile, local)
+    except (AttributeError, RuntimeError, TypeError):
+        reached = False
+    if travel * direction <= 1e-7 or not reached:
+        raise Unsupported("to-entity extrude: no interior target face point proven inside the profile sweep")
+    return point
+
+
+def _face_extent(definition, target, profile, start_offset, direction):
+    surface = getattr(target, "geometry", None)
+    kind = type_name(surface)
+    planar = hasattr(surface, "normal") and hasattr(surface, "origin")
+    if not planar and kind not in ("Cylinder", "Cone", "Sphere", "Torus"):
+        raise Unsupported("to-entity extrude: unsupported terminal surface " + (kind or "unknown"))
+    # The runner refuses versions older than 0.61, which includes both the
+    # slanted-face (0.44) and analytic terminal-face (0.52) capabilities.
+    point = _extrude_face_pick(target, profile, start_offset, direction)
+    return _object_extent(definition, point)
+
+
+def _object_extent(definition, point):
+    result = {"type": "to_entity", "point_mm": units.point3_mm(point),
+              "extend_to_face": bool(getattr(definition, "isExtended", False))}
+    # Fusion's signed offset is along the termination direction, as in To Object.
+    offset = units.cm_to_mm(param_value(getattr(definition, "offset", None), 0.0))
+    if offset:
+        result["to_offset"] = offset
+    return result
+
+
+def _body_extent(definition, body, profile, start_offset, direction):
+    try:
+        import adsk.core
+        import adsk.fusion
+    except ImportError:
+        raise Unsupported("to-entity body: evaluated ray hits are unavailable") from None
+    origin, x, y, normal = _profile_frame(profile)
+    n = geometry.normalize(units.vector3(normal))
+    ray = adsk.core.Vector3D.create(*(direction * v for v in n))
+
+    def hits(local):
+        base = [o + local.x * a + local.y * b + start_offset / 10 * c
+                for o, a, b, c in zip(units.vector3(origin), units.vector3(x),
+                                       units.vector3(y), n)]
+        points = adsk.core.ObjectCollection.create()
+        body.findByRay(adsk.core.Point3D.create(*base), ray,
+                       adsk.fusion.BRepEntityTypes.BRepFaceEntityType, -1, points)
+        reached = []
+        for point in items(points):
+            travel = direction * geometry.dot(
+                [v - o for v, o in zip(units.vector3(point), base)], n)
+            if math.isfinite(travel) and travel > 1e-8:
+                reached.append((travel, point))
+        return reached
+
+    try:
+        reached = hits(profile.areaProperties().centroid)
+        if not reached:
+            for loop in items(profile.profileLoops):
+                for curve in items(loop.profileCurves):
+                    entity = curve.sketchEntity
+                    for vertex in (entity.startSketchPoint, entity.endSketchPoint):
+                        reached.extend(hits(vertex.geometry))
+        if reached:
+            _travel, point = min(reached, key=lambda hit: next(iter(hit)))
+            return _object_extent(definition, point)
+    except (AttributeError, RuntimeError, TypeError):
+        raise Unsupported("to-entity body: evaluated ray hits are unavailable") from None
+    raise Unsupported("to-entity body: no ray hits ahead of the profile")
+
+
+def _extrude_to_entity(definition, profile, start_offset, direction=1):
+    # Resolving entity can fail in Fusion's internal targets.size() validation.
+    target = None
+    for attribute in ("entity", "toEntity"):
+        try:
+            target = native(getattr(definition, attribute, None))
+        except RuntimeError:
+            continue
+        if target is not None:
+            break
+    if target is None:
+        raise Unsupported("to-entity extrude: target entity is unavailable")
+    try:
+        if type_name(target) == "BRepBody":
+            return _body_extent(definition, target, profile, start_offset, direction)
+        plane = getattr(target, "geometry", None)
+        if type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin")):
+            return _face_extent(definition, target, profile, start_offset, direction)
+        if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
+            if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+                raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
+            point = getattr(target, "pointOnFace", None)
+            if point is None:
+                point = plane
+            if point is None or not hasattr(point, "x"):
+                raise Unsupported("to-entity extrude: target has no evaluated point or parallel plane; "
+                                  "face/body limit references are unsupported")
+            return {"type": "to_entity", "point_mm": units.point3_mm(point),
+                    "extend_to_face": bool(getattr(definition, "isExtended", False))}
+        origin, _x, _y, normal = _profile_frame(profile)
+        n = geometry.normalize(units.vector3(normal))
+        pn = geometry.normalize(units.vector3(plane.normal))
+        if abs(abs(geometry.dot(n, pn)) - 1.0) > 1e-8:
+            if type_name(target) != "BRepFace":
+                raise Unsupported("to-entity extrude: slanted target is not an evaluated face/body limit")
+            return _face_extent(definition, target, profile, start_offset, direction)
+        delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
+        distance = geometry.dot(delta, n) - start_offset
+        offset = units.cm_to_mm(param_value(getattr(definition, "offset", None), 0.0))
+        distance += offset if distance >= 0 else -offset
+        return geometry.extrude_extent("one_side", distance)
+    except RuntimeError:
+        raise Unsupported("to-entity extrude: evaluated target geometry or offset is unavailable") from None
+
+
 def _revolve_target_point(definition):
     """Read point targets without substituting a plane's arbitrary origin."""
     extent = type_name(definition)
@@ -212,6 +340,47 @@ def _centroid_inside(profile):
         polygon.extend(points)
     inside = False
     for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+        if (a.y > center.y) != (b.y > center.y):
+            if center.x < (b.x-a.x)*(center.y-a.y)/(b.y-a.y)+a.x:
+                inside = not inside
+    return inside
+
+
+def _profile_contains(profile, center):
+    """Even-odd containment over all loops, excluding their sampled boundary."""
+    inside = False
+    for loop in items(profile.profileLoops):
+        result = _loop_contains(loop, center)
+        if result is None:
+            return False
+        if result:
+            inside = not inside
+    return inside
+
+
+def _loop_contains(loop, center):
+    polygon = []
+    for curve in items(loop.profileCurves):
+        evaluator = curve.geometry.evaluator
+        ok, low, high = evaluator.getParameterExtents()
+        if not ok:
+            return None
+        ok, points = evaluator.getStrokes(low, high, 1e-6)
+        if not ok or len(points) < 2:
+            return None
+        if polygon:
+            distance = lambda p: (p.x-polygon[-1].x)**2 + (p.y-polygon[-1].y)**2
+            if distance(points[-1]) < distance(points[0]):
+                points = list(reversed(points))
+        polygon.extend(points)
+    inside = False
+    for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+        dx, dy = b.x-a.x, b.y-a.y
+        length2 = dx*dx + dy*dy
+        if length2 > 0:
+            t = max(0, min(1, ((center.x-a.x)*dx + (center.y-a.y)*dy)/length2))
+            if (center.x-a.x-t*dx)**2 + (center.y-a.y-t*dy)**2 <= 1e-12:
+                return None
         if (a.y > center.y) != (b.y > center.y):
             if center.x < (b.x-a.x)*(center.y-a.y)/(b.y-a.y)+a.x:
                 inside = not inside
@@ -410,6 +579,25 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         e1, e2 = feature.extentOne, feature.extentTwo
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
             extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
+        elif {type_name(e1), type_name(e2)} == {"DistanceExtentDefinition", "ToEntityExtentDefinition"}:
+            distances = []
+            for side, definition in enumerate((e1, e2)):
+                if type_name(definition) == "DistanceExtentDefinition":
+                    distances.append(_dist_mm(definition))
+                else:
+                    try:
+                        resolved = _extrude_to_entity(definition, items(feature.profile)[0], start_offset)
+                    except Unsupported as exc:
+                        raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
+                                          + ": " + str(exc)) from None
+                    expected = "positive" if side == 0 else "negative"
+                    if resolved["type"] != "distance":
+                        raise Unsupported("two-sided extrude: mixed point-target and distance extents "
+                                          "are unsupported; SolidCraft requires two distance sides")
+                    if resolved["direction"] != expected:
+                        raise Unsupported("two-sided extrude: target plane lies opposite its stated side")
+                    distances.append(resolved["distance_mm"])
+            extent = geometry.extrude_extent("two_sides", *distances)
     else:
         defn = getattr(feature, "extentOne", None) or feature.extentDefinition
         kind = type_name(defn)
@@ -423,24 +611,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            target = native(getattr(defn, "entity", None))
-            plane = getattr(target, "geometry", None)
-            if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
-                extent = {"type": "to_entity", "point_mm": _target_point(defn),
-                          "extend_to_face": bool(getattr(defn, "isExtended", False))}
-            else:
-                prof = items(feature.profile)[0]
-                origin, _x, _y, normal = _profile_frame(prof)
-                n = geometry.normalize(units.vector3(normal))
-                pn = geometry.normalize(units.vector3(plane.normal))
-                dot = lambda a, b: sum(x*y for x, y in zip(a, b))
-                if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
-                    raise Unsupported("to-entity extrude target is not parallel to the profile")
-                delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
-                distance = dot(delta, n) - start_offset
-                offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
-                distance += offset if distance >= 0 else -offset
-                extent = geometry.extrude_extent("one_side", distance)
+            extent = _extrude_to_entity(defn, items(feature.profile)[0], start_offset,
+                                        -1 if int(getattr(feature, "extentDirection", 0)) == 1 else 1)
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))

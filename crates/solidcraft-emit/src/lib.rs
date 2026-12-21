@@ -823,6 +823,12 @@ fn emit_extrude(
             );
         }
         Some("to_entity") => {
+            if extent.get("to_offset").is_some() {
+                p.insert(
+                    "to_offset".into(),
+                    json!(need_num(extent, "to_offset", &what)?),
+                );
+            }
             p.insert("to".into(), need_val(extent, "point_mm", &what)?.clone());
             p.insert(
                 "extend_to_face".into(),
@@ -3303,6 +3309,28 @@ mod delete_face_tests {
                 json!({"name":"Delete",
                 "faces":[[20,15,10],[10,0,0]], "heal":heal})
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod extent_offset_tests {
+    use super::*;
+
+    #[test]
+    fn emits_signed_to_object_offset() {
+        for offset in [-2.5, 3.0] {
+            let item = json!({"name":"Sweep", "sketch":"s", "operation":"new",
+                "extent":{"type":"to_entity", "point_mm":[2,3,7], "to_offset":offset}});
+            let mut commands = Vec::new();
+            emit_extrude(
+                &item,
+                &HashMap::from([("s".into(), "Profile".into())]),
+                &mut commands,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(commands[0]["params"]["to_offset"], json!(offset));
         }
     }
 }

@@ -1,0 +1,215 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Base outline"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            12,
+            0
+          ]
+        ],
+        "ids": [
+          "e0"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            12,
+            0
+          ],
+          [
+            12,
+            8
+          ]
+        ],
+        "ids": [
+          "e1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            12,
+            8
+          ],
+          [
+            0,
+            8
+          ]
+        ],
+        "ids": [
+          "e2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            8
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "e3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Base outline",
+        "name": "Base sweep",
+        "operation": "new",
+        "profiles": [
+          {
+            "curves": [
+              "e0",
+              "e1",
+              "e2",
+              "e3"
+            ]
+          }
+        ],
+        "distance": 6,
+        "direction": "positive"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Pocket outline"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            2,
+            2
+          ],
+          [
+            4,
+            2
+          ]
+        ],
+        "ids": [
+          "e0"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            4
+          ]
+        ],
+        "ids": [
+          "e1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            4,
+            4
+          ],
+          [
+            2,
+            4
+          ]
+        ],
+        "ids": [
+          "e2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            2,
+            4
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "ids": [
+          "e3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Pocket outline",
+        "name": "Offset pocket",
+        "operation": "cut",
+        "profiles": [
+          {
+            "curves": [
+              "e0",
+              "e1",
+              "e2",
+              "e3"
+            ]
+          }
+        ],
+        "to": [
+          6,
+          4,
+          6
+        ],
+        "to_offset": -1,
+        "extend_to_face": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,248 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "synthetic",
+    "document": "offset pocket"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [
+    {
+      "id": "a",
+      "name": "Base outline",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "e0",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            12,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "e1",
+          "start": [
+            12,
+            0
+          ],
+          "end": [
+            12,
+            8
+          ],
+          "construction": false
+        },
+        {
+          "id": "e2",
+          "start": [
+            12,
+            8
+          ],
+          "end": [
+            0,
+            8
+          ],
+          "construction": false
+        },
+        {
+          "id": "e3",
+          "start": [
+            0,
+            8
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "as",
+      "name": "Base sweep",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "a",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "e0",
+                "e1",
+                "e2",
+                "e3"
+              ]
+            }
+          ]
+        }
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 6,
+        "direction": "positive"
+      },
+      "taper_deg": 0
+    },
+    {
+      "id": "b",
+      "name": "Pocket outline",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "e0",
+          "start": [
+            2,
+            2
+          ],
+          "end": [
+            4,
+            2
+          ],
+          "construction": false
+        },
+        {
+          "id": "e1",
+          "start": [
+            4,
+            2
+          ],
+          "end": [
+            4,
+            4
+          ],
+          "construction": false
+        },
+        {
+          "id": "e2",
+          "start": [
+            4,
+            4
+          ],
+          "end": [
+            2,
+            4
+          ],
+          "construction": false
+        },
+        {
+          "id": "e3",
+          "start": [
+            2,
+            4
+          ],
+          "end": [
+            2,
+            2
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "bs",
+      "name": "Offset pocket",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "b",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "e0",
+                "e1",
+                "e2",
+                "e3"
+              ]
+            }
+          ]
+        }
+      ],
+      "operation": "cut",
+      "extent": {
+        "type": "to_entity",
+        "point_mm": [
+          6,
+          4,
+          6
+        ],
+        "to_offset": -1,
+        "extend_to_face": false
+      },
+      "taper_deg": 0
+    }
+  ],
+  "bodies": [
+    {
+      "name": "Result",
+      "volume_mm3": 556,
+      "area_mm2": 472,
+      "center_of_mass_mm": [
+        6.107913669064748,
+        4.0359712230215825,
+        3.0179856115107913
+      ]
+    }
+  ],
+  "warnings": []
+}

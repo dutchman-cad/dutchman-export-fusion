@@ -959,6 +959,10 @@
                 "point_mm": {
                   "$ref": "#/$defs/point3"
                 },
+                "to_offset": {
+                  "type": "number",
+                  "description": "Signed termination offset in mm along the sweep direction."
+                },
                 "extend_to_face": {
                   "type": "boolean"
                 }

@@ -440,11 +440,12 @@ def test_the_newest_solidcraft_is_used_not_the_first_on_path(tmp_path):
     assert runner.find_solidcraft({}, lambda name: None, []) is None
 
 
-def test_a_solidcraft_that_is_too_old_is_named_and_nothing_is_built(tmp_path):
+@pytest.mark.parametrize("version", ["0.43.0", "0.49.0", "0.51.0", "0.60.0"])
+def test_a_solidcraft_that_is_too_old_is_named_and_nothing_is_built(tmp_path, version):
     script = str(tmp_path / "part.solidcraft.json")
-    path, sentence = runner.save_design(script, _printing({"/bin/scc": "0.49.0"}), {}, lambda name: "/bin/scc", [])
+    path, sentence = runner.save_design(script, _printing({"/bin/scc": version}), {}, lambda name: "/bin/scc", [])
     assert path is None
-    assert sentence == ("SolidCraft 0.49.0 is too old for this exporter. Install SolidCraft 0.61 or newer and export "
+    assert sentence == (f"SolidCraft {version} is too old for this exporter. Install SolidCraft 0.61 or newer and export "
                         "again. The script is saved; there is no .sc design yet.")
 
 
