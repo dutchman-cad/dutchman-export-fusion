@@ -43,6 +43,46 @@ def _target_point(definition):
     return units.point3_mm(point)
 
 
+def _extrude_to_entity(definition, profile, start_offset):
+    # Resolving entity can fail in Fusion's internal targets.size() validation.
+    target = None
+    for attribute in ("entity", "toEntity"):
+        try:
+            target = native(getattr(definition, attribute, None))
+        except RuntimeError:
+            continue
+        if target is not None:
+            break
+    if target is None:
+        raise Unsupported("to-entity extrude: target entity is unavailable")
+    try:
+        plane = getattr(target, "geometry", None)
+        if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
+            if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+                raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
+            point = getattr(target, "pointOnFace", None)
+            if point is None:
+                point = plane
+            if point is None or not hasattr(point, "x"):
+                raise Unsupported("to-entity extrude: target has no evaluated point or parallel plane; "
+                                  "face/body limit references are unsupported")
+            return {"type": "to_entity", "point_mm": units.point3_mm(point),
+                    "extend_to_face": bool(getattr(definition, "isExtended", False))}
+        origin, _x, _y, normal = _profile_frame(profile)
+        n = geometry.normalize(units.vector3(normal))
+        pn = geometry.normalize(units.vector3(plane.normal))
+        if abs(abs(geometry.dot(n, pn)) - 1.0) > 1e-8:
+            raise Unsupported("to-entity extrude: nonparallel target requires a face/body limit "
+                              "reference; the SolidCraft extent mapping supports only point targets")
+        delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
+        distance = geometry.dot(delta, n) - start_offset
+        offset = units.cm_to_mm(param_value(getattr(definition, "offset", None), 0.0))
+        distance += offset if distance >= 0 else -offset
+        return geometry.extrude_extent("one_side", distance)
+    except RuntimeError:
+        raise Unsupported("to-entity extrude: evaluated target geometry or offset is unavailable") from None
+
+
 def _revolve_target_point(definition):
     """Read point targets without substituting a plane's arbitrary origin."""
     extent = type_name(definition)
@@ -410,6 +450,25 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         e1, e2 = feature.extentOne, feature.extentTwo
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
             extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
+        elif {type_name(e1), type_name(e2)} == {"DistanceExtentDefinition", "ToEntityExtentDefinition"}:
+            distances = []
+            for side, definition in enumerate((e1, e2)):
+                if type_name(definition) == "DistanceExtentDefinition":
+                    distances.append(_dist_mm(definition))
+                else:
+                    try:
+                        resolved = _extrude_to_entity(definition, items(feature.profile)[0], start_offset)
+                    except Unsupported as exc:
+                        raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
+                                          + ": " + str(exc)) from None
+                    expected = "positive" if side == 0 else "negative"
+                    if resolved["type"] != "distance":
+                        raise Unsupported("two-sided extrude: mixed point-target and distance extents "
+                                          "are unsupported; SolidCraft requires two distance sides")
+                    if resolved["direction"] != expected:
+                        raise Unsupported("two-sided extrude: target plane lies opposite its stated side")
+                    distances.append(resolved["distance_mm"])
+            extent = geometry.extrude_extent("two_sides", *distances)
     else:
         defn = getattr(feature, "extentOne", None) or feature.extentDefinition
         kind = type_name(defn)
@@ -423,24 +482,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            target = native(getattr(defn, "entity", None))
-            plane = getattr(target, "geometry", None)
-            if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
-                extent = {"type": "to_entity", "point_mm": _target_point(defn),
-                          "extend_to_face": bool(getattr(defn, "isExtended", False))}
-            else:
-                prof = items(feature.profile)[0]
-                origin, _x, _y, normal = _profile_frame(prof)
-                n = geometry.normalize(units.vector3(normal))
-                pn = geometry.normalize(units.vector3(plane.normal))
-                dot = lambda a, b: sum(x*y for x, y in zip(a, b))
-                if abs(abs(dot(n, pn)) - 1.0) > 1e-8:
-                    raise Unsupported("to-entity extrude target is not parallel to the profile")
-                delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
-                distance = dot(delta, n) - start_offset
-                offset = units.cm_to_mm(param_value(getattr(defn, "offset", None), 0.0))
-                distance += offset if distance >= 0 else -offset
-                extent = geometry.extrude_extent("one_side", distance)
+            extent = _extrude_to_entity(defn, items(feature.profile)[0], start_offset)
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))

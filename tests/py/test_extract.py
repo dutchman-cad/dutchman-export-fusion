@@ -2708,3 +2708,81 @@ def test_multiple_model_faces_use_common_frame(offset, normal, reason, separatio
     picks = [set(p['loops'][0]['curves']) for p in entry['profiles']]
     assert len(picks[0] & picks[1]) == (0 if separation else 1)
     validate(model)
+
+
+@pytest.mark.parametrize('target_side', [0, 1])
+@pytest.mark.parametrize('operation', [0, 1, 2, 3])
+def test_extrude_mixed_planar_extents(target_side, operation):
+    design, _ = box_design()
+    feature = design.timeline.item(1).entity
+    feature.operation = operation
+    feature.hasTwoExtents = True
+    feature.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.2))
+    sides = [obj('DistanceExtentDefinition', distance=fakes.param(.7)) for _ in range(2)]
+    sides[target_side] = obj('ToEntityExtentDefinition', entity=obj('ConstructionPlane',
+        geometry=NS(origin=pt(0, 0, 1.2 if target_side == 0 else -.8), normal=pt(0, 0, -1))),
+        offset=fakes.param(.1))
+    feature.extentOne, feature.extentTwo = sides
+    result = extract_design(fakes.fake_app(), design)
+    entry = result['timeline'][1]
+    assert entry['extent'] == {'type': 'two_sides',
+        'distance_mm': 11 if target_side == 0 else 7,
+        'distance2_mm': 11 if target_side == 1 else 7}
+    assert entry['operation'] == {0: 'join', 1: 'cut', 2: 'intersect', 3: 'new'}[operation]
+    validate(result)
+
+
+def test_extrude_slanted_target_names_missing_limit_support():
+    design, _ = box_design()
+    design.timeline.item(1).entity.extentOne = obj('ToEntityExtentDefinition',
+        entity=obj('BRepFace', geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 1, 1))))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'face/body limit' in entry['reason']
+
+
+class UnavailableExtrudeTarget:
+    objectType = 'adsk::fusion::ToEntityExtentDefinition'
+    offset = fakes.param(.1)
+
+    @property
+    def entity(self):
+        raise RuntimeError('InternalValidationError targets.size()')
+
+
+@pytest.mark.parametrize('fallback', [True, False])
+def test_extrude_target_validation_failure(fallback):
+    design, _ = box_design()
+    definition = UnavailableExtrudeTarget()
+    if fallback:
+        definition.toEntity = obj('ConstructionPlane',
+            geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1)))
+    design.timeline.item(1).entity.extentOne = definition
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    if fallback:
+        assert entry['extent'] == {'type': 'distance', 'distance_mm': 21, 'direction': 'positive'}
+    else:
+        assert entry['kind'] == 'unsupported'
+        assert entry['reason'] == 'ExtrudeFeature Extrude1: to-entity extrude: target entity is unavailable'
+
+
+@pytest.mark.parametrize('target_side', [0, 1])
+def test_extrude_mixed_point_target_names_missing_second_kind(target_side):
+    design, _ = box_design()
+    feature = design.timeline.item(1).entity
+    feature.hasTwoExtents = True
+    sides = [obj('DistanceExtentDefinition', distance=fakes.param(.7)) for _ in range(2)]
+    sides[target_side] = obj('ToEntityExtentDefinition', entity=NS(pointOnFace=pt(0, 0, 2)))
+    feature.extentOne, feature.extentTwo = sides
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'] == ('ExtrudeFeature Extrude1: two-sided extrude: mixed point-target and distance extents '
+                               'are unsupported; SolidCraft requires two distance sides')
+
+
+def test_extrude_body_target_names_missing_limit_support():
+    design, _ = box_design()
+    design.timeline.item(1).entity.extentOne = obj('ToEntityExtentDefinition', entity=obj('BRepBody'))
+    entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert 'face/body limit references are unsupported' in entry['reason']
