@@ -557,6 +557,53 @@ def summary_box_text(lines, summary, shown=SUMMARY_LINES_SHOWN):
     return "\n".join([COPY_QUESTION, ""] + list(lines) + kept)
 
 
+def _copy_windows(text):
+    """Transfer a movable UTF-16 buffer to the clipboard, which then owns it."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # Explicit pointer-sized types are essential in 64-bit Fusion Python.
+    for fn, args, result in (
+        (user32.GetDesktopWindow, [], wintypes.HWND),
+        (user32.OpenClipboard, [wintypes.HWND], wintypes.BOOL),
+        (user32.EmptyClipboard, [], wintypes.BOOL),
+        (user32.SetClipboardData, [wintypes.UINT, wintypes.HANDLE], wintypes.HANDLE),
+        (user32.CloseClipboard, [], wintypes.BOOL),
+        (kernel32.GlobalAlloc, [wintypes.UINT, ctypes.c_size_t], wintypes.HANDLE),
+        (kernel32.GlobalLock, [wintypes.HANDLE], ctypes.c_void_p),
+        (kernel32.GlobalUnlock, [wintypes.HANDLE], wintypes.BOOL),
+        (kernel32.GlobalFree, [wintypes.HANDLE], wintypes.HANDLE),
+    ):
+        fn.argtypes, fn.restype = args, result
+
+    data = text.encode("utf-16-le") + b"\0\0"
+    handle = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    opened = False
+    try:
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            ctypes.memmove(pointer, data, len(data))
+        finally:
+            kernel32.GlobalUnlock(handle)
+        if not user32.OpenClipboard(user32.GetDesktopWindow()):
+            raise ctypes.WinError(ctypes.get_last_error())
+        opened = True
+        if not user32.EmptyClipboard() or not user32.SetClipboardData(13, handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        handle = None  # SetClipboardData transferred ownership to Windows.
+    finally:
+        if opened:
+            user32.CloseClipboard()
+        if handle:
+            kernel32.GlobalFree(handle)
+
+
 def copy_list(text):
     """Use the operating system clipboard without sending anything over the network."""
     import sys
@@ -564,7 +611,10 @@ def copy_list(text):
     # with a character outside it (a symbol, an emoji, CJK) failed with "'charmap' codec".
     # clip.exe reads UTF-16LE with a byte-order mark as Unicode; pbcopy and xclip read UTF-8.
     if os.name == "nt":
-        subprocess.run(["clip"], input=b"\xff\xfe" + text.encode("utf-16-le"), check=True)
+        try:
+            _copy_windows(text)
+        except (OSError, AttributeError):
+            subprocess.run(["clip"], input=b"\xff\xfe" + text.encode("utf-16-le"), check=True)
     elif sys.platform == "darwin":
         env = dict(os.environ, LANG="en_US.UTF-8", LC_CTYPE="en_US.UTF-8")
         subprocess.run(["pbcopy"], input=text.encode("utf-8"), env=env, check=True)
