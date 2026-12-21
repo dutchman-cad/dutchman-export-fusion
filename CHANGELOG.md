@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Preserve linked components as final stored shapes when their history cannot be read, sharing one STEP sidecar across repeated placements and keeping hidden bodies and meshes.
+
 - The copied list no longer starts with an invisible character on Windows.
 - Copy the export list on Windows when a body or feature name has a symbol, an emoji, or another character outside the Windows code page; the copy failed with "'charmap' codec can't encode characters".
 - Preserve mesh body names and hide hidden meshes in parts and assemblies using named OBJ imports.

@@ -773,7 +773,8 @@ def test_nested_linked_revolve_reads_each_design_once():
     assert kinds == {'Block': ['sketch', 'extrude'], 'Turned': ['sketch', 'revolve']}
 
 
-def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
+def test_unreadable_linked_timeline_keeps_bodies_and_names_component(monkeypatch):
+    monkeypatch.setattr("extract.assembly.export_linked_shape", stored_shape)
     host, leaf, linked = linked_fixture()
 
     class Unloaded:
@@ -785,9 +786,11 @@ def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
     model = extract_design(fakes.fake_app(), host)
     assert model['assembly']['refusals'] == []
     part = model['assembly']['documents']['c1']
-    assert part['timeline'] == [] and part['bodies'] == []
-    assert model['warnings'] == [
-        'Block is linked from another design and one of its features could not be read; it is left empty']
+    assert part['timeline'][0]['kind'] == 'base_step'
+    assert part['bodies'][0]['volume_mm3'] == 12000
+    assert model['warnings'] == []
+    assert len(part['warnings']) == 1
+    assert 'linked; kept as stored geometry' in part['warnings'][0]
 
 
 def test_nested_linked_extrude_never_reads_rollback_only_participants():
@@ -816,7 +819,8 @@ def test_nested_linked_extrude_never_reads_rollback_only_participants():
     assert len([w for w in part['warnings'] if w.startswith('Info:')]) == 1
 
 
-def test_unreadable_linked_feature_leaves_only_its_part_empty():
+def test_unreadable_linked_feature_keeps_only_its_part_shape(monkeypatch):
+    monkeypatch.setattr("extract.assembly.export_linked_shape", stored_shape)
     host, leaf, linked = linked_fixture()
     host.rootComponent.bRepBodies = [fakes.fake_body('Host body', 1, 6, (0, 0, 0))]
     host.timeline.markerPosition = 1
@@ -833,9 +837,11 @@ def test_unreadable_linked_feature_leaves_only_its_part_empty():
     assert model['assembly']['refusals'] == []
     part = model['assembly']['documents']['c1']
     assert model['assembly']['documents']['c2']['bodies'][0]['name'] == 'Host body'
-    assert part['timeline'] == [] and part['bodies'] == []
-    assert model['warnings'] == [
-        'Block is linked from another design and one of its features could not be read; it is left empty']
+    assert part['timeline'][0]['kind'] == 'base_step'
+    assert part['bodies'][0]['volume_mm3'] == 12000
+    assert model['warnings'] == []
+    assert len(part['warnings']) == 1
+    assert 'linked; kept as stored geometry' in part['warnings'][0]
 
 
 def test_mirror_proxy_uses_native_component_owner():
@@ -865,3 +871,140 @@ def test_mirror_proxy_uses_native_component_owner():
     assert part['timeline'][-1]['kind'] == 'mirror'
     assert not any('ownership is unavailable' in warning for warning in model['warnings'])
     validate(model)
+
+
+def stored_shape(host, component):
+    return dict(id='stored', name=component.name, kind='base_step', suppressed=False,
+                step_bodies=[dict(name='Body1', step_text='stored')])
+
+
+@pytest.mark.parametrize('nested', [False, True])
+def test_linked_final_shape_shared_local_hidden_unicode_and_same_name(monkeypatch, nested):
+    host, leaf, linked = linked_fixture()
+    leaf.name = '部品'
+    leaf.bRepBodies[0].isLightBulbOn = False
+    linked.timeline.entries[1].entity = fakes.obj('UnknownFeature', parentComponent=leaf)
+    calls = []
+    def export(host, component):
+        calls.append(component)
+        return stored_shape(host, component)
+    monkeypatch.setattr('extract.assembly.export_linked_shape', export)
+    if nested:
+        parent = NS(name='Container', entityToken='container', bRepBodies=[],
+                    occurrences=host.rootComponent.occurrences)
+        source = fakes.component_document([parent], 'container')
+        source.timeline = ReadOnlyTimeline(fakes.Timeline([]))
+        source.rootComponent = parent
+        host.rootComponent.occurrences = [occurrence('container', parent, 6)]
+    from extract.runner import extract_preserving_design
+    model = extract_preserving_design(fakes.fake_app(), host)
+    rows = model['assembly']['occurrences']
+    if nested:
+        assert rows[0]['matrix_mm'][3] == 60
+        rows = rows[0]['children']
+    assert rows[1]['matrix_mm'][3] == 40
+    assert rows[0]['document'] == rows[1]['document']
+    assert calls == [leaf]
+    part = model['assembly']['documents'][rows[0]['document']]
+    assert not part['bodies'][0]['visible']
+    assert 'Extrude' in part['warnings'][0]
+    validate(model)
+
+
+def test_linked_without_readable_body_explains_empty():
+    host, leaf, linked = linked_fixture()
+    leaf.bRepBodies = []
+    linked.timeline.entries[1].entity = fakes.obj('UnknownFeature', parentComponent=leaf)
+    part = extract_design(fakes.fake_app(), host)['assembly']['documents']['c1']
+    assert part['timeline'] == []
+    assert 'left empty: no readable body' in part['warnings'][0]
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_linked_shape_copies_native_bodies_once_and_cleans_host(monkeypatch, tmp_path, success):
+    import sys
+    from extract.assembly import export_linked_shape
+    exported, copied, deleted = [], [], []
+    class Bodies(list):
+        def add(self, body, base):
+            result = NS(name=body.name)
+            self.append(result)
+            return result
+    isolated = NS(bRepBodies=Bodies(), features=NS(baseFeatures=NS(
+        add=lambda: NS(startEdit=lambda: None, finishEdit=lambda: None))))
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            assert component is isolated
+            exported.append([b.name for b in component.bRepBodies])
+            return path
+        def execute(self, path):
+            Path(path).write_text('stored shape', encoding='utf-8')
+            return success
+    host = NS(exportManager=Manager(), rootComponent=NS(occurrences=NS(
+        addNewComponent=lambda matrix: NS(component=isolated, deleteMe=lambda: deleted.append(True)))))
+    def copy_body(body):
+        copied.append(body)
+        return body
+    core = NS(Matrix3D=NS(create=lambda: 'identity'))
+    fusion = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=copy_body)))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    bodies = [NS(name='部品'), NS(name='Hidden', isLightBulbOn=False)]
+    component = NS(name='Part', bRepBodies=bodies)
+    if not success:
+        with pytest.raises(ValueError, match='STEP export failed'):
+            export_linked_shape(host, component)
+        assert deleted == [True]
+        return
+    result = export_linked_shape(host, component)
+    assert copied == bodies
+    assert exported == [['部品', 'Hidden']]
+    assert deleted == [True]
+    assert len(result['step_bodies']) == 1
+    assert result['step_bodies'][0]['names'] == ['部品', 'Hidden']
+
+
+def test_linked_mesh_survives_unreadable_history(monkeypatch):
+    host, leaf, linked = linked_fixture()
+    leaf.bRepBodies = []
+    leaf.meshBodies = [NS(name='Mesh', isLightBulbOn=False, mesh=NS(
+        nodeCoordinates=[fakes.pt(0, 0, 0), fakes.pt(1, 0, 0), fakes.pt(0, 1, 0)],
+        nodeIndices=[0, 1, 2]))]
+    linked.timeline.entries[1].entity = fakes.obj('UnknownFeature', parentComponent=leaf)
+    part = extract_design(fakes.fake_app(), host)['assembly']['documents']['c1']
+    assert part['timeline'][0]['kind'] == 'base_mesh'
+    assert not part['bodies'][0]['visible']
+    assert len(part['warnings']) == 1
+
+
+def test_linked_same_names_distinct_sources_keep_distinct_shapes(monkeypatch):
+    host, leaf, linked = linked_fixture()
+    other = copy.copy(leaf)
+    source = fakes.component_document([other], 'other')
+    source.rootComponent, source.timeline = other, ReadOnlyTimeline(fakes.Timeline([]))
+    host.rootComponent.occurrences[1].component = other
+    linked.timeline.entries[1].entity = fakes.obj('UnknownFeature', parentComponent=leaf)
+    # A missing source timeline forces final shape for the other component too.
+    class Unreadable:
+        @property
+        def count(self):
+            raise RuntimeError('unreadable')
+    source.timeline = Unreadable()
+    calls = []
+    def export(host, component):
+        calls.append(component)
+        return stored_shape(host, component)
+    monkeypatch.setattr('extract.assembly.export_linked_shape', export)
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert len(calls) == len(a['documents']) == 2
+    assert a['occurrences'][0]['document'] != a['occurrences'][1]['document']
+
+
+def test_linked_reflected_occurrence_is_named_refusal():
+    host, leaf, linked = linked_fixture()
+    reflected = [-1, 0, 0, 4, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    host.rootComponent.occurrences[1].transform2 = NS(asArray=lambda: reflected)
+    a = extract_design(fakes.fake_app(), host)['assembly']
+    assert len(a['occurrences']) == 1
+    assert a['refusals'] == ['Root/Occurrence Block:2: occurrence transform is reflected; left native']

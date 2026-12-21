@@ -174,7 +174,11 @@ SolidCraft as explicit planes unless they are origin planes.
 Linked components from other designs export with their own features. Nested
 linked components and repeated placements are supported. Each external design is read once at its
 end of timeline without changing its timeline marker. When its timeline cannot be read the
-export keeps its bodies. A message asks you to open that design once and export again.
+export keeps its final shape as stored geometry. Unsupported linked features also use
+this fallback, with one diagnostic naming the feature. Repeated occurrences share
+one STEP file per distinct component, including all its BRep bodies. Meshes use
+separate OBJ files. Reflected transforms remain refused; Fusion component mirrors
+with evaluated native geometry and rigid placements are supported.
 See [assemblies](docs/fusion-assemblies.md).
 
 ## Assembly construction geometry

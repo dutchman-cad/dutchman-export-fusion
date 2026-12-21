@@ -156,10 +156,14 @@ def extract_assembly(app, design):
         try:
             documents[did] = _extract_part(app, proxy, read_only=read_only)
         except Exception as exc:
+            if read_only:
+                unreadable.add(key)
             from .common import Context
             from .features import extract_base
             ctx = Context()
             try:
+                if read_only:
+                    raise RuntimeError("linked history unavailable")
                 stored = extract_base(SimpleNamespace(bodies=component.bRepBodies,
                     parentComponent=component), 'stored', str(component.name), False, ctx)
                 history, outcome = [stored], 'kept as stored geometry'
@@ -171,14 +175,33 @@ def extract_assembly(app, design):
         documents[did]['source']['document'] = str(component.name)
         if read_only:
             documents[did]['source']['linked'] = True
-            if key in unreadable or any(
-                    item.get('kind') == 'unsupported' and not item.get('suppressed')
-                    for item in documents[did]['timeline']):
-                documents[did].update(timeline=[], bodies=[], warnings=[])
-                # No BRep sidecar exporter is available for linked designs.
+            stopped = next((item for item in documents[did]['timeline']
+                            if item.get('kind') == 'unsupported' and not item.get('suppressed')), None)
+            if key in unreadable or stopped:
+                from .common import Context
+                from .bodies import extract_bodies
+                from .features import extract_meshes
+                ctx = Context()
+                reason = (f"{stopped['name']}: {stopped.get('reason', 'unreadable feature')}"
+                          if stopped else 'source design could not be read')
+                history = []
+                try:
+                    history = [export_linked_shape(design, component)]
+                    failures = history[0].pop('body_failures', [])
+                    if failures:
+                        reason += '; ' + '; '.join(failures)
+                except Exception as exc:
+                    reason += f'; BRep export unavailable: {exc}'
+                meshes = extract_meshes(component, ctx)
+                history.extend(meshes)
+                bodies = extract_bodies(proxy, ctx)
+                bodies.extend(dict(name=m['body_name'], visible=m['visible'], kind='mesh') for m in meshes)
+                outcome = ('kept as stored geometry (final shape)' if history else
+                           'left empty: no readable body could be exported')
+                documents[did].update(timeline=history, bodies=bodies if history else [],
+                    warnings=[f'{component.name}: linked; {outcome}; {reason}'])
                 warnings[:] = [w for w in warnings if not w.startswith(
                     f"{component.name} is linked from another design")]
-                warnings.append(f"{component.name} is linked from another design and one of its features could not be read; it is left empty")
 
         # Assembly occurrences are exported at their evaluated placements. Replaying
         # their pattern as a part edit would duplicate instances and lose identity.
@@ -270,3 +293,53 @@ def extract_assembly(app, design):
                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
                 bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
                     occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))
+
+
+def export_linked_shape(host, component):
+    """Copy native bodies, with no occurrence transform, into a host-only scratch component.
+
+    Direct component STEP export is the alternative when Fusion can guarantee that
+    it excludes nested components. Copies keep nested definitions separate here.
+    """
+    import os
+    import tempfile
+    bodies = items(component.bRepBodies)
+    if not bodies:
+        raise ValueError('no readable BRep body')
+    import adsk.core
+    import adsk.fusion
+    temporary = host.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+    base = None
+    try:
+        isolated = temporary.component
+        base = isolated.features.baseFeatures.add()
+        base.startEdit()
+        names, failures = [], []
+        for body in bodies:
+            try:
+                copied = adsk.fusion.TemporaryBRepManager.get().copy(native(body))
+                stored = isolated.bRepBodies.add(copied, base)
+                stored.name = str(body.name)
+                names.append(str(body.name))
+            except Exception as exc:
+                failures.append(f"{getattr(body, 'name', 'Body')}: body unreadable: {exc}")
+        if not names:
+            raise ValueError('; '.join(failures))
+        base.finishEdit()
+        base = None
+        with tempfile.TemporaryDirectory(prefix='linked-step-') as directory:
+            path = os.path.join(directory, 'shape.step')
+            manager = host.exportManager
+            if not manager.execute(manager.createSTEPExportOptions(path, isolated)):
+                raise ValueError('STEP export failed')
+            with open(path, encoding='utf-8') as stream:
+                text = stream.read()
+        return dict(id='stored', name=str(component.name), kind='base_step', suppressed=False,
+                    step_bodies=[dict(name=names[0], names=names, step_text=text)],
+                    body_failures=failures)
+    finally:
+        try:
+            if base is not None:
+                base.finishEdit()
+        finally:
+            temporary.deleteMe()

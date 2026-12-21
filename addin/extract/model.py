@@ -253,7 +253,7 @@ def _extract_part(app, design, *, read_only=False):
     bodies = extract_bodies(design, ctx)
     refused = [item for item in timeline if item.get("kind") == "unsupported"
                and not item.get("suppressed")]
-    if refused:
+    if refused and not read_only:
         from types import SimpleNamespace
         from .common import items
         stored = []

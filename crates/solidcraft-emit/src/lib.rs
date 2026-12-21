@@ -37,8 +37,8 @@ pub struct Sidecar {
     pub body_name: String,
 }
 
-// Only a single explicitly named solid can be mapped without guessing the
-// importer's generated names. Wires, assemblies and unnamed solids refuse.
+// Certify each explicitly named solid before importing a stored component.
+// The legacy single-solid payload can also supply an unnamed STEP label.
 fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
     let bodies = arr_of(item, "step_bodies");
     if bodies.is_empty() {
@@ -49,27 +49,41 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
     for (j, body) in bodies.iter().enumerate() {
         let name = need_str(body, "name", "base STEP")?;
         let text = need_str(body, "step_text", name)?;
+        let names: Vec<&str> = match body.get("names") {
+            Some(value) => value
+                .as_array()
+                .ok_or("base STEP names must be an array")?
+                .iter()
+                .map(|v| v.as_str().ok_or("base STEP name must be a string"))
+                .collect::<Result<_, _>>()?,
+            None => vec![name],
+        };
+        if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
+            return Err("base STEP has duplicate body names".into());
+        }
         let solids: Vec<_> = text.split("MANIFOLD_SOLID_BREP(").skip(1).collect();
-        let prefix = format!("'{}',", name.replace('\'', "''"));
-        let solid = solids.first().copied().unwrap_or("").trim_start();
-        let unnamed = solid.starts_with("'',");
-        if name.is_empty() || solids.len() != 1 || !(solid.starts_with(&prefix) || unnamed) {
+        let mut text = text.to_owned();
+        if names.is_empty() || solids.len() != names.len() || names.iter().any(|n| n.is_empty()) {
             return Err(format!("base STEP body {name:?}: requires exactly one MANIFOLD_SOLID_BREP with the Fusion body name; root body identity cannot be certified"));
         }
-        // names:solid below makes this certified single solid addressable.
-        // An empty STEP label has no importer-stable name; assign the model's
-        // body name in the payload before importing it.
-        let text = if unnamed {
-            let (head, _) = text
-                .split_once("MANIFOLD_SOLID_BREP(")
-                .ok_or("base STEP missing solid")?;
-            format!(
-                "{head}MANIFOLD_SOLID_BREP({}",
-                solid.replacen("'',", &prefix, 1)
-            )
-        } else {
-            text.to_owned()
-        };
+        for label in &names {
+            let prefix = format!("'{}',", label.replace('\'', "''"));
+            let matches = solids
+                .iter()
+                .filter(|s| s.trim_start().starts_with(&prefix))
+                .count();
+            if matches != 1 {
+                if names.len() == 1 && solids[0].trim_start().starts_with("'',") {
+                    let (head, _) = text.split_once("MANIFOLD_SOLID_BREP(").unwrap();
+                    text = format!(
+                        "{head}MANIFOLD_SOLID_BREP({}",
+                        solids[0].trim_start().replacen("'',", &prefix, 1)
+                    );
+                } else {
+                    return Err(format!("base STEP body {name:?}: requires exactly one MANIFOLD_SOLID_BREP with the Fusion body name; root body identity cannot be certified"));
+                }
+            }
+        }
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");
         commands.push(cmd(
@@ -78,7 +92,7 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
         ));
         commands.push(cmd(
             "component.move_bodies",
-            json!({"bodies":[name],"component":"root"}),
+            json!({"bodies":names,"component":"root"}),
         ));
         commands.push(cmd("component.activate", json!({"component":"root"})));
         sidecars.push(Sidecar {
@@ -1851,16 +1865,30 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                     .ok_or("mesh missing object label")?;
                                 format!("o {body_name}\n{geometry}")
                             } else {
-                                let (head, solid) = sidecar
-                                    .text
-                                    .split_once("MANIFOLD_SOLID_BREP(")
-                                    .ok_or("sidecar missing certified solid")?;
-                                let old = format!("'{}',", sidecar.body_name.replace('\'', "''"));
-                                let new = format!("'{}',", body_name.replace('\'', "''"));
-                                let text = format!(
-                                    "{head}MANIFOLD_SOLID_BREP({}",
-                                    solid.replacen(&old, &new, 1)
-                                );
+                                let mut chunks = sidecar.text.split("MANIFOLD_SOLID_BREP(");
+                                let mut text = chunks.next().unwrap_or("").to_owned();
+                                for solid in chunks {
+                                    let solid = solid.trim_start();
+                                    let mut end = None;
+                                    let bytes = solid.as_bytes();
+                                    let mut i = 1;
+                                    while i < bytes.len() {
+                                        if bytes[i] == b'\'' {
+                                            if bytes.get(i + 1) == Some(&b'\'') {
+                                                i += 2;
+                                                continue;
+                                            }
+                                            end = Some(i);
+                                            break;
+                                        }
+                                        i += 1;
+                                    }
+                                    let end = end.ok_or("sidecar missing certified solid label")?;
+                                    let label = solid[1..end].replace("''", "'");
+                                    text.push_str("MANIFOLD_SOLID_BREP('");
+                                    text.push_str(&qualified(&label).replace('\'', "''"));
+                                    text.push_str(&solid[end..]);
+                                }
                                 text
                             };
                             self.sidecars.push(Sidecar {
@@ -3333,4 +3361,16 @@ mod extent_offset_tests {
             assert_eq!(commands[0]["params"]["to_offset"], json!(offset));
         }
     }
+}
+
+#[test]
+fn linked_multi_solid_shape_uses_one_step_sidecar() {
+    let item = json!({"step_bodies": [{"name": "First", "names": ["First", "Second"],
+        "step_text": "MANIFOLD_SOLID_BREP('First',());MANIFOLD_SOLID_BREP('Second',());"}]});
+    let (commands, sidecars) = base_steps(&item, 0).unwrap();
+    assert_eq!(sidecars.len(), 1);
+    assert_eq!(commands[1]["params"]["bodies"], json!(["First", "Second"]));
+    let invalid = json!({"step_bodies": [{"name": "First", "names": ["First", "Missing"],
+        "step_text": "MANIFOLD_SOLID_BREP('First',());MANIFOLD_SOLID_BREP('Second',());"}]});
+    assert!(base_steps(&invalid, 0).is_err());
 }

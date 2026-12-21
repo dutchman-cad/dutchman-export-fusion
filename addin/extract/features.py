@@ -1059,6 +1059,8 @@ def extract_plane(feature, tid, name, suppressed, ctx):
 
 
 def extract_base(feature, tid, name, suppressed, ctx):
+    if getattr(ctx, "read_only", False):
+        raise Unsupported("linked base feature requires final shape export")
     collection = getattr(feature, "bodies", None)
     if collection is None:
         raise Unsupported("base feature body collection is unavailable")
