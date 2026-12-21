@@ -112,3 +112,54 @@ def test_box_rotated_corners_are_refused():
     feature.bodies[0].vertices[0].geometry = pt(1.1, 2, 0)
     with pytest.raises(features.Unsupported, match='rotated operand placement'):
         features.extract_box(feature, 't1', 'Block', False, Context())
+
+
+def framed_box(operation=3):
+    import math
+    axes = [(math.sqrt(.5), math.sqrt(.5), 0), (-math.sqrt(.5), math.sqrt(.5), 0), (0, 0, 1)]
+    def world(p):
+        return pt(*(sum(v*a[i] for v, a in zip(p, axes)) for i in range(3)))
+    faces = []
+    for i, axis in enumerate(axes):
+        for end in (0, 2):
+            corners = [p for p in itertools.product((0, 2), repeat=3) if p[i] == end]
+            faces.append(NS(geometry=obj('Plane', normal=pt(*axis), origin=world(corners[0])),
+                            vertices=[NS(geometry=world(p)) for p in corners]))
+    return obj('BoxFeature', operation=operation, faces=faces, bodies=[])
+
+
+@pytest.mark.parametrize('operation', [3, 1])
+def test_rotated_box_operand(operation):
+    result = features.extract_box(framed_box(operation), 't1', 'Block', False, Context())
+    assert result['operation'] == ('new' if operation == 3 else 'cut')
+    assert result['extent']['distance_mm'] == pytest.approx(20)
+
+
+def test_mismatching_operand_faces():
+    feature = framed_box()
+    feature.faces[0].vertices[0].geometry = pt(9, 8, 7)
+    with pytest.raises(features.Unsupported, match='mismatching'):
+        features.extract_box(feature, 't1', 'Block', False, Context())
+
+
+@pytest.mark.parametrize('kind', ['CylinderFeature', 'SphereFeature', 'TorusFeature'])
+def test_curved_primitive_schema(kind):
+    if kind == 'CylinderFeature':
+        geometries = [obj('Cylinder', origin=pt(0, 0, 0), axis=pt(0, 1, 0), radius=2),
+                      obj('Plane', origin=pt(0, 0, 0), normal=pt(0, 1, 0)),
+                      obj('Plane', origin=pt(0, 3, 0), normal=pt(0, -1, 0))]
+    elif kind == 'SphereFeature':
+        geometries = [obj('Sphere', origin=pt(1, 2, 3), radius=2)]
+    else:
+        geometries = [obj('Torus', origin=pt(1, 2, 3), axis=pt(0, 1, 0), majorRadius=4, minorRadius=1)]
+    feature = obj(kind, operation=0 if kind == 'CylinderFeature' else 3,
+                  faces=[NS(geometry=g) for g in geometries], bodies=[])
+    result = features.extract_primitive(feature, 't1', 'Primitive', False, Context())
+    assert result['operation'] == ('join' if kind == 'CylinderFeature' else 'new')
+    import json
+    from pathlib import Path
+    schema = json.loads((Path(__file__).parents[2] / 'model-schema/model.schema.json').read_text())
+    jsonschema = pytest.importorskip('jsonschema')
+    sketch, = result.pop('_path_sketches')
+    for entry in (result, sketch):
+        jsonschema.validate(entry, {'$ref': '#/$defs/timelineItem', '$defs': schema['$defs']})

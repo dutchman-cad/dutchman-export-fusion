@@ -2478,6 +2478,8 @@ def refuse_primitive(feature, tid, name, suppressed, ctx):
 
 def extract_box(feature, tid, name, suppressed, ctx):
     """Recover only an exact rectangular operand, never a boolean result's bounds."""
+    if getattr(feature, "faces", None) is not None:
+        return extract_primitive(feature, tid, name, suppressed, ctx)
     operation = _operation(feature, ctx, name)
     if operation != "new":
         raise Unsupported("box join/cut/intersect: original box operand placement and dimensions unavailable")
@@ -2513,3 +2515,127 @@ def extract_box(feature, tid, name, suppressed, ctx):
                 operation=operation, extent=dict(type="distance", distance_mm=h, direction="positive"),
                 taper_deg=0, start_offset_mm=0, body_name=_body_name(feature), targets=[],
                 _path_sketches=[sketch])
+
+
+def _primitive_unit(vector):
+    values = units.vector3(vector)
+    length = math.sqrt(_dot(values, values))
+    if not math.isfinite(length) or length < 1e-9:
+        raise Unsupported("primitive: invalid face direction")
+    return [v / length for v in values]
+
+
+def _primitive_frame(axis):
+    seed = min(([1, 0, 0], [0, 1, 0], [0, 0, 1]), key=lambda v: abs(_dot(v, axis)))
+    cross = _cross(seed, axis)
+    length = math.sqrt(_dot(cross, cross))
+    x = [v / length for v in cross]
+    return x, _cross(axis, x)
+
+
+def extract_primitive(feature, tid, name, suppressed, ctx):
+    """Reconstruct only complete analytic operands from creation-time feature faces."""
+    kind = type_name(feature)
+    faces = items(getattr(feature, 'faces', None))
+    if not faces:
+        return refuse_primitive(feature, tid, name, suppressed, ctx)
+    geometries = [f.geometry for f in faces]
+    lines, arcs, circles = [], [], []
+    height = None
+    if kind == 'BoxFeature':
+        if len(faces) != 6 or any(type_name(g) != 'Plane' for g in geometries):
+            raise Unsupported('box: six operand planes required')
+        groups = []
+        for face in faces:
+            plane = face.geometry
+            normal = _primitive_unit(plane.normal)
+            origin = units.point3_mm(plane.origin)
+            group = next((g for g in groups if abs(abs(_dot(g['axis'], normal)) - 1) < 1e-7), None)
+            if group is None:
+                group = dict(axis=normal, planes=[])
+                groups.append(group)
+            group['planes'].append(_dot(origin, group['axis']))
+        if len(groups) != 3 or any(len(g['planes']) != 2 for g in groups):
+            raise Unsupported('box: opposite plane pairs required')
+        x, y, z = [g['axis'] for g in groups]
+        if any(abs(_dot(a, b)) > 1e-7 for a, b in ((x, y), (x, z), (y, z))):
+            raise Unsupported('box: face frame is not perpendicular')
+        if _dot(_cross(x, y), z) < 0:
+            z = [-v for v in z]
+            groups[2]['planes'] = [-v for v in groups[2]['planes']]
+        lows = [min(g['planes']) for g in groups]
+        sizes = [max(g['planes']) - min(g['planes']) for g in groups]
+        if any(not math.isfinite(v) or v <= 1e-7 for v in sizes):
+            raise Unsupported('box: positive finite extents required')
+        origin = [sum(v * axis[i] for v, axis in zip(lows, (x, y, z))) for i in range(3)]
+        # Every trimmed face corner must belong to the reconstructed box.
+        for face in faces:
+            face_normal = _primitive_unit(face.geometry.normal)
+            face_origin = units.point3_mm(face.geometry.origin)
+            vertices = items(getattr(face, 'vertices', None))
+            if len(vertices) != 4:
+                raise Unsupported('box: four consistent corners per face required')
+            if any(abs(_dot(_sub(units.point3_mm(v.geometry), face_origin), face_normal)) > 1e-6 for v in vertices):
+                raise Unsupported('box: mismatching face plane and corners')
+            local = [[_dot(_sub(units.point3_mm(v.geometry), origin), a) for a in (x, y, z)] for v in vertices]
+            corners = {tuple(round(c / size) for c, size in zip(p, sizes)) for p in local}
+            if len(corners) != 4 or any(min(abs(c), abs(c-size)) > 1e-6 for p in local for c, size in zip(p, sizes)):
+                raise Unsupported('box: mismatching face corners')
+        w, d, height = sizes
+        outline = [[0, 0], [w, 0], [w, d], [0, d]]
+        lines = [dict(id=f'e{i}', start=a, end=b, construction=False)
+                 for i, (a, b) in enumerate(zip(outline, [outline[1], outline[2], outline[3], outline[0]]))]
+    elif kind == 'CylinderFeature':
+        cylinders = [g for g in geometries if type_name(g) == 'Cylinder']
+        planes = [g for g in geometries if type_name(g) == 'Plane']
+        if len(cylinders) != 1 or len(planes) != 2 or len(faces) != 3:
+            raise Unsupported('cylinder: cylindrical face and two end planes required')
+        cylinder, = cylinders
+        z = _primitive_unit(cylinder.axis)
+        center = units.point3_mm(cylinder.origin)
+        if any(abs(abs(_dot(_primitive_unit(p.normal), z)) - 1) > 1e-7 for p in planes):
+            raise Unsupported('cylinder: end planes do not match axis')
+        ends = [_dot(_sub(units.point3_mm(p.origin), center), z) for p in planes]
+        height = max(ends) - min(ends)
+        origin = [a + min(ends)*b for a, b in zip(center, z)]
+        x, y = _primitive_frame(z)
+        radius = units.cm_to_mm(cylinder.radius)
+        circles = [dict(id='c0', center=[0, 0], radius_mm=radius, construction=False)]
+    elif kind in ('SphereFeature', 'TorusFeature'):
+        expected = 'Sphere' if kind == 'SphereFeature' else 'Torus'
+        if len(geometries) != 1 or type_name(geometries[0]) != expected:
+            raise Unsupported('primitive: complete analytic surface required')
+        surface, = geometries
+        origin = units.point3_mm(surface.origin)
+        y = _primitive_unit(surface.axis) if expected == 'Torus' else [0, 0, 1]
+        x, unused = _primitive_frame(y)
+        if expected == 'Sphere':
+            radius = units.cm_to_mm(surface.radius)
+            arcs = [dict(id='a0', center=[0, 0], start=[0, -radius], end=[0, radius], radius_mm=radius, sweep_deg=180, construction=False)]
+            lines = [dict(id='e0', start=[0, radius], end=[0, -radius], construction=False)]
+        else:
+            radius = units.cm_to_mm(surface.minorRadius)
+            major = units.cm_to_mm(surface.majorRadius)
+            if not math.isfinite(major) or major <= radius:
+                raise Unsupported('torus: ring radii required')
+            circles = [dict(id='c0', center=[major, 0], radius_mm=radius, construction=False)]
+    else:
+        return refuse_primitive(feature, tid, name, suppressed, ctx)
+    if height is not None and (not math.isfinite(height) or height <= 1e-7):
+        raise Unsupported('primitive: positive finite height required')
+    if kind != 'BoxFeature' and (not math.isfinite(radius) or radius <= 1e-7):
+        raise Unsupported('primitive: positive finite radius required')
+    if not all(math.isfinite(v) for v in origin):
+        raise Unsupported('primitive: finite placement required')
+    curves = [c['id'] for c in lines + arcs + circles]
+    sketch = dict(id=tid+'_profile', name=name+' profile', kind='sketch', suppressed=suppressed,
+                  plane=dict(origin=origin, x_dir=x, y_dir=y), lines=lines, arcs=arcs, circles=circles, points=[])
+    result = dict(id=tid, name=name, suppressed=suppressed, sketch=sketch['id'],
+                  profiles=[dict(loops=[dict(outer=True, curves=curves)])],
+                  operation=_operation(feature, ctx, name), body_name=_body_name(feature), _path_sketches=[sketch])
+    if height is not None:
+        result.update(kind='extrude', extent=dict(type='distance', distance_mm=height, direction='positive'), taper_deg=0, start_offset_mm=0, targets=[])
+    else:
+        lines.append(dict(id='axis', start=[0, 0], end=[0, 1], construction=True))
+        result.update(kind='revolve', angle_deg=360, axis=dict(type='sketch_line', entity='axis'))
+    return result

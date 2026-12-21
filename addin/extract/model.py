@@ -95,10 +95,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             continue
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
-                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature", "BoxFeature")
+                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature", "BoxFeature", "CylinderFeature", "SphereFeature", "TorusFeature")
                 if not read_only:
                     positioned = _roll_for_read(tl, tobj, before, marker, ctx, name)
-                    if not positioned and ftype == "BoxFeature":
+                    if not positioned and ftype in ("BoxFeature", "CylinderFeature", "SphereFeature", "TorusFeature"):
                         raise features.Unsupported("box: creation-time operand geometry unavailable without rollback")
             if ftype == "Sketch":
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
@@ -278,6 +278,6 @@ _FEATURES["PressPullFeature"] = features.extract_press_pull
 _FEATURES["DeleteFaceFeature"] = features.extract_delete_faces
 
 _FEATURES.update(BoxFeature=features.extract_box,
-                 CylinderFeature=features.refuse_primitive,
-                 SphereFeature=features.refuse_primitive,
-                 TorusFeature=features.refuse_primitive)
+                 CylinderFeature=features.extract_primitive,
+                 SphereFeature=features.extract_primitive,
+                 TorusFeature=features.extract_primitive)
