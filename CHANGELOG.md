@@ -136,7 +136,7 @@ All notable changes to this project are listed here.
 - Resolve removed body proxies to their bodies, including the bodies of occurrences.
 - Group mirror proxies by their native component owner.
 - Recover rotated and boolean box operands from creation-time feature planes and corners; export cylindrical, spherical, and ring-torus operands from analytic feature faces as extrusions or revolves. Refuse incomplete or inconsistent face sets.
-- Restore the timeline marker after every feature read, retry failed rolls once, and try stated definitions when rollback remains unavailable.
+- Retry failed timeline rolls once, refuse geometry-dependent reads when rollback remains unavailable, and reset the marker only after refused rolls and at the end. Retry marker restoration while always restoring joint poses and component placements; stop with recovery instructions if the marker stays moved.
 - Translate box primitives to sketches and extrudes, and keep the existing coil reader.
 
 - Map single hems using the verified Fusion outer-apex length datum.
