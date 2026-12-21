@@ -836,3 +836,32 @@ def test_unreadable_linked_feature_leaves_only_its_part_empty():
     assert part['timeline'] == [] and part['bodies'] == []
     assert model['warnings'] == [
         'Block is linked from another design and one of its features could not be read; it is left empty']
+
+
+def test_mirror_proxy_uses_native_component_owner():
+    design, leaf = assembly_design()
+    mirror = fakes.obj('MirrorFeature', parentComponent=leaf,
+                       mirrorPlane=NS(geometry=NS(origin=fakes.pt(0, 0, 0), normal=fakes.pt(1, 0, 0))),
+                       inputEntities=[fakes.obj('BRepBody', name='Body1')])
+
+    class Proxy:
+        objectType = mirror.objectType
+        nativeObject = mirror
+        assemblyContext = design.rootComponent.occurrences[0]
+
+        @property
+        def parentComponent(self):
+            raise RuntimeError('proxy owner unavailable')
+
+        @property
+        def inputEntities(self):
+            raise RuntimeError('proxy inputs unavailable')
+
+    entries = list(design.timeline._items)
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(Proxy(), 'Mirror')])
+    model = extract_design(fakes.fake_app(), design)
+    assert model['assembly']['refusals'] == []
+    part = next(iter(model['assembly']['documents'].values()))
+    assert part['timeline'][-1]['kind'] == 'mirror'
+    assert not any('ownership is unavailable' in warning for warning in model['warnings'])
+    validate(model)

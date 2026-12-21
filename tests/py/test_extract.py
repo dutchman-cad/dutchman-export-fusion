@@ -2855,3 +2855,27 @@ def test_body_ray_target(monkeypatch, fallback, miss, direction):
         result = _extrude_to_entity(definition, profile, 0, direction)
         assert result['point_mm'][2] == direction * 30
         assert len(calls) == (3 if fallback else 1)
+
+
+@pytest.mark.parametrize('selection', ['inputEntities', 'inputFaces'])
+def test_delete_faces_skips_empty_result_selection(selection):
+    feature = obj('DeleteFaceFeature', deletedFaces=[], faces=[])
+    setattr(feature, selection, [obj('BRepFace', pointOnFace=pt(1, 2, 3))])
+    design, _ = box_design([fakes.timeline_object(feature, 'Delete')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'delete_faces'
+    assert entry['faces'] == [[10, 20, 30]]
+
+
+@pytest.mark.parametrize('selection', ['entity', 'bodies'])
+@pytest.mark.parametrize('occurrence', [False, True])
+def test_remove_resolves_stated_inputs(selection, occurrence):
+    body = obj('BRepBody', name='Body1')
+    proxy = obj('BRepBody', nativeObject=body, name='Proxy')
+    entity = obj('Occurrence', bRepBodies=[proxy]) if occurrence else proxy
+    feature = obj('RemoveFeature', **{selection: entity if selection == 'entity' else [entity]})
+    design, _ = box_design([fakes.timeline_object(feature, 'Remove')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'remove'
+    assert entry['bodies'] == ['Body1']
+    validate(extract_design(fakes.fake_app(), design))

@@ -564,6 +564,7 @@ def _copied(monkeypatch, name, platform):
 
 
 def test_the_list_is_copied_with_any_characters(monkeypatch):
+    monkeypatch.setattr(runner, "_copy_windows", lambda text: (_ for _ in ()).throw(OSError("busy")))
     text = "Hole \u2300 5 mm \U0001F600 \u540d"
     win = _copied(monkeypatch, "nt", "win32")
     assert win["cmd"] == ["clip"] and win["input"] == b"\xff\xfe" + text.encode("utf-16-le")
@@ -572,3 +573,51 @@ def test_the_list_is_copied_with_any_characters(monkeypatch):
     assert mac["env"]["LC_CTYPE"] == "en_US.UTF-8"
     lin = _copied(monkeypatch, "posix", "linux")
     assert lin["cmd"][0] == "xclip" and lin["input"] == text.encode("utf-8")
+
+
+@pytest.mark.parametrize("failure", [None, "OpenClipboard", "EmptyClipboard", "SetClipboardData"])
+@pytest.mark.parametrize("text", ["Part 1\nPart 2", "孔 ⌀ 5 mm 😀 名称", ""])
+def test_windows_clipboard_contains_exact_text_without_bom(monkeypatch, text, failure):
+    import ctypes
+    from unittest.mock import Mock
+
+    buffers, copied = [], []
+    handle = 0x123456789
+
+    def allocate(flags, size):
+        assert flags == 2
+        buffers.append(ctypes.create_string_buffer(size))
+        return handle
+
+    def publish(fmt, value):
+        assert (fmt, value) == (13, handle)
+        copied.append(buffers[0].raw)
+        return handle
+
+    kernel = NS(GlobalAlloc=Mock(side_effect=allocate),
+                GlobalLock=Mock(side_effect=lambda value: ctypes.addressof(buffers[0])),
+                GlobalUnlock=Mock(return_value=1), GlobalFree=Mock())
+    user = NS(GetDesktopWindow=Mock(return_value=42),
+              OpenClipboard=Mock(return_value=1), EmptyClipboard=Mock(return_value=1),
+              SetClipboardData=Mock(side_effect=publish), CloseClipboard=Mock(return_value=1))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kw: user if name == "user32" else kernel,
+                        raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError(code, "clipboard failed"), raising=False)
+    if failure:
+        getattr(user, failure).side_effect = None
+        getattr(user, failure).return_value = 0
+    monkeypatch.setattr(runner.os, "name", "nt")
+    clip = Mock()
+    monkeypatch.setattr(runner.subprocess, "run", clip)
+    runner.copy_list(text)
+    if failure:
+        kernel.GlobalFree.assert_called_once_with(handle)
+        assert user.CloseClipboard.call_count == (failure != "OpenClipboard")
+        clip.assert_called_once_with(["clip"], input=b"\xff\xfe" + text.encode("utf-16-le"), check=True)
+        return
+    assert copied == [text.encode("utf-16-le") + b"\0\0"]
+    assert copied[0][:-2].decode("utf-16-le") == text
+    user.CloseClipboard.assert_called_once()
+    kernel.GlobalFree.assert_not_called()
+    clip.assert_not_called()
