@@ -125,6 +125,11 @@ All notable changes to this project are listed here.
 - Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
 ### History
 
+- Recover rotated and boolean box operands from creation-time feature planes and corners; export cylindrical, spherical, and ring-torus operands from analytic feature faces as extrusions or revolves. Refuse incomplete or inconsistent face sets.
+
+- Restore the timeline marker after every feature read, retry failed rolls once, and try stated definitions when rollback remains unavailable.
+- Translate verified axis-aligned new-body box primitives to sketches and extrudes. Refuse unavailable boolean operands, rotated boxes, and cylinder/sphere/torus definitions with specific reasons; retain the existing coil reader.
+
 - Map single hems using the verified Fusion outer-apex length datum.
 - Docs: derive the exact hem conversion in docs/fusion-hem.md.
 
