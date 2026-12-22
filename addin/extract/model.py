@@ -190,11 +190,28 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         _roll_after(tl, tobj, marker, "its flange width")
                     features.fill_sheet_flange_width(entity, entry, ctx)
                 entry.pop("_width", None)
+                check = entry.pop("_pattern", None)
+                others = []
+                if check and suppressed and check["needs_proof"]:
+                    raise features.Unsupported("a suppressed pattern has no instances that show which way it runs")
+                if check and not suppressed:
+                    # Only its instances show which way a pattern along an edge runs.
+                    if check["needs_proof"] and not read_only:
+                        _roll_after(tl, tobj, marker, "where its instances are")
+                    if check["needs_proof"] or read_only or _roll(tl, tobj, False, marker):
+                        others = features.settle_pattern(entity, entry, check)
+                named = entry.get("features") or entry.get("parameters", {}).get("features") or []
+                split = [n for n in named if n in ctx.split_patterns]
+                if split:
+                    raise features.Unsupported(f"it repeats {split[0]}, a symmetric pattern that is exported in two halves")
                 if entry.get("kind") == "split" and not suppressed:
                     if not read_only:
                         _roll_after(tl, tobj, marker, "the bodies it makes")
                     entry["result_bodies"] = features.split_result_bodies(entity)
                 timeline.append(entry)
+                if others:
+                    timeline.extend(others)
+                    ctx.split_patterns.add(name)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
                 entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"

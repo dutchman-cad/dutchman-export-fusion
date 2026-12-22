@@ -2944,3 +2944,175 @@ def test_remove_resolves_stated_inputs(selection, occurrence):
     assert entry['kind'] == 'remove'
     assert entry['bodies'] == ['Body1']
     validate(extract_design(fakes.fake_app(), design))
+
+
+def _edge(a, b):
+    """A straight edge as Fusion gives it: two end points, and no direction."""
+    return obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(*a), endPoint=pt(*b)))
+
+
+def _edge_pattern(**changes):
+    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')], patternDistanceType=1,
+                  quantityOne=fakes.param(3), quantityTwo=fakes.param(1), distanceOne=fakes.param(2),
+                  directionOneEntity=_edge((1, 5, 0), (4, 5, 0)), suppressedElementsIds=[],
+                  patternElements=fakes.pattern_elements([fakes.shift(0), fakes.shift(2), fakes.shift(4)]))
+    values.update(changes)
+    return obj('RectangularPatternFeature', **values)
+
+
+def _ring(axis, **changes):
+    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')], axis=axis, quantity=fakes.param(3),
+                  totalAngle=fakes.param(math.pi), suppressedElementsIds=[])
+    values.update(changes)
+    return obj('CircularPatternFeature', **values)
+
+
+def _pattern_items(feature, *more):
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies'), *more])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['timeline'][2:] if len(model['timeline']) > 2 else model['timeline'][-1:]
+
+
+def _refusal(feature, *more):
+    entry = _pattern_items(feature, *more)[-1]
+    assert entry['kind'] == 'unsupported', entry
+    return entry['reason']
+
+
+@pytest.mark.parametrize('sketch_line', [False, True])
+@pytest.mark.parametrize('distance', [2, -2])
+@pytest.mark.parametrize('way', [1, -1])
+def test_pattern_along_an_edge_runs_the_way_its_instances_do(sketch_line, distance, way):
+    entity = _edge((1, 5, 0), (4, 5, 0))
+    if sketch_line:  # `geometry` is in the sketch's own axes
+        entity = obj('SketchLine', worldGeometry=entity.geometry,
+                     geometry=obj('Line3D', startPoint=pt(0, 0), endPoint=pt(0, 3)))
+    placed = fakes.pattern_elements([fakes.shift(0), fakes.shift(2 * way), fakes.shift(4 * way)])
+    entry, = _pattern_items(_edge_pattern(directionOneEntity=entity, distanceOne=fakes.param(distance),
+                                          patternElements=placed))
+    assert entry['parameters'] == {'features': ['Seed'], 'join': True, 'name': 'Copies', 'count1': 3,
+                                   'dir1': [way, 0, 0], 'distance1': 'count_spacing', 'spacing1': 20}
+
+
+def test_pattern_along_two_edges_settles_each_sense():
+    # 2 x 2 instances: 3 cm against the first edge, and 2 cm along the second.
+    placed = [fakes.shift(0), fakes.shift(-3), fakes.shift(0, 2), fakes.shift(-3, 2)]
+    entry, = _pattern_items(_edge_pattern(
+        patternDistanceType=0, quantityOne=fakes.param(2), distanceOne=fakes.param(3),
+        quantityTwo=fakes.param(2), distanceTwo=fakes.param(2), directionTwoEntity=_edge((0, 0, 0), (0, 7, 0)),
+        patternElements=fakes.pattern_elements(placed)))
+    params = entry['parameters']
+    assert (params['dir1'], params['extent1']) == ([-1, 0, 0], 30)
+    assert (params['dir2'], params['extent2']) == ([0, 1, 0], 20)
+
+
+@pytest.mark.parametrize('way', [1, -1])
+def test_pattern_sense_from_exact_face_positions(way):
+    def hole(x):
+        return obj('BRepFace', geometry=obj('Cylinder'), area=1.5, centroid=pt(x, 1, 0.5))
+    # Fusion gives no transforms: the hole at x = 1 cm is repeated twice, 2 cm apart.
+    elements = [NS(isSuppressed=False, faces=[hole(1 + 2 * way * i)]) for i in range(3)]
+    feature = _edge_pattern(patternElements=elements,
+                            inputEntities=[obj('HoleFeature', name='Seed', faces=[hole(1)])])
+    entry, = _pattern_items(feature)
+    assert entry['parameters']['dir1'] == [way, 0, 0]
+    elements[2].faces = [hole(9)]
+    assert "aren't where" in _refusal(feature)
+
+
+@pytest.mark.parametrize('changes, reason', [
+    ({'patternElements': None}, "doesn't give the positions"),
+    ({'patternElements': fakes.pattern_elements([fakes.shift(0)] * 3)}, "doesn't give the positions"),
+    ({'patternElements': fakes.pattern_elements([fakes.shift(0), fakes.shift(1), fakes.shift(2)])}, "aren't where"),
+    ({'patternElements': fakes.pattern_elements([fakes.shift(0), fakes.shift(2)])}, "aren't where"),
+    ({'suppressedElementsIds': [1]}, 'suppressed elements'),
+    ({'patternElements': [NS(isSuppressed=True, transform=fakes.shift(2))]}, 'suppressed elements'),
+    ({'directionOneEntity': _edge((1, 1, 1), (1, 1, 1))}, 'direction is zero'),
+])
+def test_pattern_along_an_edge_refuses_what_it_cannot_settle(changes, reason):
+    assert reason in _refusal(_edge_pattern(**changes))
+
+
+def test_pattern_along_an_edge_is_read_after_the_pattern():
+    feature = _edge_pattern()
+    placed = feature.patternElements
+    del feature.patternElements
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    entry = design.timeline.item(design.timeline.count - 1)
+    roll = entry.rollTo
+
+    def roll_to(before):
+        feature.patternElements = None if before else placed
+        return roll(before)
+    entry.rollTo = roll_to
+    assert extract_design(fakes.fake_app(), design)['timeline'][-1]['kind'] == 'rectangular_pattern'
+
+
+def test_pattern_along_an_axis_follows_its_instances():
+    axis = obj('ConstructionAxis', geometry=obj('InfiniteLine3D', origin=pt(0, 0), direction=pt(1, 0, 0)))
+    placed = fakes.pattern_elements([fakes.shift(0), fakes.shift(-2), fakes.shift(-4)])
+    entry, = _pattern_items(_edge_pattern(directionOneEntity=axis, patternElements=placed))
+    assert entry['parameters']['dir1'] == [-1, 0, 0]
+
+
+# Turns about the vertical line through (3, 0) cm: x' = 3 + (x - 3) cos - y sin, y' = (x - 3) sin + y cos.
+_HALF = fakes.matrix([[-1, 0, 0, 6], [0, -1, 0, 0], [0, 0, 1, 0]])
+_QUARTER = {1: fakes.matrix([[0, -1, 0, 3], [1, 0, 0, -3], [0, 0, 1, 0]]),
+            -1: fakes.matrix([[0, 1, 0, 3], [-1, 0, 0, 3], [0, 0, 1, 0]])}
+_AXES = [_edge((3, 0, 0), (3, 0, 2)),
+         obj('BRepEdge', geometry=obj('Circle3D', center=pt(3, 0, 0), normal=pt(0, 0, 1))),
+         obj('BRepEdge', geometry=obj('Arc3D', center=pt(3, 0, 0), normal=pt(0, 0, 1)))]
+
+
+@pytest.mark.parametrize('axis', _AXES, ids=['line', 'circle', 'arc'])
+@pytest.mark.parametrize('way', [1, -1])
+def test_circular_pattern_about_an_edge_turns_the_way_its_instances_do(axis, way):
+    placed = fakes.pattern_elements([fakes.shift(0), _QUARTER[way], _HALF])
+    entry, = _pattern_items(_ring(axis, patternElements=placed))
+    params = entry['parameters']
+    assert params['axis'] == {'origin': [30, 0, 0], 'dir': [0, 0, 1]}
+    assert (params['count'], params['angle'], params['reversed']) == (3, 180, way < 0)
+
+
+@pytest.mark.parametrize('axis', _AXES, ids=['line', 'circle', 'arc'])
+def test_circular_pattern_about_an_edge_full_turn_and_refusals(axis):
+    # Either sense gives the same four instances, so nothing has to be settled.
+    entry, = _pattern_items(_ring(axis, quantity=fakes.param(4), totalAngle=fakes.param(2 * math.pi)))
+    assert (entry['parameters']['count'], entry['parameters']['angle']) == (4, 360)
+    assert "doesn't give the positions" in _refusal(_ring(axis))
+    # Copies that keep their orientation aren't turned ones.
+    slid = fakes.pattern_elements([fakes.shift(0), fakes.shift(3, -3), fakes.shift(6)])
+    assert "aren't where" in _refusal(_ring(axis, patternElements=slid))
+
+
+@pytest.mark.parametrize('mode, distance, step', [(1, 2, 2), (0, 8, 2), (0, 4, 2)],
+                         ids=['spacing', 'extent over both sides', 'extent of each side'])
+def test_symmetric_pattern_is_two_patterns_that_share_the_seed(mode, distance, step):
+    placed = fakes.pattern_elements([fakes.shift(i * step) for i in (0, 1, 2, -1, -2)])
+    first, second = _pattern_items(_edge_pattern(
+        isSymmetricInDirectionOne=True, patternDistanceType=mode, quantityOne=fakes.param(5),
+        distanceOne=fakes.param(distance), patternElements=placed))
+    # Five instances are the seed and two on each side; each half counts the seed.
+    shared = {'features': ['Seed'], 'join': True, 'count1': 3, 'distance1': 'count_spacing', 'spacing1': 20}
+    assert first['parameters'] == {**shared, 'name': 'Copies', 'dir1': [1, 0, 0]}
+    assert second['parameters'] == {**shared, 'name': 'Copies (opposite)', 'dir1': [-1, 0, 0]}
+    assert first['id'] != second['id']
+
+
+@pytest.mark.parametrize('changes, reason', [
+    ({'quantityOne': fakes.param(4)}, 'symmetric direction One: an even count'),
+    ({'quantityTwo': fakes.param(2)}, 'symmetric direction One: with a second direction'),
+    ({'patternElements': None}, "doesn't give the positions"),
+    ({}, "aren't where"),  # the instances are all on one side
+])
+def test_symmetric_pattern_refuses_what_is_not_exact(changes, reason):
+    assert reason in _refusal(_edge_pattern(isSymmetricInDirectionOne=True, **changes))
+
+
+def test_feature_that_repeats_a_symmetric_pattern_is_refused():
+    pattern = _edge_pattern(isSymmetricInDirectionOne=True, patternElements=fakes.pattern_elements(
+        [fakes.shift(-2), fakes.shift(0), fakes.shift(2)]))
+    mirror = obj('MirrorFeature', inputEntities=[obj('RectangularPatternFeature', name='Copies')],
+                 mirrorPlane=obj('ConstructionPlane', geometry=NS(origin=pt(0, 0), normal=pt(0, 1))))
+    assert 'repeats Copies' in _refusal(pattern, fakes.timeline_object(mirror, 'Mirror1'))

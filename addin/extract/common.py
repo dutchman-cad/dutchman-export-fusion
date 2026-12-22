@@ -95,6 +95,8 @@ class Context:
         self.base_edge_refs = {}
         # Exported base flange entries, in timeline order.
         self.sheet_bases = []
+        # Names of symmetric patterns exported as two one-sided ones.
+        self.split_patterns = set()
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):
