@@ -1410,6 +1410,16 @@ def test_parts_stand_where_each_placement_has_them():
     assert second == pytest.approx([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 10])
 
 
+def test_a_part_hidden_in_one_placement_only():
+    # The part's own design shows it; the assembly hides it in the second placement.
+    design, _, _ = turned_hinge()
+    for placed in design.rootComponent.allOccurrences:
+        placed.isLightBulbOn = not (placed.name == 'Arm:1' and placed.assemblyContext.name == 'Frame:2')
+    places = extract_design(fakes.fake_app(), design)['assembly']['occurrences']
+    assert [[row['visible'] for row in place['children'] if row['name'] == 'Arm:1'] for place in places] == [
+        [True], [False]]
+
+
 def refused(design, name):
     joints, notes = exported(design)
     assert name not in [j['name'] for j in joints]

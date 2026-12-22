@@ -378,15 +378,86 @@ pub fn run(model: &Path, script: &Path, cli: Option<&Path>) -> Result<Report, St
         .map_err(|e| format!("cannot run {cli}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let script_json = std::fs::read_to_string(script)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or(Value::Null);
+        let script_json = read_script(script);
         return Ok(failed(&model_json, &script_json, &output.stdout, &stderr));
     }
     let eval: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("solidcraft-cli eval printed invalid JSON: {e}"))?;
+    let mut eval = eval;
+    join_lumps(&read_script(script), &mut eval);
     Ok(compare(&model_json, &eval))
+}
+
+fn read_script(script: &Path) -> Value {
+    std::fs::read_to_string(script)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Fusion keeps separate lumps as one body and SolidCraft reads a body for each, so add them up
+/// before comparing. The script names the lumps of a body in one `component.move_bodies`.
+/// Surface bodies have no volume, and the model doesn't list them.
+fn join_lumps(script: &Value, eval: &mut Value) {
+    let mut first: std::collections::HashMap<String, String> = Default::default();
+    for command in list(script, "commands") {
+        if command["command"] == "component.move_bodies" {
+            let names: Vec<String> = list(&command["params"], "bodies")
+                .iter()
+                .filter_map(|name| name.as_str().map(String::from))
+                .collect();
+            for name in names.iter().skip(1) {
+                first.insert(name.clone(), names[0].clone());
+            }
+        }
+    }
+    let number = |body: &Value, key: &str| body.get(key).and_then(Value::as_f64);
+    let mut joined: Vec<Value> = Vec::new();
+    for mut body in list(eval, "bodies") {
+        if number(&body, "volume_mm3").is_none() && number(&body, "area_mm2").is_some() {
+            continue;
+        }
+        // A copy's body is named "name"@occ[id].
+        let name = body["name"].as_str().unwrap_or("").to_string();
+        let (own, copy) = match name
+            .strip_prefix('"')
+            .and_then(|rest| rest.split_once("\"@"))
+        {
+            Some((own, copy)) => (own.to_string(), Some(copy.to_string())),
+            None => (name, None),
+        };
+        let Some(whole) = first.get(&own) else {
+            joined.push(body);
+            continue;
+        };
+        let whole = copy.map_or(whole.clone(), |copy| format!("\"{whole}\"@{copy}"));
+        let Some(into) = joined.iter_mut().find(|b| b["name"] == whole.as_str()) else {
+            body["name"] = json!(whole);
+            joined.push(body);
+            continue;
+        };
+        let (Some(a), Some(b)) = (number(into, "volume_mm3"), number(&body, "volume_mm3")) else {
+            continue;
+        };
+        if let (Some(p), Some(q)) = (
+            vec3(into.get("center_of_mass")),
+            vec3(body.get("center_of_mass")),
+        ) {
+            let center: Vec<f64> = (0..3).map(|k| (p[k] * a + q[k] * b) / (a + b)).collect();
+            into["center_of_mass"] = json!(center);
+        }
+        into["volume_mm3"] = json!(a + b);
+        if let (Some(a), Some(b)) = (number(into, "area_mm2"), number(&body, "area_mm2")) {
+            into["area_mm2"] = json!(a + b);
+        }
+        for (key, pick) in [("min", f64::min as fn(f64, f64) -> f64), ("max", f64::max)] {
+            let at = format!("/bbox/{key}");
+            if let (Some(p), Some(q)) = (vec3(into.pointer(&at)), vec3(body.pointer(&at))) {
+                into["bbox"][key] = json!([pick(p[0], q[0]), pick(p[1], q[1]), pick(p[2], q[2])]);
+            }
+        }
+    }
+    eval["bodies"] = Value::Array(joined);
 }
 
 /// The report of an `eval` that failed. A failing feature still leaves a measurement to
@@ -395,7 +466,11 @@ fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report 
     let problem = format!("solidcraft-cli eval failed: {}", stderr.trim());
     let measured = serde_json::from_slice::<Value>(stdout)
         .ok()
-        .filter(|eval| eval["bodies"].is_array());
+        .filter(|eval| eval["bodies"].is_array())
+        .map(|mut eval| {
+            join_lumps(script, &mut eval);
+            eval
+        });
     let step = if measured.is_none() {
         failed_step(stderr)
     } else {
@@ -434,6 +509,34 @@ fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separate_lumps_are_compared_as_the_one_body_fusion_has() {
+        let script = json!({"commands": [
+            {"command": "component.move_bodies", "params": {"bodies": ["Clip (Part)", "Clip (2) (Part)"]}}]});
+        let lump = |name: &str, volume: f64, x: f64| {
+            json!({"name": name, "volume_mm3": volume, "area_mm2": 6.0, "center_of_mass": [x, 0.0, 0.0],
+                "bbox": {"min": [x - 1.0, 0.0, 0.0], "max": [x + 1.0, 1.0, 1.0]}})
+        };
+        let mut eval = json!({"bodies": [
+            lump("Clip (Part)", 1.0, 0.0), lump("Clip (2) (Part)", 3.0, 4.0),
+            lump("\"Clip (2) (Part)\"@occ[7]", 3.0, 14.0), lump("\"Clip (Part)\"@occ[7]", 1.0, 10.0),
+            {"name": "Sheet (Part)", "volume_mm3": null, "area_mm2": 2.0}]});
+        join_lumps(&script, &mut eval);
+        let bodies = eval["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 2);
+        for (body, name, x) in [
+            (&bodies[0], "Clip (Part)", 0.0),
+            (&bodies[1], "\"Clip (Part)\"@occ[7]", 10.0),
+        ] {
+            assert_eq!(body["name"], name);
+            assert_eq!(body["volume_mm3"], json!(4.0));
+            assert_eq!(body["area_mm2"], json!(12.0));
+            assert_eq!(body["center_of_mass"], json!([x + 3.0, 0.0, 0.0]));
+            assert_eq!(body["bbox"]["min"][0], json!(x - 1.0));
+            assert_eq!(body["bbox"]["max"][0], json!(x + 5.0));
+        }
+    }
 
     fn model() -> Value {
         json!({"bodies": [{"name": "Body1", "volume_mm3": 12000.0, "area_mm2": 3800.0,

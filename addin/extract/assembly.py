@@ -246,12 +246,14 @@ def extract_assembly(app, design):
     # stand differently in each one. Only the top design's own list has the matrix of every one.
     from .joints import inverse, occurrence_path
     listed = {}  # occurrence names from the top -> matrix to the top, or None if two entries differ
+    shown = {}   # occurrence names from the top -> shown there; a design can hide a part of a placed component
     for occurrence in items(getattr(root, 'allOccurrences', None)):
         try:
             names, matrix = occurrence_path(occurrence), matrix_mm(occurrence.transform2)
         except Exception:
             continue  # the placement is read, or refused by name, from its component below
         listed[names] = matrix if listed.get(names, matrix) == matrix else None
+        shown[names] = bool(getattr(occurrence, 'isLightBulbOn', True))
 
     inspected = set()
     joints = []
@@ -330,7 +332,7 @@ def extract_assembly(app, design):
         for occurrence in items(getattr(component, 'occurrences', None)):
             row = dict(name=str(occurrence.name),
                        suppressed=_suppressed(occurrence),
-                       visible=bool(occurrence.isLightBulbOn),
+                       visible=shown.get(path + (str(occurrence.name),), bool(occurrence.isLightBulbOn)),
                        # Fusion has no isGrounded for a sub-component occurrence; only the top level can be.
                        grounded=False if nested_in else bool(occurrence.isGrounded))
             rows.append(row)

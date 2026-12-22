@@ -48,23 +48,64 @@ pub struct Sidecar {
     pub path: String,
     pub text: String,
     pub body_name: String,
+    /// The names of all bodies in the file, `body_name` first. A Fusion body of separate
+    /// lumps has one for each.
+    pub pieces: Vec<String>,
 }
 
-/// Where the text of the one solid in a STEP file starts, right after `KEYWORD(`. A solid with an
-/// inner void has a keyword of its own. None when the file holds no solid, or more than one.
-fn single_solid(text: &str) -> Option<usize> {
-    let mut starts = ["MANIFOLD_SOLID_BREP(", "BREP_WITH_VOIDS("]
-        .into_iter()
-        .flat_map(|keyword| {
-            text.match_indices(keyword)
-                .map(move |(at, _)| at + keyword.len())
-        });
-    let start = starts.next()?;
-    starts.next().is_none().then_some(start)
+/// Where the label of each solid in a STEP file starts, right after `KEYWORD(`. A solid with an
+/// inner void has a keyword of its own. A file without a solid gives its one surface body.
+/// Empty when the file holds neither, or several surface bodies.
+fn shape_labels(text: &str) -> Vec<usize> {
+    let after = |keyword: &'static str| {
+        text.match_indices(keyword)
+            .map(move |(at, _)| at + keyword.len())
+    };
+    let mut starts: Vec<usize> = after("MANIFOLD_SOLID_BREP(")
+        .chain(after("BREP_WITH_VOIDS("))
+        .collect();
+    if starts.is_empty() {
+        starts = after("SHELL_BASED_SURFACE_MODEL(").collect();
+        if starts.len() != 1 {
+            starts.clear();
+        }
+    }
+    starts.sort_unstable();
+    starts
 }
 
-// Only a single explicitly named solid can be mapped without guessing the
-// importer's generated names. Wires, assemblies and unnamed solids refuse.
+/// A STEP string label with the comma behind it.
+fn step_label(name: &str) -> String {
+    format!("'{}',", name.replace('\'', "''"))
+}
+
+/// The text with its shapes labeled `names`, in order. None when a label is neither empty nor
+/// the one in `old`, or the counts differ.
+fn relabel(text: &str, old: &[String], names: &[String]) -> Option<String> {
+    let starts = shape_labels(text);
+    if starts.is_empty() || starts.len() != names.len() || old.len() != names.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut done = 0;
+    for ((start, old), name) in starts.into_iter().zip(old).zip(names) {
+        let gap = text[start..].len() - text[start..].trim_start().len();
+        let label = start + gap;
+        let old = step_label(old);
+        let length = [old.as_str(), "'',"]
+            .into_iter()
+            .find(|had| text[label..].starts_with(had))?
+            .len();
+        out.push_str(&text[done..label]);
+        out.push_str(&step_label(name));
+        done = label + length;
+    }
+    out.push_str(&text[done..]);
+    Some(out)
+}
+
+// Only explicitly named shapes can be mapped without guessing the importer's
+// generated names. Wires, assemblies and shapes with another name refuse.
 fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
     let bodies = arr_of(item, "step_bodies");
     if bodies.is_empty() {
@@ -75,25 +116,21 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
     for (j, body) in bodies.iter().enumerate() {
         let name = need_str(body, "name", "base STEP")?;
         let text = need_str(body, "step_text", name)?;
-        let prefix = format!("'{}',", name.replace('\'', "''"));
-        let certified =
-            single_solid(text)
-                .map(|start| text.split_at(start))
-                .filter(|(_, solid)| {
-                    let solid = solid.trim_start();
-                    !name.is_empty() && (solid.starts_with(&prefix) || solid.starts_with("'',"))
-                });
-        let Some((head, solid)) = certified else {
-            return Err(format!("base STEP body {name:?}: requires exactly one solid with the Fusion body name; root body identity cannot be certified"));
-        };
-        // names:solid below makes this certified single solid addressable.
-        // An empty STEP label has no importer-stable name; assign the model's
-        // body name in the payload before importing it.
-        let text = if solid.trim_start().starts_with("'',") {
-            format!("{head}{}", solid.replacen("'',", &prefix, 1))
-        } else {
-            text.to_owned()
-        };
+        // Fusion keeps separate lumps as one body; SolidCraft reads a body for each.
+        let pieces: Vec<String> = (1..=shape_labels(text).len())
+            .map(|n| {
+                if n == 1 {
+                    name.to_string()
+                } else {
+                    format!("{name} ({n})")
+                }
+            })
+            .collect();
+        let had = vec![name.to_string(); pieces.len()];
+        let text = Some(name)
+            .filter(|name| !name.is_empty())
+            .and_then(|_| relabel(text, &had, &pieces))
+            .ok_or_else(|| format!("base STEP body {name:?}: requires shapes with the Fusion body name; root body identity cannot be certified"))?;
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");
         commands.push(cmd(
@@ -102,13 +139,14 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
         ));
         commands.push(cmd(
             "component.move_bodies",
-            json!({"bodies":[name],"component":"root"}),
+            json!({"bodies":pieces,"component":"root"}),
         ));
         commands.push(cmd("component.activate", json!({"component":"root"})));
         sidecars.push(Sidecar {
             path,
             text,
             body_name: name.into(),
+            pieces,
         });
     }
     Ok((commands, sidecars))
@@ -2019,6 +2057,8 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                         for sidecar in &emitted.sidecars {
                             let path = format!("document-{id}/{}", sidecar.path);
                             let body_name = qualified(&sidecar.body_name);
+                            let pieces: Vec<String> =
+                                sidecar.pieces.iter().map(qualified).collect();
                             let text = if sidecar.path.ends_with(".obj") {
                                 let (_, geometry) = sidecar
                                     .text
@@ -2026,17 +2066,14 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                                     .ok_or("mesh missing object label")?;
                                 format!("o {body_name}\n{geometry}")
                             } else {
-                                let (head, solid) = single_solid(&sidecar.text)
-                                    .map(|start| sidecar.text.split_at(start))
-                                    .ok_or("sidecar missing certified solid")?;
-                                let old = format!("'{}',", sidecar.body_name.replace('\'', "''"));
-                                let new = format!("'{}',", body_name.replace('\'', "''"));
-                                format!("{head}{}", solid.replacen(&old, &new, 1))
+                                relabel(&sidecar.text, &sidecar.pieces, &pieces)
+                                    .ok_or("sidecar missing certified solid")?
                             };
                             self.sidecars.push(Sidecar {
                                 path: path.clone(),
                                 text,
                                 body_name,
+                                pieces,
                             });
                             for (source, command) in source_commands.iter().zip(commands.iter_mut())
                             {
@@ -2532,17 +2569,14 @@ fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
     if str_of(&item, "kind") != Some("base_step") {
         return Err("the stored shape is not a base_step item".into());
     }
-    // A surface body has no solid to certify, and it is not one of the bodies compared.
-    let solids: Vec<Value> = arr_of(&item, "step_bodies")
+    let shapes: Vec<Value> = arr_of(&item, "step_bodies")
         .iter()
         .filter(|body| {
-            str_of(body, "step_text").map_or(true, |text| {
-                text.contains("MANIFOLD_SOLID_BREP(") || text.contains("BREP_WITH_VOIDS(")
-            })
+            str_of(body, "step_text").map_or(true, |text| !shape_labels(text).is_empty())
         })
         .cloned()
         .collect();
-    item["step_bodies"] = Value::Array(solids);
+    item["step_bodies"] = Value::Array(shapes);
     let mut timeline = vec![item];
     timeline.extend(
         arr_of(model, "timeline")
@@ -2555,14 +2589,6 @@ fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
     let (mut emitted, loss) = emit_steps(&part)?;
     if let Some(loss) = loss {
         return Err(loss);
-    }
-    let surfaces = arr_of(&model["stored"], "step_bodies").len()
-        - arr_of(&part["timeline"][0], "step_bodies").len();
-    if surfaces > 0 {
-        emitted.warnings.push(format!(
-            "{}: its stored shape has no place for {surfaces} surface bodies; they are left out",
-            part_name(model)
-        ));
     }
     let note = format!("{}: kept as stored shape: {reason}", part_name(model));
     emitted.warnings.push(note.clone());
@@ -3189,13 +3215,14 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         path,
                         text: format!("o {body}\n{geometry}"),
                         body_name: body.into(),
+                        pieces: vec![body.into()],
                     });
                     named_bodies.insert(body.into());
                 }
                 "base_step" => {
                     let (steps, files) = base_steps(item, index)?;
                     for file in &files {
-                        named_bodies.insert(file.body_name.clone());
+                        named_bodies.extend(file.pieces.iter().cloned());
                     }
                     commands.extend(steps);
                     sidecars.extend(files);

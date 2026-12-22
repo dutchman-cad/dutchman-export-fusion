@@ -632,6 +632,51 @@ fn base_step_refuses_wire_payload_by_body_name() {
 }
 
 #[test]
+fn a_stored_body_of_separate_lumps_and_a_surface_body_keep_their_neighbors() {
+    let part = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "source": {"document": "Plug"}, "timeline": [{
+        "kind": "base_step", "name": "Base", "step_bodies": [
+            {"name": "Sheet", "step_text": "#1=SHELL_BASED_SURFACE_MODEL('Sheet',(#2));"},
+            {"name": "Case", "step_text": "#1=MANIFOLD_SOLID_BREP('Case',#2);\n#3=BREP_WITH_VOIDS('',#4,(#5));"},
+            {"name": "Pin", "step_text": "#1=MANIFOLD_SOLID_BREP('Pin',#2);"}]}]});
+    let identity = json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+    let assembly = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "assembly": {"documents": {"plug": part.clone()},
+        "joints": [], "refusals": [], "occurrences": [{"name": "Plug:1", "document": "plug", "matrix_mm": identity,
+            "suppressed": false, "visible": true, "grounded": false}]}});
+    for (model, end) in [(part, ""), (assembly, " (Plug)")] {
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let names =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| format!("{n}{end}")).collect() };
+        let pieces: Vec<_> = emitted.sidecars.iter().map(|s| s.pieces.clone()).collect();
+        assert_eq!(
+            pieces,
+            [
+                names(&["Sheet"]),
+                names(&["Case", "Case (2)"]),
+                names(&["Pin"])
+            ]
+        );
+        for sidecar in &emitted.sidecars {
+            for name in &sidecar.pieces {
+                assert!(
+                    sidecar.text.contains(&format!("('{name}',")),
+                    "{}",
+                    sidecar.text
+                );
+            }
+            assert!(emitted.script["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| {
+                    c["command"] == "component.move_bodies"
+                        && c["params"]["bodies"] == json!(sidecar.pieces)
+                }));
+        }
+    }
+}
+
+#[test]
 fn split_names_match_geometry_not_collection_order() {
     check("split_names");
 }
