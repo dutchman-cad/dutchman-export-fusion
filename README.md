@@ -193,9 +193,11 @@ SolidCraft as explicit planes unless they are origin planes.
 ## Linked components
 
 Linked components from other designs export with their own features. Nested
-linked components and repeated placements are supported. Each external design is read once at its
-end of timeline without changing its timeline marker. When its timeline cannot be read the
-export keeps its bodies. A message asks you to open that design once and export again.
+linked components and repeated placements are supported. When a linked part's steps can't be
+read from inside the assembly, the export opens the linked design, reads them there, and closes
+it without saving. The part keeps its finished shape, with a message that says why, if that
+design can't be opened. The same applies if its version or bodies differ from those the
+assembly uses.
 See [assemblies](docs/fusion-assemblies.md).
 
 ## Assembly construction geometry

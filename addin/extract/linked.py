@@ -1,0 +1,267 @@
+"""Reads a linked component's steps in its own design, which is opened for that.
+
+Seen from inside an assembly, a linked design can't be rolled, so some of its features can't be
+read. Opened as a document of its own it reads like any other design.
+"""
+
+from .bodies import _properties
+from .common import component_key, is_direct, items
+from .runner import MODIFIED, UNRESTORED, _same_bodies, extract_preserving_design
+
+
+class Unusable(Exception):
+    """Why a linked design can't give a part its steps."""
+
+
+class References:
+    """The document references seen on the assembly's occurrences."""
+
+    def __init__(self):
+        self.by_file, self.by_component, self.errors = {}, {}, {}
+
+    def note(self, occurrence, component):
+        key = component_key(component)
+        try:
+            if not getattr(occurrence, 'isReferencedComponent', False):
+                return
+            reference = occurrence.documentReference
+            self.by_component[key] = reference
+            self.by_file[str(reference.dataFile.id)] = reference
+        except Exception as exc:
+            self.errors[key] = str(exc)
+
+    def find(self, component):
+        key = component_key(component)
+        kind, value = key[0]
+        reference = (self.by_file.get(value) if kind == 'file' else None) or self.by_component.get(key)
+        if reference is None:
+            why = self.errors.get(key)
+            raise Unusable("Fusion gives no reference to the linked design" + (f": {why}" if why else ""))
+        return reference
+
+
+def shape(component):
+    """Volume, area, and center of mass of each body, to tell whether two components are the same."""
+    found = []
+    for body in items(getattr(component, 'bRepBodies', None)):
+        try:
+            props = _properties(body)
+            center = props.centerOfMass
+            found.append((float(props.volume), float(props.area),
+                          (float(center.x), float(center.y), float(center.z))))
+        except Exception as exc:
+            if getattr(body, 'isSolid', True):
+                raise Unusable(f"its bodies can't be measured: {exc}") from None
+            found.append((0.0, 0.0, (0.0, 0.0, 0.0)))  # a surface body without mass properties
+    return found
+
+
+def same_shape(wanted, found):
+    """Whether both lists hold the same bodies, in any order."""
+    left = list(found)
+    for body in wanted:
+        match = next((i for i, other in enumerate(left) if _same_bodies([body], [other])), None)
+        if match is None:
+            return False
+        del left[match]
+    return not left
+
+
+def identity(component):
+    """What a part in the assembly is found by in its own design, read while the assembly is open."""
+    try:
+        stable = str(component.id)
+    except Exception as exc:
+        raise Unusable(f"the component has no stable id: {exc}") from None
+    return stable, shape(component)
+
+
+def _design_of(document):
+    product = document.products.itemByProductType('DesignProductType')
+    try:
+        import adsk.fusion  # type: ignore
+        product = adsk.fusion.Design.cast(product)
+    except ImportError:
+        pass
+    if product is None:
+        raise Unusable("it holds no Fusion design")
+    return product
+
+
+def _version(data_file):
+    try:
+        return int(data_file.versionNumber)
+    except Exception as exc:
+        raise Unusable(f"its version can't be checked: {exc}") from None
+
+
+def _file_of_version(data_file, wanted):
+    """The DataFile of the version the assembly uses; the reference may hand out the latest one."""
+    if _version(data_file) == wanted:
+        return data_file
+    for other in items(getattr(data_file, 'versions', None)):
+        if _version(other) == wanted:
+            return other
+    raise Unusable(f"the assembly uses version {wanted}, and Fusion only offers version {_version(data_file)}")
+
+
+def _activate(app, document):
+    try:
+        document.activate()
+        return app.activeDocument == document
+    except RuntimeError:
+        return False
+
+
+def _close(document, warnings, name):
+    try:
+        if document.close(False) is not False:
+            return
+    except RuntimeError:
+        pass
+    warnings.append(f"Info: linked design {name} was opened for the export and could not be closed; "
+                    "close it without saving")
+
+
+def _open(app, reference, warnings):
+    """(document, whether it is ours to close) for the version the assembly uses, made active."""
+    try:
+        wanted = int(reference.version)
+        data_file = reference.dataFile
+        file_id = str(data_file.id)
+        before = items(app.documents)
+    except Exception as exc:
+        raise Unusable(f"Fusion can't say which design and version it is: {exc}") from None
+
+    def of_this_file(document):
+        try:
+            return str(document.dataFile.id) == file_id and int(document.dataFile.versionNumber) == wanted
+        except Exception:  # an unsaved document has no file
+            return False
+
+    def users(document):
+        """Whether the user has it open; Fusion also lists documents it only loaded for an assembly."""
+        return any(document == other and getattr(other, 'isVisible', True) is not False for other in before)
+
+    document = next((d for d in before if of_this_file(d)), None)
+    visible = False
+    while True:
+        if document is None:
+            try:
+                document = app.documents.open(_file_of_version(data_file, wanted), visible)
+            except Unusable:
+                raise
+            except Exception as exc:
+                raise Unusable(f"Fusion couldn't open it: {exc}") from None
+            if document is None:
+                raise Unusable("Fusion couldn't open it")
+        ours = not users(document)
+        if not of_this_file(document):
+            if ours:
+                _close(document, warnings, str(getattr(document, 'name', 'unnamed')))
+            raise Unusable(f"Fusion opened something else than version {wanted} of it")
+        if _activate(app, document):
+            return document, ours
+        if ours:
+            _close(document, warnings, str(getattr(document, 'name', 'unnamed')))
+        if visible or not ours:
+            raise Unusable("Fusion couldn't make it the active document")
+        document, visible = None, True  # an invisible document may refuse to become active
+
+
+def _read_parts(app, design, wanted, reader):
+    """Each part of `wanted` as read in the opened `design`, or why it isn't."""
+    results = {}
+    if is_direct(design):  # no timeline, so no steps to gain
+        return dict(warnings=[], results={row['did']: ('kept', None) for row in wanted}, said=None)
+    home = component_key(design.rootComponent)[0]
+    components = items(design.allComponents)
+    read, said = reader(design)
+    for row in wanted:
+        did = row['did']
+        try:
+            matches = [c for c in components
+                       if str(getattr(c, 'id', None)) == row['id'] and component_key(c)[0] == home]
+            if len(matches) != 1:
+                raise Unusable("it has no component with the same id" if not matches
+                               else "several of its components have the same id")
+            if not same_shape(row['shape'], shape(matches[0])):
+                raise Unusable("its bodies differ from those of the linked component")
+            part = read(matches[0])
+            if not part['timeline']:
+                raise Unusable("no step of its timeline makes this part")
+            results[did] = ('part', part)
+        except Unusable as why:
+            results[did] = ('kept', str(why))
+        except Exception as exc:
+            results[did] = ('kept', f"reading it failed: {exc}")
+    return dict(warnings=[], results=results, said=said)
+
+
+def _read_design(app, reference, wanted, reader, warnings):
+    """Open one linked design, read its parts, and close it again."""
+    document, ours = _open(app, reference, warnings)
+    name = str(getattr(document, 'name', 'unnamed'))
+    try:
+        design = _design_of(document)
+        if is_direct(design):
+            return _read_parts(app, design, wanted, reader)
+        model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader))
+        # A design that is closed without saving keeps nothing of what reading it did.
+        if not ours:
+            for note in model['warnings']:
+                if note == MODIFIED or note.startswith(UNRESTORED):
+                    warnings.append(f"{note} (linked design {name})")
+        if model.get('error'):
+            if not ours:
+                warnings.append(f"Linked design {name}: {model['error']}")
+            raise Unusable("reading it changed the design")
+        return model
+    except Unusable:
+        raise
+    except Exception as exc:
+        if not ours:
+            warnings.append(f"Linked design {name}: {exc}")
+        raise Unusable(f"reading it failed: {exc}") from None
+    finally:
+        if ours:
+            _close(document, warnings, name)
+
+
+def read_linked(app, rows, reader, warnings):
+    """Read `rows` (parts of linked components) from their own designs, each opened once.
+
+    `reader(design)` returns a function that reads one component's part, and what collecting the
+    design's timeline said. Returns the results by document key, and what was said for each design
+    of which every part was read. The assembly is the active document again afterwards.
+    """
+    results, said, designs = {}, [], {}
+    for row in rows:
+        try:
+            if 'why' in row:
+                raise Unusable(row['why'])
+            try:
+                key = (str(row['reference'].dataFile.id), int(row['reference'].version))
+            except Exception as exc:
+                raise Unusable(f"Fusion can't say which design and version it is: {exc}") from None
+            designs.setdefault(key, []).append(row)
+        except Unusable as why:
+            results[row['did']] = ('kept', str(why))
+    if not designs:
+        return results, said
+    assembly = app.activeDocument
+    for (file_id, _), wanted in designs.items():
+        try:
+            model = _read_design(app, wanted[0]['reference'], wanted, reader, warnings)
+            results.update(model['results'])
+            if model['said'] and all(model['results'][row['did']][0] == 'part' for row in wanted):
+                said.append((file_id, model['said']))
+        except Unusable as why:
+            results.update({row['did']: ('kept', str(why)) for row in wanted})
+        finally:
+            if app.activeDocument != assembly and not _activate(app, assembly):
+                note = ("The export could not make the assembly the active document again; "
+                        "switch back to it in Fusion")
+                if note not in warnings:
+                    warnings.append(note)
+    return results, said

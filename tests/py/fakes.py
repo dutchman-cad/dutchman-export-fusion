@@ -205,3 +205,88 @@ class ChangingFeature(NS):
     @property
     def faces(self):
         return self.faces_at(self.timeline.markerPosition)
+
+
+class DataFile:
+    """A saved design in the cloud. `id` is the same for every version of it."""
+
+    def __init__(self, file_id, version, older=()):
+        self.id, self.versionNumber, self.versions = file_id, version, [self, *older]
+
+
+class Document:
+    """Like adsk.core.Document: it refuses to be used once closed, and only the active one rolls."""
+
+    def __init__(self, app, name, data_file, design, visible=True, activates=True):
+        self.app, self.name, self.dataFile, self.design = app, name, data_file, design
+        self.isVisible, self.activates, self.closed = visible, activates, False
+        self.isModified = False
+        self.products = NS(itemByProductType=self._product)
+
+    def _open(self):
+        if self.closed:
+            raise RuntimeError("3 : the document is closed")
+
+    def _product(self, kind):
+        self._open()
+        assert kind == "DesignProductType"
+        return self.design
+
+    def activate(self):
+        self._open()
+        if not self.activates and not self.isVisible:
+            return False
+        self.app.activeDocument, self.isVisible = self, True
+        return True
+
+    def close(self, save_changes):
+        self._open()
+        assert save_changes is False, "an export never saves a linked design"
+        self.closed = True
+        self.app.documents.opened_now.remove(self)
+        self.app.log.append(("close", self.name))
+        return True
+
+
+class Documents:
+    """Like adsk.core.Documents. `cloud` maps (file id, version) to what opening that file gives."""
+
+    def __init__(self, app):
+        self.app, self.opened_now, self.cloud, self.activates = app, [], {}, True
+
+    @property
+    def count(self):
+        return len(self.opened_now)
+
+    def item(self, index):
+        return self.opened_now[index]
+
+    def open(self, data_file, visible):
+        self.app.log.append(("open", data_file.id, data_file.versionNumber, visible))
+        found = self.cloud.get((data_file.id, data_file.versionNumber))
+        if found is None:
+            raise RuntimeError("3 : the file can't be downloaded")
+        name, design = found
+        document = Document(self.app, name, data_file, design, visible, self.activates)
+        design.parentDocument = document
+        self.opened_now.append(document)
+        return document
+
+
+def fusion_app(host_design):
+    """The application with the assembly open and active."""
+    app = NS(version="2.0.0", log=[])
+    app.documents = Documents(app)
+    app.activeDocument = Document(app, "Assembly", DataFile("host", 1), host_design)
+    app.documents.opened_now.append(app.activeDocument)
+    return app
+
+
+def rolls_only_when_active(design, app):
+    """Fusion can only roll the timeline of the design in the active document."""
+    for entry in design.timeline._items:
+        def roll(before, roll=entry.rollTo):
+            if app.activeDocument is not design.parentDocument:
+                raise RuntimeError("3 : the document is not active")
+            return roll(before)
+        entry.rollTo = roll

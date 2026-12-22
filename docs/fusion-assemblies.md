@@ -4,10 +4,29 @@ Linked components from other designs export with their own features. Nested link
 are included, and repeated placements share one component document. Each linked
 design's timeline is read once, with features assigned to their owning components.
 
-Only the host timeline is rolled back during extraction. External features are read
-at the end of their own timeline; the exporter never changes an external marker.
-When an external timeline is unavailable the export keeps its bodies. A message
-names the component: open that design once and export again.
+From inside the assembly, only the host timeline is rolled back. External features are read
+at the end of their own timeline, and the external marker isn't changed.
+
+## Opening a linked design
+
+Some features can't be read that way: a linked design's timeline can't be rolled there. When
+a linked part would keep only its finished shape, or be left empty, the export opens the
+linked design in Fusion and reads the part's steps in it, as in any other design.
+
+- **Once:** each linked design is opened once, however many of its parts need it. A design
+  you already have open is used as it is and stays open. A design the export opened is closed
+  without saving, and the assembly becomes the active document again.
+- **Same version:** the export opens the version the assembly uses, also when a newer one
+  exists. The part is matched by its component id, and its bodies must have the same count,
+  volume, area, and center of mass as in the assembly.
+- **Not opened:** nothing is opened for a design without a timeline (direct modeling).
+
+When that isn't possible (no access, offline, another version, or other bodies) the part keeps
+its finished shape, and the message says why. A step of the opened design that isn't supported
+keeps the part as stored geometry too, and the part's warnings name the step.
+
+Other pages name features that are refused "in a linked design". That applies to a part that is
+read from inside the assembly, not to one whose design is opened.
 
 ## Joints inside a component
 

@@ -68,7 +68,8 @@ class ComponentTimeline:
 
 
 def extract_assembly(app, design):
-    from .model import _extract_part, attach_stored, note_stored_cost, MODEL_SCHEMA
+    from .linked import References, Unusable, identity, read_linked
+    from .model import STORED_ONLY, _extract_part, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
     stored_costs = []  # (STEP files, seconds) for each part's stored shape
@@ -80,7 +81,7 @@ def extract_assembly(app, design):
     # each extracted part remain local to that document and still use token().
     owned = {}
 
-    def collect(entries, owner_root):
+    def collect(entries, owner_root, owned, notes, warnings, refusals):
         for entry in entries:
             if getattr(entry, 'isGroup', False):
                 notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
@@ -132,9 +133,12 @@ def extract_assembly(app, design):
             except Exception as exc:
                 warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
 
-    collect(entries, root)
+    collect(entries, root, owned, notes, warnings, refusals)
     external_designs = {}
     unreadable = set()
+    said_by_file = {}  # linked design's file id -> what collecting its timeline said
+    references = References()
+    reopen = []  # linked parts that can't be read from here: their own designs are opened for them
 
     def source_design(component):
         # Use document identity rather than Fusion wrapper identity to deduplicate links.
@@ -147,7 +151,11 @@ def extract_assembly(app, design):
                 external_designs[key] = None
                 tl = timeline_of(source)
                 linked_entries = [tl.item(i) for i in range(tl.count)]
-                collect(linked_entries, source.rootComponent)
+                said = ([], [], [])
+                collect(linked_entries, source.rootComponent, owned, *said)
+                for all_said, new in zip((notes, warnings, refusals), said):
+                    all_said.extend(new)
+                said_by_file[component_key(component)[0][1]] = said
                 external_designs[key] = (source, tl)
             if external_designs[key] is not None:
                 source, tl = external_designs[key]
@@ -161,6 +169,46 @@ def extract_assembly(app, design):
             unreadable.add(component_key(component))
         return design, timeline, True
 
+    def part_proxy(source, source_timeline, entries, component):
+        """The design as one component's part is read from it."""
+        proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, entries),
+                                allComponents=[component],
+                                # Fusion raises for the parameters of a design without a timeline, too.
+                                userParameters=[] if is_direct(source) else getattr(source, 'userParameters', []),
+                                allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
+        proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
+        return proxy
+
+    def refuse_component_patterns(part):
+        # Assembly occurrences are exported at their evaluated placements. Replaying
+        # their pattern as a part edit would duplicate instances and lose identity.
+        for item in part['timeline']:
+            if item.get('parameters', {}).get('components'):
+                item.update(kind='unsupported', reason=(
+                    item['name'] + ': circular pattern Occurrence selections: '
+                    'generated occurrence identities are unavailable; cannot replay '
+                    'a component pattern alongside evaluated assembly placements'))
+
+    def linked_row(did, component, warning):
+        """Everything about a linked part that must be read while the assembly is open."""
+        row = dict(did=did, name=str(component.name), warning=warning)
+        part = documents[did]
+        steps = part['timeline']
+        if 'stored' in part:
+            row['stored'] = part['stored']
+        elif len(steps) == 1 and steps[0].get('kind') == 'base_step':
+            row['stored'] = dict(steps[0], id='stored', name=row['name'])
+        else:
+            probe = dict(timeline=[dict(kind='unsupported')], warnings=[])
+            stored_costs.append(attach_stored(probe, component, design))
+            row['stored'] = probe.get('stored')
+        try:
+            row['id'], row['shape'] = identity(component)
+            row['reference'] = references.find(component)
+        except Unusable as why:
+            row['why'] = str(why)
+        return row
+
     def definition(component):
         key = component_key(component)
         if key in definitions:
@@ -168,12 +216,7 @@ def extract_assembly(app, design):
         did = f"c{len(definitions) + 1}"
         definitions[key] = did
         source, source_timeline, read_only = source_design(component)
-        proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, owned.get(key, [])),
-                                allComponents=[component],
-                                # Fusion raises for the parameters of a design without a timeline, too.
-                                userParameters=[] if is_direct(source) else getattr(source, 'userParameters', []),
-                                allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
-        proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
+        proxy = part_proxy(source, source_timeline, owned.get(key, []), component)
         try:
             documents[did] = _extract_part(app, proxy, read_only=read_only, host=design)
         except Exception as exc:
@@ -192,6 +235,8 @@ def extract_assembly(app, design):
                 warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
         part = documents[did]
         direct = is_direct(source) and key not in unreadable
+        without_steps = not part['timeline']
+        lost, again = None, False  # what to say for the assembly, and whether opening its design can help
         if not part['timeline'] and items(getattr(component, 'bRepBodies', None)):
             # A component mirror gives its copy bodies without any feature in that component, a design
             # made with direct modeling has no features at all, and a linked design may not say them.
@@ -219,27 +264,33 @@ def extract_assembly(app, design):
                 # converted like any other. What was lost is said once, for the assembly.
                 part['warnings'][:] = [note for note in part['warnings'] if note.startswith('Info:')]
                 if unread:
-                    warnings.append(f"{component.name} is linked from another design and its features could not all be read; its shape is kept as stored geometry")
+                    lost = f"{component.name} is linked from another design and its features could not all be read; its shape is kept as stored geometry"
+                again = unread or without_steps
             else:
                 part['source']['linked'] = True
                 if key in unreadable or any(item.get('kind') == 'unsupported' and not item.get('suppressed')
                                             for item in steps):
                     part.update(timeline=[], bodies=[], warnings=[])
-                    if items(getattr(component, 'bRepBodies', None)):
-                        warnings.append(f"{component.name} is linked from another design and one of its features could not be read; it is left empty")
+                    lost = f"{component.name} is linked from another design and one of its features could not be read; it is left empty"
+                    again = True
+                else:
+                    # The converter also keeps the finished shape of a linked part that has a warning
+                    # or a stored body among its steps.
+                    again = any(not note.startswith('Info:') for note in part['warnings']) or any(
+                        item.get('kind') in STORED_ONLY for item in steps)
 
-        # Assembly occurrences are exported at their evaluated placements. Replaying
-        # their pattern as a part edit would duplicate instances and lose identity.
-        for item in documents[did]['timeline']:
-            if item.get('parameters', {}).get('components'):
-                item.update(kind='unsupported', reason=(
-                    item['name'] + ': circular pattern Occurrence selections: '
-                    'generated occurrence identities are unavailable; cannot replay '
-                    'a component pattern alongside evaluated assembly placements'))
+        refuse_component_patterns(part)
 
         # Last, so it follows what was decided about the steps above.
         stored_costs.append(attach_stored(documents[did], component, design if read_only else None))
 
+        if not items(getattr(component, 'bRepBodies', None)):
+            lost = None  # nothing to lose, and no shape to check an opened design against
+        elif again and not direct:
+            reopen.append(linked_row(did, component, lost))
+            return did
+        if lost:
+            warnings.append(lost)
         return did
 
     # Fusion gives a placed component's joints a position in each placement, so a part inside it can
@@ -344,6 +395,7 @@ def extract_assembly(app, design):
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
+                references.note(occurrence, child)
                 stands[here] = (compose(world, row['matrix_mm']), child)
                 real = listed.get(here)
                 if real and any(abs(p - q) > 1e-6 for p, q in zip(real, stands[here][0])):
@@ -637,8 +689,48 @@ def extract_assembly(app, design):
     if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)) or items(getattr(root, 'meshBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
+    name = str(app.activeDocument.name)
+
+    # Opening another document comes after everything that is read from the assembly.
+    def reader(source):
+        tl = timeline_of(source)
+        marker = tl.markerPosition
+        linked_owned, said = {}, ([], [], [])
+        collect([tl.item(i) for i in range(marker)], source.rootComponent, linked_owned, *said)
+
+        def read(component):
+            entries = linked_owned.get(component_key(component), [])
+            part = _extract_part(app, part_proxy(source, tl, entries, component))
+            if tl.count > marker:
+                part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
+            return part
+        return read, said
+
+    results, said = read_linked(app, reopen, reader, warnings)
+    for row in reopen:
+        outcome, value = results[row['did']]
+        if outcome == 'part':
+            value['source']['document'] = row['name']
+            refuse_component_patterns(value)
+            if row['stored'] and not all(item.get('kind') in STORED_ONLY for item in value['timeline']):
+                value['stored'] = row['stored']
+            documents[row['did']] = value
+            continue
+        why = f"the linked design could not be used: {value}" if value else None
+        if row['warning']:
+            warnings.append(f"{row['warning']}; {why}" if why else row['warning'])
+        elif why:
+            documents[row['did']]['warnings'].append(f"Info: {row['name']}: {why}")
+    for file_id, new in said:
+        for all_said, old in zip((warnings, refusals), said_by_file.get(file_id, ([], [], []))[1:]):
+            for text in old:
+                if text in all_said:
+                    all_said.remove(text)
+        for all_said, opened in zip((notes, warnings, refusals), new):
+            all_said.extend(text for text in opened if text not in all_said)
+
     note_stored_cost(warnings, stored_costs)
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
-                document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
+                document=name), units='mm', parameters=[], timeline=[],
                 bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
                     occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))

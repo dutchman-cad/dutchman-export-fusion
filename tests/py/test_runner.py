@@ -760,3 +760,18 @@ def test_a_design_without_a_timeline_is_exported():
 
     app = NS(activeDocument=NS(isModified=False, name='d'), version='2')
     assert runner.extract_preserving_design(app, Direct(), lambda a, d: {'warnings': []}) == {'warnings': []}
+
+
+def test_the_guard_keeps_an_assembly_as_it_was_after_opening_a_linked_design(monkeypatch):
+    """The whole export, as the add-in runs it: the guard of the assembly around the one of the design
+    that is opened inside it."""
+    from test_assembly import openable
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.allComponents = [host.rootComponent]
+    before = (own.timeline.markerPosition, host.timeline.markerPosition)
+    model = runner.extract_preserving_design(app, host)
+    assert 'error' not in model and model['warnings'] == []
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert (own.timeline.markerPosition, host.timeline.markerPosition) == before
+    assert app.activeDocument.name == 'Assembly' and app.documents.count == 1

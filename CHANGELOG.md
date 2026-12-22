@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a linked part with its editable steps when they can't be read from inside the assembly: the add-in opens the linked design, reads them there, and closes it without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Export assemblies that hold direct-modeling designs. Fusion gives those no timeline and no parameters, which stopped the whole export; their parts now come over as stored shapes, in place.
 - Keep a stored body made of separate lumps, as one body for each lump, and stored surface bodies. One of them used to take all the other bodies of its part with it.
 - Hide a part where the assembly hides it, also when its own design shows it.
