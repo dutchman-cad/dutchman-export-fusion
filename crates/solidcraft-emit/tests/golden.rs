@@ -621,6 +621,41 @@ fn a_stored_wire_shares_sketch_names_and_a_later_sketch_keeps_its_own() {
 }
 
 #[test]
+fn equal_sketch_names_around_a_stored_solid_leave_the_solid_as_it_is() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let rows = model["timeline"].as_array().unwrap().clone();
+    let sketch = rows.iter().find(|row| row["kind"] == "sketch").unwrap();
+    let named = |id: &str| {
+        let mut row = sketch.clone();
+        row["id"] = json!(id);
+        row["name"] = json!("Profile");
+        row
+    };
+    let stored = read(repo_root().join("tests/models/base_step.json"))["timeline"][0].clone();
+    model["timeline"] = json!([
+        named("a"),
+        stored.clone(),
+        {"kind":"base_wire","id":"w","name":"Wire","suppressed":false,"sketches":[named("b")]},
+        named("c"),
+    ]);
+    let result = emit(&model).unwrap();
+    let names: Vec<&Value> = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|command| command["command"] == "sketch.create")
+        .map(|command| &command["params"]["name"])
+        .collect();
+    assert_eq!(names, ["Profile", "Profile 2", "Profile 3"]);
+    assert_eq!(result.sidecars.len(), 1);
+    assert_eq!(result.sidecars[0].path, "base-1-0.step");
+    assert_eq!(
+        result.sidecars[0].text,
+        stored["step_bodies"][0]["step_text"]
+    );
+}
+
+#[test]
 fn base_step_refuses_wire_payload_by_body_name() {
     let result = emit(&json!({"schema":solidcraft_emit::MODEL_SCHEMA,"timeline":[{
         "kind":"base_step","name":"Base","step_bodies":[{"name":"Wire","step_text":"ISO-10303-21;"}]
