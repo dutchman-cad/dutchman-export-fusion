@@ -1524,13 +1524,25 @@ def test_axes_that_fit_two_spaces_are_refused():
         design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
         seen_through(hinge, *design.rootComponent.occurrences)
         return design
-    assert refused(export(0, 1), 'Frame:1/Hinge') == (
-        "a part is turned inside the component, and the joint's axes fit both the component's space "
-        "and the part's")
-    # With one block turned, the parts' own spaces would give axes that aren't parallel.
-    joints, notes = exported(export(0))
+    joints, notes = exported(export(0, 1))
     assert notes == []
-    assert joints[0]['a'] == dict(occurrence='Frame:1/Block:2', point=[80, 30, 60], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints[0]['a']['z'] == pytest.approx([1, 0, 0])
+    assert 'joint axes are not parallel' in refused(export(0), 'Frame:1/Hinge')
+
+
+def test_top_hinge_uses_each_parts_axes():
+    from extract.joints import origin, seat
+    top = [0, 0, 1, 200, 1, 0, 0, 10, 0, 1, 0, 60]
+    geometry = NS(origin=fakes.pt(20, 1, 6), primaryAxisVector=fakes.pt(0, 0, -1),
+                  secondaryAxisVector=fakes.pt(1, 0, 0))
+    frame = origin(geometry, NS(name='TopBase'), top)
+    assert frame['point'] == [200, 10, 60]
+    assert frame['z'] == [-1, 0, 0]
+    assert frame['x'] == [0, 1, 0]
+    row = dict(a=frame, b=dict(frame), type='revolute', offset=0, angle=0,
+               values=[30], limits=[[-45, 60]])
+    assert seat(row)['values'] == [30]
+    assert row['b']['x'] == pytest.approx([0, math.cos(math.pi/6), -math.sin(math.pi/6)])
 
 
 def test_joint_origin_offsets_follow_the_components_axes():

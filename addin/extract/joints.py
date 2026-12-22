@@ -43,8 +43,7 @@ def _param(value, scale):
 
 def origin(geometry, occurrence, turn=None):
     """The frame of one joint side. `turn` is the placement that turns its axes, and only its axes:
-    Fusion states a joint inside a component with its origin in the top design's space, but its axes
-    in the component's own.
+    Fusion states the origin in the top design's space and the axes in the part's own space.
     """
     # A JointOrigin is its JointGeometry moved by offsets along the geometry's own axes. Flips and
     # angles reorient the frame by a convention that is not read back here: refuse those.
@@ -197,34 +196,6 @@ def limit(value, scale):
     return bounds
 
 
-def check_axes(row, back, parts):
-    """Refuse a joint inside a component whose axes could be read in two spaces.
-
-    Fusion states the axes in the component's space. We know that for parts that stand unturned in
-    their component, where the part's own space gives the same axes. For a turned part the two
-    readings differ. Both sides of a joint must have parallel axes, so if the reading in the parts'
-    spaces breaks that, it is ruled out; otherwise nothing tells which one is right.
-
-    `back` undoes the component's placement, and `parts` has the placement of each side's part.
-    """
-    if row['type'] == 'rigid':
-        return  # it only holds the parts where they stand, whatever its axes are
-
-    def in_part(side, axis):
-        return turned(parts[side], turned(back, row[side][axis]))
-    same = all(math.dist(in_part(side, 'z'), row[side]['z']) < 1e-6 for side in ('a', 'b'))
-    if same and row['type'] in ('pin_slot', 'planar', 'ball'):
-        # X matters here too: it is a slide direction, or what the angles are measured from.
-        same = all(math.dist(in_part(side, 'x'), row[side]['x']) < 1e-6
-                   for side in (('a', 'b') if row['as_built'] else ('a',)))
-    if same:
-        return
-    if not row['as_built'] and abs(abs(_dot(in_part('a', 'z'), in_part('b', 'z'))) - 1) > 1e-7:
-        return
-    raise ValueError("a part is turned inside the component, and the joint's axes fit both the "
-                     "component's space and the part's")
-
-
 def values_after(row, motion):
     """The joint's values once `motion` has moved side `b`, with side `a` held still.
 
@@ -316,10 +287,13 @@ def read_joint(joint, as_built=False, turn=None):
         raise ValueError(f'{TYPES[kind]} joint root-component endpoint: root-local origin frames are not mapped yet')
     if as_built:
         frame = required(joint, 'geometry')
-        oa, ob = origin(frame, a, turn), origin(frame, b, turn)
+        matrix = turn(frame, a, b) if callable(turn) else turn
+        oa, ob = origin(frame, a, matrix), origin(frame, b, matrix)
     else:
-        oa = origin(required(joint, 'geometryOrOriginOne'), a, turn)
-        ob = origin(required(joint, 'geometryOrOriginTwo'), b, turn)
+        oa = origin(required(joint, 'geometryOrOriginOne'), a,
+                    turn(required(joint, 'geometryOrOriginOne'), a) if callable(turn) else turn)
+        ob = origin(required(joint, 'geometryOrOriginTwo'), b,
+                    turn(required(joint, 'geometryOrOriginTwo'), b) if callable(turn) else turn)
     row = dict(name=str(joint.name), type=TYPES[kind], a=ob, b=oa, as_built=as_built)
     limits = []
     values = []

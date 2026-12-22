@@ -249,7 +249,7 @@ def extract_assembly(app, design):
                         continue
                     as_built = collection == 'asBuiltJoints'
                     if component is root:
-                        row = extract_joint(joint, as_built)
+                        row = joint
                     # Side `a` is Fusion's second occurrence, as in extract_joint.
                     sides = dict(a=side_path(joint, 'occurrenceTwo'), b=side_path(joint, 'occurrenceOne'))
                     if component is root:
@@ -390,6 +390,48 @@ def extract_assembly(app, design):
                 raise ValueError('it names no placement of its component, and its frames fit both the '
                                  "component's space and the top design's")
 
+    def axis_reader(joint, prefix=()):
+        """Resolve proven part axes; refuse unproven competing frames by name."""
+        from .joints import occurrence_path, turned, vector
+        rigid = int(joint.jointMotion.jointType) == 0
+
+        def placement(occurrence):
+            chain = occurrence_path(occurrence)
+            path = chain if chain in stands else prefix + chain
+            standing(path)
+            return stands[path][0]
+
+        def resolve(geometry, occurrence, other=None):
+            primary = placement(occurrence)
+            candidates = []
+            reason = None
+            raw = geometry
+            if hasattr(geometry, 'geometry'):
+                reason = 'JointOrigin component axes are not confirmed'
+                candidates.append(stands[prefix][0] if prefix else IDENTITY)
+                raw = geometry.geometry
+            try:
+                entity = getattr(raw, 'entityOne', None)
+                context = getattr(entity, 'assemblyContext', None)
+            except Exception:
+                context = None
+            if context is not None:
+                entity_matrix = placement(context)
+                if other is not None:
+                    primary = entity_matrix
+                else:
+                    candidates.append(entity_matrix)
+                reason = reason or 'deep geometry axes are not confirmed'
+            elif other is not None:
+                candidates.append(placement(other))
+                reason = reason or 'as-built geometry owner is unavailable'
+            axes = [vector(raw.primaryAxisVector), vector(raw.secondaryAxisVector)]
+            if not rigid and any(math.dist(turned(primary, axis), turned(candidate, axis)) > 1e-6
+                                 for candidate in candidates for axis in axes):
+                raise ValueError(reason)
+            return primary
+        return resolve
+
     def read_through(key, joint, as_built, sides):
         """The joint in the top design's space, the placement it was read through, and its sides
         named from there."""
@@ -397,7 +439,7 @@ def extract_assembly(app, design):
 
         def read(turn=None):
             try:
-                return read_joint(joint, as_built, turn)
+                return read_joint(joint, as_built, axis_reader(joint, path or ()))
             except Exception as exc:
                 raise ValueError(f'origin frames, limits and offsets: {exc}') from None
         paths = {side: reference(key, chain) for side, chain in sides.items()}
@@ -417,10 +459,6 @@ def extract_assembly(app, design):
             return dict(row, **{side: place(row[side], world) for side in sides}), places[0], sides
         standing(path)
         world = stands[path][0]
-        if world != IDENTITY and only_joint_origins(joint, as_built):
-            # Picked geometry is known to have its origin in the top design's space, and seat() holds
-            # a joint origin on the other side to it. Two joint origins have nothing to be held to.
-            raise ValueError('its frames come from joint origins only, and their space is not confirmed')
         return read(world), path, {side: chain[len(path):] for side, chain in sides.items()}
 
     def part_matrices(path, sides):
@@ -435,11 +473,10 @@ def extract_assembly(app, design):
 
     def joint_at(path, world, row, seen, sides, entries):
         """The joint as it stands in the placement `path`; `seen` is the one it was read through."""
-        from .joints import (ANGLE, MISMATCH, agrees, check_axes, finish, inside_limits, place,
+        from .joints import (ANGLE, MISMATCH, agrees, finish, inside_limits, place,
                              read_joint, values_after)
         ends = {side: placed_part(path + below) for side, below in sides.items()}
         then, now = part_matrices(seen, sides), part_matrices(path, sides)
-        check_axes(row, inverse(stands[seen][0]), then)
         # Each side's frame stays on its part. What is left when side `a` is held still is the
         # motion of the joint between the two placements.
         moves = {side: compose(now[side], inverse(then[side])) for side in sides}
@@ -460,7 +497,7 @@ def extract_assembly(app, design):
         matches = entries.get((row['type'], path + sides['a'], path + sides['b']), [])
         if len(matches) == 1:
             try:
-                stated = read_joint(matches[0], False, world)
+                stated = read_joint(matches[0], False, axis_reader(matches[0], path))
             except Exception as exc:
                 raise ValueError(f'its position in this placement: {exc}') from None
             if stated is None:
@@ -475,8 +512,12 @@ def extract_assembly(app, design):
 
     def place_joints():
         from .joints import TYPES, side_path
-        for row, sides in root_joints:
+        for joint, sides in root_joints:
+            row = dict(name=joint.name)
             try:
+                from .joints import read_joint, finish
+                row = finish(read_joint(joint, joint in items(getattr(root, 'asBuiltJoints', None)),
+                                        axis_reader(joint)))
                 joints.append(dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
                                            for side, chain in sides.items()}))
             except ValueError as exc:

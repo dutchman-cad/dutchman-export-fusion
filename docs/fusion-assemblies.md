@@ -18,8 +18,8 @@ joint inside a component is exported once for each placement of the component.
 Fusion lists such a joint once, on the component, seen through one placement of it. The
 occurrence chain of each side starts at the top and runs through that placement: it is the
 longest start of the chain that is a placement of the component. The joint's origins are in
-the top design's space, but its axes are in the component's space, so the exporter turns the
-axes, and only the axes, by that placement.
+the top design's space, but each side's axes are in its part's space. We turn both axes by that part's placement,
+including joints of the top design. JointOrigin offsets follow those turned axes.
 
 ### The position in each placement
 
@@ -63,9 +63,10 @@ A joint in a component is skipped with a note that says which of these applies:
   component's space, or the component stands in more than one place.
 - **joint position does not match where the parts stand**: the parts differ between two
   placements in a way this joint can't make, or the entry for this placement doesn't fit them.
-- **the joint's axes fit both the component's space and the part's**: a part is turned inside
-  the component, so the two readings differ, and both give parallel axes. Rigid joints don't
-  need this check.
+- **deep geometry axes are not confirmed**, **as-built geometry owner is unavailable**, or
+  **JointOrigin component axes are not confirmed**: the possible owners give different axes.
+  We accept these cases when both readings agree, and keep rigid joints at their placed position.
+
 - **can't be derived from its parts**: a ball or pin-slot joint stands differently in this
   placement than in the one it was read through.
 - **its parts stand outside the joint's limits**, or **its limits allow more than one turn**:
