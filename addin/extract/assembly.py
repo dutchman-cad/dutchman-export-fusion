@@ -363,9 +363,11 @@ def extract_assembly(app, design):
                              f"of its own: {'/'.join(path)}")
         return part
 
+    placement_sets = {}
+
     def reference(key, chain):
         """The longest start of a side's occurrence chain that is a placement of the component."""
-        paths = {path for placed_key, path, _ in placements if placed_key == key}
+        paths = placement_sets[key]
         return next((chain[:depth] for depth in range(len(chain), 0, -1) if chain[:depth] in paths), None)
 
     def prove_component_space(key, row, sides):
@@ -457,9 +459,11 @@ def extract_assembly(app, design):
         named from there."""
         from .joints import inverse, only_joint_origins, place, read_joint
 
+        left_out = []
+
         def read(through, back=None):
             try:
-                return read_joint(joint, as_built, axis_reader(joint, through, back))
+                return read_joint(joint, as_built, axis_reader(joint, through, back), notes=left_out)
             except Exception as exc:
                 raise ValueError(f'origin frames, limits and offsets: {exc}') from None
         paths = {side: reference(key, chain) for side, chain in sides.items()}
@@ -476,14 +480,14 @@ def extract_assembly(app, design):
             world = stands[places[0]][0]
             row = read(places[0], inverse(world))
             prove_component_space(key, row, sides)
-            return dict(row, **{side: place(row[side], world) for side in sides}), places[0], sides
+            return dict(row, **{side: place(row[side], world) for side in sides}), places[0], sides, left_out
         standing(path)
         world = stands[path][0]
         if world != IDENTITY and only_joint_origins(joint, as_built):
             # Picked geometry is known to have its origin in the top design's space, and seat() holds
             # a joint origin on the other side to it. Two joint origins have nothing to be held to.
             raise ValueError('its frames come from joint origins only, and their space is not confirmed')
-        return read(path), path, {side: chain[len(path):] for side, chain in sides.items()}
+        return read(path), path, {side: chain[len(path):] for side, chain in sides.items()}, left_out
 
     def part_matrices(path, sides):
         """Where the part of each side really stands in one placement of the joint's component."""
@@ -505,18 +509,16 @@ def extract_assembly(app, design):
         # motion of the joint between the two placements.
         moves = {side: compose(now[side], inverse(then[side])) for side in sides}
         values = values_after(row, compose(inverse(moves['a']), moves['b']))
-        posed = any(abs(v) > 1e-9 for v in row.get('values', []))
-        if row['as_built'] and posed and row['type'] != 'revolute':
-            # Only a hinge's one frame is the same for both parts after it has moved.
-            raise ValueError('as-built joint with nonzero motion requires rebased limits')
         here = dict(row, **{side: dict(row[side] if path == seen else place(row[side], moves[side]),
                                        occurrence=part) for side, part in ends.items()})
         if values:
             here['values'] = values
         if row['as_built']:
+            if values != (row.get('values') or []):
+                here['values'] = inside_limits(row, values)
+            if row['type'] == 'revolute' and abs(values[0]) <= ANGLE:
+                here['values'] = [0.0]
             here['b'] = dict(here['a'], occurrence=ends['b'])
-            if posed and abs(values[0]) <= ANGLE:
-                here['values'] = [0.0]  # back at rest in this placement
             return finish(here)
         matches = entries.get((row['type'], path + sides['a'], path + sides['b']), [])
         if len(matches) == 1:
@@ -535,14 +537,20 @@ def extract_assembly(app, design):
         return finish(here)
 
     def place_joints():
-        from .joints import TYPES, side_path
+        from .joints import TYPES, side_path, has_custom_slide, confirm_slide_space
+        for key, path, _ in placements:
+            placement_sets.setdefault(key, set()).add(path)
         for joint, as_built, sides in root_joints:
             row = dict(name=joint.name)
             try:
                 from .joints import read_joint, finish
-                row = finish(read_joint(joint, as_built, axis_reader(joint)))
+                left_out = []
+                row = finish(read_joint(joint, as_built, axis_reader(joint), top=True, notes=left_out))
+                if has_custom_slide(joint):
+                    confirm_slide_space(row, [stands[chain][0] for chain in sides.values()])
                 joints.append(dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
                                            for side, chain in sides.items()}))
+                notes.extend(f"Info: {root.name}/{row['name']}: {text}" for text in left_out)
             except ValueError as exc:
                 notes.append(f"Info: {root.name}/{row['name']}: {exc}; skipped")
         # Every placement's entry of a joint, under its type and the full chains of both sides. As-built
@@ -573,7 +581,7 @@ def extract_assembly(app, design):
                     notes.append(f"Info: {owner}/{joint.name}: {exc}; skipped")
         used = {row['name'] for row in joints}
         for key, path, world in placements:
-            for row, seen, sides in local.get(key, []):
+            for row, seen, sides, left_out in local.get(key, []):
                 base = '/'.join(path + (row['name'],))
                 try:
                     here = joint_at(path, world, row, seen, sides, entries)
@@ -586,6 +594,7 @@ def extract_assembly(app, design):
                     name = f'{base} ({number})'
                 used.add(name)
                 joints.append(dict(here, name=name))
+                notes.extend(f"Info: {name}: {text}" for text in left_out)
 
     occurrences = contents(root, set())
     place_joints()

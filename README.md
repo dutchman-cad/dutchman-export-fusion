@@ -191,7 +191,11 @@ not grounded. Supported joint types are unchanged. Joints inside a component are
 exported once for each placement of it, at the position it has there; one whose position
 doesn't fit where its parts stand is skipped. A rigid joint whose two axes aren't parallel
 is exported when both origins are at one point and it has no offset or angle; any other
-joint with such axes is skipped. See [assemblies](docs/fusion-assemblies.md).
+joint with such axes is skipped. A one-sided limit or a rest value is left out with
+a warning, and the joint is exported. As-built revolute, slider, and cylindrical joints
+that stand away from zero get limits counted from there. A slider along a custom
+direction is exported only for the top design, and only when that direction is certain.
+Ball joints away from rest are skipped. See [assemblies](docs/fusion-assemblies.md).
 
 ## Sidecars and sketch profiles
 
