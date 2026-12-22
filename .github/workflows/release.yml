@@ -90,6 +90,7 @@ jobs:
       - name: Start the Linux program on older systems
         if: matrix.os == 'linux'
         run: |
+          mkdir -p build/linux-check
           unzip -q "dist/dutchman-export-fusion-${RELEASE_TAG#v}-linux.zip" -d build/linux-check
           program=$(find "$PWD/build/linux-check" -type f -path '*/bin/dutchman-export-fusion')
           chmod +x "$program"
