@@ -21,6 +21,16 @@ an Info note. Reads of resulting body names, through-all ends, sheet rules,
 flange widths, and split bodies also require a successful roll just after the
 feature.
 
+Inputs are read just before a feature: Fusion gives an extrude's participants only there, and
+afterwards it refuses a chamfer's edges and a profile that is a model face, because the feature
+has used them up. Results are read just after it. Fusion's objects go stale when the timeline
+moves, so the feature is fetched again after each roll, and values that are needed on the other
+side, such as the profile's plane, are kept as plain numbers.
+
+A feature costs one roll, or two when it also needs a result: the name of a new body, a
+through-all end, a sheet rule, a flange width, or split bodies. All results share the second roll.
+An extrude or a revolve that joins, cuts, or intersects makes no body to name, so it costs one.
+
 The marker is reset after a refused roll and once at the end of extraction,
 rather than after each successful feature read. The guard retries restoration,
 then tries moving to the end when that was the original position. It always

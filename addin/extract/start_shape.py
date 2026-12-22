@@ -80,6 +80,8 @@ def used_bodies(feature, entry):
     kind = entry["kind"]
     if type_name(feature) == "PressPullFeature":
         feature = native(feature.resolvedFeature)
+    if type_name(feature) == "CopyPasteBody":
+        return items(feature.sourceBody)
     if kind == "combine":
         return items(feature.targetBody) + items(feature.toolBodies)
     elif kind == "thicken":
@@ -139,6 +141,7 @@ class StartShapes:
         components = items(getattr(design, "allComponents", None))
         self.component = components[0] if len(components) == 1 else None
         self.ctx, self.timeline, self.roll, self.read_only = ctx, timeline, roll, read_only
+        self.moved = False
         self.rows = []       # the exported rows that can use or make a body, in order
         self.made = set()    # names shown to come from one of those rows
         self.stored = set()  # names whose starting shape is written
@@ -248,6 +251,7 @@ class StartShapes:
         Returns the row to put before it, None when it needs none, or SKIP. Raises Unsupported when
         the part can't be rebuilt from its steps.
         """
+        self.moved = False  # whether the marker left the place where the row was read
         kind = entry["kind"]
         if self.component is None or kind in _NO_BODY or entry.get("suppressed"):
             return None
@@ -263,6 +267,7 @@ class StartShapes:
         if read_after and _makes_only(entry):
             self.rows.append(row)  # its own body is already there; nothing to look for
             return None
+        self.moved = read_after
         if read_after and not self.roll(tobj, True):
             raise features.Unsupported("Fusion couldn't roll its timeline to just before this feature, "
                                        "so the bodies it works on can't be read")

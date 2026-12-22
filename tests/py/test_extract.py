@@ -3160,7 +3160,16 @@ def copied_body_design(later=(), source_attrs=(), copy_attrs=()):
         return obj("BRepBody", **{**dict(name=name, isSolid=True, faces=[NS()] * 6, physicalProperties=props,
                                          parentComponent=component), **dict(attrs)})
     source, copied = body("Body1", source_attrs), body("Body2", copy_attrs)
-    component.bRepBodies = [source, copied]
+    # Fusion lists only the bodies that exist where the timeline stands.
+    made = [(2, source), (3, copied)]
+
+    class Present:
+        def __iter__(self):
+            return iter([b for step, b in made if design.timeline.markerPosition >= step])
+
+        def __getitem__(self, index):
+            return made[index][1]
+    component.bRepBodies = Present()
     entries = [design.timeline.item(i) for i in range(design.timeline.count)]
     entries[1].entity.bodies = [source]
     # Fusion gives the step's own body only once the timeline stands after it.
@@ -3270,7 +3279,7 @@ def test_a_point_is_enough_once_only_one_body_is_left():
 
     class Rolled:
         name = "Component"
-        bRepBodies = property(lambda self: both if design.timeline.markerPosition < 4 else both[1:])
+        bRepBodies = property(lambda self: both if design.timeline.markerPosition < 4 else [both[1]])
     rolled = Rolled()
     design.allComponents = [rolled]
     for entry in entries:
@@ -3318,3 +3327,28 @@ def test_copied_body_history_does_not_also_store_the_finished_shape(monkeypatch)
     model = extract_design(fakes.fake_app(), copied_body_design())
     assert [step["kind"] for step in model["timeline"]] == ["sketch", "extrude", "rectangular_pattern"]
     assert model["warnings"] == []
+
+
+def test_a_copy_of_a_body_from_elsewhere_starts_from_its_stored_shape(monkeypatch):
+    from extract import start_shape
+    design = copied_body_design()
+    # Only the copy is a step of this part: something outside its timeline makes Body1.
+    copy = design.timeline.item(design.timeline.count - 1)
+    design.timeline = fakes.Timeline([copy])
+    component = design.allComponents[0]
+    source = copy.entity.sourceBody[0]
+    copied = obj("BRepBody", name="Body2", isSolid=True, faces=source.faces,
+                 physicalProperties=source.physicalProperties, parentComponent=component)
+
+    class Present:
+        def __iter__(self):
+            return iter([source, copied] if design.timeline.markerPosition >= 1 else [source])
+    component.bRepBodies = Present()
+    type(copy.entity).bodies = property(lambda self: [copied] if design.timeline.markerPosition >= 1 else [])
+    monkeypatch.setattr(start_shape.features, "extract_base", lambda feature, tid, name, *_: {
+        "id": tid, "name": name, "kind": "base_step", "suppressed": False,
+        "step_bodies": [{"name": b.name, "step_text": "MANIFOLD_SOLID_BREP("} for b in feature.bodies]})
+    steps = extract_design(fakes.fake_app(), design)["timeline"]
+    assert [s["kind"] for s in steps] == ["base_step", "rectangular_pattern"]
+    assert steps[0]["step_bodies"][0]["name"] == "Body1" and steps[1]["parameters"]["body_name"] == "Body2"
+    assert "_copies" not in steps[1]

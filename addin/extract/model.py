@@ -121,10 +121,28 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             refused = refused or not suppressed
             ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
             continue
+        rolled_after = False
+
+        def finished(what):
+            """The feature with the marker just after it, to read `what` from its result. The
+            marker moves there once, however many results are read."""
+            nonlocal entity, rolled_after
+            if not read_only and not rolled_after:
+                _roll_after(tl, tobj, marker, what)
+                rolled_after = True
+                entity = native(tobj.entity)
+            return entity
+
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
                 before = ftype not in _READ_AFTER
-                if not read_only and not _roll(tl, tobj, before, marker):
+                rolled = not read_only and _roll(tl, tobj, before, marker)
+                if rolled:
+                    # Fusion's objects go stale when the timeline moves: the one that gave the
+                    # feature's type came from the position of the step before.
+                    entity = native(tobj.entity)
+                    rolled_after = not before
+                elif not read_only:
                     if ftype not in _READS_NO_GEOMETRY:
                         raise features.Unsupported(
                             f"Fusion couldn't roll its timeline to just {'before' if before else 'after'} "
@@ -179,41 +197,37 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                              "nothing in this part; skipped")
                     n -= 1
                     continue
+                if starts.moved:
+                    rolled_after = False
+                copied = entry.pop("_copies", None)
+                if copied and copied not in features.named_bodies(timeline + ([start] if start else [])):
+                    raise features.Unsupported(f"no exported step names its source body {copied}")
                 if start is not None:
                     timeline.append(start)
-                if "body_name" in entry and not suppressed:
+                if ("body_name" in entry and not suppressed
+                        and entry.get("operation") not in ("join", "cut", "intersect")):
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
-                    if not read_only:
-                        _roll_after(tl, tobj, marker, "the name of the body it makes")
-                    entry["body_name"] = features._body_name(entity)
-                if entry.pop("_ends_on_model", False) and not suppressed:
-                    if not read_only:
-                        _roll_after(tl, tobj, marker, "where its through-all side ends")
-                    features.fill_through_all_end(entity, entry)
+                    # The other operations make no body to name, so they need no move.
+                    entry["body_name"] = features._body_name(finished("the name of the body it makes"))
+                frame = entry.pop("_ends_on_model", None)
+                if frame and not suppressed:
+                    features.fill_through_all_end(finished("where its through-all side ends"), entry, frame)
                 if entry.get("kind") == "sheet_face" and not suppressed:
                     # The sheet metal rule may only exist once the base flange has been made.
-                    if not read_only:
-                        _roll_after(tl, tobj, marker, "its sheet metal rule")
-                    features.fill_sheet_face_rule(entity, entry)
+                    features.fill_sheet_face_rule(finished("its sheet metal rule"), entry)
                     ctx.sheet_bases.append(entry)
                     if not hasattr(ctx, 'sheet_rule_records'):
                         ctx.sheet_rule_records = {}
                     ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
                 if entry.get("kind") == "sheet_contour" and not suppressed:
-                    if not read_only:
-                        _roll_after(tl, tobj, marker, "its sheet metal rule")
-                    features.fill_sheet_contour_rule(entity, entry)
+                    features.fill_sheet_contour_rule(finished("its sheet metal rule"), entry)
                 if "_width" in entry and not suppressed:
                     # The bend the width is measured from only exists after the feature.
-                    if not read_only:
-                        _roll_after(tl, tobj, marker, "its flange width")
-                    features.fill_sheet_flange_width(entity, entry, ctx)
+                    features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
                 entry.pop("_width", None)
                 if entry.get("kind") == "split" and not suppressed:
-                    if not read_only:
-                        _roll_after(tl, tobj, marker, "the bodies it makes")
-                    entry["result_bodies"] = features.split_result_bodies(entity)
+                    entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 more_steps = entry.pop("_more_steps", [])
                 timeline.append(entry)
                 timeline.extend(more_steps)

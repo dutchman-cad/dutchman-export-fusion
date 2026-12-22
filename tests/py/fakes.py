@@ -1,9 +1,10 @@
-import itertools
 """Stand-ins for Fusion objects, with the attribute names of the adsk API.
 
 Lengths are in cm, like Fusion's API.
 """
 
+import copy
+import itertools
 from types import SimpleNamespace as NS
 
 
@@ -77,6 +78,52 @@ def timeline_object(entity, name, suspended=False):
     return NS(entity=entity, name=name, isSuppressed=suspended)
 
 
+class InTimeline:
+    """An extrude or a chamfer that refuses the reads Fusion refuses, by where the marker stands.
+
+    - An extrude's participants can only be read just before it.
+    - A profile that is a model face is used up by the extrude, so it can't be read after it.
+    - A chamfer's edges, on the feature and on its edge sets, can't be read after it.
+    - Bodies and faces that a feature makes are only there after it.
+    """
+
+    RESULTS = ("bodies", "faces", "startFaces", "endFaces", "sideFaces")
+
+    def __init__(self, feature, timeline, index, owner=None):
+        self.__dict__.update(_feature=feature, _timeline=timeline, _index=index, _owner=owner or feature)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        value = getattr(self._feature, name)
+        marker = self._timeline.markerPosition
+        kind = self._owner.objectType.split("::")[-1]
+        if name in self.RESULTS and self._owner is self._feature:
+            return value if marker > self._index else []
+        if kind == "ExtrudeFeature":
+            if name == "participantBodies" and marker != self._index:
+                raise RuntimeError("3 : Didn't roll editing feature back.")
+            if name == "profile" and marker > self._index:
+                profiles = value if isinstance(value, list) else [value]
+                if any(getattr(p, "objectType", "").endswith("::BRepFace") for p in profiles):
+                    raise RuntimeError("2 : InternalValidationError : res")
+        if kind == "ChamferFeature":
+            if name == "edges" and marker > self._index:
+                raise RuntimeError("3 : Didn't roll editing feature back.")
+            if name == "edgeSets":
+                return [InTimeline(es, self._timeline, self._index, self._feature) for es in value]
+        return value
+
+    def __setattr__(self, name, value):
+        setattr(self._feature, name, value)
+
+    def __delattr__(self, name):
+        delattr(self._feature, name)
+
+    def __deepcopy__(self, memo):
+        return copy.deepcopy(self._feature, memo)
+
+
 class Timeline:
     """Like adsk.fusion.Timeline: the timeline is itself the collection (count, item(i));
     it has no list attribute, so reading one fails here as it does in Fusion."""
@@ -91,6 +138,11 @@ class Timeline:
                 self.markerPosition = index if before else index + 1
                 return True
             entry.rollTo = roll
+            entity = vars(entry).get("entity")
+            if isinstance(entity, InTimeline):
+                entity = entity._feature
+            if getattr(entity, "objectType", "").endswith(("::ExtrudeFeature", "::ChamferFeature")):
+                entry.entity = InTimeline(entity, self, index)
 
     @property
     def count(self):
