@@ -152,6 +152,10 @@ Read from the timeline, in order:
   equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
   degrees) are refused by name.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
+- **Copied body**: a body pasted in place, from the same component or, as a stored body, from another one.
+  Later chamfers, holes, shells, offset faces, cosmetic threads, and deleted faces are refused by name while
+  a point can't tell the copy from its source, and so are cut and pasted bodies
+  ([details](docs/fusion-copied-bodies.md)).
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 
