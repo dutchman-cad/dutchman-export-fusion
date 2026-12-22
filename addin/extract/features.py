@@ -1732,6 +1732,50 @@ def _partial_thread(feature, name, faces):
     return {'extent': 'length', 'length': length, 'offset': offset, 'from': units.point3_mm(point)}
 
 
+def _thread_radius(face, name):
+    try:
+        radius = units.cm_to_mm(face.geometry.radius)
+    except (AttributeError, TypeError, ValueError):
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable') from None
+    if not math.isfinite(radius) or radius <= 0:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
+    return radius
+
+
+def _internal_thread(name, tid, suppressed, faces, picks, standard, designation, cls):
+    """Set every selected hole to the middle of the class's minor-diameter zone.
+
+    Fusion gives all holes that size, whatever their radius was before.
+    """
+    from .thread_table import minor_diameter
+    if standard != 'ISO Metric profile':
+        raise Unsupported(f'ThreadFeature {name}: internal {standard} minor diameter is unverified: '
+                          f'{designation} / {cls}')
+    diameter = minor_diameter(standard, designation, cls)
+    if diameter is None:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic thread designation/class is not in '
+                          f'the supported ISO 965-1 internal minor-diameter system: {designation} / {cls}')
+    if any(getattr(face, 'isParamReversed', None) is not True for face in faces):
+        raise Unsupported(f'ThreadFeature {name}: internal thread needs a verified hole face')
+    # An offset step has one distance, so each start radius gets its own step.
+    groups = {}
+    for face, pick in zip(faces, picks):
+        radius = _thread_radius(face, name)
+        groups.setdefault(round(radius, 6), (radius, []))[1].append(pick['point'])
+    # A hole's normal points to its axis, so a positive distance adds material
+    # and makes the hole smaller.
+    steps = [dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
+                  faces=points, distance_mm=radius - diameter / 2)
+             for radius, points in groups.values()]
+    if len(steps) > 1:
+        for number, step in enumerate(steps, 1):
+            step['name'] = f'{name}_{number}'
+            if number < len(steps):
+                step['id'] = f'{tid}_{number}'
+        steps[-1]['_steps_before'] = steps[:-1]
+    return steps[-1]
+
+
 def extract_thread(feature, tid, name, suppressed, ctx):
     info = _required(feature, 'threadInfo')
     modeled = _required(feature, 'isModeled')
@@ -1762,6 +1806,13 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     if cls:
         p['class'] = str(cls)
     full = _required(feature, 'isFullLength')
+    internal = getattr(info, 'isInternal', None)
+    if internal is True:
+        if modeled:
+            raise Unsupported(f'ThreadFeature {name}: modeled internal thread shape is unverified')
+        if not full:
+            raise Unsupported(f'ThreadFeature {name}: partial-length internal thread shape is unverified')
+        return _internal_thread(name, tid, suppressed, faces, picks, standard, p['designation'], str(cls))
     if not full:
         p.update(_partial_thread(feature, name, faces))
         if modeled:
@@ -1771,6 +1822,8 @@ def extract_thread(feature, tid, name, suppressed, ctx):
         raise Unsupported(f'ThreadFeature {name}: modeled full-length thread shape is unverified '
                           '(M10x1.5 6g volume +0.63%; area -2.3% versus Fusion)')
 
+    if internal is not False:
+        raise Unsupported(f'ThreadFeature {name}: threadInfo.isInternal is unavailable')
     # Cosmetic solid.thread is metadata only. Fusion resizes the entire cylinder,
     # even for a partial thread. Use the verified class diameter, never nominal.
     from .thread_table import major_diameter
@@ -1783,13 +1836,7 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     face = faces[0]
     if getattr(face, 'isParamReversed', None) is not False:
         raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs a verified external cylinder')
-    import math
-    try:
-        radius = units.cm_to_mm(face.geometry.radius)
-    except (AttributeError, TypeError, ValueError):
-        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
-    if not math.isfinite(radius) or radius <= 0:
-        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
+    radius = _thread_radius(face, name)
     return dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
                 faces=[picks[0]['point']], distance_mm=diameter / 2 - radius)
 

@@ -161,10 +161,11 @@ is left out of the script. Suppressed features are left out too.
 This is a first version. It has been exercised against hand-written models and recorded
 inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
 
-Cosmetic external ISO metric threads export through a verified cylinder resize.
+Cosmetic external and internal ISO metric threads export through a verified cylinder resize.
 Modeled threads receive a named refusal for both full-length and partial extents
 until their geometry matches Fusion. ANSI Unified cosmetic threads also remain
-refused because their cylinder diameters are unverified.
+refused because their cylinder diameters are unverified. Partial-length internal
+threads are refused too.
 
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
@@ -207,11 +208,14 @@ threads resize an external cylinder to the midpoint of its ISO 965-1 major-diame
 tolerance zone with `solid.offset_face`. Supported external classes use grades
 4, 6, or 8 with positions e, f, g, or h. Unparseable designations and unsupported
 classes receive named refusals; no nominal size is substituted. Cosmetic annotation metadata is not emitted.
+Internal threads set every selected hole to the midpoint of its minor-diameter zone,
+for grades 4 to 8 with positions G or H. Holes of different start radii become one
+offset step per radius. Partial-length internal threads are refused.
 Modeled threads are refused for both full-length and partial extents because
 their shape differs from Fusion.
 The live probe confirms the high/low end and offset mapping
 ([measurements and limits](docs/fusion-partial-thread.md)). Two-part tolerance
-classes use the second part for major diameter.
+classes use the second part for major diameter, or minor diameter for a hole.
 
 Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
 accept evaluated face or vertex points, without a surface offset. Symmetric

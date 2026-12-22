@@ -161,6 +161,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
+                # One timeline item can need several steps, such as holes of different sizes.
+                timeline.extend(entry.pop("_steps_before", []))
                 if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.

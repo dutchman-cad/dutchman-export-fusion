@@ -1063,7 +1063,8 @@ def test_iso_thread_reader_refuses_unverified_geometry(modeled):
     face = obj('BRepFace', geometry=obj('Cylinder'), body=NS(name='Body1'), pointOnFace=pt(1, 0, 0.1))
     feature = obj('ThreadFeature', isModeled=modeled, isFullLength=True,
                   threadedFaces=[face], threadInfo=NS(threadType='ISO Metric profile',
-                  threadDesignation='M20', threadClass='6g', isRightHanded=False))
+                  threadDesignation='M20', threadClass='6g', isRightHanded=False,
+                  isInternal=False))
     design, _ = box_design([fakes.timeline_object(feature, 'Thread1')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
@@ -1951,12 +1952,15 @@ def test_unified_thread_refuses_unverified_geometry(modeled, cls, member):
     feature = obj('ThreadFeature', isModeled=modeled, isFullLength=True,
                   threadInfo=NS(threadType='ANSI Unified Screw Threads',
                                 threadDesignation='5/16-24 UNF', threadClass=cls,
-                                isRightHanded=True), **{member: [face]})
+                                isRightHanded=True, isInternal=cls == '2B'), **{member: [face]})
     design, _ = box_design([fakes.timeline_object(feature, 'UnifiedThread')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
-    assert ('modeled full-length thread shape is unverified' if modeled else
-            'cosmetic thread designation/class') in entry['reason']
+    reasons = {('2A', True): 'modeled full-length thread shape is unverified',
+               ('2A', False): 'cosmetic thread designation/class',
+               ('2B', True): 'modeled internal thread shape is unverified',
+               ('2B', False): 'internal ANSI Unified Screw Threads minor diameter is unverified'}
+    assert reasons[cls, modeled] in entry['reason']
 
 
 @pytest.mark.parametrize('selection, reason', [

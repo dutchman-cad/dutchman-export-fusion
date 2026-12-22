@@ -3,10 +3,10 @@ import sys
 from types import ModuleType, SimpleNamespace as NS
 import pytest
 import fakes
-from test_extract import validate
+from test_extract import box_design, validate
 from extract.common import Context
 from extract.features import extract_thread, _partial_thread, Unsupported
-from extract.model import MODEL_SCHEMA
+from extract.model import MODEL_SCHEMA, extract_design
 
 
 def face(name='Shaft'):
@@ -17,7 +17,7 @@ def face(name='Shaft'):
 def thread(**kw):
     values = dict(inputCylindricalFaces=[face()], isModeled=False,
                   isFullLength=True, threadInfo=NS(threadType='ISO Metric profile',
-                  threadDesignation='M20x2.5', threadClass='6g', isRightHanded=True))
+                  threadDesignation='M20x2.5', threadClass='6g', isRightHanded=True, isInternal=False))
     values.update(kw)
     return NS(**values)
 
@@ -32,7 +32,7 @@ def extract(feature):
 ])
 def test_full_modeled_shape_refused(standard, designation, cls):
     info = NS(threadType=standard, threadDesignation=designation,
-              threadClass=cls, isRightHanded=True)
+              threadClass=cls, isRightHanded=True, isInternal=False)
     with pytest.raises(Unsupported, match='ThreadFeature Thread1: modeled full-length thread shape is unverified'):
         extract(thread(isModeled=True, threadInfo=info))
 
@@ -159,7 +159,7 @@ def test_cosmetic_class_diameter_and_volume(thread_enum, full):
     ('M20x2.5', '6H'), ('M20x2.5', '5g'), ('M20x2.5', '6a')])
 def test_cosmetic_unknown_table_row_refused(designation, cls):
     info = NS(threadType='ISO Metric profile', threadDesignation=designation,
-              threadClass=cls, isRightHanded=True)
+              threadClass=cls, isRightHanded=True, isInternal=False)
     with pytest.raises(Unsupported, match='ThreadFeature Thread1: cosmetic thread designation/class'):
         extract(thread(threadInfo=info))
 
@@ -230,7 +230,7 @@ def test_live_fusion_full_cosmetic_probes(nominal, designation, cls, radius, vol
     cylinder = face()
     cylinder.geometry.radius = nominal / 20  # Fusion uses cm.
     info = NS(threadType='ISO Metric profile', threadDesignation=designation,
-              threadClass=cls, isRightHanded=True)
+              threadClass=cls, isRightHanded=True, isInternal=False)
     item = extract(thread(threadInfo=info, inputCylindricalFaces=[cylinder]))
     assert item['kind'] == 'offset_faces'
     actual_radius = nominal / 2 + item['distance_mm']
@@ -245,3 +245,103 @@ def test_two_part_class_uses_major_diameter_second():
         'ISO Metric profile', 'M12x1.75', '6g')
     assert major_diameter('ISO Metric profile', 'M12x1.75', '6g4g') == major_diameter(
         'ISO Metric profile', 'M12x1.75', '4g')
+
+
+# Published ISO 965-1 minor-diameter limits of internal threads at 6H, in mm.
+@pytest.mark.parametrize('designation,low,high', [
+    ('M3x0.5', 2.459, 2.599), ('M4x0.7', 3.242, 3.422), ('M5x0.8', 4.134, 4.334),
+    ('M6x1', 4.917, 5.153), ('M8x1.25', 6.647, 6.912), ('M10x1.5', 8.376, 8.676),
+    ('M12x1.75', 10.106, 10.441), ('M20x2.5', 17.294, 17.744),
+])
+def test_internal_minor_diameter_limits(designation, low, high):
+    from extract.thread_table import internal_tolerances, minor_diameter
+    pitch = float(designation.split('x')[1])
+    assert internal_tolerances(pitch, 6, 'H') == (0, round((high - low) * 1000))
+    assert minor_diameter('ISO Metric profile', designation, '6H') == pytest.approx((low + high) / 2, abs=1e-9)
+
+
+@pytest.mark.parametrize('pitch,grade,td1', [
+    (1, 4, 150), (1, 5, 190), (1, 6, 236), (1, 7, 300), (1, 8, 375),
+    (.5, 5, 112), (.5, 7, 180), (1.5, 5, 236), (1.5, 7, 375),
+])
+@pytest.mark.parametrize('position', ['G', 'H'])
+def test_internal_grades_and_positions(pitch, grade, td1, position):
+    from extract.thread_table import internal_tolerances
+    ei = {.5: 20, 1: 26, 1.5: 32}[pitch] if position == 'G' else 0
+    assert internal_tolerances(pitch, grade, position) == (ei, td1)
+
+
+@pytest.mark.parametrize('pitch,grade', [
+    (.25, 6), (.45, 7), (.75, 8), (1.1, 6), (0, 6), (1, 3),  # not in the table
+    (.25, 5), (1.5, 8), (4.5, 7), (6, 8),  # table value not confirmed
+])
+def test_internal_tolerance_outside_the_table_is_refused(pitch, grade):
+    from extract.thread_table import internal_tolerances
+    assert internal_tolerances(pitch, grade, 'H') is None
+
+
+def test_two_part_internal_class_uses_minor_diameter_second():
+    from extract.thread_table import minor_diameter
+    # 4.917 + 0.236 / 2, and 4.917 + 0.190 / 2.
+    assert minor_diameter('ISO Metric profile', 'M6x1', '5H6H') == pytest.approx(5.035)
+    assert minor_diameter('ISO Metric profile', 'M6x1', '6H5H') == pytest.approx(5.012)
+
+
+def hole(radius_mm, x=0, reverse=True):
+    """A hole face of the given radius around an axis at x (cm)."""
+    return NS(geometry=NS(objectType='adsk::core::Cylinder', radius=radius_mm / 10),
+              isParamReversed=reverse, body=NS(name='Plate'),
+              pointOnFace=fakes.pt(x + radius_mm / 10, 0, .5))
+
+
+def tapped(faces, designation='M6x1', cls='6H', standard='ISO Metric profile', internal=True, **kw):
+    info = NS(threadType=standard, threadDesignation=designation, threadClass=cls,
+              isRightHanded=True, isInternal=internal)
+    return thread(threadInfo=info, inputCylindricalFaces=faces, **kw)
+
+
+# Hole radii read in Fusion after the thread step.
+@pytest.mark.parametrize('designation,start,distance', [
+    ('M6x1', 3.0, 3.0 - 2.5175), ('M6x1', 3.25, 3.25 - 2.5175), ('M5x0.8', 2.5, 2.5 - 2.117),
+    ('M6x1', 2.5, 2.5 - 2.5175),  # a hole drilled under size grows
+])
+@pytest.mark.parametrize('count', [1, 5, 7])
+def test_internal_thread_resizes_every_hole(designation, start, distance, count):
+    item = extract(tapped([hole(start, x) for x in range(count)], designation))
+    assert (item['id'], item['name'], item['kind']) == ('t', 'Thread1', 'offset_faces')
+    assert item['distance_mm'] == pytest.approx(distance, abs=1e-9)
+    assert item['faces'] == [pytest.approx([10 * x + start, 0, 5]) for x in range(count)]
+    assert '_steps_before' not in item
+
+
+def test_internal_thread_with_two_start_radii_gives_two_steps():
+    feature = tapped([hole(3, 0), hole(3.25, 2), hole(3, 4)], objectType='adsk::fusion::ThreadFeature')
+    design, _ = box_design([fakes.timeline_object(feature, 'Thread1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    first, second = model['timeline'][2:]
+    assert (first['id'], first['name'], second['id'], second['name']) == ('t3_1', 'Thread1_1', 't3', 'Thread1_2')
+    assert first['faces'] == [pytest.approx([3, 0, 5]), pytest.approx([43, 0, 5])]
+    assert second['faces'] == [pytest.approx([23.25, 0, 5])]
+    assert first['distance_mm'] == pytest.approx(.4825)
+    assert second['distance_mm'] == pytest.approx(.7325)
+    assert all(set(step) == {'id', 'name', 'kind', 'suppressed', 'faces', 'distance_mm'}
+               for step in (first, second))
+
+
+@pytest.mark.parametrize('feature,reason', [
+    (tapped([hole(3, reverse=False)]), 'internal thread needs a verified hole face'),
+    (tapped([hole(3), hole(3, 2, reverse=None)]), 'internal thread needs a verified hole face'),
+    (tapped([hole(3)], cls='6g', internal=False), 'cosmetic resize needs a verified external cylinder'),
+    (tapped([hole(3)], internal=None), 'threadInfo.isInternal is unavailable'),
+    (tapped([hole(3)], cls='6g'), 'cosmetic thread designation/class is not in the supported ISO 965-1 internal'),
+    (tapped([hole(3)], designation='M6'), 'cosmetic thread designation/class is not in the supported ISO 965-1 internal'),
+    (tapped([hole(3)], isModeled=True), 'modeled internal thread shape is unverified'),
+    (tapped([hole(3)], isFullLength=False), 'partial-length internal thread shape is unverified'),
+    (tapped([hole(3)], '1/4-20 UNC', '2B', 'ANSI Unified Screw Threads'),
+     'internal ANSI Unified Screw Threads minor diameter is unverified'),
+    (tapped([hole(float('nan'))]), 'cosmetic cylinder radius is unavailable'),
+])
+def test_internal_thread_refusals(feature, reason):
+    with pytest.raises(Unsupported, match='ThreadFeature Thread1: ' + reason):
+        extract(feature)

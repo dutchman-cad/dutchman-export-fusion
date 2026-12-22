@@ -41,10 +41,10 @@ In a two-part class such as `4g6g`, the first part controls pitch diameter.
 The second part controls major diameter: `6g` gives 11.8335 mm for M12x1.75.
 
 Only explicit metric designations containing nominal diameter and pitch are
-parsed, for example `M20x2.5`. Unsupported standards, classes outside external
-4/6/8 e/f/g/h, and unparseable designations receive named refusals. Internal
-cylinders, unknown face orientation, and selections of several faces are also
-refused. There is no nominal-diameter fallback.
+parsed, for example `M20x2.5`. Unsupported standards, unparseable
+designations, and unsupported classes receive named refusals. External classes use
+grades 4, 6, and 8 with e, f, g, and h; internal classes use grades 4 to 8 with G and H. External selections of several faces and unknown face orientation are
+also refused. There is no nominal-diameter fallback.
 
 For the supplied cylinder of diameter 20 mm, Z 0 to 40, length 15 mm, and offset
 5 mm, the resized cylinder has volume 12304.4840 mm³ and three faces. Its centre
@@ -52,6 +52,38 @@ of mass remains Z 20 mm. The previous nominal cylinder had volume 12566.3706 mm�
 The separate short cosmetic probe reported 1524.026 versus 1570.796 mm³ and
 area 771.30 versus 785.40 mm². Its designation and class dimensions are not
 specified here, so it does not establish another supported table row.
+
+## Internal threads
+
+`threadInfo.isInternal` decides the side, and every selected face must agree: a
+hole face is reversed. If they disagree, the thread is refused. Fusion sets every
+selected hole to the middle of the class's minor-diameter zone, whatever its
+radius was before. The length and all other cylinders stay the same.
+
+| Designation | Class | Radius before (mm) | Radius after (mm) |
+| --- | --- | --- | --- |
+| M6x1 | 6H | 3.0 | 2.5175 |
+| M6x1 | 6H | 3.25 | 2.5175 |
+| M5x0.8 | 6H | 2.5 | 2.117 |
+
+The basic minor diameter D1 is D − (5√3/8)P, about D − 1.0825P, rounded to whole
+micrometres. EI is 15 + 11P µm for G and zero for H. Grade-6 TD1 is
+433P − 190P^1.22 µm up to a pitch of 0.8 mm, and 230P^0.7 µm from 1 mm. Grades 4, 5,
+7, and 8 use factors 0.63, 0.8, 1.25, and 1.6, with the same rounding as above.
+The standard's table takes precedence over its formulas, so we list the entries
+that differ, for example 140 µm instead of 132 µm for pitch 0.5 at grade 6. The
+diameter is D1 + (EI + TD1/2)/1000. For M6x1 6H the limits are 4.917 and 5.153 mm,
+and the midpoint is 5.035 mm.
+
+A hole's face normal points to its axis, so a positive `offset_faces` distance
+adds material and makes the hole smaller. One step has one distance: holes of
+different start radii become one step per radius.
+
+These cases are refused by name: modeled internal threads, partial-length internal
+threads, Unified inch internal threads, pitches over
+6 mm, other pitches the standard's table doesn't list, grades the table leaves out for small pitches, and four classes whose
+table value we have not confirmed (pitch 0.25 grade 5, 1.5 grade 8, 4.5 grade 7,
+and 6 grade 8).
 
 ## Modeled threads
 

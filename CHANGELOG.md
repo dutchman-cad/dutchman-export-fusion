@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export cosmetic internal ISO metric threads, such as tapped M6x1 6H holes, with the part's steps. Every selected hole gets the middle of its ISO 965-1 minor-diameter limits, as in Fusion. One such thread used to replace all steps of the part with its finished shape.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
 - Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.
