@@ -87,6 +87,16 @@ jobs:
         run: |
           python -m unittest discover -s tests/py -p test_installed_addin.py
           python scripts/check-installed-addin.py --archive "dist/dutchman-export-fusion-${RELEASE_TAG#v}-${{ matrix.os }}.zip" --scratch build/install-check
+      - name: Start the Linux program on older systems
+        if: matrix.os == 'linux'
+        run: |
+          unzip -q "dist/dutchman-export-fusion-${RELEASE_TAG#v}-linux.zip" -d build/linux-check
+          program=$(find "$PWD/build/linux-check" -type f -path '*/bin/dutchman-export-fusion')
+          chmod +x "$program"
+          for image in debian:12 ubuntu:22.04; do
+            echo "== $image"
+            docker run --rm -v "$program:/program:ro" "$image" /program --version
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.os }}
