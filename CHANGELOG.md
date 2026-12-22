@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export patterns whose direction or axis can't be read, and symmetric patterns with an even count, when every instance proves where they run. Patterns that stay out now say what is missing.
 - Export box, cylinder, sphere, and torus steps when Fusion doesn't give their operation. Every box was skipped. The operation now comes from the part's bodies just before and just after the step, and a step that isn't certain is refused with the reason.
 - Export patterns of complete feature faces, along edges, and with an odd symmetric count when their instances prove the result; refuse unproven or suppressed patterns by name.
 - Check before each release that exported designs rebuild in SolidCraft. The new check counts the steps that were rebuilt, left out with a reason, or lost, and fails when a step is lost or a body differs from Fusion.

@@ -239,8 +239,8 @@ accept evaluated face or vertex points, without a surface offset. Symmetric
 revolves use twice Fusion's per-side angle. Rectangular patterns keep Fusion's
 distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), and accept homogeneous
 named features or bodies. Patterns along straight edges and around round edges run the way
-Fusion's own instances do, and a symmetric direction with an odd count becomes two patterns.
-Even symmetric counts, symmetric grids, suppressed elements, and instances whose positions
+Fusion's own instances do, and a symmetric direction becomes two patterns. When the direction or
+axis can't be read, the instances must prove it. Symmetric grids, suppressed elements, and instances whose positions
 can't be matched are refused by name. A pattern of faces repeats the features that made exactly
 those faces, and is refused when no features did; occurrences and mixed seed kinds retain named
 refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback

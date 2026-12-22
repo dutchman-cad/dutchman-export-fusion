@@ -35,16 +35,39 @@ the positions can't be read, the pattern is refused with that reason. A pattern
 on a construction axis is compared too when the transforms can be read, and
 keeps the axis's stated direction otherwise.
 
+### A direction or axis that can't be read
+
+What Fusion gives may not be a line: a flat face, a round face, or nothing. The
+`transform` of each instance then gives the direction or the axis:
+
+- A direction is the line from the seed to an instance that is one step of the
+  stated distance away.
+- An axis is the line that one turned instance turned about. The stated angle
+  and count give the step.
+
+The line, the count, and the stated distance (or angle) then say where every
+instance should be. Each one must be there, to 1e-5 cm. Its rotation must match
+to 1e-7. Faces alone don't show a direction or an axis. Otherwise the
+pattern is refused, with what Fusion gave for the direction and what the
+instances didn't show. An unreadable first direction with one instance does
+nothing, so only the second one is exported.
+
+A line whose two ends are the same point is still refused.
+
 ## Symmetric directions
 
-An odd count becomes two one-sided patterns that share the seed: five instances
-are two patterns of three, one each way. The second is named after the first,
-with "(opposite)" added. The step comes from the instances, because Fusion's
-API doesn't say whether a symmetric extent covers both sides or each one.
+A symmetric direction becomes two one-sided patterns that share the seed: five
+instances are two patterns of three, one each way. The second is named after the
+first, with "(opposite)" added. The step comes from the instances, because we
+haven't confirmed whether a symmetric extent covers both sides or each one.
+
+With an even count, one side has one instance more, and the instances show which
+one. Two instances are a single one-sided pattern. An even count without an
+instance at the seed is refused.
 
 These are refused by name:
 
-- an even count
+- an even count whose instances don't show this
 - a symmetric direction together with a second direction
 - symmetry in a circular pattern
 - symmetry in a path pattern
@@ -68,9 +91,12 @@ those faces, when all of this holds just before the pattern:
 These are refused by name:
 
 - a selection that is only part of a feature, such as one hole of a hole feature
-  with several, or a pocket's floor without its walls
+  with several, or a pocket's floor without its walls; the reason says how many
+  of its faces are selected
 - a feature whose faces a later step changed
-- a face that two features list as theirs, or that none does
+- a face that two features list as theirs, or that none does; the reason says how
+  many faces have no maker, their surface types, and the features whose faces
+  Fusion doesn't give
 - a feature that makes a new body, or that isn't exported itself
 - a path pattern of faces, and a pattern of faces in a linked design, whose
   timeline isn't rolled
@@ -79,3 +105,8 @@ SolidCraft 0.61 through 0.69.2 can't repeat faces that aren't a feature of their
 own. Its development version accepts a point on each face as `faces` in
 `solid.pattern.rectangular` and `solid.pattern.circular`. A script that used it
 would fail in every released version, so we don't write it.
+
+## Probe
+
+`scripts/probe-pattern-directions.py` builds one pattern of each kind in a new,
+empty design. It writes what Fusion gives just before and just after each one.
