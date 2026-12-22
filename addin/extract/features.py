@@ -593,7 +593,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         sketch_id = face_sketch["id"]
         ctx.warn("Extrude profile captured from a model face")
     else:
-        sketch_id, refs = _profile_refs(feature.profile, ctx)
+        sketch_id, refs = _profile_refs(profiles, ctx)
     operation = _operation(feature, ctx, name)
     start = getattr(feature, "startExtent", None)
     start_offset = 0.0
@@ -604,13 +604,13 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         plane = getattr(start_target, "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("from-entity start has no evaluated plane")
-        origin, _x, _y, normal = _profile_frame(items(feature.profile)[0])
+        origin, _x, _y, normal = _profile_frame(profiles[0])
         n = geometry.normalize(units.vector3(normal))
         pn = geometry.normalize(units.vector3(plane.normal))
         if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
             raise Unsupported("from-entity start is not parallel to the sketch")
         start_offset = geometry.dot([a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
-        start_offset += _outward_offset(start, items(feature.profile)[0], start_target,
+        start_offset += _outward_offset(start, profiles[0], start_target,
                                         getattr(start_target, "pointOnFace", None), 1)
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
@@ -631,7 +631,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                     distances.append(_dist_mm(definition))
                 else:
                     try:
-                        resolved = _extrude_to_entity(definition, items(feature.profile)[0], start_offset)
+                        resolved = _extrude_to_entity(definition, profiles[0], start_offset)
                     except Unsupported as exc:
                         raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
                                           + ": " + str(exc)) from None
@@ -656,7 +656,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            extent = _extrude_to_entity(defn, items(feature.profile)[0], start_offset)
+            extent = _extrude_to_entity(defn, profiles[0], start_offset)
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
@@ -667,7 +667,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 bodies = [] if read_only else items(getattr(feature, "participantBodies", None))
                 if not bodies:
                     bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
-                origin, _, _, normal = _profile_frame(items(feature.profile)[0])
+                origin, _, _, normal = _profile_frame(profiles[0])
                 origin = units.point3_mm(origin)
                 normal = geometry.normalize(units.vector3(normal))
                 import itertools
@@ -742,21 +742,28 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
         **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
         **({"thin": thin} if thin else {}),
-        **({"_ends_on_model": True} if ends_on_model else {}),
-        "body_name": _body_name(feature),
+        **({"_ends_on_model": _plain_frame(profiles[0])} if ends_on_model else {}),
+        "body_name": None,  # the timeline reader fills it in once the feature has made its body
         "targets": [] if read_only else [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
     }
 
 
-def fill_through_all_end(feature, entry):
+def _plain_frame(profile):
+    """The profile plane's origin in mm and its unit normal, as numbers that outlive a timeline move."""
+    origin, _x, _y, normal = _profile_frame(profile)
+    return units.point3_mm(origin), geometry.normalize(units.vector3(normal))
+
+
+def fill_through_all_end(feature, entry, frame):
     """Added material goes "through all" only as far as the model reaches. Measure that length on
-    the finished feature: SolidCraft's through-all runs past the model."""
+    the finished feature: SolidCraft's through-all runs past the model.
+
+    `frame` is the profile's plane, read before the feature: afterwards Fusion refuses to give a
+    profile that is a model face, because the feature has used that face up."""
     both = entry["extent"]["direction"] == "symmetric"
     if entry["taper_deg"]:
         raise Unsupported("extrude: a tapered through-all is supported for cuts only")
-    origin, _x, _y, normal = _profile_frame(items(feature.profile)[0])
-    origin = units.point3_mm(origin)
-    normal = geometry.normalize(units.vector3(normal))
+    origin, normal = frame
     ends = set()
     faces = items(getattr(feature, "endFaces", None))
     if both:
@@ -1332,8 +1339,11 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
         raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
     edge_set = sets[0]
     edges = items(getattr(edge_set, "edges", None))
-    if not edges or any(type_name(e) != "BRepEdge" for e in edges):
-        raise Unsupported("chamfer requires explicit edge selections")
+    if not edges:
+        raise Unsupported("chamfer requires explicit edge selections; Fusion gave none")
+    others = sorted({type_name(e) or "unknown" for e in edges if type_name(e) != "BRepEdge"})
+    if others:
+        raise Unsupported("chamfer requires explicit edge selections; it also selects " + ", ".join(others))
     options = {}
     kind = type_name(edge_set)
     if kind != "EqualDistanceChamferEdgeSet":

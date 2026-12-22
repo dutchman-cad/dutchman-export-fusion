@@ -13,6 +13,7 @@ All notable changes to this project are listed here.
 - Start the Linux program on older systems. Debian 12 and Ubuntu 22.04 now work. It needed glibc 2.39; now it needs 2.35 or lower.
 - Write each parameter after the ones its formula uses. An older parameter can use a newer one in Fusion; the whole design then failed to build in SolidCraft.
 - State the unit of counts and of every parameter that isn't in millimeters, angles too. A count of 2 arrived as 2 mm, and a plain 5 in an inch parameter as 5 mm.
+- Read each extrude's profile and each chamfer's edges just before the feature, and its results just after it, from a feature object fetched again at each position. A through-all extrude from a model face was refused because its profile was read after the feature had used the face up.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
 - Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.
