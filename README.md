@@ -158,6 +158,9 @@ Read from the timeline, in order:
 Anything else becomes `{"kind":"unsupported","fusion_type":...}` in the model plus a warning, and
 is left out of the script. Suppressed features are left out too.
 
+Rigid groups, motion links, canvases, and decals make no shape, so they don't cost a component its
+features. They aren't carried over, and a warning names each one.
+
 This is a first version. It has been exercised against hand-written models and recorded
 inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
 

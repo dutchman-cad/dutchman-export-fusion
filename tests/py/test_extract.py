@@ -2944,3 +2944,48 @@ def test_remove_resolves_stated_inputs(selection, occurrence):
     assert entry['kind'] == 'remove'
     assert entry['bodies'] == ['Body1']
     validate(extract_design(fakes.fake_app(), design))
+
+
+NO_SHAPE_TYPES = ["RigidGroup", "MotionLink", "Canvas", "Decal"]
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+@pytest.mark.parametrize("kind", NO_SHAPE_TYPES)
+def test_an_item_without_shape_keeps_the_features(kind, position):
+    design, _ = box_design()
+    expected = extract_design(fakes.fake_app(), design)["timeline"]
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    entries.insert(position, fakes.timeline_object(obj(kind), "Item1"))
+    design.timeline = fakes.Timeline(entries)
+    model = extract_design(fakes.fake_app(), design)
+    # Same steps with the same ids: the skipped item leaves no gap in the numbering.
+    assert model["timeline"] == expected
+    assert [(t["id"], t["kind"]) for t in model["timeline"]] == [("t1", "sketch"), ("t2", "extrude")]
+    info, lost = model["warnings"]
+    assert info == f"Info: Item1: {kind} carries no geometry; skipped"
+    assert lost.startswith("Item1: the ") and "isn't carried over" in lost
+    validate(model)
+
+
+@pytest.mark.parametrize("kind", NO_SHAPE_TYPES)
+def test_a_suppressed_item_without_shape_loses_nothing(kind):
+    design, _ = box_design([fakes.timeline_object(obj(kind), "Item1", True)])
+    model = extract_design(fakes.fake_app(), design)
+    assert [t["kind"] for t in model["timeline"]] == ["sketch", "extrude"]
+    assert model["warnings"] == [f"Info: Item1: suppressed {kind} skipped"]
+
+
+@pytest.mark.parametrize("kind", ["SomeNewFeature", "CopyPasteBody", "CutPasteBody", "Feature"])
+def test_an_unknown_type_still_falls_back_to_stored_shape(monkeypatch, kind):
+    from extract import features
+
+    def stored(feature, tid, name, suppressed, ctx):
+        return dict(id=tid, name=name, kind="empty_base", suppressed=suppressed)
+    monkeypatch.setattr(features, "extract_base", stored)
+    design, _ = box_design([fakes.timeline_object(obj("RigidGroup"), "Group1"),
+                            fakes.timeline_object(obj(kind), "Odd1")])
+    design.allComponents[0].name = "Block"
+    model = extract_design(fakes.fake_app(), design)
+    assert [t["id"] for t in model["timeline"]] == ["stored1"]
+    assert any("Odd1" in w and "kept as stored geometry" in w for w in model["warnings"])
+    assert not any("Group1" in w and "stored geometry" in w for w in model["warnings"])

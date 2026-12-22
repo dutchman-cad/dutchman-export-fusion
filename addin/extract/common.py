@@ -41,6 +41,26 @@ def component_key(component):
     return document_key, entity_key
 
 
+# Timeline items that make and change no shape, and that nothing else in the export reads. The text
+# says what is lost. Only types whose documented members hold no body, face, or edge of their own
+# belong here: an item listed by mistake would drop its shape without a refusal.
+NOT_CARRIED_OVER = {
+    "RigidGroup": "the rigid group isn't carried over; its components keep their places, "
+                  "but nothing holds them together",
+    "MotionLink": "the motion link isn't carried over; the joints it links move independently",
+    "Canvas": "the canvas isn't carried over; its image is missing from the export",
+    "Decal": "the decal isn't carried over; the faces under it come out without its image",
+}
+
+
+def no_shape_notes(kind, label, suppressed):
+    """The Info note for a skipped item of NOT_CARRIED_OVER, and the warning for what is lost.
+    A suppressed item has no effect in Fusion either, so nothing is lost with it."""
+    if suppressed:
+        return f"Info: {label}: suppressed {kind} skipped", None
+    return f"Info: {label}: {kind} carries no geometry; skipped", f"{label}: {NOT_CARRIED_OVER[kind]}"
+
+
 _PLACED_TYPES = ("Occurrence", "Joint", "AsBuiltJoint", "JointOrigin")
 
 

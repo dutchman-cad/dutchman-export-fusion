@@ -1614,3 +1614,36 @@ def test_a_joint_that_names_no_placement_is_refused_for_two_placements(monkeypat
     assert refused(design, 'Frame/Hinge') == (
         'it names no placement of its component, which stands in more than one place, so its '
         'position in each is unknown')
+
+
+@pytest.mark.parametrize('kind', ['RigidGroup', 'MotionLink', 'Canvas', 'Decal'])
+@pytest.mark.parametrize('owner', ['leaf', 'root', None])
+def test_items_without_shape_keep_component_features(kind, owner):
+    design, leaf = assembly_design()
+    expected = extract_design(fakes.fake_app(), design)
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    item = fakes.obj(kind)
+    if owner:  # a canvas or decal has no owner property
+        item.parentComponent = leaf if owner == 'leaf' else design.rootComponent
+    design.timeline = fakes.Timeline(entries[:1] + [fakes.timeline_object(item, 'Item1')] + entries[1:])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    info, lost = model['warnings']
+    assert info == f"Info: {design.rootComponent.name}/Item1: {kind} carries no geometry; skipped"
+    assert lost.startswith(f"{design.rootComponent.name}/Item1: ") and "isn't carried over" in lost
+    # No extra part for the root, no refusal, and the same steps in the component.
+    assert model['assembly'] == expected['assembly']
+
+
+def test_linked_part_with_a_rigid_group_keeps_its_features():
+    design, leaf, linked = linked_fixture()
+    expected = extract_design(fakes.fake_app(), design)
+    group = fakes.obj('RigidGroup', parentComponent=leaf)
+    linked.timeline = ReadOnlyTimeline(fakes.Timeline(
+        linked.timeline.entries + [fakes.timeline_object(group, 'Group1')]))
+    model = extract_design(fakes.fake_app(), design)
+    assert model['assembly'] == expected['assembly']
+    # A warning inside a linked part would make the converter leave the part empty.
+    assert all(note.startswith('Info:') for part in model['assembly']['documents'].values()
+               for note in part['warnings'])
+    assert any("Group1: the rigid group isn't carried over" in w for w in model['warnings'])
