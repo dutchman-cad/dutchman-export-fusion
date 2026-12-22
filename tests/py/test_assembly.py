@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -891,3 +892,707 @@ def test_mirror_proxy_uses_native_component_owner():
     assert part['timeline'][-1]['kind'] == 'mirror'
     assert not any('ownership is unavailable' in warning for warning in model['warnings'])
     validate(model)
+
+
+# Joints inside a component. Fusion's lengths are in cm, the model's in mm.
+
+STILL = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+# A quarter turn about Z, then a move by (100, 20, 30) mm: (x, y, z) -> (100 - y, 20 + x, 30 + z).
+TURN_Z = [0, -1, 0, 10, 1, 0, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1]
+# A quarter turn about X, then a move by (5, 0, 0) mm: (x, y, z) -> (5 + x, -z, y).
+TURN_X = [1, 0, 0, .5, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1]
+MIRROR = [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+
+def at(name, component, values=STILL, **flags):
+    placed = occurrence(name, component, **flags)
+    placed.transform2 = NS(asArray=lambda: values)
+    return placed
+
+
+def frame_with_hinge(as_built=False):
+    """A component Frame with two blocks, and a hinge between them at (10, 20, 30) mm in Frame."""
+    design, leaf = assembly_design()
+    frame = NS(name='Frame', entityToken='frame', bRepBodies=[], occurrences=[
+        at('Block:1', leaf), at('Block:2', leaf)])
+    limits = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True, minimumValue=0, maximumValue=0)
+    sides = [NS(origin=fakes.pt(1, 2, 3), primaryAxisVector=fakes.pt(0, 0, 1),
+                secondaryAxisVector=fakes.pt(1, 0, 0)) for _ in range(2)]
+    hinge = NS(name='Hinge', jointMotion=NS(jointType=1, rotationLimits=limits, rotationValue=0),
+               occurrenceOne=frame.occurrences[0], occurrenceTwo=frame.occurrences[1],
+               geometry=sides[0], geometryOrOriginOne=sides[0], geometryOrOriginTwo=sides[1],
+               isFlipped=False, offset=NS(value=0), angle=NS(value=0))
+    setattr(frame, 'asBuiltJoints' if as_built else 'joints', [hinge])
+    return design, leaf, frame, hinge
+
+
+def seen_through(joint, *placements):
+    """State the joint as Fusion does, seen through these placements of its component, the top level
+    first: its occurrences and origins in the top design's space, but its axes in the component's."""
+    context = None
+    for placement in placements:
+        context = NS(name=placement.name, component=placement.component, assemblyContext=context)
+
+    def proxy(side):
+        above = getattr(side, 'assemblyContext', None)
+        return NS(name=side.name, component=side.component, assemblyContext=proxy(above) if above else context)
+    for member in ('occurrenceOne', 'occurrenceTwo'):
+        if getattr(joint, member) is not None:
+            setattr(joint, member, proxy(getattr(joint, member)))
+    for side in (joint.geometryOrOriginOne, joint.geometryOrOriginTwo):
+        for placement in reversed(placements):
+            m = placement.transform2.asArray()
+
+            def moved(v):
+                return fakes.pt(*(m[i]*v.x + m[i+1]*v.y + m[i+2]*v.z + m[i+3] for i in (0, 4, 8)))
+            side.origin = moved(side.origin)
+
+
+def times(outer, inner):
+    """The 4x4 product of two row-major matrices: the inner placement first."""
+    return [sum(outer[r*4+k] * inner[k*4+c] for k in range(4)) for r in range(4) for c in range(4)]
+
+
+def list_occurrences(design, moved=None):
+    """List every placed part as Fusion does on the top component, with its matrix in the top
+    design's space. `moved` gives the matrix in its parent of a part that stands differently there."""
+    found = []
+
+    def walk(component, context, path, world):
+        for child in getattr(component, 'occurrences', None) or []:
+            here = path + (child.name,)
+            matrix = times(world, (moved or {}).get(here) or child.transform2.asArray())
+            placed = NS(name=child.name, component=child.component, assemblyContext=context,
+                        transform2=NS(asArray=lambda matrix=matrix: matrix))
+            found.append(placed)
+            walk(child.component, placed, here, matrix)
+    walk(design.rootComponent, None, (), STILL)
+    design.rootComponent.allOccurrences = found
+
+
+def exported(design):
+    if not hasattr(design.rootComponent, 'allOccurrences'):
+        list_occurrences(design)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['assembly'].get('joints', []), model['warnings']
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_joint_in_a_moved_and_turned_component(as_built):
+    design, _, frame, hinge = frame_with_hinge(as_built)
+    design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    joints, notes = exported(design)
+    assert notes == []
+    assert [j['name'] for j in joints] == ['Frame:1/Hinge']
+    # (10, 20, 30) -> (100 - 20, 20 + 10, 30 + 30), X -> Y, and Z stays.
+    assert joints[0]['a'] == dict(occurrence='Frame:1/Block:2', point=[80, 30, 60], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints[0]['b'] == dict(occurrence='Frame:1/Block:1', point=[80, 30, 60], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints[0]['as_built'] is as_built
+    assert joints[0]['limits'] == [[0, 0]]
+
+
+def test_a_joint_in_a_component_placed_twice():
+    design, _, frame, hinge = frame_with_hinge()
+    design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
+    seen_through(hinge, design.rootComponent.occurrences[0])
+    joints, notes = exported(design)
+    assert notes == []
+    assert [(j['name'], j['a']['occurrence'], j['b']['occurrence']) for j in joints] == [
+        ('Frame:1/Hinge', 'Frame:1/Block:2', 'Frame:1/Block:1'),
+        ('Frame:2/Hinge', 'Frame:2/Block:2', 'Frame:2/Block:1')]
+    assert [j['a']['point'] for j in joints] == [[10, 20, 30], [80, 30, 60]]
+    assert [j['a']['x'] for j in joints] == [[1, 0, 0], [0, 1, 0]]
+
+
+def test_joint_names_stay_unique():
+    design, _, frame, hinge = frame_with_hinge()
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    frame.joints = [hinge, copy.copy(hinge)]
+    assert [j['name'] for j in exported(design)[0]] == ['Frame:1/Hinge', 'Frame:1/Hinge (2)']
+
+
+def test_a_joint_two_levels_down():
+    design, _, frame, hinge = frame_with_hinge()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Frame:1', frame, TURN_X)])
+    design.rootComponent.occurrences = [at('Outer:1', outer, TURN_Z)]
+    seen_through(hinge, design.rootComponent.occurrences[0], outer.occurrences[0])
+    joints, notes = exported(design)
+    assert notes == []
+    assert [j['name'] for j in joints] == ['Outer:1/Frame:1/Hinge']
+    # The inner placement first: (10, 20, 30) -> (15, -30, 20), X stays, and Z -> -Y.
+    # Then the outer one: (15, -30, 20) -> (130, 35, 50), X -> Y, and -Y -> X.
+    # In the other order the point would be (85, -60, 30).
+    for side, block in (('a', 'Block:2'), ('b', 'Block:1')):
+        assert joints[0][side] == dict(occurrence=f'Outer:1/Frame:1/{block}',
+                                       point=[130, 35, 50], z=[1, 0, 0], x=[0, 1, 0])
+
+
+def test_a_joint_side_deeper_than_its_component():
+    design, leaf, frame, hinge = frame_with_hinge()
+    arm = NS(name='Arm', entityToken='arm', bRepBodies=[], occurrences=[at('Block:1', leaf)])
+    frame.occurrences.append(at('Arm:1', arm))
+    hinge.occurrenceOne = NS(name='Block:1', component=leaf, assemblyContext=frame.occurrences[2])
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    joints, notes = exported(design)
+    assert notes == []
+    assert joints[0]['b']['occurrence'] == 'Frame:1/Arm:1/Block:1'
+
+
+def test_a_joint_side_on_a_subassembly_uses_its_own_geometry():
+    design, leaf, frame, hinge = frame_with_hinge()
+    arm = copy.copy(leaf)
+    arm.name, arm.entityToken, arm.occurrences = 'Arm', 'arm', [at('Block:1', leaf)]
+    arm.bRepBodies = [fakes.obj('BRepBody', name='Bar')]
+    frame.occurrences.append(at('Arm:1', arm))
+    hinge.occurrenceOne = frame.occurrences[2]
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    joints, _ = exported(design)
+    assert joints[0]['b']['occurrence'] == 'Frame:1/Arm:1/Arm geometry'
+
+
+def test_a_joint_in_a_mirrored_placement_is_refused():
+    design, _, frame, hinge = frame_with_hinge()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Frame:1', frame)])
+    design.rootComponent.occurrences = [
+        at('Frame:1', frame), at('Frame:2', frame, MIRROR), at('Outer:1', outer, MIRROR)]
+    seen_through(hinge, design.rootComponent.occurrences[0])
+    joints, notes = exported(design)
+    assert [j['name'] for j in joints] == ['Frame:1/Hinge']  # the placement that isn't mirrored
+    assert notes == ['Info: Frame:2/Hinge: mirrored placement: Frame:2; skipped',
+                     'Info: Outer:1/Frame:1/Hinge: mirrored placement: Outer:1; skipped']
+
+
+def test_a_joint_side_that_cannot_be_placed_is_refused():
+    def refusal(change):
+        design, leaf, frame, hinge = frame_with_hinge()
+        change(leaf, frame, hinge)
+        design.rootComponent.occurrences = [at('Frame:1', frame)]
+        seen_through(hinge, *design.rootComponent.occurrences)
+        joints, notes = exported(design)
+        assert joints == []
+        return [note for note in notes if 'Hinge' in note]
+
+    def mirrored(leaf, frame, hinge):
+        frame.occurrences[0].transform2 = NS(asArray=lambda: MIRROR)
+    assert refusal(mirrored) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'mirrored placement: Frame:1/Block:1; skipped']
+
+    def unreadable(leaf, frame, hinge):
+        frame.occurrences[0].transform2 = NS(asArray=lambda: [2] + STILL[1:])
+    assert refusal(unreadable) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'placement was not exported '
+                                   '(occurrence transform is not rigid): Frame:1/Block:1; skipped']
+
+    def suppressed(leaf, frame, hinge):
+        frame.occurrences[0].isSuppressed = True
+    assert refusal(suppressed) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'suppressed placement: Frame:1/Block:1; skipped']
+
+    def absent(leaf, frame, hinge):
+        hinge.occurrenceTwo = at('Block:9', leaf)
+    assert refusal(absent) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'missing occurrence: Frame:1/Block:9; skipped']
+
+    def without(leaf, frame, hinge):
+        hinge.occurrenceOne = None
+    assert refusal(without) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                'missing occurrence: the joint has no occurrenceOne; skipped']
+
+    def subassembly(leaf, frame, hinge):
+        pair = NS(name='Pair', entityToken='pair', bRepBodies=[],
+                  occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
+        frame.occurrences.append(at('Pair:1', pair))
+        hinge.occurrenceOne = frame.occurrences[2]
+    assert refusal(subassembly) == [
+        'Info: Frame:1/Hinge: cannot be tied to one placed part, the subassembly has no geometry '
+        'of its own: Frame:1/Pair:1; skipped']
+
+    def twins(leaf, frame, hinge):
+        frame.occurrences[1].name = 'Block:1'
+    assert refusal(twins) == [
+        'Info: Frame/Hinge: origin frames, limits and offsets: cannot be tied to one placed part, '
+        'two occurrences share the name: Frame:1/Block:1; skipped']
+
+
+def test_a_joint_in_a_component_keeps_the_parallel_axes_check():
+    design, _, frame, hinge = frame_with_hinge()
+    hinge.geometryOrOriginOne.primaryAxisVector = fakes.pt(0, 1, 0)
+    design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    joints, notes = exported(design)
+    assert joints == []
+    assert len(notes) == 1 and 'joint axes are not parallel where the parts stand' in notes[0]
+
+
+def test_joints_read_from_a_component_as_fusion_states_them():
+    # The values Fusion gives for a component placed twice: every occurrence chain runs through
+    # the first placement, the origins are in the top design's space, and the axes are in Frame's.
+    design, leaf = assembly_design()
+    frame = NS(name='Frame', entityToken='frame', bRepBodies=[], occurrences=[
+        at('Base:1', leaf), at('Arm:1', leaf, STILL[:11] + [1] + STILL[12:]),
+        at('Lid:1', leaf, STILL[:7] + [5] + STILL[8:])])
+    first = at('Frame:1', frame, TURN_Z)
+    # A quarter turn about X, then a move by (-120, 10, 60) mm: (x, y, z) -> (x - 120, 10 - z, 60 + y).
+    second = at('Frame:2', frame, [1, 0, 0, -12, 0, 0, -1, 1, 0, 1, 0, 6, 0, 0, 0, 1])
+    design.rootComponent.occurrences = [first, second]
+
+    def side(name):
+        return NS(name=name, component=leaf, fullPathName='Frame:1+' + name, assemblyContext=first)
+
+    def seen(*origin):
+        return NS(origin=fakes.pt(*origin), primaryAxisVector=fakes.pt(0, 0, -1),
+                  secondaryAxisVector=fakes.pt(1, 0, 0))
+    free = NS(isMinimumValueEnabled=False, isMaximumValueEnabled=False)
+    motion = NS(jointType=1, rotationLimits=free, rotationValue=0)
+    frame.joints = [NS(name='Hinge', jointMotion=motion, occurrenceOne=side('Arm:1'), occurrenceTwo=side('Base:1'),
+                       geometryOrOriginOne=seen(9.5, 3, 4), geometryOrOriginTwo=seen(9.5, 3, 4),
+                       isFlipped=False, offset=NS(value=0), angle=NS(value=0))]
+    frame.asBuiltJoints = [NS(name='Lid hinge', jointMotion=motion, occurrenceOne=side('Lid:1'),
+                              occurrenceTwo=side('Base:1'), geometry=seen(4.5, 3, 3.7))]
+    joints, notes = exported(design)
+    assert notes == []
+    # In Frame's space the hinge is at (30 - 20, 100 - 95, 40 - 30) = (10, 5, 10) and the lid's at
+    # (30 - 20, 100 - 45, 37 - 30) = (10, 55, 7). The first placement keeps -Z and turns X to Y;
+    # the second turns -Z to Y and keeps X.
+    one = dict(z=[0, 0, -1], x=[0, 1, 0])
+    two = dict(z=[0, 1, 0], x=[1, 0, 0])
+    expected = [('Frame:1', 'Hinge', 'Arm:1', [95, 30, 40], one),
+                ('Frame:1', 'Lid hinge', 'Lid:1', [45, 30, 37], one),
+                ('Frame:2', 'Hinge', 'Arm:1', [-110, 0, 65], two),
+                ('Frame:2', 'Lid hinge', 'Lid:1', [-110, 3, 115], two)]
+    assert [(j['name'], j['a'], j['b']) for j in joints] == [
+        (f'{path}/{name}', dict(axes, occurrence=f'{path}/Base:1', point=point),
+         dict(axes, occurrence=f'{path}/{part}', point=point))
+        for path, name, part, point, axes in expected]
+
+
+def test_the_longest_start_of_the_chain_is_the_placement_a_joint_is_read_through():
+    design, _, frame, hinge = frame_with_hinge()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Frame:1', frame, TURN_X)])
+    top = design.rootComponent.occurrences = [at('Frame:1', frame), at('Outer:1', outer, TURN_Z)]
+    seen_through(hinge, top[1], outer.occurrences[0])
+    joints, notes = exported(design)
+    assert notes == []
+    assert [(j['name'], j['a']['point']) for j in joints] == [
+        ('Frame:1/Hinge', [10, 20, 30]), ('Outer:1/Frame:1/Hinge', [130, 35, 50])]
+
+
+def test_a_joint_read_through_an_unusable_placement_is_refused():
+    def refusal(change):
+        design, _, frame, hinge = frame_with_hinge()
+        top = design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame)]
+        seen_through(hinge, top[0])
+        change(hinge, top)
+        joints, notes = exported(design)
+        assert joints == []
+        return [note for note in notes if 'Hinge' in note]
+
+    def two_placements(hinge, top):
+        hinge.occurrenceTwo.assemblyContext = top[1]
+    assert refusal(two_placements) == [
+        'Info: Frame/Hinge: its sides name different placements of the component: Frame:1 and Frame:2; skipped']
+
+    def one_placement(hinge, top):
+        hinge.occurrenceTwo.assemblyContext = None
+    assert refusal(one_placement) == [
+        'Info: Frame/Hinge: its sides name different placements of the component: Frame:1 and none; skipped']
+
+    def mirrored(hinge, top):
+        top[0].transform2 = NS(asArray=lambda: MIRROR)
+    assert refusal(mirrored) == ['Info: Frame/Hinge: mirrored placement: Frame:1; skipped']
+
+    def suppressed(hinge, top):
+        top[0].isSuppressed = True
+    assert refusal(suppressed) == ['Info: Frame/Hinge: suppressed placement: Frame:1; skipped']
+
+    def joint_origins(hinge, top):
+        top[0].transform2 = NS(asArray=lambda: TURN_Z)
+        for member in ('geometryOrOriginOne', 'geometryOrOriginTwo'):
+            setattr(hinge, member, NS(geometry=getattr(hinge, member)))
+    assert refusal(joint_origins) == ['Info: Frame/Hinge: its frames come from joint origins only, '
+                                      'and their space is not confirmed; skipped']
+
+
+@pytest.mark.parametrize('height,placement,refused', [
+    (3, TURN_Z, None),  # on the parts in Frame's space; the top design's reading gives (0, 90, 0), off them
+    (1, TURN_Z, "can't be shown to be in the component's space"),
+    (3, [1, 0, 0, 1] + STILL[4:], "fit both the component's space and the top design's"),
+    (None, TURN_Z, 'could not tell whether the joint lies on its part')])
+def test_a_joint_that_names_no_placement_needs_proof_of_its_space(monkeypatch, height, placement, refused):
+    import sys
+    kinds = NS(PointInsidePointContainment='in', PointOnPointContainment='on', PointOutsidePointContainment='out')
+    core, fusion = NS(Point3D=NS(create=fakes.pt)), NS(PointContainment=kinds)
+    for name, module in (('adsk', NS(core=core, fusion=fusion)), ('adsk.core', core), ('adsk.fusion', fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+    design, leaf, frame, _ = frame_with_hinge()
+    if height is not None:  # the block is 40 x 30 mm, and this high in cm
+        leaf.bRepBodies[0].pointContainment = lambda p: (
+            'on' if 0 <= p.x <= 4 and 0 <= p.y <= 3 and 0 <= p.z <= height else 'out')
+    design.rootComponent.occurrences = [at('Frame:1', frame, placement)]
+    joints, notes = exported(design)
+    if refused:
+        assert joints == []
+        assert [note for note in notes if 'Info: Frame/Hinge: ' in note and refused in note]
+    else:
+        assert [(j['name'], j['a']['point']) for j in joints] == [('Frame:1/Hinge', [80, 30, 60])]
+
+
+def test_a_joint_of_the_top_component_names_the_full_path_of_a_deeper_side():
+    design, leaf = assembly_design()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Block:1', leaf)])
+    root = design.rootComponent
+    root.occurrences.append(at('Outer:1', outer))
+    root.asBuiltJoints = [NS(name='Fix', jointMotion=NS(jointType=0), geometry=joint_geometry(),
+                             occurrenceOne=NS(name='Block:1', assemblyContext=root.occurrences[2]),
+                             occurrenceTwo=root.occurrences[1])]
+    joints, notes = exported(design)
+    assert notes == []
+    assert [(j['a']['occurrence'], j['b']['occurrence']) for j in joints] == [('Block:2', 'Outer:1/Block:1')]
+    # A subassembly without geometry of its own is not a part to hold.
+    root.asBuiltJoints[0].occurrenceOne = root.occurrences[2]
+    joints, notes = exported(design)
+    assert joints == []
+    assert notes == ['Info: Root/Fix: cannot be tied to one placed part, the subassembly has no '
+                     'geometry of its own: Outer:1; skipped']
+
+
+def tilted(kind='rigid', gap=0.0, offset=0.0, angle=0.0):
+    """Two sides at (10, 20, 30) mm whose axes are square to each other."""
+    from extract.joints import seat
+    return seat(dict(type=kind, offset=offset, angle=angle,
+                     a=dict(occurrence='fixed', point=[10, 20, 30], x=[0, 1, 0], z=[1, 0, 0]),
+                     b=dict(occurrence='moving', point=[10, 20, 30 + gap], x=[1, 0, 0], z=[0, 0, 1])))
+
+
+@pytest.mark.parametrize('gap', [0.0, 0.0005])
+def test_a_rigid_joint_with_other_axes_holds_the_parts_where_they_stand(gap):
+    row = tilted(gap=gap)
+    # Equal frames, axes kept the same way (flip), and no offset or angle: nothing moves.
+    assert row['a'] == dict(occurrence='fixed', point=[10, 20, 30], x=[0, 1, 0], z=[1, 0, 0])
+    assert row['b'] == dict(row['a'], occurrence='moving')
+    assert (row['flip'], row['offset'], row['angle']) == (True, 0, 0)
+
+
+@pytest.mark.parametrize('change', [
+    dict(gap=0.002), dict(offset=2.0), dict(angle=15.0), dict(kind='slider'), dict(kind='revolute')])
+def test_other_joints_with_axes_that_are_not_parallel_stay_refused(change):
+    with pytest.raises(ValueError, match='joint axes are not parallel where the parts stand'):
+        tilted(**change)
+
+
+def test_a_rigid_joint_with_parallel_axes_keeps_its_own_frames():
+    row = seated('rigid', [], [0, 0, 5], facing=-1, offset=5)
+    assert row['b'] == dict(occurrence='moving', point=[0, 0, 5], x=[1, 0, 0], z=[0, 0, -1])
+    assert (row['flip'], row['offset']) == (False, 5)
+
+
+# A joint's position in each placement. The numbers are what Fusion gave for one component placed
+# twice, after its hinge was turned: only the first placement's arm moved.
+
+TURNED = 0.4991641660703783  # radians, the hinge's value in the first placement
+COS, SIN = 0.877983, 0.478692  # as Fusion's matrices show them
+# A quarter turn about X, then a move by (-120, 10, 60) mm: (x, y, z) -> (x - 120, 10 - z, 60 + y).
+LEANING = [1, 0, 0, -12, 0, 0, -1, 1, 0, 1, 0, 6, 0, 0, 0, 1]
+# (x, y, z) -> (z - 120, x + 10, y + 60) mm.
+TILTED = [0, 0, 1, -12, 1, 0, 0, 1, 0, 1, 0, 6, 0, 0, 0, 1]
+ARM = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1]
+FREE = NS(isMinimumValueEnabled=False, isMaximumValueEnabled=False)
+
+
+def turned_arm(angle=TURNED):
+    """The arm in Frame, turned about -Z through the hinge at (10, 5) mm."""
+    c, s = math.cos(angle), math.sin(angle)
+    return [c, s, 0, 1 - c - .5*s, -s, c, 0, .5 + s - .5*c, 0, 0, 1, 1, 0, 0, 0, 1]
+
+
+def two_frames(first, second, seen, lid, moved=None, kind=1, **motion):
+    """Frame:1 and Frame:2, a hinge read at `seen` through Frame:1, and a lid's hinge at `lid`."""
+    design, leaf = assembly_design()
+    frame = NS(name='Frame', entityToken='frame', bRepBodies=[], occurrences=[
+        at('Base:1', leaf), at('Arm:1', leaf, ARM), at('Lid:1', leaf, STILL[:7] + [5] + STILL[8:])])
+    root = design.rootComponent
+    root.occurrences = [at('Frame:1', frame, first), at('Frame:2', frame, second)]
+    list_occurrences(design, moved)
+    placed = {'+'.join(filter(None, [o.assemblyContext and o.assemblyContext.name, o.name])): o
+              for o in root.allOccurrences}
+
+    def side(*origin):
+        return NS(origin=fakes.pt(*origin), primaryAxisVector=fakes.pt(0, 0, -1),
+                  secondaryAxisVector=fakes.pt(1, 0, 0))
+
+    def hinge(path, origin, **values):
+        return NS(name='Hinge', jointMotion=NS(jointType=kind, **dict(
+                      dict(rotationLimits=FREE, slideLimits=FREE, primarySlideLimits=FREE, secondarySlideLimits=FREE,
+                           rotationValue=0, slideValue=0, primarySlideValue=0, secondarySlideValue=0,
+                           rollLimits=FREE, pitchLimits=FREE, yawLimits=FREE, rollValue=0, pitchValue=0, yawValue=0),
+                      **dict(motion, **values))),
+                  occurrenceOne=placed[path + '+Arm:1'], occurrenceTwo=placed[path + '+Base:1'],
+                  geometryOrOriginOne=side(*origin), geometryOrOriginTwo=side(*origin),
+                  isFlipped=False, offset=NS(value=0), angle=NS(value=0))
+    frame.joints = [hinge('Frame:1', seen)]
+    frame.asBuiltJoints = [NS(name='Lid hinge', jointMotion=NS(jointType=1, rotationLimits=FREE, rotationValue=0),
+                              occurrenceOne=placed['Frame:1+Lid:1'], occurrenceTwo=placed['Frame:1+Base:1'],
+                              geometry=side(*lid))]
+    return design, frame, hinge
+
+
+def turned_hinge(entries=True):
+    design, frame, hinge = two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7), {('Frame:1', 'Arm:1'): turned_arm()},
+                                      rotationValue=TURNED)
+    if entries:
+        design.rootComponent.allJoints = [hinge('Frame:1', (9.5, 3, 4)),
+                                          hinge('Frame:2', (-11, 0, 6.5), rotationValue=0)]
+    return design, frame, hinge
+
+
+def check_hinges(joints, first, second):
+    by_name = {j['name']: j for j in joints}
+    assert sorted(by_name) == ['Frame:1/Hinge', 'Frame:1/Lid hinge', 'Frame:2/Hinge', 'Frame:2/Lid hinge']
+    for path, (value, point, z, x, moving_x, lid) in (('Frame:1', first), ('Frame:2', second)):
+        hinge, cover = by_name[f'{path}/Hinge'], by_name[f'{path}/Lid hinge']
+        assert hinge['values'] == pytest.approx([value], abs=1e-9)
+        assert (hinge['a']['occurrence'], hinge['b']['occurrence']) == (f'{path}/Base:1', f'{path}/Arm:1')
+        assert hinge['a']['point'] == pytest.approx(point) and hinge['b']['point'] == pytest.approx(point)
+        assert hinge['a']['z'] == pytest.approx(z) and hinge['b']['z'] == pytest.approx(z)
+        assert hinge['a']['x'] == pytest.approx(x) and hinge['b']['x'] == pytest.approx(moving_x, abs=1e-6)
+        assert 'values' not in cover and cover['as_built'] is True
+        for side in ('a', 'b'):
+            assert (cover[side]['point'], cover[side]['z'], cover[side]['x']) == (pytest.approx(lid), z, x)
+
+
+# 0.4991641660703783 rad is 28.60 degrees. The arm's X after the turn is the first column of its matrix.
+DEGREES = TURNED*180/3.141592653589793
+LEVEL_FIRST = (DEGREES, [95, 30, 40], [0, 0, -1], [0, 1, 0], [SIN, COS, 0], [45, 30, 37])
+LEANING_SECOND = (0, [-110, 0, 65], [0, 1, 0], [1, 0, 0], [1, 0, 0], [-110, 3, 115])
+
+
+@pytest.mark.parametrize('entries', ['listed', 'other order and name', 'none', 'two alike'])
+def test_each_placement_has_its_own_joint_position(entries):
+    design, _, hinge = turned_hinge(entries != 'none')
+    listed = getattr(design.rootComponent, 'allJoints', None)
+    if entries == 'other order and name':
+        listed.reverse()
+        listed[0].name = 'Other'
+    elif entries == 'two alike':  # no single entry, so the arm's own place decides
+        listed.append(hinge('Frame:2', (-11, 0, 6.5), rotationValue=1))
+    joints, notes = exported(design)
+    assert notes == []
+    check_hinges(joints, LEVEL_FIRST, LEANING_SECOND)
+
+
+def test_axes_of_a_tilted_first_placement_are_the_components():
+    # Fusion still gives the axis as -Z here, though the arm turned about the top design's -X.
+    design, _, hinge = two_frames(TILTED, TURN_Z, (-11, 2, 6.5), (-11.3, 2, 11.5), {('Frame:1', 'Arm:1'): turned_arm()},
+                                  rotationValue=TURNED)
+    design.rootComponent.allJoints = [hinge('Frame:1', (-11, 2, 6.5)), hinge('Frame:2', (9.5, 3, 4), rotationValue=0)]
+    joints, notes = exported(design)
+    assert notes == []
+    check_hinges(joints, (DEGREES, [-110, 20, 65], [-1, 0, 0], [0, 1, 0], [0, COS, -SIN], [-113, 20, 115]),
+                 (0, [95, 30, 40], [0, 0, -1], [0, 1, 0], [0, 1, 0], [45, 30, 37]))
+
+
+def test_parts_stand_where_each_placement_has_them():
+    # The component's own list has one matrix for the arm; here it is the turned one.
+    design, frame, _ = turned_hinge()
+    frame.occurrences[1].transform2 = NS(asArray=turned_arm)
+    root = design.rootComponent
+    lists = root.allOccurrences
+    next(o for o in lists if o.name == 'Arm:1' and o.assemblyContext.name == 'Frame:2').transform2 = NS(
+        asArray=lambda: times(LEANING, ARM))
+    joints = extract_design(fakes.fake_app(), design)['assembly']
+    first, second = ([row['matrix_mm'] for row in place['children'] if row['name'] == 'Arm:1'][0]
+                     for place in joints['occurrences'])
+    # (10 - 10 cos - 5 sin, 5 + 10 sin - 5 cos, 10) mm in Frame.
+    assert first == pytest.approx([COS, SIN, 0, -1.17329, -SIN, COS, 0, 5.397, 0, 0, 1, 10], abs=2e-5)
+    assert second == pytest.approx([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 10])
+
+
+def refused(design, name):
+    joints, notes = exported(design)
+    assert name not in [j['name'] for j in joints]
+    found = [note for note in notes if note.startswith(f'Info: {name}: ')]
+    assert len(found) == 1 and found[0].endswith('; skipped')
+    return found[0][len(f'Info: {name}: '):-len('; skipped')]
+
+
+@pytest.mark.parametrize('change', ['value', 'origin', 'missing part'])
+def test_a_position_that_does_not_fit_the_parts_is_refused(change):
+    design, _, _ = turned_hinge()
+    root = design.rootComponent
+    if change == 'value':
+        root.allJoints[1].jointMotion.rotationValue = TURNED
+    elif change == 'origin':
+        root.allJoints[1].geometryOrOriginOne.origin = fakes.pt(-11, .01, 6.5)
+    else:
+        root.allOccurrences = [o for o in root.allOccurrences
+                               if o.name != 'Arm:1' or o.assemblyContext.name != 'Frame:2']
+    assert refused(design, 'Frame:2/Hinge') == (
+        "Fusion doesn't list where the part stands: Frame:2/Arm:1" if change == 'missing part'
+        else 'joint position does not match where the parts stand')
+    assert 'Frame:1/Hinge' in [j['name'] for j in exported(design)[0]]
+
+
+def second_arm(kind, arm, **motion):
+    """The hinge as another joint type, at rest in Frame:1, with Frame:2's arm at `arm`."""
+    return two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7), {('Frame:2', 'Arm:1'): arm}, kind, **motion)[0]
+
+
+def shifted(matrix, x=0, y=0, z=0):
+    return [v + {3: x, 7: y, 11: z}.get(i, 0) for i, v in enumerate(matrix)]
+
+
+# In Frame the joint has Z = -Z, X = X, and so Y = Z x X = -Y. Moves are in cm, values in mm and degrees.
+@pytest.mark.parametrize('kind,arm,values', [
+    (1, turned_arm(math.pi/6), [30]),
+    (2, shifted(ARM, z=-.3), [3]),
+    (3, shifted(turned_arm(math.pi/6), z=.2), [30, -2]),
+    (5, shifted(turned_arm(math.pi/6), x=.4, y=.7), [4, -7, 30])])
+def test_a_position_is_worked_out_from_where_the_parts_stand(kind, arm, values):
+    names = {1: 'revolute', 2: 'slider', 3: 'cylindrical', 5: 'planar'}
+    joints, notes = exported(second_arm(kind, arm, slideDirection=2))
+    assert notes == []
+    first, second = [next(j for j in joints if j['name'] == f'{path}/Hinge') for path in ('Frame:1', 'Frame:2')]
+    assert first['type'] == second['type'] == names[kind]
+    assert first['values'] == [0]*len(values)
+    assert second['values'] == pytest.approx(values)
+
+
+@pytest.mark.parametrize('kind,arm,reason', [
+    (0, shifted(ARM, x=.1), 'does not match where the parts stand'),
+    (1, shifted(ARM, z=.1), 'does not match where the parts stand'),
+    (1, times(ARM, TURN_X), 'does not match where the parts stand'),
+    (2, turned_arm(), 'does not match where the parts stand'),
+    (5, shifted(ARM, z=.1), 'does not match where the parts stand'),
+    (6, turned_arm(), "a ball joint can't be derived from its parts")])
+def test_a_motion_the_joint_cannot_make_is_refused(kind, arm, reason):
+    design = second_arm(kind, arm, slideDirection=2)
+    assert reason in refused(design, 'Frame:2/Hinge')
+
+
+@pytest.mark.parametrize('low,high,expected', [
+    (0, 350, 330), (-90, 90, -30), (0, 90, "its parts stand outside the joint's limits"),
+    (-360, 360, 'its limits allow more than one turn')])
+def test_an_angle_from_the_parts_is_the_one_inside_the_limits(low, high, expected):
+    limits = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True,
+                minimumValue=math.radians(low), maximumValue=math.radians(high))
+    design = second_arm(1, turned_arm(-math.pi/6), rotationLimits=limits)
+    if isinstance(expected, str):
+        assert expected in refused(design, 'Frame:2/Hinge')
+    else:
+        joint = next(j for j in exported(design)[0] if j['name'] == 'Frame:2/Hinge')
+        assert joint['values'] == pytest.approx([expected])
+
+
+def test_a_listed_angle_settles_the_turn():
+    design, _, hinge = turned_hinge()
+    wide = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True, minimumValue=-7, maximumValue=7)
+    for joint in design.rootComponent.allJoints + design.rootComponent.occurrences[0].component.joints:
+        joint.jointMotion.rotationLimits = wide
+    design.rootComponent.allJoints[1].jointMotion.rotationValue = 2*math.pi
+    joints, notes = exported(design)
+    assert notes == []
+    assert [j['values'] for j in joints if j['name'] == 'Frame:2/Hinge'] == [[pytest.approx(360)]]
+
+
+def test_an_as_built_joint_takes_its_position_from_the_parts_only():
+    # The lid turned a quarter turn about -Z through its hinge at (10, 55) mm: (x, y) -> (y - 45, 65 - x)
+    # for a point of Frame, and the lid stands 50 mm along Y, so (x, y) -> (y + 5, 65 - x).
+    lid = [0, 1, 0, .5, -1, 0, 0, 6.5, 0, 0, 1, 0, 0, 0, 0, 1]
+    reason = 'as-built joint with nonzero motion requires rebased limits'
+    design, frame, _ = two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7), {('Frame:2', 'Lid:1'): lid})
+    # Fusion lists the first placement twice.
+    design.rootComponent.allAsBuiltJoints = frame.asBuiltJoints*2
+    assert refused(design, 'Frame:2/Lid hinge') == reason
+    assert 'Frame:1/Lid hinge' in [j['name'] for j in exported(design)[0]]
+
+    design, frame, _ = two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7), {('Frame:1', 'Lid:1'): lid})
+    frame.asBuiltJoints[0].jointMotion.rotationValue = math.pi/2
+    design.rootComponent.allAsBuiltJoints = frame.asBuiltJoints*2
+    assert refused(design, 'Frame:1/Lid hinge') == reason
+    second = next(j for j in exported(design)[0] if j['name'] == 'Frame:2/Lid hinge')
+    for side in ('a', 'b'):
+        assert second[side]['point'] == pytest.approx([-110, 3, 115])
+        assert second[side]['z'] == pytest.approx([0, 1, 0])
+
+
+def test_axes_that_fit_two_spaces_are_refused():
+    def export(*turned):
+        design, _, frame, hinge = frame_with_hinge()
+        for block in turned:  # turned about X inside Frame
+            frame.occurrences[block].transform2 = NS(asArray=lambda: TURN_X)
+        design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
+        seen_through(hinge, *design.rootComponent.occurrences)
+        return design
+    joints, notes = exported(export(0, 1))
+    assert notes == []
+    assert joints[0]['a']['z'] == pytest.approx([1, 0, 0])
+    assert 'joint axes are not parallel' in refused(export(0), 'Frame:1/Hinge')
+
+
+def test_a_top_design_hinge_between_equally_turned_parts():
+    # What Fusion gives for two parts turned the same way: the circle the hinge sits on faces along the
+    # parts' own Z, which is the top design's X, and the stated axis is (0, 0, -1).
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    root.occurrences = [at('Base:1', leaf, [0, 0, 1, 20, 1, 0, 0, 1, 0, 1, 0, 6, 0, 0, 0, 1]),
+                        at('Arm:1', leaf, [0, 0, 1, 21, 1, 0, 0, 1, 0, 1, 0, 6, 0, 0, 0, 1])]
+    base, arm = root.occurrences
+    free = NS(isMinimumValueEnabled=False, isMaximumValueEnabled=False)
+
+    def side():
+        return NS(origin=fakes.pt(21, 2, 6.5), primaryAxisVector=fakes.pt(0, 0, -1),
+                  secondaryAxisVector=fakes.pt(1, 0, 0))
+    root.joints = [NS(name='Top hinge', jointMotion=NS(jointType=1, rotationLimits=free, rotationValue=0),
+                      occurrenceOne=arm, occurrenceTwo=base, geometryOrOriginOne=side(), geometryOrOriginTwo=side(),
+                      isFlipped=False, offset=NS(value=0), angle=NS(value=0))]
+    joints, notes = exported(design)
+    assert notes == []
+    for end in ('a', 'b'):
+        assert joints[0][end]['point'] == pytest.approx([210, 20, 65])
+        assert joints[0][end]['z'] == pytest.approx([-1, 0, 0])
+        assert joints[0][end]['x'] == pytest.approx([0, 1, 0])
+
+
+def test_top_hinge_uses_each_parts_axes():
+    from extract.joints import origin, seat
+    top = [0, 0, 1, 200, 1, 0, 0, 10, 0, 1, 0, 60]
+    geometry = NS(origin=fakes.pt(20, 1, 6), primaryAxisVector=fakes.pt(0, 0, -1),
+                  secondaryAxisVector=fakes.pt(1, 0, 0))
+    frame = origin(geometry, NS(name='TopBase'), top)
+    assert frame['point'] == [200, 10, 60]
+    assert frame['z'] == [-1, 0, 0]
+    assert frame['x'] == [0, 1, 0]
+    row = dict(a=frame, b=dict(frame), type='revolute', offset=0, angle=0,
+               values=[30], limits=[[-45, 60]])
+    assert seat(row)['values'] == [30]
+    assert row['b']['x'] == pytest.approx([0, math.cos(math.pi/6), -math.sin(math.pi/6)])
+
+
+def test_joint_origin_offsets_follow_the_components_axes():
+    design, _, frame, hinge = frame_with_hinge()
+    design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    # The joint origin sits 10 mm back along Frame's X, which is the top design's Y, and its offset
+    # brings it to the other side's point: (80, 30, 60) - (0, 10, 0) = (80, 20, 60).
+    side = hinge.geometryOrOriginOne
+    side.origin = fakes.pt(8, 2, 6)
+    hinge.geometryOrOriginOne = NS(geometry=side, offsetX=NS(value=1), offsetY=NS(value=0), offsetZ=NS(value=0),
+                                   angle=NS(value=0), isFlipped=False)
+    joints, notes = exported(design)
+    assert notes == []
+    assert joints[0]['b']['point'] == joints[0]['a']['point'] == [80, 30, 60]
+
+
+def test_a_joint_that_names_no_placement_is_refused_for_two_placements(monkeypatch):
+    import extract.joints
+    monkeypatch.setattr(extract.joints, 'lies_on', lambda bodies, point: point == [10, 20, 30])
+    design, _, frame, _ = frame_with_hinge()
+    design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
+    assert refused(design, 'Frame/Hinge') == (
+        'it names no placement of its component, which stands in more than one place, so its '
+        'position in each is unknown')

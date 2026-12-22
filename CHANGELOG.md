@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Put a joint's axis in the right direction when its parts are turned. A hinge, slider, or other moving joint between two parts turned the same way could come out with a wrong axis, without a warning.
+- Give each place of a repeated component its own joint positions. Parts inside it now stand where they do in that place, not where they do in the first one, and a joint whose stated position doesn't fit its parts is skipped by name.
+- Export joints that sit inside a component of the assembly, once for each place where the component stands. They were skipped. A joint is still skipped, with the reason, when its placement is mirrored, an occurrence is missing, or a side can't be tied to one placed part. Joints of the top design whose part sits deeper in a subassembly now name the right part, and rigid joints whose two axes aren't parallel are exported when both origins are at one point.
 - Start the Linux program on older systems. Debian 12 and Ubuntu 22.04 now work. It needed glibc 2.39; now it needs 2.35 or lower.
 - Write each parameter after the ones its formula uses. An older parameter can use a newer one in Fusion; the whole design then failed to build in SolidCraft.
 - State the unit of counts and of inch, foot, centimeter, meter, and radian parameters. A count of 2 arrived as 2 mm, and a plain 5 in an inch parameter as 5 mm.
