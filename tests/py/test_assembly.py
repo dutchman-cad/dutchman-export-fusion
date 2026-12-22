@@ -1505,10 +1505,12 @@ def test_an_as_built_joint_takes_its_position_from_the_parts_only():
     assert 'Frame:1/Lid hinge' in [j['name'] for j in exported(design)[0]]
 
     design, frame, _ = two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7), {('Frame:1', 'Lid:1'): lid})
-    frame.asBuiltJoints[0].jointMotion.rotationValue = math.pi/2
+    motion = frame.asBuiltJoints[0].jointMotion
+    motion.rotationValue, motion.rotationAxis = math.pi/2, 2
     design.rootComponent.allAsBuiltJoints = frame.asBuiltJoints*2
-    assert refused(design, 'Frame:1/Lid hinge') == reason
-    second = next(j for j in exported(design)[0] if j['name'] == 'Frame:2/Lid hinge')
+    joints, notes = exported(design)
+    assert notes == [] and 'Frame:1/Lid hinge' in [j['name'] for j in joints]
+    second = next(j for j in joints if j['name'] == 'Frame:2/Lid hinge')
     for side in ('a', 'b'):
         assert second[side]['point'] == pytest.approx([-110, 3, 115])
         assert second[side]['z'] == pytest.approx([0, 1, 0])
