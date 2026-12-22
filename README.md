@@ -143,6 +143,7 @@ Read from the timeline, in order:
   Distance-based two-sided extrudes preserve each side's taper,
   including an explicitly zero second taper. Independent tapers on two through-all sides
   are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
+  Sketch text exports as its outline curves.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, edges referenced by a point on each edge.
 - **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
@@ -197,8 +198,15 @@ Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
 arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
 control-point splines, ellipses, elliptical arcs, and conics export through exact
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
-rational degrees, construction splines, and text receive named profile refusals.
+rational degrees, and construction splines receive named profile refusals.
 See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, and validation limits.
+
+An extrude of sketch text exports the outlines Fusion made for its letters, with their holes, in a
+sketch of their own. The shape doesn't depend on the fonts of the computer that opens it, but the
+text can't be edited as text; the sketch's name keeps the words, and the export report says so.
+Several texts, and texts beside a sketch profile, work in one extrude. These are refused by name:
+outlines that touch, cross, or aren't closed, a text that lies on the material of another text or
+profile of the same extrude, a thin extrude of a text, and text in any feature other than an extrude.
 
 ## Fusion threads
 

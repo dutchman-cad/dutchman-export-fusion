@@ -46,6 +46,10 @@ def _target_point(definition):
 def _profile_samples(profile):
     """Points strictly inside the profile, in its own axes: the centroid, then a grid, nearest first."""
     from types import SimpleNamespace
+    if type_name(profile) == "SketchText":
+        from .text import interior_points
+        yield from interior_points(profile)
+        return
     center = profile.areaProperties().centroid
     if type_name(profile) == "BRepFace":
         origin, x, y, _normal = _profile_frame(profile)
@@ -550,6 +554,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
         thin = {"thickness_mm": thickness, "side": "center"}
     face_sketch = None
+    texts = []
     profiles = items(feature.profile)
     if any(type_name(p) == "BRepFace" for p in profiles):
         if any(type_name(p) != "BRepFace" for p in profiles):
@@ -592,6 +597,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 loop["curves"] = [aliases.get(c, c) for c in loop["curves"]]
         sketch_id = face_sketch["id"]
         ctx.warn("Extrude profile captured from a model face")
+    elif any(type_name(p) == "SketchText" for p in profiles):
+        if thin:
+            raise Unsupported("thin extrude of a sketch text: where its walls lie is unverified")
+        from .text import text_profiles
+        face_sketch, refs, texts = text_profiles(profiles, tid, name, ctx, _profile_refs)
+        sketch_id = face_sketch["id"]
     else:
         sketch_id, refs = _profile_refs(feature.profile, ctx)
     operation = _operation(feature, ctx, name)
@@ -735,6 +746,10 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             "SolidCraft 0.61 (through_all2 does not support taper2)"
         )
 
+    body_name = _body_name(feature)
+    for words in texts:
+        ctx.warn(f"Info: {name}: text {words} is exported as its outline curves; it keeps its shape "
+                 "but can't be edited as text")
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs, "operation": operation,
@@ -743,7 +758,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
         **({"thin": thin} if thin else {}),
         **({"_ends_on_model": True} if ends_on_model else {}),
-        "body_name": _body_name(feature),
+        "body_name": body_name,
         "targets": [] if read_only else [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
     }
 

@@ -126,3 +126,23 @@ def component_document(components, file_id=None, name="Untitled"):
     for component in components:
         component.parentDesign = design
     return design
+
+
+def curve3d(kind, **attrs):
+    """Transient geometry, which has no entity token."""
+    return NS(objectType="adsk::core::" + kind, **attrs)
+
+
+def outline(*corners):
+    """A closed outline of straight lines."""
+    return [curve3d("Line3D", startPoint=pt(*a), endPoint=pt(*b)) for a, b in zip(corners, corners[1:] + corners[:1])]
+
+
+def rectangle(x0, y0, x1, y1):
+    return outline((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+def sketch_text(sketch, words, curves, **attrs):
+    def explode():
+        raise AssertionError("an export must not change the design")
+    return obj("SketchText", text=words, parentSketch=sketch, asCurves=lambda: list(curves), explode=explode, **attrs)
