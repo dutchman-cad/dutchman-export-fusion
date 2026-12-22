@@ -210,6 +210,31 @@ fn a_parameter_that_uses_an_unexported_one_keeps_its_value() {
 }
 
 #[test]
+fn a_name_solidcraft_does_not_know_never_reaches_it() {
+    let (written, warnings) = written_parameters(json!([
+        parameter("Turns", "user", "2ul * 3", "", 6.0),
+        parameter("Half", "user", "sin(30)", "", -0.988),
+        parameter("Rise", "user", "10 mm * sin(30 deg)", "mm", 5.0),
+        parameter("Large", "user", "1e3", "", 1000.0),
+        parameter("Decades", "user", "log(100)", "", 2.0),
+        parameter("deg", "user", "4 mm", "mm", 4.0),
+        parameter("Base", "user", "Turns * 10 mm", "mm", 60.0),
+    ]));
+    assert_eq!(
+        written,
+        [
+            json!({"name": "Turns", "expression": "6", "unit": ""}),
+            json!({"name": "Half", "expression": "-0.988", "unit": ""}),
+            json!({"name": "Rise", "expression": "10 mm * sin(30 deg)"}),
+            json!({"name": "Large", "expression": "1e3", "unit": ""}),
+            json!({"name": "Decades", "expression": "2", "unit": ""}),
+            json!({"name": "Base", "expression": "Turns * 10 mm"}),
+        ]
+    );
+    assert!(warnings.iter().any(|w| w.contains("reserves this name")));
+}
+
+#[test]
 fn extrude_offset_draft_and_targets_are_preserved() {
     let mut model = read(repo_root().join("tests/models/box.json"));
     let item = model["timeline"]

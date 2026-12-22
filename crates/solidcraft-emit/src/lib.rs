@@ -195,17 +195,50 @@ fn is_simple_expression(expr: &str) -> bool {
 }
 
 // Names that SolidCraft reads as units, constants, or functions, so no parameter can have them.
-const RESERVED_NAMES: [&str; 47] = [
+const RESERVED_NAMES: [&str; 46] = [
     "mm", "cm", "m", "um", "nm", "mil", "in", "inch", "ft", "yd", "km", "deg", "rad", "g", "kg",
-    "lb", "ml", "PI", "pi", "Pi", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh",
-    "cosh", "tanh", "sqrt", "abs", "floor", "ceil", "round", "min", "max", "if", "and", "or",
-    "not", "pow", "ln", "log", "exp", "sign", "mod",
+    "lb", "ml", "PI", "pi", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh",
+    "tanh", "sqrt", "abs", "floor", "ceil", "round", "min", "max", "if", "pow", "ln", "log",
+    "log10", "exp", "sign", "mod", "hypot", "trunc",
 ];
 
-/// The names an expression uses: its words, without the numbers.
+// The ones that surely mean the same in the source program. An expression with any other name, such
+// as another program's unit or a logarithm, is written as its value.
+const SHARED_NAMES: [&str; 16] = [
+    "mm", "cm", "m", "in", "ft", "deg", "rad", "PI", "sqrt", "abs", "floor", "ceil", "sin", "cos",
+    "tan", "exp",
+];
+
+/// The names an expression uses: its words, without the numbers. "3in" uses "in", "1e5" nothing.
 fn expression_names(expr: &str) -> impl Iterator<Item = &str> {
     expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+        .map(|word| {
+            let name = word.trim_start_matches(|c: char| c.is_ascii_digit());
+            let power = name.strip_prefix(['e', 'E']);
+            let exponent =
+                name != word && power.is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()));
+            if exponent {
+                ""
+            } else {
+                name
+            }
+        })
+        .filter(|name| !name.is_empty())
+}
+
+/// Whether SolidCraft reads an expression as the source program does.
+fn is_portable_expression(expr: &str, quantities: &HashMap<&str, Option<&str>>) -> bool {
+    let names: Vec<&str> = expression_names(expr).collect();
+    // SolidCraft takes a plain number as degrees here, and another program may take radians.
+    let turns = names.iter().any(|n| ["sin", "cos", "tan"].contains(n));
+    let states_angle = names.iter().any(|n| {
+        ["deg", "rad"].contains(n) || quantities.get(n).is_some_and(|q| *q == Some("angle"))
+    });
+    is_simple_expression(expr)
+        && (!turns || states_angle)
+        && names
+            .iter()
+            .all(|n| quantities.contains_key(n) || SHARED_NAMES.contains(n))
 }
 
 fn parameter_command(p: &Value, name: &str, expression: &str) -> Value {
@@ -227,11 +260,10 @@ fn parameter_command(p: &Value, name: &str, expression: &str) -> Value {
 /// order they were made, but an older one can use a newer one, and SolidCraft refuses the whole
 /// script at a name it doesn't know yet.
 fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Vec<String>) {
-    let mut listed: HashSet<&str> = parameters
+    let listed: HashMap<&str, Option<&str>> = parameters
         .iter()
-        .filter_map(|p| str_of(p, "name"))
+        .filter_map(|p| Some((str_of(p, "name")?, str_of(p, "quantity"))))
         .collect();
-    listed.retain(|name| !name.is_empty());
     let mut written: HashSet<&str> = HashSet::new();
     let mut waiting: Vec<(&Value, &str)> = Vec::new();
     for p in parameters {
@@ -253,8 +285,8 @@ fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Ve
         let mut later = Vec::new();
         for (p, name) in waiting {
             let expr = str_of(p, "expression").unwrap_or("");
-            if is_simple_expression(expr) {
-                if expression_names(expr).all(|n| written.contains(n) || !listed.contains(n)) {
+            if is_portable_expression(expr, &listed) {
+                if expression_names(expr).all(|n| written.contains(n) || !listed.contains_key(n)) {
                     out.push(parameter_command(p, name, expr));
                     written.insert(name);
                 } else {
