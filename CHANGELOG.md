@@ -3,6 +3,7 @@
 All notable changes to this project are listed here.
 
 ## Unreleased
+- Use measured ISO metric cylinder diameters for external 6g and 4g6g threads, and refuse unoffered classes and unmeasured pitches.
 
 - Build designs with several extrudes from model faces. Our helper sketches all had the same name, and SolidCraft stopped the whole design at the second one.
 - Keep the finished shape of a part that is hidden, has other parts below it, or has a closed inner void. It came over empty.
