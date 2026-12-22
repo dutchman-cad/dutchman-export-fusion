@@ -1068,7 +1068,7 @@ def test_iso_thread_reader_refuses_unverified_geometry(modeled):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert ('modeled full-length thread shape is unverified' if modeled else
-            'cosmetic thread designation/class') in entry['reason']
+            'whether the cylinder is a hole or a shaft') in entry['reason']
 
 
 def test_neutral_plane_draft_reader():
@@ -2070,7 +2070,7 @@ def test_unified_thread_refuses_unverified_geometry(modeled, cls, member):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert ('modeled full-length thread shape is unverified' if modeled else
-            'cosmetic thread designation/class') in entry['reason']
+            'whether the cylinder is a hole or a shaft') in entry['reason']
 
 
 @pytest.mark.parametrize('selection, reason', [

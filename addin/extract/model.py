@@ -257,6 +257,20 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # The bend the width is measured from only exists after the feature.
                     features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
                 entry.pop("_width", None)
+                if "_thread" in entry:
+                    rows = features.settle_thread(finished("the size of its cylinder"), entry)
+                    # What a pattern or mirror of this thread repeats.
+                    ctx.split_steps[name] = [row["name"] for row in rows]
+                    if not rows:
+                        ctx.warn(f"Info: {name}: the cylinder already has the size of the thread, so it "
+                                 "changes no shape; skipped")
+                        n -= 1
+                        continue
+                    entry, *others = rows
+                    timeline.append(entry)
+                    timeline.extend(others)
+                    done.append((tobj, entity, entry))
+                    continue
                 check = entry.pop("_pattern", None)
                 others = []
                 if check and suppressed and check["needs_proof"]:

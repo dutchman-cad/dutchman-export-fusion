@@ -180,10 +180,9 @@ features. They aren't carried over, and a warning names each one.
 This is a first version. It has been exercised against hand-written models and recorded
 inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
 
-Cosmetic external ISO metric threads export through a verified cylinder resize.
-Modeled threads receive a named refusal for both full-length and partial extents
-until their geometry matches Fusion. ANSI Unified cosmetic threads also remain
-refused because their cylinder diameters are unverified.
+Cosmetic threads of every standard export as a resize of the cylinder (a shaft
+or a hole) by the amount Fusion resized it. Modeled threads receive a named refusal for both
+full-length and partial extents until their geometry matches Fusion.
 
 Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
 SolidCraft as explicit planes unless they are origin planes.
@@ -229,16 +228,11 @@ See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, 
 
 ## Fusion threads
 
-ThreadFeature exports use Fusion's input cylindrical faces. Cosmetic ISO metric
-threads resize an external cylinder to the midpoint of its ISO 965-1 major-diameter
-tolerance zone with `solid.offset_face`. Supported external classes use grades
-4, 6, or 8 with positions e, f, g, or h. Unparseable designations and unsupported
-classes receive named refusals; no nominal size is substituted. Cosmetic annotation metadata is not emitted.
-Modeled threads are refused for both full-length and partial extents because
-their shape differs from Fusion.
+A cosmetic thread resizes its cylinder. We measure the radius just before and just after the
+step and export the difference as `solid.offset_face`. That works for every standard and class. The thread's annotation data isn't carried over. Modeled threads are refused for
+both full-length and partial extents, because their shape differs from Fusion.
 The live probe confirms the high/low end and offset mapping
-([measurements and limits](docs/fusion-partial-thread.md)). Two-part tolerance
-classes use the second part for major diameter.
+([measurements and limits](docs/fusion-partial-thread.md)).
 
 Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
 accept evaluated face or vertex points, without a surface offset. Symmetric

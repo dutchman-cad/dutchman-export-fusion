@@ -8,27 +8,27 @@ them for those features.
 
 ## Cosmetic threads
 
-Fusion resizes the whole cylindrical face to the class major diameter, even
-when the thread length is partial. SolidCraft's cosmetic `solid.thread` only
-records metadata and leaves the shape unchanged. The Fusion reader therefore
-exports a cosmetic thread as `offset_faces`, using the class diameter minus the
-source diameter, divided by two. This preserves shape but does not create
-SolidCraft thread annotation metadata.
+Fusion resizes the whole cylindrical face to the size of the thread's class, even
+when the thread length is partial: a shaft to its major diameter, a hole to its
+minor diameter. SolidCraft's cosmetic `solid.thread` only records metadata and
+leaves the shape unchanged. The Fusion reader therefore exports a cosmetic thread
+as `offset_faces`. This preserves shape but does not create SolidCraft thread
+annotation metadata.
 
-`addin/extract/thread_table.py` calculates the external major-diameter zone
-from ISO 965-1. With nominal diameter d and pitch P in mm, es is
-−(50 + 11P), −(30 + 11P), −(15 + 11P), or zero µm for e, f, g, or h.
-Grade-6 Td is 180P^(2/3) − 3.15/√P µm; grades 4 and 8 use factors
-0.63 and 1.6. Values use ISO R40 preferred-number rounding followed by
-whole-micrometre rounding (halfway integers round to even). The exported
-diameter is d + (es − Td/2)/1000, the middle of the tolerance zone.
+The amount is measured, not looked up. The reader takes the radius of each selected
+cylinder just before the step and again just after it, and exports the difference.
+So every standard, designation, and class works, and so do several holes in one
+thread feature: holes that change by the same amount share a step, and others get
+one of their own. A cylinder that already has the size of its thread needs no step.
 
-For M20x2.5 6g, es = −42 µm and Td = 335 µm give limits 19.958 and
-19.623 mm. Their midpoint is 19.7905 mm (radius 9.89525 mm, displayed by
-Fusion as 9.8953 mm), matching the supplied live probe. Table regression
-expectations cover pitches 0.5 through 3 mm. Other dimensions use the same
-system. The full-length live Fusion probes below use nominal-diameter cylinders
-40 mm long. Regression tests check the resized radius and cylinder volume.
+These are refused by name:
+
+- a resized cylinder that isn't on the axis of the selected one
+- a cylinder that doesn't say whether it is a hole or a shaft
+- a thread in a linked design, whose timeline isn't rolled
+- a suppressed thread, which has nothing to measure
+
+Full-length live Fusion probes, on cylinders of the nominal diameter, 40 mm long:
 
 | Designation | Class | Face radius (mm) | Body volume (mm³) |
 | --- | --- | --- | --- |
@@ -36,22 +36,6 @@ system. The full-length live Fusion probes below use nominal-diameter cylinders
 | M10x1.5 | 6g | 4.925000 | 3048.0517 |
 | M12x1.75 | 4g6g | 5.916750 | 4399.2263 |
 | M20x2.5 | 6g | 9.895250 | 12304.4840 |
-
-In a two-part class such as `4g6g`, the first part controls pitch diameter.
-The second part controls major diameter: `6g` gives 11.8335 mm for M12x1.75.
-
-Only explicit metric designations containing nominal diameter and pitch are
-parsed, for example `M20x2.5`. Unsupported standards, classes outside external
-4/6/8 e/f/g/h, and unparseable designations receive named refusals. Internal
-cylinders, unknown face orientation, and selections of several faces are also
-refused. There is no nominal-diameter fallback.
-
-For the supplied cylinder of diameter 20 mm, Z 0 to 40, length 15 mm, and offset
-5 mm, the resized cylinder has volume 12304.4840 mm³ and three faces. Its centre
-of mass remains Z 20 mm. The previous nominal cylinder had volume 12566.3706 mm³.
-The separate short cosmetic probe reported 1524.026 versus 1570.796 mm³ and
-area 771.30 versus 785.40 mm². Its designation and class dimensions are not
-specified here, so it does not establish another supported table row.
 
 ## Modeled threads
 

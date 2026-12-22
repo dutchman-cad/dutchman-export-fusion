@@ -2280,28 +2280,65 @@ def extract_thread(feature, tid, name, suppressed, ctx):
         raise Unsupported(f'ThreadFeature {name}: modeled full-length thread shape is unverified '
                           '(M10x1.5 6g volume +0.63%; area -2.3% versus Fusion)')
 
-    # Cosmetic solid.thread is metadata only. Fusion resizes the entire cylinder,
-    # even for a partial thread. Use the verified class diameter, never nominal.
-    from .thread_table import major_diameter
-    diameter = major_diameter(standard, p['designation'], str(cls))
-    if diameter is None:
-        raise Unsupported(f'ThreadFeature {name}: cosmetic thread designation/class is not in '
-                          f'the supported ISO 965-1 external major-diameter system: {p["designation"]} / {cls}')
-    if len(faces) != 1:
-        raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs one cylindrical face')
-    face = faces[0]
-    if getattr(face, 'isParamReversed', None) is not False:
-        raise Unsupported(f'ThreadFeature {name}: cosmetic resize needs a verified external cylinder')
-    import math
-    try:
-        radius = units.cm_to_mm(face.geometry.radius)
-    except (AttributeError, TypeError, ValueError):
-        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
-    if not math.isfinite(radius) or radius <= 0:
-        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder radius is unavailable')
+    # Cosmetic solid.thread is metadata only. Fusion resizes the entire cylinder, even for a
+    # partial thread, and settle_thread measures by how much once the step is done.
+    if suppressed:
+        raise Unsupported(f'ThreadFeature {name}: a suppressed thread has no resized cylinder to measure')
+    if getattr(ctx, 'read_only', False):
+        raise Unsupported(f'ThreadFeature {name}: a linked design can only be read at its end, where '
+                          'the cylinder already has its new size')
     return dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
-                faces=[picks[0]['point']], distance_mm=diameter / 2 - radius)
+                faces=[pick['point'] for pick in picks], distance_mm=None,
+                _thread=[_thread_cylinder(face, name) for face in faces])
 
+
+def _thread_faces(feature):
+    faces = getattr(feature, 'inputCylindricalFaces', None)
+    return items(getattr(feature, 'threadedFaces', None) if faces is None else faces)
+
+
+def _thread_cylinder(face, name):
+    """The cylinder's radius in mm, whether it is a hole, a point on its axis in mm, and the axis."""
+    inside = getattr(face, 'isParamReversed', None)
+    if not isinstance(inside, bool):
+        raise Unsupported(f"ThreadFeature {name}: Fusion doesn't say whether the cylinder is a hole or a shaft")
+    try:
+        cylinder = face.geometry
+        radius = units.cm_to_mm(cylinder.radius)
+        origin, axis = units.point3_mm(cylinder.origin), geometry.normalize(units.vector3(cylinder.axis))
+    except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder size is unavailable') from None
+    if not math.isfinite(radius) or radius <= 0:
+        raise Unsupported(f'ThreadFeature {name}: cosmetic cylinder size is unavailable')
+    return radius, inside, origin, axis
+
+
+def settle_thread(feature, entry):
+    """Size a cosmetic thread from the cylinders Fusion made, read just after the step. No table of
+    classes is needed, so this holds for every standard. Returns the rows it takes, one per amount;
+    none when every cylinder already had the size of its thread."""
+    name, before = entry['name'], entry.pop('_thread')
+    faces = _thread_faces(feature)
+    if len(faces) != len(before) or any(type_name(face.geometry) != 'Cylinder' for face in faces):
+        raise Unsupported(f"ThreadFeature {name}: Fusion doesn't give the cylinders it resized")
+    amounts = {}
+    for point, old, face in zip(entry['faces'], before, faces):
+        new = _thread_cylinder(face, name)
+        apart = [b - a for a, b in zip(old[2], new[2])]
+        along = geometry.dot(apart, old[3])
+        if (old[1] != new[1] or abs(abs(geometry.dot(old[3], new[3])) - 1) > 1e-9
+                or math.dist(apart, [along * v for v in old[3]]) > 1e-4):
+            raise Unsupported(f'ThreadFeature {name}: a resized cylinder is not on the axis of the selected one')
+        # A face moves outward from the material: a shaft grows, a hole gets smaller.
+        amount = old[0] - new[0] if old[1] else new[0] - old[0]
+        if abs(amount) > 1e-6:
+            amounts.setdefault(round(amount, 7), []).append((point, amount))
+    rows = []
+    for moved in amounts.values():
+        number = len(rows) + 1
+        rows.append({**entry, 'faces': [point for point, _ in moved], 'distance_mm': moved[0][1],
+                     **({'id': f"{entry['id']}_{number}", 'name': f'{name} ({number})'} if rows else {})})
+    return rows
 
 
 def extract_coil(feature, tid, name, suppressed, ctx):
