@@ -172,18 +172,33 @@ def extract_assembly(app, design):
             documents[did] = dict(schema=MODEL_SCHEMA, source={}, units='mm',
                 parameters=[], timeline=history, bodies=[],
                 warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
+        part = documents[did]
+        if not read_only and not part['timeline'] and items(getattr(component, 'bRepBodies', None)):
+            # A component mirror gives its copy bodies without any feature in that component.
+            # Its shape has no other source, so a part without steps would come out empty.
+            from .common import Context
+            from .features import extract_base
+            try:
+                part['timeline'] = [extract_base(SimpleNamespace(bodies=component.bRepBodies,
+                    parentComponent=component), 'stored', str(component.name), False, Context())]
+                part['warnings'].append(f'{component.name}: no feature of its own makes its bodies; kept as stored geometry')
+            except Exception as exc:
+                part['warnings'].append(f'{component.name}: no feature of its own makes its bodies, and their shape could not be exported: {exc}; it is left empty')
         documents[did]['source']['document'] = str(component.name)
         if read_only:
             documents[did]['source']['linked'] = True
             stopped = next((item for item in documents[did]['timeline']
                             if item.get('kind') == 'unsupported' and not item.get('suppressed')), None)
-            if key in unreadable or stopped:
+            # A linked part can get its bodies from a component mirror: no steps, nothing refused.
+            stepless = not documents[did]['timeline'] and bool(items(getattr(component, 'bRepBodies', None)))
+            if key in unreadable or stopped or stepless:
                 from .common import Context
                 from .bodies import extract_bodies
                 from .features import extract_meshes
                 ctx = Context()
                 reason = (f"{stopped['name']}: {stopped.get('reason', 'unreadable feature')}"
-                          if stopped else 'source design could not be read')
+                          if stopped else 'source design could not be read' if key in unreadable
+                          else 'no feature of its own makes its bodies')
                 history = []
                 try:
                     history = [export_linked_shape(design, component)]
@@ -321,9 +336,10 @@ def export_linked_shape(host, component):
         for body in bodies:
             try:
                 copied = adsk.fusion.TemporaryBRepManager.get().copy(native(body))
-                stored = (isolated.bRepBodies.add(copied, base) if base
-                          else isolated.bRepBodies.add(copied))
-                stored.name = str(body.name)
+                if base:
+                    isolated.bRepBodies.add(copied, base)
+                else:
+                    isolated.bRepBodies.add(copied)
                 names.append(str(body.name))
             except Exception as exc:
                 failures.append(f"{getattr(body, 'name', 'Body')}: body unreadable: {exc}")
@@ -332,6 +348,15 @@ def export_linked_shape(host, component):
         if base:
             base.finishEdit()
             base = None
+        # Fusion drops a name given during the edit, and it changes one that another body
+        # still has. So free every default name first, then give the real ones.
+        copies = items(isolated.bRepBodies)
+        if len(copies) != len(names):
+            raise ValueError(f'{len(names)} bodies copied, {len(copies)} found')
+        for index, copy in enumerate(copies):
+            copy.name = f'dutchman-{index}'
+        for copy, name in zip(copies, names):
+            copy.name = name
         with tempfile.TemporaryDirectory(prefix='linked-step-') as directory:
             path = os.path.join(directory, 'shape.step')
             manager = host.exportManager

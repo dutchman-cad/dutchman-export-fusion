@@ -97,6 +97,32 @@ def test_component_mirror_exports_evaluated_occurrences(separate_component):
     assert all(part['bodies'] for part in model['assembly']['documents'].values())
 
 
+@pytest.mark.parametrize('readable', [True, False])
+def test_mirrored_component_without_steps_keeps_its_shape(monkeypatch, readable):
+    from extract import features
+    design, leaf = assembly_design()
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    mirrored = copy.deepcopy(leaf)
+    mirrored.name, mirrored.entityToken = 'Mirrored', 'mirrored'
+    design.allComponents.append(mirrored)
+    design.rootComponent.occurrences[1].component = mirrored
+    mirror = fakes.obj('MirrorFeature', inputEntities=[fakes.obj('Occurrence', component=leaf)])
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(mirror, 'MirrorComponents')])
+    asked = []
+
+    def stored(feature, tid, name, suppressed, ctx):
+        asked.append(feature.parentComponent.name)
+        if not readable:
+            raise ValueError('STEP export failed')
+        return dict(id=tid, name=name, kind='empty_base', suppressed=suppressed)
+    monkeypatch.setattr(features, 'extract_base', stored)
+    model = extract_design(fakes.fake_app(), design)
+    part = next(d for d in model['assembly']['documents'].values() if d['source']['document'] == 'Mirrored')
+    assert asked == ['Mirrored']
+    assert [item['id'] for item in part['timeline']] == (['stored'] if readable else [])
+    assert ('kept as stored geometry' if readable else 'it is left empty') in part['warnings'][-1]
+
+
 def test_mixed_component_body_mirror_still_refused():
     design, leaf = assembly_design()
     mirror = fakes.obj('MirrorFeature', parentComponent=leaf,
@@ -930,8 +956,13 @@ def test_linked_shape_copies_native_bodies_once_and_cleans_host(monkeypatch, tmp
             result = NS(name=body.name)
             self.append(result)
             return result
+
+    def finish():
+        # Real Fusion gives the new bodies default names here, whatever was set before.
+        for index, body in enumerate(isolated.bRepBodies):
+            body.name = f'Body{index + 1}'
     isolated = NS(bRepBodies=Bodies(), features=NS(baseFeatures=NS(
-        add=lambda: NS(startEdit=lambda: None, finishEdit=lambda: None))))
+        add=lambda: NS(startEdit=lambda: None, finishEdit=finish))))
     class Manager:
         def createSTEPExportOptions(self, path, component):
             assert component is isolated
