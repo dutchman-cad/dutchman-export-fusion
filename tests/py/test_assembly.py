@@ -891,3 +891,179 @@ def test_mirror_proxy_uses_native_component_owner():
     assert part['timeline'][-1]['kind'] == 'mirror'
     assert not any('ownership is unavailable' in warning for warning in model['warnings'])
     validate(model)
+
+
+# Joints inside a component. Fusion's lengths are in cm, the model's in mm.
+
+STILL = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+# A quarter turn about Z, then a move by (100, 20, 30) mm: (x, y, z) -> (100 - y, 20 + x, 30 + z).
+TURN_Z = [0, -1, 0, 10, 1, 0, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1]
+# A quarter turn about X, then a move by (5, 0, 0) mm: (x, y, z) -> (5 + x, -z, y).
+TURN_X = [1, 0, 0, .5, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1]
+MIRROR = [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+
+def at(name, component, values=STILL, **flags):
+    placed = occurrence(name, component, **flags)
+    placed.transform2 = NS(asArray=lambda: values)
+    return placed
+
+
+def frame_with_hinge(as_built=False):
+    """A component Frame with two blocks, and a hinge between them at (10, 20, 30) mm in Frame."""
+    design, leaf = assembly_design()
+    frame = NS(name='Frame', entityToken='frame', bRepBodies=[], occurrences=[
+        at('Block:1', leaf), at('Block:2', leaf)])
+    limits = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True, minimumValue=0, maximumValue=0)
+    sides = [NS(origin=fakes.pt(1, 2, 3), primaryAxisVector=fakes.pt(0, 0, 1),
+                secondaryAxisVector=fakes.pt(1, 0, 0)) for _ in range(2)]
+    hinge = NS(name='Hinge', jointMotion=NS(jointType=1, rotationLimits=limits, rotationValue=0),
+               occurrenceOne=frame.occurrences[0], occurrenceTwo=frame.occurrences[1],
+               geometry=sides[0], geometryOrOriginOne=sides[0], geometryOrOriginTwo=sides[1],
+               isFlipped=False, offset=NS(value=0), angle=NS(value=0))
+    setattr(frame, 'asBuiltJoints' if as_built else 'joints', [hinge])
+    return design, leaf, frame, hinge
+
+
+def exported(design):
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['assembly'].get('joints', []), model['warnings']
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_joint_in_a_moved_and_turned_component(as_built):
+    design, _, frame, _ = frame_with_hinge(as_built)
+    design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
+    joints, notes = exported(design)
+    assert notes == []
+    assert [j['name'] for j in joints] == ['Frame:1/Hinge']
+    # (10, 20, 30) -> (100 - 20, 20 + 10, 30 + 30), X -> Y, and Z stays.
+    assert joints[0]['a'] == dict(occurrence='Frame:1/Block:2', point=[80, 30, 60], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints[0]['b'] == dict(occurrence='Frame:1/Block:1', point=[80, 30, 60], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints[0]['as_built'] is as_built
+    assert joints[0]['limits'] == [[0, 0]]
+
+
+def test_a_joint_in_a_component_placed_twice():
+    design, _, frame, _ = frame_with_hinge()
+    design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
+    joints, notes = exported(design)
+    assert notes == []
+    assert [(j['name'], j['a']['occurrence'], j['b']['occurrence']) for j in joints] == [
+        ('Frame:1/Hinge', 'Frame:1/Block:2', 'Frame:1/Block:1'),
+        ('Frame:2/Hinge', 'Frame:2/Block:2', 'Frame:2/Block:1')]
+    assert [j['a']['point'] for j in joints] == [[10, 20, 30], [80, 30, 60]]
+    assert [j['a']['x'] for j in joints] == [[1, 0, 0], [0, 1, 0]]
+
+
+def test_joint_names_stay_unique():
+    design, _, frame, hinge = frame_with_hinge()
+    frame.joints = [hinge, copy.copy(hinge)]
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    assert [j['name'] for j in exported(design)[0]] == ['Frame:1/Hinge', 'Frame:1/Hinge (2)']
+
+
+def test_a_joint_two_levels_down():
+    design, _, frame, _ = frame_with_hinge()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Frame:1', frame, TURN_X)])
+    design.rootComponent.occurrences = [at('Outer:1', outer, TURN_Z)]
+    joints, notes = exported(design)
+    assert notes == []
+    assert [j['name'] for j in joints] == ['Outer:1/Frame:1/Hinge']
+    # The inner placement first: (10, 20, 30) -> (15, -30, 20), X stays, and Z -> -Y.
+    # Then the outer one: (15, -30, 20) -> (130, 35, 50), X -> Y, and -Y -> X.
+    # In the other order the point would be (85, -60, 30).
+    for side, block in (('a', 'Block:2'), ('b', 'Block:1')):
+        assert joints[0][side] == dict(occurrence=f'Outer:1/Frame:1/{block}',
+                                       point=[130, 35, 50], z=[1, 0, 0], x=[0, 1, 0])
+
+
+def test_a_joint_side_deeper_than_its_component():
+    design, leaf, frame, hinge = frame_with_hinge()
+    arm = NS(name='Arm', entityToken='arm', bRepBodies=[], occurrences=[at('Block:1', leaf)])
+    frame.occurrences.append(at('Arm:1', arm))
+    hinge.occurrenceOne = NS(name='Block:1', component=leaf, assemblyContext=frame.occurrences[2])
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    joints, notes = exported(design)
+    assert notes == []
+    assert joints[0]['b']['occurrence'] == 'Frame:1/Arm:1/Block:1'
+
+
+def test_a_joint_side_on_a_subassembly_uses_its_own_geometry():
+    design, leaf, frame, hinge = frame_with_hinge()
+    arm = copy.copy(leaf)
+    arm.name, arm.entityToken, arm.occurrences = 'Arm', 'arm', [at('Block:1', leaf)]
+    arm.bRepBodies = [fakes.obj('BRepBody', name='Bar')]
+    frame.occurrences.append(at('Arm:1', arm))
+    hinge.occurrenceOne = frame.occurrences[2]
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    joints, _ = exported(design)
+    assert joints[0]['b']['occurrence'] == 'Frame:1/Arm:1/Arm geometry'
+
+
+def test_a_joint_in_a_mirrored_placement_is_refused():
+    design, _, frame, _ = frame_with_hinge()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Frame:1', frame)])
+    design.rootComponent.occurrences = [
+        at('Frame:1', frame), at('Frame:2', frame, MIRROR), at('Outer:1', outer, MIRROR)]
+    joints, notes = exported(design)
+    assert [j['name'] for j in joints] == ['Frame:1/Hinge']  # the placement that isn't mirrored
+    assert notes == ['Info: Frame:2/Hinge: mirrored placement: Frame:2; skipped',
+                     'Info: Outer:1/Frame:1/Hinge: mirrored placement: Outer:1; skipped']
+
+
+def test_a_joint_side_that_cannot_be_placed_is_refused():
+    def refusal(change):
+        design, leaf, frame, hinge = frame_with_hinge()
+        change(leaf, frame, hinge)
+        design.rootComponent.occurrences = [at('Frame:1', frame)]
+        joints, notes = exported(design)
+        assert joints == []
+        return [note for note in notes if 'Hinge' in note]
+
+    def mirrored(leaf, frame, hinge):
+        frame.occurrences[0].transform2 = NS(asArray=lambda: MIRROR)
+    assert refusal(mirrored) == ['Info: Frame:1/Hinge: mirrored placement: Frame:1/Block:1; skipped']
+
+    def unreadable(leaf, frame, hinge):
+        frame.occurrences[0].transform2 = NS(asArray=lambda: [2] + STILL[1:])
+    assert refusal(unreadable) == ['Info: Frame:1/Hinge: placement was not exported '
+                                   '(occurrence transform is not rigid): Frame:1/Block:1; skipped']
+
+    def suppressed(leaf, frame, hinge):
+        frame.occurrences[0].isSuppressed = True
+    assert refusal(suppressed) == ['Info: Frame:1/Hinge: suppressed placement: Frame:1/Block:1; skipped']
+
+    def absent(leaf, frame, hinge):
+        hinge.occurrenceTwo = at('Block:9', leaf)
+    assert refusal(absent) == ['Info: Frame:1/Hinge: missing occurrence: Frame:1/Block:9; skipped']
+
+    def without(leaf, frame, hinge):
+        hinge.occurrenceOne = None
+    assert refusal(without) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                'missing occurrence: the joint has no occurrenceOne; skipped']
+
+    def subassembly(leaf, frame, hinge):
+        pair = NS(name='Pair', entityToken='pair', bRepBodies=[],
+                  occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
+        frame.occurrences.append(at('Pair:1', pair))
+        hinge.occurrenceOne = frame.occurrences[2]
+    assert refusal(subassembly) == [
+        'Info: Frame:1/Hinge: cannot be tied to one placed part, the subassembly has no geometry '
+        'of its own: Frame:1/Pair:1; skipped']
+
+    def twins(leaf, frame, hinge):
+        frame.occurrences[1].name = 'Block:1'
+    assert refusal(twins) == [
+        'Info: Frame:1/Hinge: cannot be tied to one placed part, two occurrences share the name: '
+        'Frame:1/Block:1; skipped']
+
+
+def test_a_joint_in_a_component_keeps_the_parallel_axes_check():
+    design, _, frame, hinge = frame_with_hinge()
+    hinge.geometryOrOriginOne.primaryAxisVector = fakes.pt(0, 1, 0)
+    design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
+    joints, notes = exported(design)
+    assert joints == []
+    assert len(notes) == 1 and 'joint axes are not parallel where the parts stand' in notes[0]

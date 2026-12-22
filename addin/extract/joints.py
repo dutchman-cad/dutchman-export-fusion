@@ -56,6 +56,26 @@ def origin(geometry, occurrence):
     return dict(occurrence=str(required(occurrence, 'name')), point=point, z=z, x=x)
 
 
+def side_path(joint, member):
+    """The names of a joint side's occurrence, from the component that owns the joint down to it."""
+    occurrence = getattr(joint, member, None)
+    if occurrence is None:
+        raise ValueError(f'missing occurrence: the joint has no {member}')
+    names = []
+    while occurrence is not None:
+        names.insert(0, str(required(occurrence, 'name')))
+        occurrence = getattr(occurrence, 'assemblyContext', None)
+    return tuple(names)
+
+
+def place(frame, matrix):
+    """A joint frame moved by a rigid row-major 3x4 placement in mm."""
+    def turned(v):
+        return [sum(matrix[r*4+k] * v[k] for k in range(3)) + 0.0 for r in range(3)]
+    return dict(frame, point=[p + matrix[r*4+3] for r, p in enumerate(turned(frame['point']))],
+                z=turned(frame['z']), x=turned(frame['x']))
+
+
 def _dot(a, b):
     return sum(p*q for p, q in zip(a, b))
 

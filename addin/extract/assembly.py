@@ -8,6 +8,10 @@ CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoin
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
+class MirroredPlacement(ValueError):
+    """An occurrence transform that reflects its component."""
+
+
 def matrix_mm(matrix):
     values = [float(v) for v in matrix.asArray()]
     if len(values) != 16 or not all(math.isfinite(v) for v in values):
@@ -22,10 +26,16 @@ def matrix_mm(matrix):
                 raise ValueError("occurrence transform is not rigid")
     a, b, c, _, d, e, f, _, g, h, i = values[:11]
     if abs(a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g)-1) > 1e-7:
-        raise ValueError("occurrence transform is reflected")
+        raise MirroredPlacement("occurrence transform is reflected")
     for i in (3, 7, 11):
         values[i] *= 10
     return values[:12]
+
+
+def compose(parent, child):
+    """The row-major 3x4 placement of `child`, stated in `parent`, seen from outside `parent`."""
+    return [sum(parent[r*4+k] * child[k*4+c] for k in range(3)) + (parent[r*4+3] if c == 3 else 0)
+            for r in range(3) for c in range(4)]
 
 
 def _suppressed(occurrence):
@@ -205,22 +215,31 @@ def extract_assembly(app, design):
 
     inspected = set()
     joints = []
+    # The model states joints for the top design only. A joint inside a component is read once, in
+    # that component's space, and written once for every place where the component stands.
+    component_joints = {}  # component key -> [(joint row, {side: occurrence names below the component})]
+    placements = []        # (component key, occurrence names from the top, matrix to the top or None)
+    placed = {}            # occurrence names from the top -> (name of its own part or None, refusal or None)
 
     def inspect(component):
         key = component_key(component)
         if key in inspected:
             return
         inspected.add(key)
-        from .joints import extract_joint
+        from .joints import extract_joint, side_path
         for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
                 try:
                     if getattr(joint, 'isSuppressed', False):
                         notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
                         continue
-                    if component is not root:
-                        raise ValueError('nested-component joint frames require placement context')
-                    joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
+                    as_built = collection == 'asBuiltJoints'
+                    if component is root:
+                        joints.append(extract_joint(joint, as_built))
+                        continue
+                    # Side `a` is Fusion's second occurrence, as in extract_joint.
+                    sides = dict(a=side_path(joint, 'occurrenceTwo'), b=side_path(joint, 'occurrenceOne'))
+                    component_joints.setdefault(key, []).append((extract_joint(joint, as_built), sides))
                 except Exception as exc:
                     notes.append(f"Info: {component.name}/{joint.name}: origin frames, limits and offsets: {exc}; skipped")
         for joint_origin in items(getattr(component, 'jointOrigins', None)):
@@ -236,12 +255,24 @@ def extract_assembly(app, design):
     # placement and joint is read first, and the parts afterwards.
     parts = []
 
-    def contents(component, ancestry, nested_in=False):
+    def unplaced(component, path, ancestry):
+        """Name the joints below a placement that could not be exported, so each is refused aloud."""
+        key = component_key(component)
+        if key in ancestry:
+            return
+        inspect(component)
+        placements.append((key, path, None))
+        for occurrence in items(getattr(component, 'occurrences', None)):
+            unplaced(occurrence.component, path + (str(occurrence.name),), ancestry | {key})
+
+    def contents(component, ancestry, nested_in=False, path=(), world=IDENTITY):
         key = component_key(component)
         if key in ancestry:
             raise ValueError(f"{component.name}: cyclic component hierarchy")
         source_design(component)
         inspect(component)
+        if path:
+            placements.append((key, path, world))
         rows = []
         for occurrence in items(getattr(component, 'occurrences', None)):
             row = dict(name=str(occurrence.name),
@@ -250,10 +281,15 @@ def extract_assembly(app, design):
                        # Fusion has no isGrounded for a sub-component occurrence; only the top level can be.
                        grounded=False if nested_in else bool(occurrence.isGrounded))
             rows.append(row)
+            here, mark = path + (row['name'],), len(placements)
+            refusal = 'suppressed placement' if row['suppressed'] else None
+            if here in placed:
+                refusal = 'cannot be tied to one placed part, two occurrences share the name'
+            own_part = None
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
-                nested = contents(child, ancestry | {key}, True)
+                nested = contents(child, ancestry | {key}, True, here, compose(world, row['matrix_mm']))
                 has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None))) or bool(items(getattr(child, 'meshBodies', None)))
                 if nested:
                     row['children'] = nested
@@ -262,14 +298,57 @@ def extract_assembly(app, design):
                                    suppressed=False, visible=True, grounded=False)
                         row['children'].insert(0, own)
                         parts.append((occurrence, own, child))
+                        own_part = '/'.join(here + (own['name'],))
                 else:
                     parts.append((occurrence, row, child))
+                    own_part = '/'.join(here)
             except Exception as exc:
                 rows.remove(row)
                 refusals.append(f"{component.name}/Occurrence {occurrence.name}: {exc}; left native")
+                refusal = ('mirrored placement' if isinstance(exc, MirroredPlacement)
+                           else f'placement was not exported ({exc})')
+                del placements[mark:]
+                try:
+                    unplaced(occurrence.component, here, ancestry | {key})
+                except Exception:
+                    pass  # the component itself cannot be read; the refusal above names it
+            placed[here] = (own_part, refusal)
         return rows
 
+    def placed_part(path):
+        """The exported name of the one part that stands at `path`, or the reason there is none."""
+        for depth in range(1, len(path) + 1):
+            name = '/'.join(path[:depth])
+            if path[:depth] not in placed:
+                raise ValueError(f'missing occurrence: {name}')
+            part, refusal = placed[path[:depth]]
+            if refusal:
+                raise ValueError(f'{refusal}: {name}')
+        if part is None:
+            raise ValueError(f'cannot be tied to one placed part, the subassembly has no geometry of its own: {name}')
+        return part
+
+    def place_joints():
+        from .joints import place
+        used = {row['name'] for row in joints}
+        for key, path, world in placements:
+            for row, sides in component_joints.get(key, []):
+                base = '/'.join(path + (row['name'],))
+                try:
+                    ends = {side: placed_part(path + below) for side, below in sides.items()}
+                except ValueError as exc:
+                    notes.append(f"Info: {base}: {exc}; skipped")
+                    continue
+                name, number = base, 1
+                while name in used:
+                    number += 1
+                    name = f'{base} ({number})'
+                used.add(name)
+                joints.append(dict(row, name=name, **{
+                    side: dict(place(row[side], world), occurrence=part) for side, part in ends.items()}))
+
     occurrences = contents(root, set())
+    place_joints()
     for occurrence, row, child in parts:
         try:
             row['document'] = definition(child)
