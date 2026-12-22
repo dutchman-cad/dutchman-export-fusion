@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.
+- Measure an offset from a target or start object the way Fusion does, outward from the object. The exported extrude was too long or too short when the object faced the sketch.
+- Put the two distances of a chamfer, or its distance and angle, on the right faces. They came out swapped for about half of all edges.
 - The copied list no longer starts with an invisible character on Windows.
 - Copy the export list on Windows when a body or feature name has a symbol, an emoji, or another character outside the Windows code page; the copy failed with "'charmap' codec can't encode characters".
 - Preserve mesh body names and hide hidden meshes in parts and assemblies using named OBJ imports.
