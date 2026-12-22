@@ -168,6 +168,18 @@ def extract_assembly(app, design):
             documents[did] = dict(schema=MODEL_SCHEMA, source={}, units='mm',
                 parameters=[], timeline=history, bodies=[],
                 warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
+        part = documents[did]
+        if not read_only and not part['timeline'] and items(getattr(component, 'bRepBodies', None)):
+            # A component mirror gives its copy bodies without any feature in that component.
+            # Its shape has no other source, so a part without steps would come out empty.
+            from .common import Context
+            from .features import extract_base
+            try:
+                part['timeline'] = [extract_base(SimpleNamespace(bodies=component.bRepBodies,
+                    parentComponent=component), 'stored', str(component.name), False, Context())]
+                part['warnings'].append(f'{component.name}: no feature of its own makes its bodies; kept as stored geometry')
+            except Exception as exc:
+                part['warnings'].append(f'{component.name}: no feature of its own makes its bodies, and their shape could not be exported: {exc}; it is left empty')
         documents[did]['source']['document'] = str(component.name)
         if read_only:
             documents[did]['source']['linked'] = True
