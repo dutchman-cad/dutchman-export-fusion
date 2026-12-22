@@ -1079,20 +1079,24 @@ def test_a_joint_side_that_cannot_be_placed_is_refused():
 
     def mirrored(leaf, frame, hinge):
         frame.occurrences[0].transform2 = NS(asArray=lambda: MIRROR)
-    assert refusal(mirrored) == ['Info: Frame:1/Hinge: mirrored placement: Frame:1/Block:1; skipped']
+    assert refusal(mirrored) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'mirrored placement: Frame:1/Block:1; skipped']
 
     def unreadable(leaf, frame, hinge):
         frame.occurrences[0].transform2 = NS(asArray=lambda: [2] + STILL[1:])
-    assert refusal(unreadable) == ['Info: Frame:1/Hinge: placement was not exported '
+    assert refusal(unreadable) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'placement was not exported '
                                    '(occurrence transform is not rigid): Frame:1/Block:1; skipped']
 
     def suppressed(leaf, frame, hinge):
         frame.occurrences[0].isSuppressed = True
-    assert refusal(suppressed) == ['Info: Frame:1/Hinge: suppressed placement: Frame:1/Block:1; skipped']
+    assert refusal(suppressed) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'suppressed placement: Frame:1/Block:1; skipped']
 
     def absent(leaf, frame, hinge):
         hinge.occurrenceTwo = at('Block:9', leaf)
-    assert refusal(absent) == ['Info: Frame:1/Hinge: missing occurrence: Frame:1/Block:9; skipped']
+    assert refusal(absent) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+                                 'missing occurrence: Frame:1/Block:9; skipped']
 
     def without(leaf, frame, hinge):
         hinge.occurrenceOne = None
@@ -1111,8 +1115,8 @@ def test_a_joint_side_that_cannot_be_placed_is_refused():
     def twins(leaf, frame, hinge):
         frame.occurrences[1].name = 'Block:1'
     assert refusal(twins) == [
-        'Info: Frame:1/Hinge: cannot be tied to one placed part, two occurrences share the name: '
-        'Frame:1/Block:1; skipped']
+        'Info: Frame/Hinge: origin frames, limits and offsets: cannot be tied to one placed part, '
+        'two occurrences share the name: Frame:1/Block:1; skipped']
 
 
 def test_a_joint_in_a_component_keeps_the_parallel_axes_check():
@@ -1528,6 +1532,30 @@ def test_axes_that_fit_two_spaces_are_refused():
     assert notes == []
     assert joints[0]['a']['z'] == pytest.approx([1, 0, 0])
     assert 'joint axes are not parallel' in refused(export(0), 'Frame:1/Hinge')
+
+
+def test_a_top_design_hinge_between_equally_turned_parts():
+    # What Fusion gives for two parts turned the same way: the circle the hinge sits on faces along the
+    # parts' own Z, which is the top design's X, and the stated axis is (0, 0, -1).
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    root.occurrences = [at('Base:1', leaf, [0, 0, 1, 20, 1, 0, 0, 1, 0, 1, 0, 6, 0, 0, 0, 1]),
+                        at('Arm:1', leaf, [0, 0, 1, 21, 1, 0, 0, 1, 0, 1, 0, 6, 0, 0, 0, 1])]
+    base, arm = root.occurrences
+    free = NS(isMinimumValueEnabled=False, isMaximumValueEnabled=False)
+
+    def side():
+        return NS(origin=fakes.pt(21, 2, 6.5), primaryAxisVector=fakes.pt(0, 0, -1),
+                  secondaryAxisVector=fakes.pt(1, 0, 0))
+    root.joints = [NS(name='Top hinge', jointMotion=NS(jointType=1, rotationLimits=free, rotationValue=0),
+                      occurrenceOne=arm, occurrenceTwo=base, geometryOrOriginOne=side(), geometryOrOriginTwo=side(),
+                      isFlipped=False, offset=NS(value=0), angle=NS(value=0))]
+    joints, notes = exported(design)
+    assert notes == []
+    for end in ('a', 'b'):
+        assert joints[0][end]['point'] == pytest.approx([210, 20, 65])
+        assert joints[0][end]['z'] == pytest.approx([-1, 0, 0])
+        assert joints[0][end]['x'] == pytest.approx([0, 1, 0])
 
 
 def test_top_hinge_uses_each_parts_axes():

@@ -229,7 +229,7 @@ def extract_assembly(app, design):
     # The model states joints for the top design only. Fusion lists a joint inside a component once,
     # seen through one placement of the component. It is written once for every place it stands, at
     # the position it has there.
-    root_joints = []       # (joint row, {side: occurrence names})
+    root_joints = []       # (joint, as built, {side: occurrence names})
     component_joints = {}  # component key -> [(component name, joint, as built, {side: occurrence names})]
     placements = []        # (component key, occurrence names from the top, matrix to the top or None)
     placed = {}            # occurrence names from the top -> (name of its own part or None, refusal or None)
@@ -248,12 +248,10 @@ def extract_assembly(app, design):
                         notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
                         continue
                     as_built = collection == 'asBuiltJoints'
-                    if component is root:
-                        row = joint
                     # Side `a` is Fusion's second occurrence, as in extract_joint.
                     sides = dict(a=side_path(joint, 'occurrenceTwo'), b=side_path(joint, 'occurrenceOne'))
                     if component is root:
-                        root_joints.append((row, sides))
+                        root_joints.append((joint, as_built, sides))
                         continue
                     component_joints.setdefault(key, []).append((
                         str(component.name), joint, as_built, sides))
@@ -390,16 +388,21 @@ def extract_assembly(app, design):
                 raise ValueError('it names no placement of its component, and its frames fit both the '
                                  "component's space and the top design's")
 
-    def axis_reader(joint, prefix=()):
-        """Resolve proven part axes; refuse unproven competing frames by name."""
+    def axis_reader(joint, prefix=(), back=None):
+        """Resolve proven part axes; refuse unproven competing frames by name. `prefix` is the placement
+        the joint is read through, and `back` undoes it for a joint stated in the component's space."""
         from .joints import occurrence_path, turned, vector
-        rigid = int(joint.jointMotion.jointType) == 0
+        kind = int(joint.jointMotion.jointType)
+        rigid = kind == 0
+        # X only marks zero for a hinge or a slide along Z. Elsewhere it is a slide direction, or
+        # what the angles are measured from.
+        uses_x = kind in (4, 5, 6) or (kind == 2 and getattr(joint.jointMotion, 'slideDirection', None) != 2)
 
         def placement(occurrence):
             chain = occurrence_path(occurrence)
-            path = chain if chain in stands else prefix + chain
+            path = prefix + chain if back else chain
             standing(path)
-            return stands[path][0]
+            return compose(back, stands[path][0]) if back else stands[path][0]
 
         def resolve(geometry, occurrence, other=None):
             primary = placement(occurrence)
@@ -408,7 +411,7 @@ def extract_assembly(app, design):
             raw = geometry
             if hasattr(geometry, 'geometry'):
                 reason = 'JointOrigin component axes are not confirmed'
-                candidates.append(stands[prefix][0] if prefix else IDENTITY)
+                candidates.append(stands[prefix][0] if prefix and not back else IDENTITY)
                 raw = geometry.geometry
             try:
                 entity = getattr(raw, 'entityOne', None)
@@ -425,7 +428,7 @@ def extract_assembly(app, design):
             elif other is not None:
                 candidates.append(placement(other))
                 reason = reason or 'as-built geometry owner is unavailable'
-            axes = [vector(raw.primaryAxisVector), vector(raw.secondaryAxisVector)]
+            axes = [vector(raw.primaryAxisVector)] + ([vector(raw.secondaryAxisVector)] if uses_x else [])
             if not rigid and any(math.dist(turned(primary, axis), turned(candidate, axis)) > 1e-6
                                  for candidate in candidates for axis in axes):
                 raise ValueError(reason)
@@ -435,11 +438,11 @@ def extract_assembly(app, design):
     def read_through(key, joint, as_built, sides):
         """The joint in the top design's space, the placement it was read through, and its sides
         named from there."""
-        from .joints import only_joint_origins, place, read_joint
+        from .joints import inverse, only_joint_origins, place, read_joint
 
-        def read(turn=None):
+        def read(through, back=None):
             try:
-                return read_joint(joint, as_built, axis_reader(joint, path or ()))
+                return read_joint(joint, as_built, axis_reader(joint, through, back))
             except Exception as exc:
                 raise ValueError(f'origin frames, limits and offsets: {exc}') from None
         paths = {side: reference(key, chain) for side, chain in sides.items()}
@@ -448,18 +451,22 @@ def extract_assembly(app, design):
             raise ValueError(f'its sides name different placements of the component: {one} and {two}')
         path = paths['a']
         if path is None:
-            row = read()
-            prove_component_space(key, row, sides)
             places = [placed_path for placed_key, placed_path, _ in placements if placed_key == key]
             if len(places) != 1:
                 raise ValueError('it names no placement of its component, which stands in more than '
                                  'one place, so its position in each is unknown')
             standing(places[0])
             world = stands[places[0]][0]
+            row = read(places[0], inverse(world))
+            prove_component_space(key, row, sides)
             return dict(row, **{side: place(row[side], world) for side in sides}), places[0], sides
         standing(path)
         world = stands[path][0]
-        return read(world), path, {side: chain[len(path):] for side, chain in sides.items()}
+        if world != IDENTITY and only_joint_origins(joint, as_built):
+            # Picked geometry is known to have its origin in the top design's space, and seat() holds
+            # a joint origin on the other side to it. Two joint origins have nothing to be held to.
+            raise ValueError('its frames come from joint origins only, and their space is not confirmed')
+        return read(path), path, {side: chain[len(path):] for side, chain in sides.items()}
 
     def part_matrices(path, sides):
         """Where the part of each side really stands in one placement of the joint's component."""
@@ -512,12 +519,11 @@ def extract_assembly(app, design):
 
     def place_joints():
         from .joints import TYPES, side_path
-        for joint, sides in root_joints:
+        for joint, as_built, sides in root_joints:
             row = dict(name=joint.name)
             try:
                 from .joints import read_joint, finish
-                row = finish(read_joint(joint, joint in items(getattr(root, 'asBuiltJoints', None)),
-                                        axis_reader(joint)))
+                row = finish(read_joint(joint, as_built, axis_reader(joint)))
                 joints.append(dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
                                            for side, chain in sides.items()}))
             except ValueError as exc:
