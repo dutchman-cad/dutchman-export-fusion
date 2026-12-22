@@ -226,6 +226,17 @@ refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape
 approximation.
 
+A mirror takes bodies, features, or both. One of both is written as two mirrors: first
+the bodies, then the features, so the copies don't also get the mirrored features. It is
+refused by name when it also joins the mirrored bodies to their originals (`isCombine`),
+when that setting can't be read, when it doesn't make exactly one new body for each
+selected body, when body names repeat, when a selected feature creates bodies, when the
+plane cuts through a selected body's bounds, or when it is in a linked design. A later
+step that names a body it made, or selects the mirror itself, is refused by name too: the
+model has no field for the name of a mirrored body.
+Mirrors of faces are refused, and so are mirrors that mix occurrences with bodies or
+features.
+
 Single hems on full straight edges export to `sheet.hem`. Closed, open, rolled, teardrop,
 double, and partial hems retain named refusals. See [the hem derivation](docs/fusion-hem.md).
 

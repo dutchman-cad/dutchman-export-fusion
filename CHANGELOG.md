@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a mirror of both bodies and features as two mirrors: first the bodies, then the features. It is still refused, with the reason, when it also joins the mirrored bodies, when its plane cuts through a selected body, or when a selected feature makes a body, and so is any later step that names a body it made. A mirror of bodies only now stays joined to the original when Fusion joins it.
 - Put a joint's axis in the right direction when its parts are turned. A hinge, slider, or other moving joint between two parts turned the same way could come out with a wrong axis, without a warning.
 - Give each place of a repeated component its own joint positions. Parts inside it now stand where they do in that place, not where they do in the first one, and a joint whose stated position doesn't fit its parts is skipped by name.
 - Export joints that sit inside a component of the assembly, once for each place where the component stands. They were skipped. A joint is still skipped, with the reason, when its placement is mirrored, an occurrence is missing, or a side can't be tied to one placed part. Joints of the top design whose part sits deeper in a subassembly now name the right part, and rigid joints whose two axes aren't parallel are exported when both origins are at one point.

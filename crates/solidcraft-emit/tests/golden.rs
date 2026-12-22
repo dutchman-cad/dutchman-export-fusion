@@ -1749,6 +1749,12 @@ fn mirror_body_options_match_goldens() {
     check("mirror_bodies_new");
 }
 
+// Two plates with one hole each, as Fusion makes them. `cli.rs` measures the bodies in SolidCraft.
+#[test]
+fn mirror_of_a_body_and_its_hole_matches_golden() {
+    check("mirror_body_and_hole");
+}
+
 #[test]
 fn mirror_combine_requires_body_selection_and_boolean() {
     for (selection, combine) in [("features", json!(true)), ("bodies", json!("join"))] {

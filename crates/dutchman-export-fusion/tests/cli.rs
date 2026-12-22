@@ -4,13 +4,14 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
 
-const MODELS: [&str; 6] = [
+const MODELS: [&str; 7] = [
     "extrude_object_offset",
     "box",
     "revolve",
     "box_fillet",
     "box_hole",
     "box_counterbore",
+    "mirror_body_and_hole",
 ];
 
 fn bin() -> Command {

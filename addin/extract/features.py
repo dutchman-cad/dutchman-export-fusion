@@ -1165,6 +1165,58 @@ def extract_occurrence(feature, tid, name, suppressed, ctx):
     raise Unsupported("assembly occurrence transforms and body instances are not supported")
 
 
+def _mirror_combine(feature):
+    """Fusion's isCombine: whether a mirrored body is joined to its original. None if unreadable."""
+    try:
+        combine = getattr(feature, "isCombine", None)
+    except RuntimeError:
+        return None
+    return combine if isinstance(combine, bool) else None
+
+
+def _component_body_names(feature):
+    component = getattr(feature, "parentComponent", None)
+    bodies = getattr(component, "bRepBodies", None)
+    if bodies is None:
+        raise Unsupported("mirror of bodies and features: the bodies of its component are unavailable, "
+                          "so the bodies it makes can't be named")
+    return [str(b.name) for b in items(bodies)]
+
+
+# Features that make, move, or replace whole bodies, whatever operation they state.
+_BODY_MAKERS = {"BaseFeature", "MirrorFeature", "RectangularPatternFeature", "CircularPatternFeature",
+                "PathPatternFeature", "SplitBodyFeature", "MoveFeature", "CombineFeature", "RemoveFeature"}
+
+
+def _makes_bodies(feature):
+    """Whether a feature makes a body of its own, rather than changing one that is there."""
+    if type_name(feature) in _BODY_MAKERS:
+        return True
+    try:
+        operation = getattr(feature, "operation", None)
+    except RuntimeError:
+        raise Unsupported(f"mirror of bodies and features: the operation of {feature.name} is unavailable, "
+                          "so whether it makes a body is unknown") from None
+    return operation is not None and int(operation) in (3, 4)  # new body, new component
+
+
+def _check_one_side(body, plane):
+    """Refuse a body the mirror plane cuts: a mirrored feature could then change the original too,
+    and what Fusion makes of that isn't measured."""
+    import itertools
+    box = getattr(body, "boundingBox", None)
+    if box is None:
+        raise Unsupported(f"mirror of bodies and features: the bounds of {body.name} are unavailable, "
+                          "so whether the mirror plane cuts it is unknown")
+    origin = units.point3_mm(plane.origin)
+    normal = geometry.normalize(units.vector3(plane.normal))
+    heights = [geometry.dot([a - b for a, b in zip(corner, origin)], normal) for corner in
+               itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)))]
+    if min(heights) < -1e-3 and max(heights) > 1e-3:  # mm; a body may touch the plane
+        raise Unsupported(f"mirror of bodies and features: the mirror plane cuts through the bounds of {body.name}, "
+                          "so a mirrored feature could change the original body too")
+
+
 def extract_mirror(feature, tid, name, suppressed, ctx):
     plane = getattr(native(getattr(feature, "mirrorPlane", None)), "geometry", None)
     if plane is None or not hasattr(plane, "normal"):
@@ -1172,16 +1224,107 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
     entities = items(feature.inputEntities)
     if not entities:
         raise Unsupported("mirror has no readable selections")
-    if all(type_name(e) == "BRepBody" for e in entities):
-        selection = "bodies"
-    elif all(type_name(e).endswith("Feature") for e in entities):
-        selection = "features"
-    else:
-        raise Unsupported("mirror requires all bodies or all features")
-    return {"id": tid, "name": name, "kind": "mirror", "suppressed": suppressed,
-            selection: [str(e.name) for e in entities],
-            "plane": {"origin": units.point3_mm(plane.origin),
-                      "normal": geometry.normalize(units.vector3(plane.normal))}}
+    bodies = [e for e in entities if type_name(e) == "BRepBody"]
+    sources = [e for e in entities if type_name(e).endswith("Feature")]
+    if len(bodies) + len(sources) != len(entities):
+        raise Unsupported("mirror inputs can only be bodies and features; selected: " + ", ".join(
+            f"{type_name(e)} {getattr(e, 'name', '')}".strip() for e in entities))
+    combine = _mirror_combine(feature)
+
+    def mirror(entry_id, selection, selected):
+        return {"id": entry_id, "name": name, "kind": "mirror", "suppressed": suppressed,
+                selection: [str(e.name) for e in selected],
+                "plane": {"origin": units.point3_mm(plane.origin),
+                          "normal": geometry.normalize(units.vector3(plane.normal))}}
+
+    if not sources:
+        entry = mirror(tid, "bodies", bodies)
+        if combine:
+            entry["combine"] = True
+        return entry
+    if not bodies:
+        return mirror(tid, "features", sources)
+
+    # A mirror in the model takes one kind of input, so this step becomes two. Measured in Fusion:
+    # a plate and its hole, mirrored together, give two plates with one hole each. The bodies go
+    # first: their copies are separate bodies, so the originals are unchanged when the features
+    # are mirrored. The other way round, the copies could also hold the mirrored features.
+    if combine is None:
+        raise Unsupported("mirror of bodies and features: isCombine is unavailable, so whether the "
+                          "mirrored bodies are joined to their originals is unknown")
+    if combine:
+        raise Unsupported("mirror of bodies and features with isCombine: each mirrored body is joined to its "
+                          "original, so the result can depend on which is mirrored first")
+    names = [getattr(e, "name", None) for e in entities]
+    if not all(names):
+        raise Unsupported("mirror of bodies and features: every input needs a name")
+    if len({str(b.name) for b in bodies}) != len(bodies):
+        raise Unsupported("mirror of bodies and features: two selected bodies have the same name")
+    makers = [str(e.name) for e in sources if _makes_bodies(e)]
+    if makers:
+        raise Unsupported("mirror of bodies and features: " + ", ".join(makers) + " makes or replaces whole bodies, "
+                          "so its mirror could be a second copy of a mirrored body")
+    first = mirror(tid, "bodies", bodies)
+    first["combine"] = False
+    first["_feature_mirror"] = mirror(tid + "_features", "features", sources)
+    if not suppressed:
+        if getattr(ctx, "read_only", False):
+            raise Unsupported("mirror of bodies and features: a linked design's timeline isn't rolled, "
+                              "so the bodies it makes can't be told from the others")
+        for body in bodies:
+            _check_one_side(body, plane)
+        first["_bodies_before"] = _component_body_names(feature)
+    return first
+
+
+def record_mixed_mirror(feature, entry, before, ctx):
+    """Remember what a mirror of bodies and features made, read just after it.
+
+    The model has no field for the name of a mirrored body, so a later step that names one is
+    refused by `check_mirror_links` instead of being sent to a body that may not be there.
+    """
+    from collections import Counter
+    after = _component_body_names(feature)
+    made = list((Counter(after) - Counter(before)).elements())
+    if len(after) != len(before) + len(entry["bodies"]) or len(made) != len(entry["bodies"]):
+        raise Unsupported(f"mirror of bodies and features: expected one new body for each of the {len(entry['bodies'])} "
+                          f"selected bodies, but the component went from {len(before)} to {len(after)} bodies")
+    if len(set(after)) != len(after):
+        raise Unsupported("mirror of bodies and features: two bodies have the same name after it, "
+                          "so later steps can't tell them apart")
+    for body in made:
+        ctx.mirrored_bodies[body] = entry["name"]
+    ctx.split_mirrors.add(entry["name"])
+
+
+# The fields of a model entry that name an existing body.
+_BODY_FIELDS = {"body", "bodies", "target", "targets", "tools", "surface_bodies"}
+
+
+def check_mirror_links(entry, ctx):
+    """Refuse a step that names a body, or the step itself, of a mirror written as two."""
+    if not ctx.split_mirrors:
+        return
+
+    def named(value, fields):
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                if key in fields:
+                    for text in inner if isinstance(inner, list) else [inner]:
+                        if isinstance(text, str):
+                            yield text
+                yield from named(inner, fields)
+        elif isinstance(value, list):
+            for inner in value:
+                yield from named(inner, fields)
+
+    for body in named(entry, _BODY_FIELDS):
+        if body in ctx.mirrored_bodies:
+            raise Unsupported(f"uses body {body}, made by {ctx.mirrored_bodies[body]}, a mirror of bodies and "
+                              "features; the model can't state the name of a mirrored body")
+    for source in named(entry, {"features"}):
+        if source in ctx.split_mirrors:
+            raise Unsupported(f"uses {source}, a mirror of bodies and features, which is written as two mirrors")
 
 
 def extract_move(feature, tid, name, suppressed, ctx):

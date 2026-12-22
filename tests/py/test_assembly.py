@@ -134,7 +134,7 @@ def test_mixed_component_body_mirror_still_refused():
     design.timeline = fakes.Timeline(entries + [fakes.timeline_object(mirror, 'MixedMirror')])
     model = extract_design(fakes.fake_app(), design)
     part = next(iter(model['assembly']['documents'].values()))
-    assert any('mirror requires all bodies or all features' in warning for warning in part['warnings'])
+    assert any('mirror inputs can only be bodies and features; selected: Occurrence, BRepBody Body1' in warning for warning in part['warnings'])
     assert not any('mirror of components skipped' in warning for warning in model['warnings'])
 
 

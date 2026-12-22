@@ -95,6 +95,10 @@ class Context:
         self.base_edge_refs = {}
         # Exported base flange entries, in timeline order.
         self.sheet_bases = []
+        # Mirrors of both bodies and features, which are written as two mirrors: the name of
+        # each body they made -> the mirror's name, and the names of the mirrors.
+        self.mirrored_bodies = {}
+        self.split_mirrors = set()
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):
