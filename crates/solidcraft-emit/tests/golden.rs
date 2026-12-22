@@ -147,6 +147,120 @@ fn evaluated_feature_parameters_are_preserved() {
     }
 }
 
+fn parameter(name: &str, kind: &str, expression: &str, unit: &str, value: f64) -> Value {
+    let quantity = match unit {
+        "" => "unitless",
+        "deg" | "rad" | "grad" => "angle",
+        _ => "length",
+    };
+    json!({"name": name, "kind": kind, "expression": expression, "unit": unit,
+           "quantity": quantity, "value": value})
+}
+
+fn written_parameters(parameters: Value) -> (Vec<Value>, Vec<String>) {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    model["parameters"] = parameters;
+    let result = emit(&model).unwrap();
+    let commands = result.script["commands"].as_array().unwrap();
+    let written = commands
+        .iter()
+        .filter(|c| c["command"] == "parameters.add")
+        .map(|c| c["params"].clone())
+        .collect();
+    (written, result.warnings)
+}
+
+#[test]
+fn a_parameter_follows_the_ones_it_uses_and_counts_have_no_unit() {
+    let (written, _) = written_parameters(json!([
+        parameter("Frame", "user", "Rail + 5 mm", "mm", 125.0),
+        parameter("Rail", "user", "Count * 60 mm", "mm", 120.0),
+        parameter("Count", "user", "2", "", 2.0),
+        parameter("Width", "user", "5", "in", 127.0),
+    ]));
+    // Count needs nothing, and Width comes after it in the source's order.
+    assert_eq!(
+        written,
+        [
+            json!({"name": "Count", "expression": "2", "unit": ""}),
+            json!({"name": "Width", "expression": "5", "unit": "in"}),
+            json!({"name": "Rail", "expression": "Count * 60 mm"}),
+            json!({"name": "Frame", "expression": "Rail + 5 mm"}),
+        ]
+    );
+}
+
+#[test]
+fn a_plain_number_keeps_the_unit_of_its_parameter() {
+    let (written, warnings) = written_parameters(json!([
+        parameter("Tilt", "user", "30", "deg", 30.0),
+        parameter("Twice", "user", "Tilt * 2", "deg", 60.0),
+        parameter("Turn", "user", "2", "rad", 114.59155902616465),
+        parameter("Gap", "user", "5", "mil", 0.127),
+        parameter("Length", "user", "5", "mm", 5.0),
+        parameter("Slope", "user", "50", "grad", 45.0),
+    ]));
+    assert_eq!(
+        written,
+        [
+            json!({"name": "Tilt", "expression": "30", "unit": "deg"}),
+            json!({"name": "Twice", "expression": "Tilt * 2", "unit": "deg"}),
+            json!({"name": "Turn", "expression": "2", "unit": "rad"}),
+            json!({"name": "Gap", "expression": "5", "unit": "mil"}),
+            json!({"name": "Length", "expression": "5"}),
+            // SolidCraft has no gradians, so the value is written.
+            json!({"name": "Slope", "expression": "45 deg"}),
+        ]
+    );
+    assert!(warnings.iter().any(|w| w.contains("Slope")));
+}
+
+#[test]
+fn a_parameter_that_uses_an_unexported_one_keeps_its_value() {
+    let (written, warnings) = written_parameters(json!([
+        parameter("d1", "model", "10 mm", "mm", 10.0),
+        parameter("Half", "user", "d1 / 2", "mm", 5.0),
+        parameter("Third", "user", "Half / 3", "mm", 5.0 / 3.0),
+    ]));
+    assert_eq!(
+        written,
+        [
+            json!({"name": "Half", "expression": "5 mm"}),
+            json!({"name": "Third", "expression": "Half / 3"}),
+        ]
+    );
+    assert!(warnings
+        .iter()
+        .any(|w| w.contains("Half") && w.contains("used its value")));
+}
+
+#[test]
+fn a_name_solidcraft_does_not_know_never_reaches_it() {
+    let (written, warnings) = written_parameters(json!([
+        parameter("Turns", "user", "2ul * 3", "", 6.0),
+        parameter("Half", "user", "sin(30)", "", -0.988),
+        parameter("Rise", "user", "10 mm * sin(30 deg)", "mm", 5.0),
+        parameter("Large", "user", "1e3", "", 1000.0),
+        parameter("Decades", "user", "log(100)", "", 2.0),
+        parameter("cm", "user", "4 mm", "mm", 4.0),
+        parameter("Unclear", "user", "2 cm + 1 mm", "mm", 21.0),
+        parameter("Base", "user", "Turns * 10 mm", "mm", 60.0),
+    ]));
+    assert_eq!(
+        written,
+        [
+            json!({"name": "Turns", "expression": "6", "unit": ""}),
+            json!({"name": "Half", "expression": "-0.988", "unit": ""}),
+            json!({"name": "Rise", "expression": "10 mm * sin(30 deg)"}),
+            json!({"name": "Large", "expression": "1e3", "unit": ""}),
+            json!({"name": "Decades", "expression": "2", "unit": ""}),
+            json!({"name": "Unclear", "expression": "21 mm"}),
+            json!({"name": "Base", "expression": "Turns * 10 mm"}),
+        ]
+    );
+    assert!(warnings.iter().any(|w| w.contains("reserves this name")));
+}
+
 #[test]
 fn extrude_offset_draft_and_targets_are_preserved() {
     let mut model = read(repo_root().join("tests/models/box.json"));
@@ -417,6 +531,93 @@ fn base_step_matches_golden_and_returns_sidecar() {
         emitted.sidecars[0].text,
         model["timeline"][0]["step_bodies"][0]["step_text"]
     );
+}
+
+#[test]
+fn a_stored_solid_with_a_void_is_kept_and_two_solids_are_not() {
+    let base = read(repo_root().join("tests/models/base_step.json")).to_string();
+    let hollow: Value =
+        serde_json::from_str(&base.replace("MANIFOLD_SOLID_BREP(", "BREP_WITH_VOIDS(")).unwrap();
+    let emitted = emit(&hollow).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    assert_eq!(emitted.sidecars.len(), 1);
+
+    let mut two = hollow.clone();
+    let text = hollow["timeline"][0]["step_bodies"][0]["step_text"]
+        .as_str()
+        .unwrap();
+    two["timeline"][0]["step_bodies"][0]["step_text"] =
+        json!(format!("{text}#999=MANIFOLD_SOLID_BREP('Other',#1);"));
+    assert!(emit(&two).unwrap().sidecars.is_empty());
+}
+
+#[test]
+fn sketches_with_the_same_name_get_their_own() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let rows = model["timeline"].as_array().unwrap().clone();
+    let sketch = rows.iter().find(|row| row["kind"] == "sketch").unwrap();
+    let extrude = rows.iter().find(|row| row["kind"] == "extrude").unwrap();
+    let copy = |row: &Value, key: &str, value: &str, name: &str| {
+        let mut row = row.clone();
+        row[key] = json!(value);
+        row["name"] = json!(name);
+        row
+    };
+    let mut second = copy(extrude, "sketch", "s2", "Second");
+    second["id"] = json!("e2");
+    model["timeline"] = json!([
+        copy(sketch, "id", "s1", "Model face profile"),
+        copy(extrude, "sketch", "s1", "First"),
+        copy(sketch, "id", "s2", "Model face profile"),
+        second,
+        copy(sketch, "id", "s3", "First"),
+    ]);
+    let result = emit(&model).unwrap();
+    let commands = result.script["commands"].as_array().unwrap();
+    let values = |id: &str, key: &str| -> Vec<Value> {
+        commands
+            .iter()
+            .filter(|command| command["command"] == id)
+            .map(|command| command["params"][key].clone())
+            .collect()
+    };
+    assert_eq!(
+        values("sketch.create", "name"),
+        ["Model face profile", "Model face profile 2", "First 2"]
+    );
+    assert_eq!(
+        values("solid.extrude", "sketch"),
+        ["Model face profile", "Model face profile 2"]
+    );
+}
+
+#[test]
+fn a_stored_wire_shares_sketch_names_and_a_later_sketch_keeps_its_own() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let rows = model["timeline"].as_array().unwrap().clone();
+    let sketch = rows.iter().find(|row| row["kind"] == "sketch").unwrap();
+    let named = |id: &str, name: &str| {
+        let mut row = sketch.clone();
+        row["id"] = json!(id);
+        row["name"] = json!(name);
+        row
+    };
+    let wire = |id: &str, sketches: Vec<Value>| json!({"kind":"base_wire","id":id,"name":"Path","suppressed":false,"sketches":sketches});
+    model["timeline"] = json!([
+        wire("w1", vec![named("a", "Path"), named("b", "Path")]),
+        named("c", "Path"),
+        wire("w2", vec![named("d", "Path")]),
+        named("e", "Path 2"),
+    ]);
+    let result = emit(&model).unwrap();
+    let names: Vec<&Value> = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|command| command["command"] == "sketch.create")
+        .map(|command| &command["params"]["name"])
+        .collect();
+    assert_eq!(names, ["Path", "Path 3", "Path 4", "Path 5", "Path 2"]);
 }
 
 #[test]

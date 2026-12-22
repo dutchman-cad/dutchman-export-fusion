@@ -4,8 +4,15 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Build designs with several extrudes from model faces. Our helper sketches all had the same name, and SolidCraft stopped the whole design at the second one.
+- Keep the finished shape of a part that is hidden, has other parts below it, or has a closed inner void. It came over empty.
+- Put a joint's axis in the right direction when its parts are turned. A hinge, slider, or other moving joint between two parts turned the same way could come out with a wrong axis, without a warning.
+- Give each place of a repeated component its own joint positions. Parts inside it now stand where they do in that place, not where they do in the first one, and a joint whose stated position doesn't fit its parts is skipped by name.
+- Export joints that sit inside a component of the assembly, once for each place where the component stands. They were skipped. A joint is still skipped, with the reason, when its placement is mirrored, an occurrence is missing, or a side can't be tied to one placed part. Joints of the top design whose part sits deeper in a subassembly now name the right part, and rigid joints whose two axes aren't parallel are exported when both origins are at one point.
 - Keep the features of a component that has a rigid group, motion link, canvas, or decal in its timeline. One such item, which makes no shape, turned the whole component into finished shape. The export now names each one that isn't carried over.
 - Start the Linux program on older systems. Debian 12 and Ubuntu 22.04 now work. It needed glibc 2.39; now it needs 2.35 or lower.
+- Write each parameter after the ones its formula uses. An older parameter can use a newer one in Fusion; the whole design then failed to build in SolidCraft.
+- State the unit of counts and of every parameter that isn't in millimeters, angles too. A count of 2 arrived as 2 mm, and a plain 5 in an inch parameter as 5 mm.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
 - Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.

@@ -8,6 +8,10 @@ CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoin
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
+class MirroredPlacement(ValueError):
+    """An occurrence transform that reflects its component."""
+
+
 def matrix_mm(matrix):
     values = [float(v) for v in matrix.asArray()]
     if len(values) != 16 or not all(math.isfinite(v) for v in values):
@@ -22,10 +26,16 @@ def matrix_mm(matrix):
                 raise ValueError("occurrence transform is not rigid")
     a, b, c, _, d, e, f, _, g, h, i = values[:11]
     if abs(a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g)-1) > 1e-7:
-        raise ValueError("occurrence transform is reflected")
+        raise MirroredPlacement("occurrence transform is reflected")
     for i in (3, 7, 11):
         values[i] *= 10
     return values[:12]
+
+
+def compose(parent, child):
+    """The row-major 3x4 placement of `child`, stated in `parent`, seen from outside `parent`."""
+    return [sum(parent[r*4+k] * child[k*4+c] for k in range(3)) + (parent[r*4+3] if c == 3 else 0)
+            for r in range(3) for c in range(4)]
 
 
 def _suppressed(occurrence):
@@ -212,24 +222,48 @@ def extract_assembly(app, design):
 
         return did
 
+    # Fusion gives a placed component's joints a position in each placement, so a part inside it can
+    # stand differently in each one. Only the top design's own list has the matrix of every one.
+    from .joints import inverse, occurrence_path
+    listed = {}  # occurrence names from the top -> matrix to the top, or None if two entries differ
+    for occurrence in items(getattr(root, 'allOccurrences', None)):
+        try:
+            names, matrix = occurrence_path(occurrence), matrix_mm(occurrence.transform2)
+        except Exception:
+            continue  # the placement is read, or refused by name, from its component below
+        listed[names] = matrix if listed.get(names, matrix) == matrix else None
+
     inspected = set()
     joints = []
+    # The model states joints for the top design only. Fusion lists a joint inside a component once,
+    # seen through one placement of the component. It is written once for every place it stands, at
+    # the position it has there.
+    root_joints = []       # (joint, as built, {side: occurrence names})
+    component_joints = {}  # component key -> [(component name, joint, as built, {side: occurrence names})]
+    placements = []        # (component key, occurrence names from the top, matrix to the top or None)
+    placed = {}            # occurrence names from the top -> (name of its own part or None, refusal or None)
+    stands = {}            # occurrence names from the top -> (matrix to the top, component)
 
     def inspect(component):
         key = component_key(component)
         if key in inspected:
             return
         inspected.add(key)
-        from .joints import extract_joint
+        from .joints import extract_joint, side_path
         for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
                 try:
                     if getattr(joint, 'isSuppressed', False):
                         notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
                         continue
-                    if component is not root:
-                        raise ValueError('nested-component joint frames require placement context')
-                    joints.append(extract_joint(joint, collection == 'asBuiltJoints'))
+                    as_built = collection == 'asBuiltJoints'
+                    # Side `a` is Fusion's second occurrence, as in extract_joint.
+                    sides = dict(a=side_path(joint, 'occurrenceTwo'), b=side_path(joint, 'occurrenceOne'))
+                    if component is root:
+                        root_joints.append((joint, as_built, sides))
+                        continue
+                    component_joints.setdefault(key, []).append((
+                        str(component.name), joint, as_built, sides))
                 except Exception as exc:
                     notes.append(f"Info: {component.name}/{joint.name}: origin frames, limits and offsets: {exc}; skipped")
         for joint_origin in items(getattr(component, 'jointOrigins', None)):
@@ -245,12 +279,24 @@ def extract_assembly(app, design):
     # placement and joint is read first, and the parts afterwards.
     parts = []
 
-    def contents(component, ancestry, nested_in=False):
+    def unplaced(component, path, ancestry):
+        """Name the joints below a placement that could not be exported, so each is refused aloud."""
+        key = component_key(component)
+        if key in ancestry:
+            return
+        inspect(component)
+        placements.append((key, path, None))
+        for occurrence in items(getattr(component, 'occurrences', None)):
+            unplaced(occurrence.component, path + (str(occurrence.name),), ancestry | {key})
+
+    def contents(component, ancestry, nested_in=False, path=(), world=IDENTITY):
         key = component_key(component)
         if key in ancestry:
             raise ValueError(f"{component.name}: cyclic component hierarchy")
         source_design(component)
         inspect(component)
+        if path:
+            placements.append((key, path, world))
         rows = []
         for occurrence in items(getattr(component, 'occurrences', None)):
             row = dict(name=str(occurrence.name),
@@ -259,10 +305,20 @@ def extract_assembly(app, design):
                        # Fusion has no isGrounded for a sub-component occurrence; only the top level can be.
                        grounded=False if nested_in else bool(occurrence.isGrounded))
             rows.append(row)
+            here, mark = path + (row['name'],), len(placements)
+            refusal = 'suppressed placement' if row['suppressed'] else None
+            if here in placed:
+                refusal = 'cannot be tied to one placed part, two occurrences share the name'
+            own_part = None
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
-                nested = contents(child, ancestry | {key}, True)
+                stands[here] = (compose(world, row['matrix_mm']), child)
+                real = listed.get(here)
+                if real and any(abs(p - q) > 1e-6 for p, q in zip(real, stands[here][0])):
+                    row['matrix_mm'] = compose(inverse(world), real)
+                    stands[here] = (real, child)
+                nested = contents(child, ancestry | {key}, True, here, stands[here][0])
                 has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None))) or bool(items(getattr(child, 'meshBodies', None)))
                 if nested:
                     row['children'] = nested
@@ -271,14 +327,268 @@ def extract_assembly(app, design):
                                    suppressed=False, visible=True, grounded=False)
                         row['children'].insert(0, own)
                         parts.append((occurrence, own, child))
+                        own_part = '/'.join(here + (own['name'],))
                 else:
                     parts.append((occurrence, row, child))
+                    own_part = '/'.join(here)
             except Exception as exc:
                 rows.remove(row)
                 refusals.append(f"{component.name}/Occurrence {occurrence.name}: {exc}; left native")
+                refusal = ('mirrored placement' if isinstance(exc, MirroredPlacement)
+                           else f'placement was not exported ({exc})')
+                del placements[mark:]
+                try:
+                    unplaced(occurrence.component, here, ancestry | {key})
+                except Exception:
+                    pass  # the component itself cannot be read; the refusal above names it
+            placed[here] = (own_part, refusal)
         return rows
 
+    def standing(path):
+        """The exported name of the part at `path`, None without geometry of its own, or a refusal."""
+        for depth in range(1, len(path) + 1):
+            name = '/'.join(path[:depth])
+            if path[:depth] not in placed:
+                raise ValueError(f'missing occurrence: {name}')
+            part, refusal = placed[path[:depth]]
+            if refusal:
+                raise ValueError(f'{refusal}: {name}')
+        return part
+
+    def placed_part(path):
+        """The exported name of the one part that stands at `path`, or the reason there is none."""
+        part = standing(path)
+        if part is None:
+            raise ValueError('cannot be tied to one placed part, the subassembly has no geometry '
+                             f"of its own: {'/'.join(path)}")
+        return part
+
+    def reference(key, chain):
+        """The longest start of a side's occurrence chain that is a placement of the component."""
+        paths = {path for placed_key, path, _ in placements if placed_key == key}
+        return next((chain[:depth] for depth in range(len(chain), 0, -1) if chain[:depth] in paths), None)
+
+    def prove_component_space(key, row, sides):
+        """Refuse a joint that names no placement, unless its points fit only the component's space."""
+        from .joints import lies_on, place
+
+        def fits(path, frames):
+            for side, below in sides.items():
+                matrix, component = stands[path + below]
+                if not lies_on(items(getattr(component, 'bRepBodies', None)),
+                               place(frames[side], inverse(matrix))['point']):
+                    return False
+            return True
+
+        usable = []
+        for placed_key, path, world in placements:
+            if placed_key == key:
+                try:
+                    for below in sides.values():
+                        placed_part(path + below)
+                except ValueError:
+                    continue  # refused by name when the joint is written for this placement
+                usable.append((path, world))
+        for path, world in usable:
+            if not fits(path, {side: place(row[side], world) for side in sides}):
+                raise ValueError("it names no placement of its component, and its frames can't be "
+                                 "shown to be in the component's space")
+            if world != IDENTITY and fits(path, row):
+                raise ValueError('it names no placement of its component, and its frames fit both the '
+                                 "component's space and the top design's")
+
+    def axis_reader(joint, prefix=(), back=None):
+        """Resolve proven part axes; refuse unproven competing frames by name. `prefix` is the placement
+        the joint is read through, and `back` undoes it for a joint stated in the component's space."""
+        from .joints import _param, occurrence_path, turned, vector
+        kind = int(joint.jointMotion.jointType)
+        rigid = kind == 0
+        # X only marks zero for a hinge or a slide along Z. Elsewhere it is a slide direction, or
+        # what the angles are measured from.
+        uses_x = kind in (4, 5, 6) or (kind == 2 and getattr(joint.jointMotion, 'slideDirection', None) != 2)
+
+        def placement(occurrence):
+            chain = occurrence_path(occurrence)
+            path = prefix + chain if back else chain
+            standing(path)
+            return compose(back, stands[path][0]) if back else stands[path][0]
+
+        def resolve(geometry, occurrence, other=None):
+            primary = placement(occurrence)
+            candidates = []
+            reason = None
+            shifted = False
+            raw = geometry
+            if hasattr(geometry, 'geometry'):
+                reason = 'JointOrigin component axes are not confirmed'
+                candidates.append(stands[prefix][0] if prefix and not back else IDENTITY)
+                raw = geometry.geometry
+                # These move the frame along X and Y, on both sides alike, so the parts can't show
+                # a wrong direction.
+                shifted = any(abs(_param(getattr(geometry, name, None), 10)) > 0
+                              for name in ('offsetX', 'offsetY'))
+            try:
+                entity = getattr(raw, 'entityOne', None)
+                context = getattr(entity, 'assemblyContext', None)
+            except Exception:
+                context = None
+            if context is not None:
+                entity_matrix = placement(context)
+                if other is not None:
+                    # Picked on a part that is neither side: nothing shows whose axes these are.
+                    if occurrence_path(context) not in (occurrence_path(occurrence), occurrence_path(other)):
+                        candidates += [primary, placement(other)]
+                    primary = entity_matrix
+                else:
+                    candidates.append(entity_matrix)
+                reason = reason or 'deep geometry axes are not confirmed'
+            elif other is not None:
+                candidates.append(placement(other))
+                reason = reason or 'as-built geometry owner is unavailable'
+            axes = [vector(raw.primaryAxisVector)] + ([vector(raw.secondaryAxisVector)] if uses_x or shifted else [])
+            if not rigid and any(math.dist(turned(primary, axis), turned(candidate, axis)) > 1e-6
+                                 for candidate in candidates for axis in axes):
+                raise ValueError(reason)
+            return primary
+        return resolve
+
+    def read_through(key, joint, as_built, sides):
+        """The joint in the top design's space, the placement it was read through, and its sides
+        named from there."""
+        from .joints import inverse, only_joint_origins, place, read_joint
+
+        def read(through, back=None):
+            try:
+                return read_joint(joint, as_built, axis_reader(joint, through, back))
+            except Exception as exc:
+                raise ValueError(f'origin frames, limits and offsets: {exc}') from None
+        paths = {side: reference(key, chain) for side, chain in sides.items()}
+        if paths['a'] != paths['b']:
+            one, two = ('/'.join(paths[side] or ()) or 'none' for side in ('b', 'a'))
+            raise ValueError(f'its sides name different placements of the component: {one} and {two}')
+        path = paths['a']
+        if path is None:
+            places = [placed_path for placed_key, placed_path, _ in placements if placed_key == key]
+            if len(places) != 1:
+                raise ValueError('it names no placement of its component, which stands in more than '
+                                 'one place, so its position in each is unknown')
+            standing(places[0])
+            world = stands[places[0]][0]
+            row = read(places[0], inverse(world))
+            prove_component_space(key, row, sides)
+            return dict(row, **{side: place(row[side], world) for side in sides}), places[0], sides
+        standing(path)
+        world = stands[path][0]
+        if world != IDENTITY and only_joint_origins(joint, as_built):
+            # Picked geometry is known to have its origin in the top design's space, and seat() holds
+            # a joint origin on the other side to it. Two joint origins have nothing to be held to.
+            raise ValueError('its frames come from joint origins only, and their space is not confirmed')
+        return read(path), path, {side: chain[len(path):] for side, chain in sides.items()}
+
+    def part_matrices(path, sides):
+        """Where the part of each side really stands in one placement of the joint's component."""
+        found = {}
+        for side, below in sides.items():
+            standing(path + below)
+            if not listed.get(path + below):
+                raise ValueError(f"Fusion doesn't list where the part stands: {'/'.join(path + below)}")
+            found[side] = stands[path + below][0]
+        return found
+
+    def joint_at(path, world, row, seen, sides, entries):
+        """The joint as it stands in the placement `path`; `seen` is the one it was read through."""
+        from .joints import (ANGLE, MISMATCH, agrees, finish, inside_limits, place,
+                             read_joint, values_after)
+        ends = {side: placed_part(path + below) for side, below in sides.items()}
+        then, now = part_matrices(seen, sides), part_matrices(path, sides)
+        # Each side's frame stays on its part. What is left when side `a` is held still is the
+        # motion of the joint between the two placements.
+        moves = {side: compose(now[side], inverse(then[side])) for side in sides}
+        values = values_after(row, compose(inverse(moves['a']), moves['b']))
+        posed = any(abs(v) > 1e-9 for v in row.get('values', []))
+        if row['as_built'] and posed and row['type'] != 'revolute':
+            # Only a hinge's one frame is the same for both parts after it has moved.
+            raise ValueError('as-built joint with nonzero motion requires rebased limits')
+        here = dict(row, **{side: dict(row[side] if path == seen else place(row[side], moves[side]),
+                                       occurrence=part) for side, part in ends.items()})
+        if values:
+            here['values'] = values
+        if row['as_built']:
+            here['b'] = dict(here['a'], occurrence=ends['b'])
+            if posed and abs(values[0]) <= ANGLE:
+                here['values'] = [0.0]  # back at rest in this placement
+            return finish(here)
+        matches = entries.get((row['type'], path + sides['a'], path + sides['b']), [])
+        if len(matches) == 1:
+            try:
+                stated = read_joint(matches[0], False, axis_reader(matches[0], path))
+            except Exception as exc:
+                raise ValueError(f'its position in this placement: {exc}') from None
+            if stated is None:
+                raise ValueError('suppressed in this placement')
+            if not agrees(here, stated):
+                raise ValueError(MISMATCH)
+            if values:
+                here['values'] = stated['values']
+        elif values != (row.get('values') or []):
+            here['values'] = inside_limits(row, values)
+        return finish(here)
+
+    def place_joints():
+        from .joints import TYPES, side_path
+        for joint, as_built, sides in root_joints:
+            row = dict(name=joint.name)
+            try:
+                from .joints import read_joint, finish
+                row = finish(read_joint(joint, as_built, axis_reader(joint)))
+                joints.append(dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
+                                           for side, chain in sides.items()}))
+            except ValueError as exc:
+                notes.append(f"Info: {root.name}/{row['name']}: {exc}; skipped")
+        # Every placement's entry of a joint, under its type and the full chains of both sides. As-built
+        # joints are left out: Fusion lists the first placement again instead of the second.
+        entries = {}
+        listed = []
+        if component_joints:
+            try:
+                listed = items(getattr(root, 'allJoints', None))
+            except Exception:
+                # Fusion refuses the whole list when one joint in it is broken. The position in
+                # each placement is then derived from where the parts stand.
+                notes.append(f"Info: {root.name}: Fusion can't list the joints of all placements; "
+                             'their positions are derived from the parts')
+        for joint in listed:
+            try:
+                kind = TYPES[int(joint.jointMotion.jointType)]
+                chains = side_path(joint, 'occurrenceTwo'), side_path(joint, 'occurrenceOne')
+            except Exception:
+                continue  # it names no placement; the position is derived from the parts
+            entries.setdefault((kind, *chains), []).append(joint)
+        local = {}
+        for key, found in component_joints.items():
+            for owner, joint, as_built, sides in found:
+                try:
+                    local.setdefault(key, []).append(read_through(key, joint, as_built, sides))
+                except ValueError as exc:
+                    notes.append(f"Info: {owner}/{joint.name}: {exc}; skipped")
+        used = {row['name'] for row in joints}
+        for key, path, world in placements:
+            for row, seen, sides in local.get(key, []):
+                base = '/'.join(path + (row['name'],))
+                try:
+                    here = joint_at(path, world, row, seen, sides, entries)
+                except ValueError as exc:
+                    notes.append(f"Info: {base}: {exc}; skipped")
+                    continue
+                name, number = base, 1
+                while name in used:
+                    number += 1
+                    name = f'{base} ({number})'
+                used.add(name)
+                joints.append(dict(here, name=name))
+
     occurrences = contents(root, set())
+    place_joints()
     for occurrence, row, child in parts:
         try:
             row['document'] = definition(child)
