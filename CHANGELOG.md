@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Read each extrude's profile and each chamfer's edges just before the feature, and its results just after it, from a feature object fetched again at each position. A through-all extrude from a model face was refused because its profile was read after the feature had used the face up.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
 - Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.

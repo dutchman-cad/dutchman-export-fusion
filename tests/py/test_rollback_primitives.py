@@ -236,3 +236,195 @@ def test_successful_walk_only_resets_marker_at_end(count):
     design.timeline.moves = 0
     model.extract_timeline(design, Context())
     assert design.timeline.moves == 1
+
+
+def _plate_face():
+    """A flat model face 40 x 30 mm, 20 mm up, that faces up."""
+    corners = [pt(0, 0, 2), pt(4, 0, 2), pt(4, 3, 2), pt(0, 3, 2)]
+    edges = [obj('BRepEdge', geometry=obj('Line3D', startPoint=a, endPoint=b))
+             for a, b in zip(corners, corners[1:] + corners[:1])]
+    return obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 2), normal=pt(0, 0, 1)),
+               loops=[obj('BRepLoop', isOuter=True, edges=edges)])
+
+
+def _flat(z):
+    return NS(geometry=obj('Plane', origin=pt(0, 0, z), normal=pt(0, 0, 1)))
+
+
+def _extrude(operation, extent, **attrs):
+    return obj('ExtrudeFeature', profile=_plate_face(), operation=operation, extentDefinition=extent,
+               participantBodies=[NS(name='Plate', boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 2)))],
+               bodies=[NS(name='Block')], **attrs)
+
+
+def _recorded(entry):
+    """The rolls Fusion is asked for on this entry: True is just before it, False just after."""
+    calls, roll = [], entry.rollTo
+
+    def recorded(before):
+        calls.append(before)
+        return roll(before)
+    entry.rollTo = recorded
+    return calls
+
+
+THROUGH = dict(objectType='adsk::fusion::ThroughAllExtentDefinition')
+
+
+@pytest.mark.parametrize('operation', [0, 3])
+@pytest.mark.parametrize('direction,extent', [
+    # The face is at 20 mm and the ends at 50 and 5 mm: 30 mm up, 15 mm down.
+    (0, {'type': 'distance', 'distance_mm': 30, 'direction': 'positive'}),
+    (2, {'type': 'two_sides', 'distance_mm': 30, 'distance2_mm': 15}),
+])
+def test_through_all_from_a_model_face_is_measured_from_the_face_read_before(operation, direction, extent):
+    feature = _extrude(operation, NS(direction=direction, **THROUGH), endFaces=[_flat(5)],
+                       startFaces=[_flat(.5)])
+    design = fakes.fake_design([fakes.timeline_object(feature, 'Boss')])
+    ctx = Context()
+    sketch, entry = extract_timeline(design, ctx)
+    assert entry['kind'] == 'extrude', entry
+    assert sketch['plane']['origin'] == [0, 0, 20]
+    plane = sketch['plane']
+    starts = [[o + line['start'][0] * x + line['start'][1] * y for o, x, y in
+               zip(plane['origin'], plane['x_dir'], plane['y_dir'])] for line in sketch['lines']]
+    assert starts == [[0, 0, 20], [40, 0, 20], [40, 30, 20], [0, 30, 20]]
+    assert entry['extent'] == extent
+    assert entry['body_name'] == ('Block' if operation == 3 else None)
+    assert entry['targets'] == ['Plate']
+    assert 'Extrude profile captured from a model face' in ctx.warnings
+    assert design.timeline.markerPosition == 1
+
+
+DISTANCE = obj('DistanceExtentDefinition', distance=fakes.param(1))
+
+
+@pytest.mark.parametrize('operation,extent,rolls', [
+    (0, DISTANCE, [True]),
+    (1, DISTANCE, [True]),
+    (2, DISTANCE, [True]),
+    (3, DISTANCE, [True, False]),
+    (0, NS(direction=0, **THROUGH), [True, False]),
+    (1, NS(direction=1, **THROUGH), [True]),
+    (3, NS(direction=0, **THROUGH), [True, False]),
+])
+def test_an_extrude_rolls_once_per_side_it_needs(operation, extent, rolls):
+    feature = _extrude(operation, extent, endFaces=[_flat(5)])
+    entry = fakes.timeline_object(feature, 'Boss')
+    design = fakes.fake_design([entry])
+    calls = _recorded(entry)
+    assert extract_timeline(design, Context())[-1]['kind'] == 'extrude'
+    assert calls == rolls
+
+
+def test_a_step_read_after_itself_does_not_roll_there_again():
+    entry = fakes.timeline_object(box(), 'Block')
+    design = fakes.fake_design([entry])
+    calls = _recorded(entry)
+    assert extract_timeline(design, Context())[-1]['body_name'] == 'Block'
+    assert calls == [False]
+
+
+class FreshHandles:
+    """A timeline entry whose feature object is only good until the timeline moves again."""
+
+    def __init__(self, feature, name, spoiled):
+        self.feature, self.name, self.isSuppressed, self.spoiled = feature, name, False, spoiled
+
+    @property
+    def entity(self):
+        # The index is this entry's place in the timeline: the marker just before it.
+        marker = self.timeline.markerPosition
+        entry = self
+
+        class Handle:
+            def __getattr__(self, name):
+                if entry.timeline.markerPosition != marker and name in entry.spoiled:
+                    return entry.spoiled[name]()
+                return getattr(entry.feature, name)
+        return Handle()
+
+
+def _refuse():
+    raise RuntimeError('2 : InternalValidationError : res')
+
+
+def _edge(x):
+    return obj('BRepEdge', pointOnEdge=pt(x, 0, 1))
+
+
+@pytest.mark.parametrize('kind', ['extrude', 'chamfer'])
+def test_the_feature_is_asked_for_again_after_the_timeline_moved(kind):
+    if kind == 'extrude':
+        feature = _extrude(3, DISTANCE)
+        spoiled = {'profile': _refuse, 'bodies': _refuse}
+    else:
+        chamfer_set = lambda edges: [obj('EqualDistanceChamferEdgeSet', distance=fakes.param(.1), edges=edges)]
+        feature = obj('ChamferFeature', edgeSets=chamfer_set([_edge(1), _edge(2)]))
+        spoiled = {'edgeSets': lambda: chamfer_set([])}
+    entry = FreshHandles(feature, 'Step', spoiled)
+    design = fakes.fake_design([entry])
+    entry.timeline = design.timeline
+    result = extract_timeline(design, Context())[-1]
+    assert result['kind'] == kind, result
+    if kind == 'extrude':
+        assert result['body_name'] == 'Block'
+        assert result['extent']['distance_mm'] == 10
+    else:
+        assert result['edges'] == [[10, 0, 10], [20, 0, 10]]
+        assert result['distance_mm'] == 1
+    assert design.timeline.markerPosition == 1
+
+
+def test_chamfer_edges_are_read_before_it_with_one_roll():
+    feature = obj('ChamferFeature', edgeSets=[obj('EqualDistanceChamferEdgeSet',
+        distance=fakes.param(.1), edges=[_edge(x) for x in range(6)])])
+    entry = fakes.timeline_object(feature, 'Chamfer')
+    design = fakes.fake_design([entry])
+    with pytest.raises(RuntimeError, match="Didn't roll editing feature back"):
+        entry.entity.edgeSets[0].edges
+    calls = _recorded(entry)
+    result, = extract_timeline(design, Context())
+    assert result['edges'] == [[10 * x, 0, 10] for x in range(6)]
+    assert calls == [True]
+
+
+@pytest.mark.parametrize('edges,reason', [
+    ([], 'Fusion gave none'),
+    ([_edge(1), obj('BRepFace')], 'it also selects BRepFace'),
+])
+def test_chamfer_refusal_says_what_the_selection_held(edges, reason):
+    feature = obj('ChamferFeature', edgeSets=[obj('EqualDistanceChamferEdgeSet',
+        distance=fakes.param(.1), edges=edges)])
+    design = fakes.fake_design([fakes.timeline_object(feature, 'Chamfer')])
+    result, = extract_timeline(design, Context())
+    assert result['kind'] == 'unsupported'
+    assert 'chamfer requires explicit edge selections; ' + reason in result['reason']
+
+
+def test_marker_returns_after_a_result_read_fails():
+    class Broken:
+        objectType = 'adsk::fusion::ExtrudeFeature'
+        endFaces = property(lambda self: _refuse())
+
+        def __getattr__(self, name):
+            return getattr(good, name)
+    good = _extrude(0, NS(direction=0, **THROUGH))
+    design = fakes.fake_design([fakes.timeline_object(Broken(), 'Boss'),
+                                fakes.timeline_object(_extrude(0, DISTANCE), 'Next')])
+    result = extract_timeline(design, Context())
+    refused = [entry['name'] for entry in result if entry['kind'] == 'unsupported']
+    assert refused == ['Boss']
+    assert result[-1]['name'] == 'Next' and result[-1]['kind'] == 'extrude'
+    assert design.timeline.markerPosition == 2
+
+
+def test_extrude_broken_in_fusion_stays_refused():
+    class Broken:
+        objectType = 'adsk::fusion::ExtrudeFeature'
+        profile = property(lambda self: _plate_face())
+        operation = extentDefinition = extentOne = startExtent = property(lambda self: _refuse())
+    design = fakes.fake_design([fakes.timeline_object(Broken(), 'Boss')])
+    result, = extract_timeline(design, Context())
+    assert result['kind'] == 'unsupported'
+    assert design.timeline.markerPosition == 1

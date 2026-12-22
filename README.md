@@ -136,7 +136,8 @@ Read from the timeline, in order:
 
 - **Sketch**: plane, lines, arcs, circles, and free points. Constraints and dimensions are
   recorded in the model but not yet used when emitting.
-- **Extrude**: profiles chosen by sketch loop; join, cut, new body, intersect; one side, symmetric,
+- **Extrude**: profiles chosen by sketch loop, or flat model faces in one plane, read just before
+  the feature uses them up; join, cut, new body, intersect; one side, symmetric,
   two sides, or through all. Centered thin walls preserve their total thickness and
   wall placement; unequal walls on two extents and unverified one-sided wall orientations
   retain named refusals. Both Fusion wall-location enum spellings are accepted.
@@ -150,7 +151,8 @@ Read from the timeline, in order:
   Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
   (the one facing up most) and sets its flip to match. Edges that disagree, two faces that face up
   equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
-  degrees) are refused by name.
+  degrees) are refused by name. So is a selection without edges, or one that holds something else;
+  the reason names what it holds.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
