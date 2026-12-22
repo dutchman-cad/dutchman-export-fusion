@@ -943,7 +943,7 @@ def test_thread_cosmetic_and_modeled_are_distinguished(mode):
     ({'suppressedElements': [1]}, 'suppressed elements'),
     ({'quantityOne': fakes.param(2.5)}, 'integer'),
     ({'inputEntities': [obj('BRepFace', name='Face')]}, 'face'),
-    ({'inputEntities': [obj('BRepFace')]}, 'pattern face selections'),
+    ({'inputEntities': [obj('BRepFace')]}, 'pattern of faces: no earlier feature'),
     ({'inputEntities': [obj('Occurrence', name='Instance')]}, 'pattern occurrence selections'),
     ({'inputEntities': [obj('BRepFace'), obj('Occurrence')]}, 'pattern face and occurrence selections'),
     ({'inputEntities': [obj('BRepBody', name='Solid'), obj('ExtrudeFeature', name='Seed')]},
@@ -3116,3 +3116,133 @@ def test_feature_that_repeats_a_symmetric_pattern_is_refused():
     mirror = obj('MirrorFeature', inputEntities=[obj('RectangularPatternFeature', name='Copies')],
                  mirrorPlane=obj('ConstructionPlane', geometry=NS(origin=pt(0, 0), normal=pt(0, 1))))
     assert 'repeats Copies' in _refusal(pattern, fakes.timeline_object(mirror, 'Mirror1'))
+
+
+def _hole_wall(x):
+    # A hole of 0.4 cm through the 1 cm plate: its wall is pi x 0.4 x 1 cm2.
+    return fakes.face('Cylinder', math.pi * 0.4, (x, 1, 0.5))
+
+
+def _pocket_faces(x, floor=0.5):
+    # A pocket of 1 x 0.5 cm, 0.4 cm deep from the top at z = 1 cm, with its corner at (x, 2).
+    return [fakes.face('Plane', floor, (x + 0.5, 2.25, 0.6)),
+            fakes.face('Plane', 0.4, (x + 0.5, 2, 0.8)), fakes.face('Plane', 0.4, (x + 0.5, 2.5, 0.8)),
+            fakes.face('Plane', 0.2, (x, 2.25, 0.8)), fakes.face('Plane', 0.2, (x + 1, 2.25, 0.8))]
+
+
+def _made_hole(faces, name='Hole1', **changes):
+    values = dict(name=name, holeType=0, holePositionDefinition=obj('EdgeHolePositionDefinition'),
+                  position=pt(1, 1, 1), direction=pt(0, 0, -1), holeDiameter=fakes.param(0.4),
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)), faces=faces)
+    return obj('HoleFeature', **{**values, **changes})
+
+
+def _made_pocket(faces, name='Pocket1', operation=1):
+    return obj('ExtrudeFeature', name=name, profile=fakes.profile_for(fakes.box_sketch()), operation=operation,
+               hasTwoExtents=False, taperAngle=fakes.param(0.0), faces=faces,
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(-0.4)))
+
+
+def _face_pattern(steps, selected, **changes):
+    """The last timeline item: a pattern of `selected`, three times 2 cm apart along x, after `steps`."""
+    design, _ = box_design([fakes.timeline_object(s, getattr(s, 'name', 'Step')) for s in steps]
+                           + [fakes.timeline_object(_edge_pattern(inputEntities=selected, **changes), 'Copies')])
+    for step in steps:
+        if isinstance(step, fakes.ChangingFeature):
+            step.timeline = design.timeline
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert design.timeline.markerPosition == design.timeline.count
+    return model['timeline'][-1]
+
+
+_ROW = {'join': True, 'name': 'Copies', 'count1': 3, 'dir1': [1, 0, 0], 'distance1': 'count_spacing', 'spacing1': 20}
+
+
+def test_pattern_of_one_holes_faces_repeats_the_hole():
+    wall = _hole_wall(1)
+    entry = _face_pattern([_made_hole([wall])], [wall])
+    assert entry['kind'] == 'rectangular_pattern', entry
+    assert entry['parameters'] == {'features': ['Hole1'], **_ROW}
+
+
+@pytest.mark.parametrize('transforms', [True, False], ids=['transforms', 'faces'])
+def test_pattern_of_a_pockets_faces_repeats_the_pocket(transforms):
+    faces = _pocket_faces(0.5)
+    changes = {} if transforms else {
+        'patternElements': [NS(isSuppressed=False, faces=_pocket_faces(0.5 + 2 * i)) for i in range(3)]}
+    # The order of a selection means nothing.
+    entry = _face_pattern([_made_pocket(faces)], faces[::-1], **changes)
+    assert entry['kind'] == 'rectangular_pattern', entry
+    assert entry['parameters'] == {'features': ['Pocket1'], **_ROW}
+
+
+def test_pattern_of_two_features_faces_repeats_both_in_timeline_order():
+    wall, pocket = _hole_wall(1), _pocket_faces(0.5)
+    entry = _face_pattern([_made_hole([wall]), _made_pocket(pocket)], [*pocket, wall])
+    assert entry['kind'] == 'rectangular_pattern', entry
+    assert entry['parameters'] == {'features': ['Hole1', 'Pocket1'], **_ROW}
+
+
+def test_circular_pattern_of_a_holes_faces_repeats_the_hole():
+    wall = _hole_wall(1)
+    ring = _ring(_AXES[0], inputEntities=[wall],
+                 patternElements=fakes.pattern_elements([fakes.shift(0), _QUARTER[1], _HALF]))
+    design, _ = box_design([fakes.timeline_object(_made_hole([wall]), 'Hole1'), fakes.timeline_object(ring, 'Copies')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'circular_pattern', entry
+    assert entry['parameters']['features'] == ['Hole1'] and entry['parameters']['reversed'] is False
+
+
+def test_pattern_of_part_of_a_features_faces_is_refused():
+    faces = _pocket_faces(0.5)
+    entry = _face_pattern([_made_pocket(faces)], faces[1:])
+    assert entry['kind'] == 'unsupported'
+    assert 'only some of the faces of Pocket1 are selected' in entry['reason']
+
+
+def test_pattern_of_a_feature_changed_by_a_fillet_is_refused():
+    # The pocket is step 3, the fillet step 4, and the pattern step 5. The fillet narrows the pocket's floor.
+    made, now = _pocket_faces(0.5), _pocket_faces(0.5, floor=0.4)
+    values = vars(_made_pocket(made))
+    del values['faces']
+    pocket = fakes.ChangingFeature(**values, faces_at=lambda marker: made if marker <= 3 else now)
+    entry = _face_pattern([pocket, obj('FilletFeature', name='Fillet1', faces=[])], now)
+    assert entry['kind'] == 'unsupported'
+    assert 'a later step changed the faces of Pocket1' in entry['reason']
+
+
+def test_pattern_of_faces_refuses_what_no_single_feature_settles():
+    wall, other = _hole_wall(1), _hole_wall(3)
+    hole = _made_hole([wall])
+    cases = [
+        ([hole], [wall, other], 'no earlier feature in this component made all the selected faces'),
+        ([hole, obj('FilletFeature', name='Fillet1', faces=[wall])], [wall], 'Hole1 and Fillet1 both made or changed'),
+        ([_made_hole([wall], holeType=9)], [wall], "Hole1 made them, and it can't be exported itself"),
+        ([_made_pocket([wall], operation=3)], [wall], "Pocket1 doesn't add to or cut a body"),
+        ([_made_hole([wall], parentComponent=NS(entityToken='elsewhere'))], [wall], 'in this component'),
+    ]
+    for steps, selected, reason in cases:
+        entry = _face_pattern(steps, selected, parentComponent=NS(entityToken='here'))
+        assert entry['kind'] == 'unsupported' and reason in entry['reason'], entry
+
+
+@pytest.mark.parametrize('elements, reason', [
+    (None, "doesn't give the positions"),
+    (fakes.pattern_elements([fakes.shift(0), fakes.shift(2), fakes.shift(5)]), "aren't where"),
+])
+def test_pattern_of_faces_needs_its_instances_even_along_an_axis(elements, reason):
+    wall = _hole_wall(1)
+    axis = obj('ConstructionAxis', geometry=obj('InfiniteLine3D', origin=pt(0, 0), direction=pt(1, 0, 0)))
+    entry = _face_pattern([_made_hole([wall])], [wall], directionOneEntity=axis, patternElements=elements)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_pattern_of_faces_in_a_linked_design_is_refused():
+    from extract.model import _extract_part
+    wall = _hole_wall(1)
+    design, _ = box_design([fakes.timeline_object(_made_hole([wall]), 'Hole1'),
+                            fakes.timeline_object(_edge_pattern(inputEntities=[wall]), 'Copies')])
+    entry = _extract_part(fakes.fake_app(), design, read_only=True)['timeline'][-1]
+    assert entry['kind'] == 'unsupported' and "a linked design's timeline isn't rolled" in entry['reason']

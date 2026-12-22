@@ -140,3 +140,16 @@ def shift(x, y=0.0, z=0.0):
 
 def pattern_elements(transforms):
     return [NS(isSuppressed=False, transform=t) for t in transforms]
+
+
+def face(kind, area, center):
+    """A BRepFace with the values that place it: its surface type, area (cm2), and centroid (cm)."""
+    return obj("BRepFace", geometry=obj(kind), area=area, centroid=pt(*center))
+
+
+class ChangingFeature(NS):
+    """A feature whose faces depend on where the timeline marker is, as in Fusion."""
+
+    @property
+    def faces(self):
+        return self.faces_at(self.timeline.markerPosition)

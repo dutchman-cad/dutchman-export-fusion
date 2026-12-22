@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export rectangular and circular patterns of faces when the faces are exactly the ones that earlier features in the same component made: the pattern then repeats those features. Other patterns of faces are still refused, now with the reason.
 - Export patterns along straight edges and sketch lines, circular patterns around straight, circular, and arc edges, and symmetric patterns with an odd count. Their direction comes from where Fusion put the instances. Patterns with suppressed elements are now refused; they came over with every instance.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.

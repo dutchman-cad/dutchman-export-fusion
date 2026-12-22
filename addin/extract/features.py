@@ -1367,11 +1367,83 @@ def extract_joint(feature, tid, name, suppressed, ctx):
     raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
 
 
-def _pattern_selection(feature, allow_components=False):
+def selected_pattern_faces(feature):
+    """The faces a pattern repeats, or [] when it repeats anything else as well."""
+    entities = items(getattr(feature, 'inputEntities', None))
+    return entities if all(type_name(e) == 'BRepFace' for e in entities) else []
+
+
+# Fusion features whose own faces can stand for them, and that SolidCraft can repeat as features.
+_FACE_MAKERS = {'ExtrudeFeature': 'extrude', 'RevolveFeature': 'revolve', 'SweepFeature': 'sweep',
+                'LoftFeature': 'loft', 'HoleFeature': 'hole'}
+
+
+def _feature_faces(feature):
+    try:
+        return items(getattr(feature, 'faces', None))
+    except (AttributeError, RuntimeError):
+        return []  # its faces then have no known maker, which refuses the pattern
+
+
+def _same_entity(a, b):
+    # Fusion compares two wrappers of one entity as equal.
+    return a is b or token(a) == token(b) or bool(a == b)
+
+
+def face_makers(faces, earlier):
+    """The earlier steps that made exactly the selected faces, as (step, faces as they are now).
+    `earlier` holds (timeline object, feature, exported entry); the marker is just before the pattern."""
+    owners = [[] for _ in faces]
+    makers = []
+    for step in earlier:
+        _, feature, entry = step
+        own = _feature_faces(feature)
+        hits = [[i for i, face in enumerate(faces) if _same_entity(face, other)] for other in own]
+        if not any(hits):
+            continue
+        name = entry['name']
+        for i in {i for found in hits for i in found}:
+            owners[i].append(name)
+        makers.append((step, own, all(hits)))
+    for names in owners:
+        if len(names) > 1:
+            raise Unsupported('pattern of faces: ' + ' and '.join(names) + ' both made or changed a selected face')
+    for (_, feature, entry), _, whole in makers:
+        name = entry['name']
+        if not whole:
+            raise Unsupported(f'pattern of faces: only some of the faces of {name} are selected')
+        if entry.get('kind') == 'unsupported':
+            raise Unsupported(f"pattern of faces: {name} made them, and it can't be exported itself")
+        if entry.get('kind') != _FACE_MAKERS.get(type_name(feature), ''):
+            raise Unsupported(f'pattern of faces: {name} made them, and a {type_name(feature)} '
+                              "can't be repeated as a feature")
+        if entry['kind'] != 'hole' and entry.get('operation') not in ('join', 'cut'):
+            raise Unsupported(f"pattern of faces: {name} doesn't add to or cut a body")
+    if not all(owners):
+        raise Unsupported('pattern of faces: no earlier feature in this component made all the selected faces, '
+                          "and released SolidCraft versions can't repeat faces on their own")
+    try:
+        return [(step, _pattern_faces(own)) for step, own, _ in makers]
+    except (AttributeError, RuntimeError, TypeError):
+        raise Unsupported("pattern of faces: Fusion doesn't give the shape of the selected faces") from None
+
+
+def check_faces_unchanged(feature, name, now):
+    """Compare a feature's faces just after it, where the marker is, with those before the pattern."""
+    try:
+        made = _pattern_faces(_feature_faces(feature))
+    except (AttributeError, RuntimeError, TypeError):
+        made = []
+    if len(made) != len(now) or not _faces_fit(made, now, [_pattern_shift([0, 0, 0])]):
+        raise Unsupported(f'pattern of faces: a later step changed the faces of {name}')
+
+
+def _pattern_selection(feature, allow_components=False, seeds=()):
+    """`seeds` are the features that made the selected faces, when the pattern repeats faces."""
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
         raise Unsupported('pattern inputEntities unavailable')
-    entities = items(selections)
+    entities = list(seeds) or items(selections)
     kinds = [type_name(e) for e in entities]
     # Refuse geometry and assembly selections before requiring seed names:
     # faces need not have names, and occurrences cannot map to body copies.
@@ -1489,20 +1561,22 @@ def _faces_fit(seed, found, placements):
     return not left
 
 
-def _pattern_check(feature, params, candidates, stated, symmetric=False):
+def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False):
     """What settle_pattern needs. A candidate is the parameters of one or more patterns and where
-    they put the instances, in cm; the first one is what Fusion's own values say."""
-    needs_proof = symmetric or not stated and not all(
+    they put the instances, in cm; the first one is what Fusion's own values say. A pattern of faces
+    always needs proof."""
+    needs_proof = of_faces or symmetric or not stated and not all(
         _same_placements(c[1], candidates[0][1]) for c in candidates[1:])
     seed = None
     if needs_proof:
         try:
-            seed = [face for entity in items(feature.inputEntities) for face in _pattern_faces(entity.faces)]
+            seed = [face for entity in items(feature.inputEntities)
+                    for face in _pattern_faces([entity] if type_name(entity) == 'BRepFace' else entity.faces)]
         except (AttributeError, RuntimeError, TypeError):
             pass  # the instances' transforms can still settle it
     return {'candidates': [([{**params, **own} for own in owns], placed) for owns, placed in candidates],
             'needs_proof': needs_proof, 'seed': seed,
-            'what': 'symmetric pattern' if symmetric else 'pattern sense'}
+            'what': 'symmetric pattern' if symmetric else 'pattern of faces' if of_faces else 'pattern sense'}
 
 
 def settle_pattern(feature, entry, check):
@@ -1548,8 +1622,8 @@ _PATTERN_EXTENT = 0
 _PATTERN_SPACING = 1
 
 
-def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
-    params = _pattern_selection(feature)
+def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
+    params = _pattern_selection(feature, seeds=seeds)
     params['name'] = name
     # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
@@ -1605,13 +1679,13 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
     candidates = [([own if i == 0 else {**own, 'name': name + ' (opposite)'} for i, own in enumerate(owns)],
                    [_pattern_shift(v) for v in offsets]) for owns, offsets in candidates]
     check = _pattern_check(feature, params, candidates, stated,
-                           symmetric=any(len(owns) > 1 for owns, _ in candidates))
+                           symmetric=any(len(owns) > 1 for owns, _ in candidates), of_faces=bool(seeds))
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern', 'suppressed': suppressed,
             'parameters': check['candidates'][0][0][0], '_pattern': check}
 
 
-def extract_circular_pattern(feature, tid, name, suppressed, ctx):
-    params = _pattern_selection(feature, allow_components=True)
+def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
+    params = _pattern_selection(feature, allow_components=True, seeds=seeds)
     if bool(getattr(feature, 'isSymmetric', False)):
         raise Unsupported('circular pattern symmetric distribution')
     direction, origin, stated = _pattern_axis(feature.axis, circular=True)
@@ -1633,7 +1707,7 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx):
              'parameters': {**params, **candidates[0][0][0]}}
     # Component patterns are never replayed: their occurrences are placed one by one.
     if not (stated and 'components' in params):
-        entry['_pattern'] = _pattern_check(feature, params, candidates, stated)
+        entry['_pattern'] = _pattern_check(feature, params, candidates, stated, of_faces=bool(seeds))
     return entry
 
 

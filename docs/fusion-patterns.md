@@ -50,3 +50,32 @@ These are refused by name:
 - symmetry in a path pattern
 - suppressed elements
 - a feature that repeats a symmetric pattern
+
+## Patterns of faces
+
+A Fusion pattern can repeat selected faces instead of features or bodies. We
+export a rectangular or circular one as a pattern of the features that made
+those faces, when all of this holds just before the pattern:
+
+1. Every selected face was made by one earlier extrude, revolve, sweep, loft, or
+   hole in the same component that joins or cuts.
+2. Every face those features have is selected.
+3. Each feature's faces are the same as just after the feature: the same count,
+   surface types, areas, and centroids. A later fillet, cut, or move changes them.
+4. The instances just after the pattern are where the exported pattern puts them.
+   This is checked for a construction axis too.
+
+These are refused by name:
+
+- a selection that is only part of a feature, such as one hole of a hole feature
+  with several, or a pocket's floor without its walls
+- a feature whose faces a later step changed
+- a face that two features list as theirs, or that none does
+- a feature that makes a new body, or that isn't exported itself
+- a path pattern of faces, and a pattern of faces in a linked design, whose
+  timeline isn't rolled
+
+SolidCraft 0.61 through 0.69.2 can't repeat faces that aren't a feature of their
+own. Its development version accepts a point on each face as `faces` in
+`solid.pattern.rectangular` and `solid.pattern.circular`. A script that used it
+would fail in every released version, so we don't write it.
