@@ -2,7 +2,7 @@
 import math
 from types import SimpleNamespace
 
-from .common import component_key, items, native, type_name
+from .common import NOT_CARRIED_OVER, component_key, items, native, no_shape_notes, type_name
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -100,6 +100,15 @@ def extract_assembly(app, design):
                         continue
                 if kind == 'Snapshot':
                     notes.append(f"Info: {entry.name}: captured position skipped; occurrence positions are read from the occurrences")
+                    continue
+                if kind in NOT_CARRIED_OVER:
+                    # Said for the assembly, not in the part: a canvas or decal names no owner, and
+                    # a warning inside a linked part makes the converter leave that part empty.
+                    info, lost = no_shape_notes(kind, f"{owner_root.name}/{entry.name}",
+                                                bool(getattr(entry, 'isSuppressed', False)))
+                    notes.append(info)
+                    if lost:
+                        warnings.append(lost)
                     continue
                 if kind in ('ConstructionAxis', 'ConstructionPoint'):
                     notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
@@ -391,7 +400,7 @@ def extract_assembly(app, design):
     def axis_reader(joint, prefix=(), back=None):
         """Resolve proven part axes; refuse unproven competing frames by name. `prefix` is the placement
         the joint is read through, and `back` undoes it for a joint stated in the component's space."""
-        from .joints import occurrence_path, turned, vector
+        from .joints import _param, occurrence_path, turned, vector
         kind = int(joint.jointMotion.jointType)
         rigid = kind == 0
         # X only marks zero for a hinge or a slide along Z. Elsewhere it is a slide direction, or
@@ -408,11 +417,16 @@ def extract_assembly(app, design):
             primary = placement(occurrence)
             candidates = []
             reason = None
+            shifted = False
             raw = geometry
             if hasattr(geometry, 'geometry'):
                 reason = 'JointOrigin component axes are not confirmed'
                 candidates.append(stands[prefix][0] if prefix and not back else IDENTITY)
                 raw = geometry.geometry
+                # These move the frame along X and Y, on both sides alike, so the parts can't show
+                # a wrong direction.
+                shifted = any(abs(_param(getattr(geometry, name, None), 10)) > 0
+                              for name in ('offsetX', 'offsetY'))
             try:
                 entity = getattr(raw, 'entityOne', None)
                 context = getattr(entity, 'assemblyContext', None)
@@ -421,6 +435,9 @@ def extract_assembly(app, design):
             if context is not None:
                 entity_matrix = placement(context)
                 if other is not None:
+                    # Picked on a part that is neither side: nothing shows whose axes these are.
+                    if occurrence_path(context) not in (occurrence_path(occurrence), occurrence_path(other)):
+                        candidates += [primary, placement(other)]
                     primary = entity_matrix
                 else:
                     candidates.append(entity_matrix)
@@ -428,7 +445,7 @@ def extract_assembly(app, design):
             elif other is not None:
                 candidates.append(placement(other))
                 reason = reason or 'as-built geometry owner is unavailable'
-            axes = [vector(raw.primaryAxisVector)] + ([vector(raw.secondaryAxisVector)] if uses_x else [])
+            axes = [vector(raw.primaryAxisVector)] + ([vector(raw.secondaryAxisVector)] if uses_x or shifted else [])
             if not rigid and any(math.dist(turned(primary, axis), turned(candidate, axis)) > 1e-6
                                  for candidate in candidates for axis in axes):
                 raise ValueError(reason)
