@@ -1135,10 +1135,13 @@ def extract_base(feature, tid, name, suppressed, ctx):
                     base = isolated.features.baseFeatures.add()
                     base.startEdit()
                     copied = adsk.fusion.TemporaryBRepManager.get().copy(body)
-                    stored_body = isolated.bRepBodies.add(copied, base)
-                    stored_body.name = str(body.name)
+                    isolated.bRepBodies.add(copied, base)
                     base.finishEdit()
                     base = None
+                    # Fusion drops a name given during the edit: the STEP file then says
+                    # "Body1", and the converter skips a body whose name doesn't match.
+                    for stored_body in items(isolated.bRepBodies):
+                        stored_body.name = str(body.name)
                     component = isolated
                 options = manager.createSTEPExportOptions(path, component)
                 exported = manager.execute(options)

@@ -2582,10 +2582,15 @@ def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch)
     class Bodies(list):
         def add(self, body, base):
             self.append(body)
+            base.edited = self
             return body
     class Base:
+        edited = ()
         def startEdit(self): pass
-        def finishEdit(self): pass
+        def finishEdit(self):
+            # Real Fusion gives every new body its default name here, whatever was set before.
+            for body in self.edited:
+                body.name = 'Body1'
     class Occurrences:
         def addNewComponent(self, matrix):
             component = NS(bRepBodies=Bodies(), features=NS(baseFeatures=NS(add=Base)))
@@ -2600,7 +2605,7 @@ def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch)
                 stream.write('stored')
             return True
     core = NS(Matrix3D=NS(create=lambda: None))
-    fusion = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=lambda body: body)))
+    fusion = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=lambda body: NS(name='copy'))))
     monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
     monkeypatch.setitem(sys.modules, 'adsk.core', core)
     monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
