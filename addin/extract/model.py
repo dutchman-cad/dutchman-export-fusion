@@ -2,7 +2,7 @@
 
 from . import features
 from .bodies import extract_bodies
-from .common import NOT_CARRIED_OVER, Context, native, no_shape_notes, type_name
+from .common import NOT_CARRIED_OVER, Context, component_key, native, no_shape_notes, type_name
 from .parameters import extract_parameters
 from .sketch import extract_sketch
 from .start_shape import SKIP, StartShapes
@@ -90,9 +90,35 @@ def _roll_after(timeline, obj, marker, what):
                                    f"so {what} can't be read")
 
 
+def _face_seeds(timeline, obj, marker, pattern, earlier, read_only):
+    """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
+    The marker is just before the pattern, and is there again afterward."""
+    faces = features.selected_pattern_faces(pattern)
+    if not faces:
+        return ()
+    if read_only:
+        raise features.Unsupported("pattern of faces: a linked design's timeline isn't rolled, "
+                                   "so the features that made the faces can't be checked")
+    component = getattr(pattern, "parentComponent", None)
+    if component is not None:
+        key = component_key(component)
+        earlier = [step for step in earlier if getattr(step[1], "parentComponent", None) is None
+                   or component_key(step[1].parentComponent) == key]
+    # Every move of the timeline makes Fusion's older objects stale, so each one is fetched again.
+    makers = features.face_makers(faces, [(made_by, native(made_by.entity), entry)
+                                          for made_by, _, entry in earlier])
+    for (made_by, _, entry), now in makers:
+        _roll_after(timeline, made_by, marker, f"the faces {entry['name']} made")
+        features.check_faces_unchanged(native(made_by.entity), entry["name"], now)
+    if not _roll(timeline, obj, True, marker):
+        raise features.Unsupported("Fusion couldn't roll its timeline back to just before this pattern")
+    return [native(made_by.entity) for (made_by, _, _), _ in makers]
+
+
 def _extract_timeline(design, ctx, marker, *, read_only=False):
     # Linked designs are evaluated at their own end; never roll their timeline.
     timeline = []
+    done = []  # what face patterns can repeat: (timeline object, feature, exported entry)
     tl = design.timeline
     n = 0
     rolled_back = 0
@@ -186,7 +212,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
                 ctx.named_bodies = features.named_bodies(timeline)
-                entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
+                options = {}
+                if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
+                    options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
+                    if options["seeds"]:
+                        entity = native(tobj.entity)
+                entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
                 features.settle_copied_bodies(entity, entry, ctx)
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
@@ -226,11 +257,29 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # The bend the width is measured from only exists after the feature.
                     features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
                 entry.pop("_width", None)
+                check = entry.pop("_pattern", None)
+                others = []
+                if check and suppressed and check["needs_proof"]:
+                    raise features.Unsupported("a suppressed pattern has no instances that show which way it runs")
+                if check and not suppressed:
+                    # Only its instances show which way a pattern along an edge runs.
+                    if check["needs_proof"] or read_only:
+                        others = features.settle_pattern(finished("where its instances are"), entry, check)
+                    elif _roll(tl, tobj, False, marker):
+                        rolled_after, entity = True, native(tobj.entity)
+                        others = features.settle_pattern(entity, entry, check)
+                named = entry.get("features") or entry.get("parameters", {}).get("features") or []
+                split = [n for n in named if n in ctx.split_patterns]
+                if split:
+                    raise features.Unsupported(f"it repeats {split[0]}, a symmetric pattern that is exported in two halves")
                 if entry.get("kind") == "split" and not suppressed:
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 more_steps = entry.pop("_more_steps", [])
                 timeline.append(entry)
                 timeline.extend(more_steps)
+                if others:
+                    timeline.extend(others)
+                    ctx.split_patterns.add(name)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
                 entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
@@ -251,6 +300,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             timeline.append(entry)
             refused = refused or not suppressed
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
+        if not suppressed:
+            done.append((tobj, entity, entry))
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
     return timeline

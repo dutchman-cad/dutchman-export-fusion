@@ -1505,11 +1505,83 @@ def extract_joint(feature, tid, name, suppressed, ctx):
     raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
 
 
-def _pattern_selection(feature, ctx=None, allow_components=False):
+def selected_pattern_faces(feature):
+    """The faces a pattern repeats, or [] when it repeats anything else as well."""
+    entities = items(getattr(feature, 'inputEntities', None))
+    return entities if all(type_name(e) == 'BRepFace' for e in entities) else []
+
+
+# Fusion features whose own faces can stand for them, and that SolidCraft can repeat as features.
+_FACE_MAKERS = {'ExtrudeFeature': 'extrude', 'RevolveFeature': 'revolve', 'SweepFeature': 'sweep',
+                'LoftFeature': 'loft', 'HoleFeature': 'hole'}
+
+
+def _feature_faces(feature):
+    try:
+        return items(getattr(feature, 'faces', None))
+    except (AttributeError, RuntimeError):
+        return []  # its faces then have no known maker, which refuses the pattern
+
+
+def _same_entity(a, b):
+    # Fusion compares two wrappers of one entity as equal.
+    return a is b or token(a) == token(b) or bool(a == b)
+
+
+def face_makers(faces, earlier):
+    """The earlier steps that made exactly the selected faces, as (step, faces as they are now).
+    `earlier` holds (timeline object, feature, exported entry); the marker is just before the pattern."""
+    owners = [[] for _ in faces]
+    makers = []
+    for step in earlier:
+        _, feature, entry = step
+        own = _feature_faces(feature)
+        hits = [[i for i, face in enumerate(faces) if _same_entity(face, other)] for other in own]
+        if not any(hits):
+            continue
+        name = entry['name']
+        for i in {i for found in hits for i in found}:
+            owners[i].append(name)
+        makers.append((step, own, all(hits)))
+    for names in owners:
+        if len(names) > 1:
+            raise Unsupported('pattern of faces: ' + ' and '.join(names) + ' both made or changed a selected face')
+    for (_, feature, entry), _, whole in makers:
+        name = entry['name']
+        if not whole:
+            raise Unsupported(f'pattern of faces: only some of the faces of {name} are selected')
+        if entry.get('kind') == 'unsupported':
+            raise Unsupported(f"pattern of faces: {name} made them, and it can't be exported itself")
+        if entry.get('kind') != _FACE_MAKERS.get(type_name(feature), ''):
+            raise Unsupported(f'pattern of faces: {name} made them, and a {type_name(feature)} '
+                              "can't be repeated as a feature")
+        if entry['kind'] != 'hole' and entry.get('operation') not in ('join', 'cut'):
+            raise Unsupported(f"pattern of faces: {name} doesn't add to or cut a body")
+    if not all(owners):
+        raise Unsupported('pattern of faces: no earlier feature in this component made all the selected faces, '
+                          "and released SolidCraft versions can't repeat faces on their own; pattern face selections require proven makers")
+    try:
+        return [(step, _pattern_faces(own)) for step, own, _ in makers]
+    except (AttributeError, RuntimeError, TypeError):
+        raise Unsupported("pattern of faces: Fusion doesn't give the shape of the selected faces") from None
+
+
+def check_faces_unchanged(feature, name, now):
+    """Compare a feature's faces just after it, where the marker is, with those before the pattern."""
+    try:
+        made = _pattern_faces(_feature_faces(feature))
+    except (AttributeError, RuntimeError, TypeError):
+        made = []
+    if len(made) != len(now) or not _faces_fit(made, now, [_pattern_shift([0, 0, 0])]):
+        raise Unsupported(f'pattern of faces: a later step changed the faces of {name}')
+
+
+def _pattern_selection(feature, ctx=None, allow_components=False, seeds=()):
+    """`seeds` are the features that made the selected faces, when the pattern repeats faces."""
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
         raise Unsupported('pattern inputEntities unavailable')
-    entities = items(selections)
+    entities = list(seeds) or items(selections)
     kinds = [type_name(e) for e in entities]
     # Refuse geometry and assembly selections before requiring seed names:
     # faces need not have names, and occurrences cannot map to body copies.
@@ -1535,7 +1607,8 @@ def _pattern_selection(feature, ctx=None, allow_components=False):
                           '; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
     if any(not getattr(e, 'name', None) for e in entities):
         raise Unsupported('pattern requires named seed selections')
-    if items(getattr(feature, 'suppressedElements', None)):
+    # Fusion's property is suppressedElementsIds.
+    if any(items(getattr(feature, key, None)) for key in ('suppressedElementsIds', 'suppressedElements')):
         raise Unsupported('pattern suppressed elements')
     names = _seed_names(entities, ctx) if key == 'features' else [str(e.name) for e in entities]
     return {key: names, 'join': key == 'features'}
@@ -1549,15 +1622,138 @@ def _pattern_count(value):
     return int(value)
 
 
-def _pattern_axis(entity):
-    axis = getattr(native(entity), 'geometry', None)
-    if axis is None or not hasattr(axis, 'direction'):
-        raise Unsupported('pattern direction requires a straight line or construction axis')
-    direction = geometry.normalize(units.vector3(axis.direction))
-    if geometry.dot(direction, direction) < 0.99:
+def _pattern_axis(entity, circular=False):
+    """The line a pattern follows or turns about: its direction, a point on it, and whether Fusion
+    states its sense. A straight or round edge fixes the line, but not which way the pattern runs."""
+    entity = native(entity)
+    # A sketch curve's `geometry` is in the sketch's own axes.
+    axis = getattr(entity, 'worldGeometry' if type_name(entity).startswith('Sketch') else 'geometry', None)
+    kind = type_name(axis)
+    stated = hasattr(axis, 'direction')
+    if stated:
+        vector = units.vector3(axis.direction)
+        origin = getattr(axis, 'origin', None) or getattr(axis, 'startPoint', None)
+    elif kind == 'Line3D':
+        origin = axis.startPoint
+        vector = [b - a for a, b in zip(units.vector3(origin), units.vector3(axis.endPoint))]
+    elif circular and kind in ('Circle3D', 'Arc3D'):
+        origin, vector = axis.center, units.vector3(axis.normal)
+    else:
+        raise Unsupported('pattern axis requires a straight line, a round edge, or a construction axis' if circular
+                          else 'pattern direction requires a straight line or construction axis')
+    direction = geometry.normalize(vector)
+    if not geometry.dot(direction, direction) > 0.99:
         raise Unsupported('pattern direction is zero')
-    origin = getattr(axis, 'origin', None) or getattr(axis, 'startPoint', None)
-    return direction, origin
+    return direction, origin, stated
+
+
+def _pattern_shift(vector):
+    """A move by `vector`, as the rows of a 3 x 4 matrix."""
+    return [[float(i == j) for j in range(3)] + [vector[i]] for i in range(3)]
+
+
+def _pattern_turn(origin, axis, angle):
+    """A right-hand turn about the line through `origin` along the unit vector `axis`."""
+    c, s = math.cos(angle), math.sin(angle)
+    x, y, z = axis
+    skew = [[0, -z, y], [z, 0, -x], [-y, x, 0]]
+    rows = [[c * (i == j) + s * skew[i][j] + (1 - c) * axis[i] * axis[j] for j in range(3)] for i in range(3)]
+    return [row + [origin[i] - geometry.dot(row, origin)] for i, row in enumerate(rows)]
+
+
+def _same_placement(a, b):
+    # Rotation cells have no unit; the last column is in cm.
+    return all(geometry.close(p[:3], q[:3], 1e-7) and abs(p[3] - q[3]) <= 1e-5 for p, q in zip(a, b))
+
+
+def _same_placements(found, expected):
+    """Whether the two lists hold the same placements, in any order."""
+    left = list(found)
+    for placement in expected:
+        match = next((i for i, other in enumerate(left) if _same_placement(placement, other)), None)
+        if match is None:
+            return False
+        del left[match]
+    return not left
+
+
+def _pattern_faces(faces):
+    out = []
+    for face in items(faces):
+        out.append((type_name(face.geometry), float(face.area), units.vector3(face.centroid)))
+    return out
+
+
+def _faces_fit(seed, found, placements):
+    """Whether `found` is exactly the seed's faces at every placement. The seed's own may be missing."""
+    left = list(found)
+    for placement in placements:
+        own = _same_placement(placement, _pattern_shift([0, 0, 0]))
+        for kind, area, center in seed:
+            at = [geometry.dot(row[:3], center) + row[3] for row in placement]
+            match = next((i for i, (k, a, c) in enumerate(left) if k == kind
+                          and abs(a - area) <= 1e-6 * area and geometry.close(at, c, 1e-4)), None)
+            if match is not None:
+                del left[match]
+            elif not own:
+                return False
+    return not left
+
+
+def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False):
+    """What settle_pattern needs. A candidate is the parameters of one or more patterns and where
+    they put the instances, in cm; the first one is what Fusion's own values say. A pattern of faces
+    always needs proof."""
+    needs_proof = of_faces or symmetric or not stated and not all(
+        _same_placements(c[1], candidates[0][1]) for c in candidates[1:])
+    seed = None
+    if needs_proof:
+        try:
+            seed = [face for entity in items(feature.inputEntities)
+                    for face in _pattern_faces([entity] if type_name(entity) == 'BRepFace' else entity.faces)]
+        except (AttributeError, RuntimeError, TypeError):
+            pass  # the instances' transforms can still settle it
+    return {'candidates': [([{**params, **own} for own in owns], placed) for owns, placed in candidates],
+            'needs_proof': needs_proof, 'seed': seed,
+            'what': 'symmetric pattern' if symmetric else 'pattern of faces' if of_faces else 'pattern sense'}
+
+
+def settle_pattern(feature, entry, check):
+    """Compare the candidates with where Fusion put the instances, read just after the pattern.
+    Returns the further timeline items the pattern needs."""
+    candidates = check['candidates']
+    try:
+        elements = items(getattr(feature, 'patternElements', None))
+        hidden = any(getattr(e, 'isSuppressed', False) is True for e in elements)
+    except (AttributeError, RuntimeError, TypeError):
+        elements, hidden = [], False
+    if hidden:
+        raise Unsupported('pattern suppressed elements')
+    fits = None
+    try:
+        placed = [[[float(e.transform.getCell(r, c)) for c in range(4)] for r in range(3)] for e in elements]
+        # Instances that all sit on the seed say nothing about where the pattern runs.
+        if any(not _same_placement(p, _pattern_shift([0, 0, 0])) for p in placed):
+            fits = [c for c in candidates if _same_placements(placed, c[1])]
+    except (AttributeError, RuntimeError, TypeError):
+        pass
+    if fits is None and check['needs_proof'] and check['seed']:
+        try:
+            found = [face for e in elements for face in _pattern_faces(e.faces)]
+        except (AttributeError, RuntimeError, TypeError):
+            found = []
+        if found:
+            fits = [c for c in candidates if _faces_fit(check['seed'], found, c[1])]
+    if fits is None:
+        if check['needs_proof']:
+            raise Unsupported(check['what'] + ": Fusion doesn't give the positions of the pattern's instances")
+        return []
+    if not fits:
+        raise Unsupported(check['what'] + ": the pattern's instances aren't where its distance and direction put them")
+    first, *others = fits[0][0]
+    entry['parameters'] = first
+    return [{**entry, 'id': entry['id'] + '_opposite', 'name': params['name'], 'parameters': params}
+            for params in others]
 
 
 # adsk.fusion.PatternDistanceType
@@ -1565,52 +1761,93 @@ _PATTERN_EXTENT = 0
 _PATTERN_SPACING = 1
 
 
-def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
-    params = _pattern_selection(feature, ctx)
+def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
+    params = _pattern_selection(feature, ctx, seeds=seeds)
+    params['name'] = name
     # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
     if distance_type not in (_PATTERN_EXTENT, _PATTERN_SPACING):
         raise Unsupported('rectangular pattern unknown distance mode')
-    for suffix, index in [('One', 1), ('Two', 2)]:
-        count = _pattern_count(getattr(feature, 'quantity' + suffix, 1))
+    counts = [_pattern_count(getattr(feature, 'quantity' + suffix, 1)) for suffix in ('One', 'Two')]
+    stated = True
+    # Per direction, the ways it can run: the parameters of each pattern it takes, and its offsets in cm.
+    directions = []
+    for suffix, index, count in [('One', 1, counts[0]), ('Two', 2, counts[1])]:
         if index == 2 and count == 1:
             continue
-        if bool(getattr(feature, 'isSymmetricInDirection' + suffix, False)):
-            raise Unsupported('rectangular pattern symmetric direction ' + suffix)
-        direction, _ = _pattern_axis(getattr(feature, 'direction' + suffix + 'Entity', None))
+        symmetric = count > 1 and bool(getattr(feature, 'isSymmetricInDirection' + suffix, False))
+        if symmetric:
+            prefix = 'rectangular pattern symmetric direction ' + suffix
+            if count % 2 == 0:
+                raise Unsupported(prefix + ': an even count has no instance in the middle')
+            if counts[2 - index] > 1:
+                raise Unsupported(prefix + ': with a second direction, its two halves would repeat instances')
+        direction, _, known = _pattern_axis(getattr(feature, 'direction' + suffix + 'Entity', None))
         distance = param_value(getattr(feature, 'distance' + suffix, None))
         if distance is None:
             raise Unsupported('rectangular pattern missing distance ' + suffix)
-        import math
         if not math.isfinite(distance):
             raise Unsupported('rectangular pattern non-finite distance ' + suffix)
         if distance < 0:
             direction = geometry.negate(direction)
-        params.update({f'dir{index}': direction, f'count{index}': count,
-                       f'distance{index}': 'count_spacing' if distance_type == _PATTERN_SPACING else 'count_extent',
-                       ('spacing' if distance_type == _PATTERN_SPACING else 'extent') + str(index):
-                           units.cm_to_mm(abs(distance))})
-    params['name'] = name
-    return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
-            'suppressed': suppressed, 'parameters': params}
+        opposite, distance = geometry.negate(direction), abs(distance)
+        ways = []
+        if symmetric:
+            # Two one-sided patterns that share the seed. Fusion doesn't say whether an extent covers
+            # both sides or each one, so both are tried against the instances.
+            half = (count - 1) // 2
+            steps = [distance] if distance_type == _PATTERN_SPACING else [distance / (2 * half), distance / half]
+            for step in steps:
+                ways.append(([{f'dir{index}': d, f'count{index}': half + 1, f'distance{index}': 'count_spacing',
+                               f'spacing{index}': units.cm_to_mm(step)} for d in (direction, opposite)],
+                             [[i * step * v for v in direction] for i in range(-half, half + 1)]))
+        else:
+            stated = stated and (known or count == 1)
+            step = distance if distance_type == _PATTERN_SPACING else distance / max(count - 1, 1)
+            mode = 'spacing' if distance_type == _PATTERN_SPACING else 'extent'
+            for d in (direction, opposite):
+                ways.append(([{f'dir{index}': d, f'count{index}': count, f'distance{index}': 'count_' + mode,
+                               mode + str(index): units.cm_to_mm(distance)}],
+                             [[i * step * v for v in d] for i in range(count)]))
+        directions.append(ways)
+    candidates = directions[0]
+    if len(directions) == 2:
+        candidates = [([{**a, **b} for a in owns for b in others],
+                       [[p + q for p, q in zip(u, v)] for u in offsets for v in more])
+                      for owns, offsets in directions[0] for others, more in directions[1]]
+    candidates = [([own if i == 0 else {**own, 'name': name + ' (opposite)'} for i, own in enumerate(owns)],
+                   [_pattern_shift(v) for v in offsets]) for owns, offsets in candidates]
+    check = _pattern_check(feature, params, candidates, stated,
+                           symmetric=any(len(owns) > 1 for owns, _ in candidates), of_faces=bool(seeds))
+    return {'id': tid, 'name': name, 'kind': 'rectangular_pattern', 'suppressed': suppressed,
+            'parameters': check['candidates'][0][0][0], '_pattern': check}
 
 
-def extract_circular_pattern(feature, tid, name, suppressed, ctx):
-    import math
-    params = _pattern_selection(feature, ctx, allow_components=True)
+def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
+    params = _pattern_selection(feature, ctx, allow_components=True, seeds=seeds)
     if bool(getattr(feature, 'isSymmetric', False)):
         raise Unsupported('circular pattern symmetric distribution')
-    direction, origin = _pattern_axis(feature.axis)
+    direction, origin, stated = _pattern_axis(feature.axis, circular=True)
     if origin is None:
         raise Unsupported('circular pattern axis has no origin')
     angle = param_value(feature.totalAngle)
     if not math.isfinite(angle) or angle == 0 or abs(angle) > 2 * math.pi + 1e-9:
         raise Unsupported('circular pattern total angle must be nonzero and at most one turn')
+    count = _pattern_count(feature.quantity)
     params.update({'axis': {'origin': units.point3_mm(origin), 'dir': direction},
-                   'count': _pattern_count(feature.quantity), 'angle': units.rad_to_deg(abs(angle)),
-                   'reversed': angle < 0, 'name': name})
-    return {'id': tid, 'name': name, 'kind': 'circular_pattern',
-            'suppressed': suppressed, 'parameters': params}
+                   'count': count, 'angle': units.rad_to_deg(abs(angle)), 'name': name})
+    # A full turn has no instance at its end, which is the seed again.
+    full = abs(abs(angle) - 2 * math.pi) <= 1e-9
+    step = angle / (count if full else max(count - 1, 1))
+    candidates = [([{'reversed': sense * angle < 0}],
+                   [_pattern_turn(units.vector3(origin), direction, sense * i * step) for i in range(count)])
+                  for sense in (1, -1)]
+    entry = {'id': tid, 'name': name, 'kind': 'circular_pattern', 'suppressed': suppressed,
+             'parameters': {**params, **candidates[0][0][0]}}
+    # Component patterns are never replayed: their occurrences are placed one by one.
+    if not (stated and 'components' in params):
+        entry['_pattern'] = _pattern_check(feature, params, candidates, stated, of_faces=bool(seeds))
+    return entry
 
 
 def extract_path_pattern(feature, tid, name, suppressed, ctx):

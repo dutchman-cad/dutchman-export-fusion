@@ -240,7 +240,11 @@ Fusion extent and blend limits (SolidCraft 0.61): one-sided to-object revolves
 accept evaluated face or vertex points, without a surface offset. Symmetric
 revolves use twice Fusion's per-side angle. Rectangular patterns keep Fusion's
 distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), and accept homogeneous
-named features or bodies; faces, occurrences, and mixed seed kinds retain named
+named features or bodies. Patterns along straight edges and around round edges run the way
+Fusion's own instances do, and a symmetric direction with an odd count becomes two patterns.
+Even symmetric counts, symmetric grids, suppressed elements, and instances whose positions
+can't be matched are refused by name. A pattern of faces repeats the features that made exactly
+those faces, and is refused when no features did; occurrences and mixed seed kinds retain named
 refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape
 approximation.

@@ -118,12 +118,12 @@ class Context:
         # Fusion feature name -> the names of the steps it was split into, or None when a
         # pattern can't name them.
         self.split_steps = {}
-
-
         # Set once a copied body stands in the place of its source: "same component" or "other component".
         self.body_copies = None
         # Bodies the exported steps so far have named.
         self.named_bodies = set()
+        # Names of symmetric patterns exported as two one-sided ones.
+        self.split_patterns = set()
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):
