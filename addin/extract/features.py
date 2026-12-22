@@ -1235,6 +1235,28 @@ def _step_text(manager, component, path):
         return stream.read()
 
 
+def _copy_colors(source, target):
+    """Give a copied body the appearance of its original, which a temporary copy doesn't have. Colors
+    never stop an export: what Fusion doesn't take is left as it is."""
+    def look(thing):
+        found = getattr(thing, "appearance", None)
+        return found, getattr(found, "name", None)
+    try:
+        own, name = look(source)
+        if own is not None:
+            target.appearance = own
+        # A copy keeps the order of its faces. Setting a face is slow, so only one with a color of its own.
+        faces, copies = items(source.faces), items(target.faces)
+        if len(faces) != len(copies):
+            return
+        for face, copy in zip(faces, copies):
+            color, other = look(face)
+            if color is not None and other != name:
+                copy.appearance = color
+    except (AttributeError, RuntimeError):
+        return
+
+
 def _isolated_step_text(manager, design, body, path):
     """The STEP file of a copy of `body` in a component of its own, which is deleted again."""
     import adsk.core
@@ -1257,6 +1279,7 @@ def _isolated_step_text(manager, design, body, path):
         # "Body1", and the converter skips a body whose name doesn't match.
         for stored_body in items(isolated.bRepBodies):
             stored_body.name = str(body.name)
+            _copy_colors(body, stored_body)
         return _step_text(manager, isolated, path)
     finally:
         try:

@@ -3672,3 +3672,26 @@ def test_symmetric_pattern_is_two_patterns_that_share_the_seed(mode, distance, s
 ])
 def test_symmetric_pattern_refuses_what_is_not_exact(changes, reason):
     assert reason in _refusal(_edge_pattern(isSymmetricInDirectionOne=True, **changes))
+
+
+def test_a_copied_body_keeps_its_colors():
+    gray, red, blue = (NS(name=name) for name in ('Gray', 'Red', 'Blue'))
+    source = NS(appearance=gray, faces=[NS(appearance=gray), NS(appearance=red), NS(appearance=blue)])
+    copy = NS(appearance=None, faces=[NS(appearance=None) for _ in range(3)])
+    features._copy_colors(source, copy)
+    assert copy.appearance is gray
+    # A face that only shows its body's color is left alone.
+    assert [face.appearance for face in copy.faces] == [None, red, blue]
+
+
+def test_colors_never_stop_an_export():
+    class Refuses:
+        faces = []
+        appearance = property(lambda self: None, lambda self, value: (_ for _ in ()).throw(RuntimeError('3 : no')))
+    features._copy_colors(NS(appearance=NS(name='Red'), faces=[]), Refuses())
+    features._copy_colors(NS(faces=[]), NS(faces=[]))
+    # Another number of faces can't be matched, so only the body's own color is taken.
+    copy = NS(appearance=None, faces=[NS(appearance=None)])
+    red = NS(name='Red')
+    features._copy_colors(NS(appearance=red, faces=[NS(appearance=red), NS(appearance=NS(name='Blue'))]), copy)
+    assert copy.appearance is red and copy.faces[0].appearance is None
