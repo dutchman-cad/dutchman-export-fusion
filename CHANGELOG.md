@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export copied bodies (`CopyPasteBody`) and keep the part's other steps editable. A copy from another component arrives as a stored body. Later steps that can't say whether they work on the copy or on its source are refused by name.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
 - Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.

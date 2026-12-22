@@ -7,7 +7,7 @@ sentence the caller turns into an "unsupported" entry plus a warning.
 import math
 
 from . import geometry, units
-from .common import items, native, param_value, token, type_name
+from .common import component_key, items, native, param_value, token, type_name
 
 
 class Unsupported(Exception):
@@ -1591,6 +1591,136 @@ def extract_combine(feature, tid, name, suppressed, ctx):
     return {"id": tid, "name": name, "kind": "combine", "suppressed": suppressed,
             "target": names[0], "tools": names[1:], "operation": _OPERATIONS[op],
             "keep_tools": bool(feature.isKeepToolBodies)}
+
+
+def named_bodies(timeline):
+    """The body names the exported steps so far give in SolidCraft, as the emitter follows them."""
+    names = set()
+    for entry in timeline:
+        if entry.get("suppressed"):
+            continue
+        kind = entry.get("kind")
+        if kind == "remove":
+            names -= set(entry["bodies"])
+        elif kind == "combine" and not entry["keep_tools"]:
+            names -= set(entry["tools"])
+        elif kind == "split":
+            names.discard(entry["body"])
+        names |= {body["name"] for key in ("step_bodies", "result_bodies") for body in entry.get(key, [])}
+        for owner in (entry, entry.get("parameters", {})):
+            if owner.get("body_name"):
+                names.add(owner["body_name"])
+    return names
+
+
+def extract_copy_body(feature, tid, name, suppressed, ctx):
+    """A pasted body equals its source, in the same place. Read just after the step: the source is
+    still there then, and the copy exists."""
+    if suppressed:
+        raise Unsupported("the copy is suppressed, so it has no body to read")
+    if getattr(ctx, "read_only", False):
+        raise Unsupported("a linked design can only be read at its end, and the copied body "
+                          "may have changed since the step")
+    sources = items(getattr(feature, "sourceBody", None))
+    copies = items(getattr(feature, "bodies", None))
+    if len(sources) != 1 or len(copies) != 1:
+        raise Unsupported(f"one source body and one new body are required, but Fusion gives "
+                          f"{len(sources)} and {len(copies)}")
+    source, copied = sources[0], copies[0]
+    if any(type_name(b) != "BRepBody" or getattr(b, "isSolid", None) is not True for b in (source, copied)):
+        raise Unsupported("only solid bodies are supported")
+    if not getattr(source, "name", None) or not getattr(copied, "name", None):
+        raise Unsupported("the source or the new body has no readable name")
+    component, origin = getattr(feature, "parentComponent", None), getattr(source, "parentComponent", None)
+    if component is None or origin is None:
+        raise Unsupported("the component of the source or of the new body is unavailable")
+    here = [str(b.name) for b in items(getattr(component, "bRepBodies", None))]
+    target = str(copied.name)
+    if here.count(target) != 1:
+        raise Unsupported(f"the new body's name {target} doesn't name exactly one body of its component")
+    from .bodies import _properties
+    faces = [len(items(getattr(b, "faces", None))) for b in (source, copied)]
+    before, after = _properties(source), _properties(copied)
+    if (not faces[0] or faces[0] != faces[1] or not float(before.volume) > 0
+            or not math.isclose(float(before.volume), float(after.volume), rel_tol=1e-6)):
+        raise Unsupported("the new body doesn't have the faces and volume of its source")
+    if component_key(component) != component_key(origin):
+        # The source isn't in this part, so its copy starts here as a stored body.
+        from types import SimpleNamespace
+        entry = extract_base(SimpleNamespace(bodies=[copied], parentComponent=component),
+                             tid, name, suppressed, ctx)
+        if (entry["kind"] != "base_step" or len(entry["step_bodies"]) != 1
+                or entry["step_bodies"][0]["step_text"].count("MANIFOLD_SOLID_BREP(") != 1):
+            raise Unsupported("the new body could not be stored as one solid")
+        ctx.body_copies = "other component"
+        return entry
+    if here.count(str(source.name)) != 1:
+        raise Unsupported(f"the source body's name {source.name} doesn't name exactly one body of its component")
+    if math.dist(units.point3_mm(before.centerOfMass), units.point3_mm(after.centerOfMass)) > 1e-3:
+        raise Unsupported("the new body isn't in the place of its source")
+    if str(source.name) not in ctx.named_bodies:
+        raise Unsupported(f"no exported step names its source body {source.name}")
+    ctx.body_copies = ctx.body_copies or "same component"
+    # A second instance at distance zero is the copy: SolidCraft counts the original as the first.
+    return {"id": tid, "name": name, "kind": "rectangular_pattern", "suppressed": suppressed,
+            "parameters": {"bodies": [str(source.name)], "join": False, "dir1": [1.0, 0.0, 0.0],
+                           "count1": 2, "distance1": "count_spacing", "spacing1": 0.0,
+                           "name": name, "body_name": target}}
+
+
+def refuse_cut_paste_body(feature, tid, name, suppressed, ctx):
+    raise Unsupported("a cut and pasted body is not supported yet")
+
+
+# Steps that make new geometry, or state every body they work on by name.
+_BODIES_STATED = {"sketch", "construction_plane", "base_step", "base_wire", "empty_base", "sheet_face",
+                  "sheet_contour", "combine", "move", "remove", "split"}
+# Steps whose join, cut, or intersect can name its bodies in the model.
+_TAKES_TARGETS = {"extrude", "sweep", "loft", "thicken"}
+_TAKES_NONE = {"revolve", "coil", "coil_native"}
+
+
+def _one_picked_body(picks, ctx):
+    names = {str(getattr(getattr(pick, "body", None), "name", None) or "") for pick in picks}
+    if len(names) != 1 or not names <= ctx.named_bodies:
+        raise Unsupported("after a copied body, its picks must be on one body that an exported step names")
+    return names.pop()
+
+
+def settle_copied_bodies(feature, entry, ctx):
+    """After a copy, two bodies have the same faces in the same places, so a point no longer says
+    which body a step works on. State the body, or refuse the step."""
+    kind = entry.get("kind")
+    if not ctx.body_copies or entry.get("suppressed") or kind == "unsupported" or kind in _BODIES_STATED:
+        return
+    if ctx.body_copies == "same component":
+        try:
+            if len(items(feature.parentComponent.bRepBodies)) == 1:
+                return  # the other one is gone, so nothing can be mistaken for this body
+        except (AttributeError, RuntimeError):
+            pass
+    parameters = entry.get("parameters", {})
+    if kind in ("mirror", "rectangular_pattern", "circular_pattern") and (entry.get("bodies") or parameters.get("bodies")):
+        return
+    if kind in _TAKES_TARGETS | _TAKES_NONE:
+        if entry.get("extent", {}).get("type") in ("to", "to_entity") or "to_point_mm" in entry:
+            raise Unsupported("after a copied body, the model can't state which body's face it ends on")
+        if (entry.get("operation") or parameters.get("operation")) == "new":
+            return
+        if kind in _TAKES_TARGETS and entry.get("targets"):
+            return
+        raise Unsupported("after a copied body, the bodies it joins, cuts, or intersects must be stated by name")
+    if kind == "fillet":
+        owner = getattr(feature, "resolvedFeature", None) or feature
+        entry["body"] = _one_picked_body(
+            [edge for es in items(getattr(owner, "edgeSets", None))
+             for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None))], ctx)
+        return
+    if kind == "draft":
+        parameters["body"] = _one_picked_body(items(getattr(feature, "faces", None)), ctx)
+        return
+    raise Unsupported(f"after a copied body, the model can't state which body this {kind} step picks: "
+                      "the copy and its source have the same faces in the same places")
 
 
 def extract_delete_faces(feature, tid, name, suppressed, ctx):

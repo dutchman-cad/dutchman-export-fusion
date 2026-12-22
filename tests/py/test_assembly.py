@@ -891,3 +891,77 @@ def test_mirror_proxy_uses_native_component_owner():
     assert part['timeline'][-1]['kind'] == 'mirror'
     assert not any('ownership is unavailable' in warning for warning in model['warnings'])
     validate(model)
+
+
+def pasted_component_design(solids=1, steps=()):
+    """Block's 40 x 30 x 10 mm body, pasted into the empty component Pasted."""
+    design, leaf = assembly_design()
+
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            assert component.name == 'Pasted'
+            return path
+
+        def execute(self, path):
+            with open(path, 'w') as stream:
+                stream.write("#1=MANIFOLD_SOLID_BREP('Body1',#2);" * solids)
+            return True
+    props = NS(volume=12.0, area=38.0, centerOfMass=fakes.pt(2, 1.5, 0.5))
+    pasted = NS(name='Pasted', entityToken='pasted', occurrences=[], bRepBodies=[],
+                parentDesign=NS(exportManager=Manager()))
+    source, copied = [fakes.obj('BRepBody', name='Body1', isSolid=True, faces=[NS()] * 6,
+                                physicalProperties=props, parentComponent=c) for c in (leaf, pasted)]
+    leaf.bRepBodies, pasted.bRepBodies = [source], [copied]
+    design.allComponents.append(pasted)
+    design.rootComponent.occurrences[1] = occurrence('Pasted:1', pasted)
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    paste = fakes.obj('CopyPasteBody', parentComponent=pasted, sourceBody=[source], bodies=[copied])
+    entries.append(fakes.timeline_object(paste, 'CopyPasteBody1'))
+    for index, step in enumerate(steps):
+        step.parentComponent = pasted
+        entries.append(fakes.timeline_object(step, f'Later{index + 1}'))
+    design.timeline = fakes.Timeline(entries)
+    return design
+
+
+def pasted_part(model):
+    return next(d for d in model['assembly']['documents'].values() if d['source']['document'] == 'Pasted')
+
+
+def pasted_edge():
+    return fakes.obj('BRepEdge', pointOnEdge=fakes.pt(4, 3, 0.5), body=NS(name='Body1'))
+
+
+def test_body_copied_from_another_component_is_stored_and_later_steps_stay():
+    fillet = fakes.obj('FilletFeature', edgeSets=[fakes.obj(
+        'ConstantRadiusFilletEdgeSet', radius=fakes.param(0.2), edges=[pasted_edge()])])
+    model = extract_design(fakes.fake_app(), pasted_component_design(steps=[fillet]))
+    validate(model)
+    part = pasted_part(model)
+    assert [item['kind'] for item in part['timeline']] == ['base_step', 'fillet']
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+    # Both components' bodies have this edge, so the fillet must say whose it rounds.
+    assert part['timeline'][1]['body'] == 'Body1'
+    assert part['warnings'] == []
+
+
+def test_point_pick_on_a_body_copied_from_another_component_is_refused():
+    chamfer = fakes.obj('ChamferFeature', edgeSets=[fakes.obj(
+        'EqualDistanceChamferEdgeSet', distance=fakes.param(0.1), edges=[pasted_edge()])])
+    part = pasted_part(extract_design(fakes.fake_app(), pasted_component_design(steps=[chamfer])))
+    assert [item['id'] for item in part['timeline']] == ['stored1']
+    assert any('which body this chamfer step picks' in warning for warning in part['warnings'])
+
+
+def test_copied_body_stored_as_several_solids_is_refused():
+    part = pasted_part(extract_design(fakes.fake_app(), pasted_component_design(solids=2)))
+    assert any('could not be stored as one solid' in warning for warning in part['warnings'])
+
+
+def test_copied_body_in_a_linked_design_is_refused():
+    from extract import features
+    from extract.common import Context
+    ctx = Context()
+    ctx.read_only = True
+    with pytest.raises(features.Unsupported, match='linked design can only be read at its end'):
+        features.extract_copy_body(fakes.obj('CopyPasteBody'), 't1', 'CopyPasteBody1', False, ctx)

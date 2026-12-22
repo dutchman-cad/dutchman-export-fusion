@@ -56,12 +56,12 @@ def _unsupported(tid, name, suppressed, fusion_type):
 # These hold their own evaluated result, or are refused or skipped whatever the timeline shows, so
 # they read the same at the end of the timeline. Every other type reads faces, edges, points,
 # profiles, or bodies, which later features can change or consume.
-_READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence",
+_READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence", "CutPasteBody",
                       *features.SHEET_METAL_REFUSALS}
 
 # Read with the marker just after the feature, because they need the feature's own result.
 _READ_AFTER = {"Sketch", "ConstructionPlane", "BaseFeature", "BoxFeature", "CylinderFeature",
-               "SphereFeature", "TorusFeature"}
+               "SphereFeature", "TorusFeature", "CopyPasteBody"}
 
 
 def _roll(timeline, obj, before, marker):
@@ -157,7 +157,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                             snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
+                ctx.named_bodies = features.named_bodies(timeline)
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
+                features.settle_copied_bodies(entity, entry, ctx)
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
@@ -308,6 +310,8 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull
+
+_FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=features.refuse_cut_paste_body)
 
 _FEATURES["DeleteFaceFeature"] = features.extract_delete_faces
 
