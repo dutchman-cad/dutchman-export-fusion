@@ -228,8 +228,8 @@ fn a_name_solidcraft_does_not_know_never_reaches_it() {
             json!({"name": "Half", "expression": "-0.988", "unit": ""}),
             json!({"name": "Rise", "expression": "10 mm * sin(30 deg)"}),
             json!({"name": "Large", "expression": "1e3", "unit": ""}),
-            json!({"name": "Unclear", "expression": "21 mm"}),
             json!({"name": "Decades", "expression": "2", "unit": ""}),
+            json!({"name": "Unclear", "expression": "21 mm"}),
             json!({"name": "Base", "expression": "Turns * 10 mm"}),
         ]
     );
