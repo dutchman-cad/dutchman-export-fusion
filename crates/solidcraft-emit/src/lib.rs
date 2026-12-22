@@ -194,34 +194,116 @@ fn is_simple_expression(expr: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || " _.+-*/()".contains(c))
 }
 
-fn emit_parameter(p: &Value, out: &mut Vec<Value>, warnings: &mut Vec<String>) {
-    if str_of(p, "kind") != Some("user") {
-        return;
+// Names that SolidCraft reads as units, constants, or functions, so no parameter can have them.
+const RESERVED_NAMES: [&str; 47] = [
+    "mm", "cm", "m", "um", "nm", "mil", "in", "inch", "ft", "yd", "km", "deg", "rad", "g", "kg",
+    "lb", "ml", "PI", "pi", "Pi", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh",
+    "cosh", "tanh", "sqrt", "abs", "floor", "ceil", "round", "min", "max", "if", "and", "or",
+    "not", "pow", "ln", "log", "exp", "sign", "mod",
+];
+
+/// The names an expression uses: its words, without the numbers.
+fn expression_names(expr: &str) -> impl Iterator<Item = &str> {
+    expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+}
+
+fn parameter_command(p: &Value, name: &str, expression: &str) -> Value {
+    let mut params = Map::new();
+    params.insert("name".into(), json!(name));
+    params.insert("expression".into(), json!(expression));
+    // Without a unit SolidCraft reads a plain number as millimeters: a count of 2 becomes 2 mm, and
+    // a 5 in an inch parameter becomes 5 mm.
+    let unit = str_of(p, "unit").unwrap_or("");
+    if str_of(p, "quantity") == Some("unitless") {
+        params.insert("unit".into(), json!(""));
+    } else if ["cm", "m", "in", "ft", "rad"].contains(&unit) {
+        params.insert("unit".into(), json!(unit));
     }
-    let name = match str_of(p, "name") {
-        Some(n) if !n.is_empty() => n,
-        _ => return,
-    };
-    let expr = str_of(p, "expression").unwrap_or("");
-    let expression = if is_simple_expression(expr) {
-        expr.to_string()
-    } else if let Some(value) = num_of(p, "value") {
-        warnings.push(format!(
-            "parameter {name}: expression \"{expr}\" is not portable; used its value"
-        ));
-        match str_of(p, "quantity") {
-            Some("length") => format!("{value} mm"),
-            Some("angle") => format!("{value} deg"),
-            _ => format!("{value}"),
+    cmd("parameters.add", Value::Object(params))
+}
+
+/// Write the user parameters, each after the ones its expression uses. The source lists them in the
+/// order they were made, but an older one can use a newer one, and SolidCraft refuses the whole
+/// script at a name it doesn't know yet.
+fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Vec<String>) {
+    let mut listed: HashSet<&str> = parameters
+        .iter()
+        .filter_map(|p| str_of(p, "name"))
+        .collect();
+    listed.retain(|name| !name.is_empty());
+    let mut written: HashSet<&str> = HashSet::new();
+    let mut waiting: Vec<(&Value, &str)> = Vec::new();
+    for p in parameters {
+        match str_of(p, "name") {
+            Some(name) if !name.is_empty() && str_of(p, "kind") == Some("user") => {
+                if RESERVED_NAMES.contains(&name) {
+                    warnings.push(format!(
+                        "parameter {name}: SolidCraft reserves this name; left out"
+                    ));
+                } else {
+                    waiting.push((p, name));
+                }
+            }
+            _ => {}
         }
-    } else {
+    }
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut later = Vec::new();
+        for (p, name) in waiting {
+            let expr = str_of(p, "expression").unwrap_or("");
+            if is_simple_expression(expr) {
+                if expression_names(expr).all(|n| written.contains(n) || !listed.contains(n)) {
+                    out.push(parameter_command(p, name, expr));
+                    written.insert(name);
+                } else {
+                    later.push((p, name));
+                }
+            } else if emit_parameter_value(p, name, "is not portable", out, warnings) {
+                written.insert(name);
+            }
+        }
+        waiting = later;
+        if waiting.len() == before {
+            // The first one left uses a name that isn't written: a dimension of a feature, or a loop.
+            let (p, name) = waiting.remove(0);
+            if emit_parameter_value(
+                p,
+                name,
+                "uses a parameter that is not exported",
+                out,
+                warnings,
+            ) {
+                written.insert(name);
+            }
+        }
+    }
+}
+
+/// Write a parameter as the number its expression gave. False if the source states no number.
+fn emit_parameter_value(
+    p: &Value,
+    name: &str,
+    why: &str,
+    out: &mut Vec<Value>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let expr = str_of(p, "expression").unwrap_or("");
+    let Some(value) = num_of(p, "value") else {
         warnings.push(format!("parameter {name}: no usable expression or value"));
-        return;
+        return false;
     };
-    out.push(cmd(
-        "parameters.add",
-        json!({"name": name, "expression": expression}),
+    warnings.push(format!(
+        "parameter {name}: expression \"{expr}\" {why}; used its value"
     ));
+    let expression = match str_of(p, "quantity") {
+        Some("length") => format!("{value} mm"),
+        Some("angle") => format!("{value} deg"),
+        _ => format!("{value}"),
+    };
+    out.push(parameter_command(p, name, &expression));
+    true
 }
 
 fn plane_params(item: &Value, name: &str) -> Result<Value, String> {
@@ -2309,9 +2391,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     // SolidCraft. A split without result geometry invalidates its input identity.
     let mut named_bodies: HashSet<String> = HashSet::new();
 
-    for p in arr_of(model, "parameters") {
-        emit_parameter(p, &mut commands, &mut warnings);
-    }
+    emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
 
     let mut sidecars = Vec::new();
     for (index, item) in arr_of(model, "timeline").iter().enumerate() {
