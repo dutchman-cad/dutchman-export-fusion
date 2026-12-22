@@ -925,6 +925,90 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
             "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
 
 
+def _split_steps(entry, steps, ctx, plural=()):
+    """One Fusion feature as several steps: `entry` is the first, the rest follow it.
+
+    `steps` holds each step's name suffix and own fields. A pattern or mirror that repeats the
+    feature must repeat every step, so their names are kept. `plural` lists the suffixes of steps
+    that make several holes, which a pattern can't name.
+    """
+    name = entry["name"]
+    made = [{**entry, "id": entry["id"] if i == 0 else f"{entry['id']}_{suffix}",
+             "name": f"{name}_{suffix}", **fields} for i, (suffix, fields) in enumerate(steps)]
+    ctx.split_steps[name] = None if plural else [step["name"] for step in made]
+    ctx.warn(f"Info: {name}: exported as {len(made)} steps: " + ", ".join(step["name"] for step in made))
+    return {**made[0], "_more_steps": made[1:]}
+
+
+def _seed_names(entities, ctx):
+    """The step names a pattern or mirror repeats, with every step of a split feature."""
+    names = []
+    for entity in entities:
+        name = str(entity.name)
+        steps = [name] if ctx is None else ctx.split_steps.get(name, [name])
+        if steps is None:
+            raise Unsupported(f"it repeats {name}, which is exported as one step per depth with several holes "
+                              "in a step; those holes can't be repeated by name")
+        names += steps
+    return names
+
+
+def _fillet_set_edges(edge_set, feature, label):
+    """The edges one set rounds when it is made by itself, with its tangent chain."""
+    chain = getattr(edge_set, "isTangentChain", None)
+    if chain is None:
+        chain = getattr(feature, "isTangentChain", None)
+    edges = items(getattr(edge_set, "edges", None) or getattr(edge_set, "entities", None))
+    if chain is False:
+        return edges
+    found = list(edges)
+    points = [units.point3_mm(edge.pointOnEdge) for edge in found]
+    for edge in edges:
+        connected = getattr(edge, "tangentiallyConnectedEdges", None)
+        if connected is None:
+            raise Unsupported(f"{label}: its tangent chain can't be read, so the sets can't be made one by one")
+        for other in items(connected):
+            point = units.point3_mm(other.pointOnEdge)
+            if any(geometry.close(point, known) for known in points):
+                continue
+            if chain is None:
+                raise Unsupported(f"{label}: Fusion doesn't say whether it follows its tangent chain")
+            found.append(other)
+            points.append(point)
+    return found
+
+
+def _split_fillet_sets(feature, sets, entry, ctx):
+    """Edge sets that one step can't hold, as one step each.
+
+    Two sets that meet at a vertex share a corner whose shape depends on both being made
+    together, so they are refused.
+    """
+    steps, corners = [], []
+    for number, (edge_set, fields) in enumerate(sets, 1):
+        label = f"{type_name(edge_set)} {number}"
+        edges = _fillet_set_edges(edge_set, feature, label)
+        if fields.get("fillet_type") == "variable" and len(edges) != 1:
+            raise Unsupported(f"{label}: one oriented open edge required")
+        ends = []
+        for edge in edges:
+            for key in ("startVertex", "endVertex"):
+                vertex = getattr(edge, key, None)
+                if vertex is None:
+                    raise Unsupported(f"{label}: the vertices of its edges can't be read, "
+                                      "so a corner shared with another set can't be ruled out")
+                ends.append(units.point3_mm(vertex.geometry))
+        for other, known in enumerate(corners, 1):
+            if any(geometry.close(a, b) for a in ends for b in known):
+                raise Unsupported(f"fillet edge sets {other} and {number} share a vertex; "
+                                  "their corner depends on both being made together")
+        corners.append(ends)
+        radius = fields["edge_sets"][0]["radius_mm"]
+        steps.append((f"s{number}", {**fields, "tangent_chain": False, "edge_sets": [
+            {"radius_mm": radius, "edges": [{"point": units.point3_mm(e.pointOnEdge)} for e in edges]}]}))
+    return _split_steps(entry, steps, ctx)
+
+
 def extract_fillet(feature, tid, name, suppressed, ctx):
     # SolidCraft's curvature section is restricted to straight edges between
     # planar faces, with an equivalent circular setback. Fusion section/radius
@@ -950,23 +1034,24 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             raise Unsupported("setback fillet: no evaluated setback vertices")
     if options and len(items(feature.edgeSets)) != 1:
         raise Unsupported("setback fillet: multiple radius sets require per-edge radius emission")
-    sets = []
+    sets, separate = [], []
     for es in items(feature.edgeSets):
+        fields = {}
         variable = type_name(es) == "VariableRadiusFilletEdgeSet"
         if type_name(es) not in ("ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"):
             raise Unsupported(f"{type_name(es)}: unresolved edge selection")
         if variable:
-            if len(items(feature.edgeSets)) != 1 or options:
-                raise Unsupported("VariableRadiusFilletEdgeSet: multiple sets or setback corner")
+            if options:
+                raise Unsupported("VariableRadiusFilletEdgeSet: setback corner")
             selected = items(getattr(es, "edges", None) or getattr(es, "entities", None))
             if len(selected) != 1 or not getattr(selected[0], "startVertex", None):
                 raise Unsupported("VariableRadiusFilletEdgeSet: one oriented open edge required")
-            if items(getattr(es, "midPositions", None)):
+            if items(getattr(es, "midPositions", None)) or items(getattr(es, "midRadii", None)):
                 raise Unsupported("VariableRadiusFilletEdgeSet: intermediate radius interpolation unavailable")
             if getattr(es, "startRadius", None) is None or getattr(es, "endRadius", None) is None:
                 raise Unsupported("VariableRadiusFilletEdgeSet: evaluated endpoint radii unavailable")
-            options.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
-                           start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
+            fields.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
+                          start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
@@ -977,10 +1062,17 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if not edges:
             raise Unsupported("a fillet with no readable edges")
         sets.append({"radius_mm": units.cm_to_mm(param_value(es.startRadius if variable else es.radius)), "edges": edges})
+        separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
     if not sets:
         raise Unsupported("a fillet with no edge sets")
+    entry = {"id": tid, "name": name, "kind": "fillet", "suppressed": suppressed}
+    if len(sets) > 1 and any("fillet_type" in fields for _es, fields in separate):
+        # One step holds several constant sets, but only one variable set.
+        return _split_fillet_sets(feature, separate, entry, ctx)
+    if len(sets) == 1:
+        options.update(separate[0][1])
     return {
-        "id": tid, "name": name, "kind": "fillet", "suppressed": suppressed,
+        **entry,
         "edge_sets": sets, **options,
         **({"fillet_type": "chord"} if bool(getattr(items(feature.edgeSets)[0], "isChordLength", False)) else {}),
     }
@@ -1030,9 +1122,9 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             raise Unsupported("one-side to-entity hole: Fusion did not provide a target entity")
     kind = type_name(extent_def)
     if kind in ("DistanceExtentDefinition", "DistanceHoleExtentDefinition"):
-        extent = {"type": "distance", "distance_mm": abs(_dist_mm(extent_def))}
+        extents = [({"type": "distance", "distance_mm": abs(_dist_mm(extent_def))}, positions)]
     elif kind in ("ThroughAllExtentDefinition", "AllHoleExtentDefinition", "AllExtentDefinition"):
-        extent = {"type": "through_all"}
+        extents = [({"type": "through_all"}, positions)]
     elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition", "OneSideToExtentDefinition"):
         plane = getattr(native(getattr(extent_def, "toEntity", None) or getattr(extent_def, "entity", None)), "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
@@ -1043,21 +1135,31 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             raise Unsupported("to-entity hole direction is parallel to target")
         if abs(abs(denominator) - 1.0) > 1e-9:
             raise Unsupported(f"HoleFeature {name}: oblique to-entity termination")
+        for key in ("toEntityOffset", "offset"):
+            if param_value(getattr(extent_def, key, None), 0):
+                raise Unsupported(f"HoleFeature {name}: to-entity hole with an offset from its target; "
+                                  "which way the offset runs is not verified")
         origin = units.point3_mm(plane.origin)
         distances = [geometry.dot([a-b for a, b in zip(origin, pos)], normal) / denominator
                      for pos in positions]
-        if min(distances) <= 0 or max(distances) - min(distances) > 1e-6:
-            raise Unsupported("to-entity hole positions have different or nonpositive depths")
-        extent = {"type": "distance", "distance_mm": distances[0]}
-
+        if min(distances) <= 0:
+            raise Unsupported(f"HoleFeature {name}: to-entity hole with a position at or past its target (nonpositive depth)")
+        # One depth per step, shallowest first; the positions of a depth keep Fusion's order.
+        extents = []
+        for distance, position in sorted(zip(distances, positions), key=lambda pair: pair[0]):
+            if not extents or distance - extents[-1][0]["distance_mm"] > 1e-6:
+                extents.append(({"type": "distance", "distance_mm": distance}, []))
+            extents[-1][1].append(position)
+        if len(extents) == 1:
+            extents = [({"type": "distance", "distance_mm": distances[0]}, positions)]
     else:
         raise Unsupported("this hole extent: " + kind)
 
     item = {
         "id": tid, "name": name, "kind": "hole", "suppressed": suppressed,
-        "hole_type": hole_type, "positions": positions, "direction": direction,
+        "hole_type": hole_type, "positions": extents[0][1], "direction": direction,
         "diameter_mm": units.cm_to_mm(param_value(feature.holeDiameter)),
-        "extent": extent,
+        "extent": extents[0][0],
     }
     info = getattr(feature, "tapInfo", None)
     if info is not None:
@@ -1073,14 +1175,26 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         }
     tip = getattr(feature, "tipAngle", None)
     if tip is not None:
-        item["tip_angle_deg"] = units.rad_to_deg(param_value(tip))
+        angle = units.rad_to_deg(param_value(tip))
+        if hole_type != "counterbore" or angle > 180 - 1e-9:
+            item["tip_angle_deg"] = angle
+        elif extents[0][0]["type"] == "through_all":
+            # solid.hole takes no conical bottom on a counterbore. A through hole has no bottom.
+            ctx.warn(f"Info: {name}: the {angle:g} degree drill tip is left out; a through hole has no bottom")
+        else:
+            raise Unsupported(f"HoleFeature {name}: counterbore with a {angle:g} degree drill tip; "
+                              "solid.hole only makes a flat bottom under a counterbore")
     if hole_type == "counterbore":
         item["counterbore_diameter_mm"] = units.cm_to_mm(param_value(feature.counterboreDiameter))
         item["counterbore_depth_mm"] = units.cm_to_mm(param_value(feature.counterboreDepth))
     elif hole_type == "countersink":
         item["countersink_diameter_mm"] = units.cm_to_mm(param_value(feature.countersinkDiameter))
         item["countersink_angle_deg"] = units.rad_to_deg(param_value(feature.countersinkAngle))
-    return item
+    if len(extents) == 1:
+        return item
+    return _split_steps(item, [(f"d{i}", {"extent": depth, "positions": group})
+                               for i, (depth, group) in enumerate(extents, 1)], ctx,
+                        plural=[i for i, (_depth, group) in enumerate(extents, 1) if len(group) > 1])
 
 
 def extract_plane(feature, tid, name, suppressed, ctx):
@@ -1192,7 +1306,8 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
     else:
         raise Unsupported("mirror requires all bodies or all features")
     return {"id": tid, "name": name, "kind": "mirror", "suppressed": suppressed,
-            selection: [str(e.name) for e in entities],
+            selection: (_seed_names(entities, ctx) if selection == "features"
+                        else [str(e.name) for e in entities]),
             "plane": {"origin": units.point3_mm(plane.origin),
                       "normal": geometry.normalize(units.vector3(plane.normal))}}
 
@@ -1380,7 +1495,7 @@ def extract_joint(feature, tid, name, suppressed, ctx):
     raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
 
 
-def _pattern_selection(feature, allow_components=False):
+def _pattern_selection(feature, ctx=None, allow_components=False):
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
         raise Unsupported('pattern inputEntities unavailable')
@@ -1412,7 +1527,8 @@ def _pattern_selection(feature, allow_components=False):
         raise Unsupported('pattern requires named seed selections')
     if items(getattr(feature, 'suppressedElements', None)):
         raise Unsupported('pattern suppressed elements')
-    return {key: [str(e.name) for e in entities], 'join': key == 'features'}
+    names = _seed_names(entities, ctx) if key == 'features' else [str(e.name) for e in entities]
+    return {key: names, 'join': key == 'features'}
 
 
 def _pattern_count(value):
@@ -1440,7 +1556,7 @@ _PATTERN_SPACING = 1
 
 
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
-    params = _pattern_selection(feature)
+    params = _pattern_selection(feature, ctx)
     # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
     if distance_type not in (_PATTERN_EXTENT, _PATTERN_SPACING):
@@ -1471,7 +1587,7 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx):
 
 def extract_circular_pattern(feature, tid, name, suppressed, ctx):
     import math
-    params = _pattern_selection(feature, allow_components=True)
+    params = _pattern_selection(feature, ctx, allow_components=True)
     if bool(getattr(feature, 'isSymmetric', False)):
         raise Unsupported('circular pattern symmetric distribution')
     direction, origin = _pattern_axis(feature.axis)
@@ -1526,7 +1642,7 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     extent = abs(distance) * (count - 1) if mode == _PATTERN_SPACING else abs(distance)
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
-    params = _pattern_selection(feature)
+    params = _pattern_selection(feature, ctx)
     params.update({'dir1': [v / length * (-1 if distance < 0 else 1) for v in delta],
                    'count1': count,
                    'distance1': 'count_spacing' if mode == _PATTERN_SPACING else 'count_extent',

@@ -144,7 +144,12 @@ Read from the timeline, in order:
   including an explicitly zero second taper. Independent tapers on two through-all sides
   are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
 - **Revolve**: profile, a sketch line as the axis, angle.
-- **Fillet**: constant radius, edges referenced by a point on each edge.
+- **Fillet**: constant radius, or a variable radius along one open edge, edges referenced by a point on
+  each edge. Several constant sets stay one step. When a set has a variable radius, each set becomes a
+  step of its own, in Fusion's order. That is refused by name when two sets share a vertex, because
+  their corner depends on both being made together, and when a vertex or tangent chain can't be read.
+  Setback corners with a variable radius or several sets, middle radii, and several chord-length sets
+  are refused too.
 - **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
   on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
   Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
@@ -152,6 +157,11 @@ Read from the timeline, in order:
   equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
   degrees) are refused by name.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
+  Holes that reach a planar target at different depths become one step per depth (shallowest first). A pattern
+  or mirror repeats every step; one is refused when a step it repeats has several holes. These are refused by name:
+  an offset from the target, a target that isn't a plane square to the hole, a hole that doesn't start before its
+  target, and a blind counterbore with a drill tip under 180 degrees. A through counterbore leaves the drill tip
+  out, because it has no bottom.
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 

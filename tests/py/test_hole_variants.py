@@ -60,11 +60,13 @@ def test_oblique_to_object_refused():
 
 @pytest.mark.parametrize('kind,expected', [(0, 'simple'), (1, 'counterbore'), (2, 'countersink')])
 def test_shapes_keep_tip_angle(kind, expected):
-    item = extract(hole(holeType=kind, tipAngle=fakes.param(math.radians(118)),
+    # A counterbore only has a flat bottom in the script, so its tip is 180 degrees here.
+    angle = 180 if kind == 1 else 118
+    item = extract(hole(holeType=kind, tipAngle=fakes.param(math.radians(angle)),
                         counterboreDiameter=fakes.param(1), counterboreDepth=fakes.param(.2),
                         countersinkDiameter=fakes.param(1), countersinkAngle=fakes.param(math.pi / 2)))
     assert item['hole_type'] == expected
-    assert item['tip_angle_deg'] == pytest.approx(118)
+    assert item['tip_angle_deg'] == pytest.approx(angle)
 
 
 @pytest.mark.parametrize('placement', ['SketchPointHolePositionDefinition', 'SketchPointsHolePositionDefinition'])
@@ -106,3 +108,118 @@ def test_single_sketch_point_missing_refuses_by_name():
 def test_unknown_hole_type_refuses_by_name():
     with pytest.raises(Unsupported, match='Tap1: holeType 99'):
         extract(hole(holeType=99))
+
+
+def counterbore(**kw):
+    return hole(holeType=1, tipAngle=fakes.param(math.radians(118)),
+                counterboreDiameter=fakes.param(1), counterboreDepth=fakes.param(.2), **kw)
+
+
+def test_blind_counterbore_with_a_drill_tip_refuses_by_name():
+    with pytest.raises(Unsupported, match='Tap1: counterbore with a 118 degree drill tip'):
+        extract(counterbore())
+
+
+def test_through_counterbore_leaves_the_drill_tip_out_and_says_so():
+    ctx = Context()
+    item = extract_hole(counterbore(extentDefinition=obj('AllHoleExtentDefinition')), 'h', 'Tap1', False, ctx)
+    assert item['extent'] == {'type': 'through_all'}
+    assert 'tip_angle_deg' not in item
+    assert (item['diameter_mm'], item['counterbore_diameter_mm'], item['counterbore_depth_mm']) == (5, 10, 2)
+    assert any('118 degree drill tip' in warning for warning in ctx.warnings)
+
+
+def to_plane(points, offset=None, **kw):
+    """Holes drilled down (-z) from `points` (cm) to the plane z = 1 cm."""
+    sketch = NS(transform=fakes.transform((0, 0, 3), (1, 0, 0), (0, 1, 0), (0, 0, 1)))
+    target = NS(geometry=NS(origin=fakes.pt(0, 0, 1), normal=fakes.pt(0, 0, 1)))
+    return hole(objectType='adsk::fusion::HoleFeature', name='Drill',
+                holePositionDefinition=obj('SketchPointsHolePositionDefinition', sketchPoints=[
+                    NS(worldGeometry=fakes.pt(*p), parentSketch=sketch) for p in points]),
+                tipAngle=fakes.param(math.radians(118)),
+                extentDefinition=obj('OneSideToExtentDefinition', toEntity=target, toEntityOffset=offset), **kw)
+
+
+def drill_model(points, *after):
+    from extract import extract_design
+    from test_extract import box_design
+    drill = to_plane(points)
+    entries = [fakes.timeline_object(drill, 'Drill')]
+    entries += [fakes.timeline_object(make(drill), name) for name, make in after]
+    return extract_design(fakes.fake_app(), box_design(entries)[0])
+
+
+@pytest.mark.parametrize('points', [[(0, 0, 3), (1, 0, 2), (2, 0, 3)], [(1, 0, 2), (0, 0, 3), (2, 0, 3)]])
+def test_positions_with_different_depths_become_one_step_per_depth(points):
+    from test_extract import validate
+    model = drill_model(points)
+    first, second = model['timeline'][2:]
+    # 2 cm down to 1 cm is 10 mm; 3 cm down to 1 cm is 20 mm.
+    assert (first['id'], first['name']) == ('t3', 'Drill_d1')
+    assert first['extent'] == {'type': 'distance', 'distance_mm': 10}
+    assert first['positions'] == [[10, 0, 20]]
+    assert (second['id'], second['name']) == ('t3_d2', 'Drill_d2')
+    assert second['extent'] == {'type': 'distance', 'distance_mm': 20}
+    assert second['positions'] == [[0, 0, 30], [20, 0, 30]]
+    for step in (first, second):
+        assert step['kind'] == 'hole' and step['hole_type'] == 'simple'
+        assert step['diameter_mm'] == 5
+        assert step['tip_angle_deg'] == pytest.approx(118)
+        assert step['direction'] == [0, 0, -1]
+    validate(model)
+
+
+def test_position_at_or_past_the_target_refuses_by_name():
+    with pytest.raises(Unsupported, match='Tap1: to-entity hole with a position at or past its target'):
+        extract(to_plane([(0, 0, 3), (1, 0, 1)]))
+
+
+@pytest.mark.parametrize('offset', [fakes.param(.2), fakes.param(-.2)])
+def test_offset_from_the_target_refuses_by_name(offset):
+    with pytest.raises(Unsupported, match='Tap1: to-entity hole with an offset from its target'):
+        extract(to_plane([(0, 0, 3)], offset))
+
+
+def test_zero_offset_from_the_target_is_exported():
+    assert extract(to_plane([(0, 0, 3)], fakes.param(0)))['extent']['distance_mm'] == 20
+
+
+def mirror(seed):
+    plane = NS(geometry=NS(origin=fakes.pt(5, 0, 0), normal=fakes.pt(1, 0, 0)))
+    return obj('MirrorFeature', mirrorPlane=plane, inputEntities=[seed])
+
+
+def pattern(seed):
+    axis = NS(geometry=NS(direction=fakes.pt(0, 1, 0)))
+    return obj('RectangularPatternFeature', inputEntities=[seed], patternDistanceType=1,
+               directionOneEntity=axis, quantityOne=fakes.param(2), distanceOne=fakes.param(1),
+               quantityTwo=fakes.param(1))
+
+
+def test_mirror_and_pattern_repeat_every_step_of_a_split_hole():
+    model = drill_model([(0, 0, 3), (1, 0, 2)], ('Mirror', mirror), ('Pattern', pattern))
+    mirrored, patterned = model['timeline'][-2:]
+    assert mirrored['features'] == ['Drill_d1', 'Drill_d2']
+    assert patterned['parameters']['features'] == ['Drill_d1', 'Drill_d2']
+
+
+@pytest.mark.parametrize('make', [mirror, pattern])
+def test_repeating_a_split_hole_with_several_holes_in_a_step_refuses_by_name(make):
+    model = drill_model([(0, 0, 3), (1, 0, 2), (2, 0, 3)], ('Copy', make))
+    assert model['timeline'][-1]['kind'] == 'unsupported'
+    assert 'it repeats Drill, which is exported as one step per depth' in model['timeline'][-1]['reason']
+
+
+@pytest.mark.parametrize('kw,message', [
+    (dict(position=None), 'has no evaluated position/direction'),
+    (dict(holePositionDefinition=obj('SketchPointsHolePositionDefinition', sketchPoints=[])), 'a hole with no position'),
+    (dict(extentDefinition=obj('OneSideToExtentDefinition')), 'did not provide a target entity'),
+    (dict(extentDefinition=obj('ToEntityHoleExtentDefinition', entity=NS(geometry=obj('Cylinder')))),
+     'target has no evaluated plane'),
+    (dict(extentDefinition=obj('ToEntityHoleExtentDefinition', entity=NS(geometry=NS(
+        origin=fakes.pt(5, 0, 0), normal=fakes.pt(1, 0, 0))))), 'direction is parallel to target'),
+    (dict(extentDefinition=obj('FutureExtentDefinition')), 'this hole extent: FutureExtentDefinition'),
+])
+def test_holes_that_stay_refused(kw, message):
+    with pytest.raises(Unsupported, match=message):
+        extract(hole(**kw))
