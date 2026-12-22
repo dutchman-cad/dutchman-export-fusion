@@ -592,6 +592,35 @@ fn sketches_with_the_same_name_get_their_own() {
 }
 
 #[test]
+fn a_stored_wire_shares_sketch_names_and_a_later_sketch_keeps_its_own() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let rows = model["timeline"].as_array().unwrap().clone();
+    let sketch = rows.iter().find(|row| row["kind"] == "sketch").unwrap();
+    let named = |id: &str, name: &str| {
+        let mut row = sketch.clone();
+        row["id"] = json!(id);
+        row["name"] = json!(name);
+        row
+    };
+    let wire = |id: &str, sketches: Vec<Value>| json!({"kind":"base_wire","id":id,"name":"Path","suppressed":false,"sketches":sketches});
+    model["timeline"] = json!([
+        wire("w1", vec![named("a", "Path"), named("b", "Path")]),
+        named("c", "Path"),
+        wire("w2", vec![named("d", "Path")]),
+        named("e", "Path 2"),
+    ]);
+    let result = emit(&model).unwrap();
+    let names: Vec<&Value> = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|command| command["command"] == "sketch.create")
+        .map(|command| &command["params"]["name"])
+        .collect();
+    assert_eq!(names, ["Path", "Path 3", "Path 4", "Path 5", "Path 2"]);
+}
+
+#[test]
 fn base_step_refuses_wire_payload_by_body_name() {
     let result = emit(&json!({"schema":solidcraft_emit::MODEL_SCHEMA,"timeline":[{
         "kind":"base_step","name":"Base","step_bodies":[{"name":"Wire","step_text":"ISO-10303-21;"}]

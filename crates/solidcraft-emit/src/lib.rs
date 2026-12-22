@@ -2343,30 +2343,60 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     })
 }
 
-/// Sketches whose name is already taken, each with a free one. SolidCraft refuses the whole script
-/// at a second feature of the same name, and features address a sketch by its id.
+/// Timeline items with a sketch whose name is already taken, with a free one in its place. That
+/// includes the sketches inside a stored wire. SolidCraft refuses the whole script at a second
+/// feature of the same name, and features address a sketch by its id.
 fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
-    let is_sketch = |item: &Value| str_of(item, "kind") == Some("sketch");
-    let mut taken: HashSet<String> = timeline
+    fn sketch_names(item: &mut Value) -> Vec<&mut Value> {
+        match str_of(item, "kind") {
+            Some("sketch") => item.get_mut("name").into_iter().collect(),
+            Some("base_wire") => item
+                .get_mut("sketches")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(|sketch| sketch.get_mut("name"))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+    let mut items = timeline.to_vec();
+    // Names given so far. The other features keep theirs, so those come first.
+    let mut given: HashSet<String> = items
         .iter()
-        .filter(|item| !is_sketch(item))
+        .filter(|item| !matches!(str_of(item, "kind"), Some("sketch" | "base_wire")))
         .filter_map(|item| str_of(item, "name").map(str::to_owned))
         .collect();
+    // A new name must not be one that a later sketch has of its own either.
+    let mut reserved = given.clone();
+    for item in &mut items {
+        reserved.extend(
+            sketch_names(item)
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned)),
+        );
+    }
     let mut renamed = HashMap::new();
-    for (index, item) in timeline.iter().enumerate() {
-        let Some(base) = str_of(item, "name").filter(|_| is_sketch(item)) else {
-            continue;
-        };
-        let mut name = base.to_owned();
-        let mut number = 1;
-        while !taken.insert(name.clone()) {
-            number += 1;
-            name = format!("{base} {number}");
+    for (index, mut item) in items.into_iter().enumerate() {
+        let mut changed = false;
+        for slot in sketch_names(&mut item) {
+            let Some(base) = slot.as_str().map(str::to_owned) else {
+                continue;
+            };
+            if given.insert(base.clone()) {
+                continue;
+            }
+            let mut number = 2;
+            let mut name = format!("{base} {number}");
+            while !reserved.insert(name.clone()) {
+                number += 1;
+                name = format!("{base} {number}");
+            }
+            *slot = json!(name);
+            changed = true;
         }
-        if name != base {
-            let mut copy = item.clone();
-            copy["name"] = json!(name);
-            renamed.insert(index, copy);
+        if changed {
+            renamed.insert(index, item);
         }
     }
     renamed
