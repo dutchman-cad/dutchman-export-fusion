@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-latest, os: linux, suffix: ''}
+          - {runner: ubuntu-22.04, os: linux, suffix: ''}
           - {runner: windows-latest, os: windows, suffix: '.exe'}
           - {runner: macos-latest, os: macos, suffix: ''}
     env:
