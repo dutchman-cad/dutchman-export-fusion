@@ -1156,10 +1156,14 @@ def test_variable_fillet_evaluated_endpoints():
 
 
 def _chamfer_edge_set(kind, attrs, order, flipped=None):
-    """A box's top edge: the faces come back in `order` ('top_first' or 'side_first')."""
+    """A box's top edge, running along the top or the side face (`order`: 'top_first' or 'side_first').
+
+    Fusion lists the two faces in an order that means nothing here, so they come back reversed."""
     top = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0, 0, 1))))
     side = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0, -1, 0))))
-    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), faces=[top, side] if order == 'top_first' else [side, top])
+    first, second = (top, side) if order == 'top_first' else (side, top)
+    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), faces=[second, first],
+               coEdges=[NS(isOpposedToEdge=True, loop=NS(face=second)), NS(isOpposedToEdge=False, loop=NS(face=first))])
     es = obj(kind, distanceOne=0.1, edges=[edge], **attrs)
     if flipped is not None:
         es.isFlipped = flipped
@@ -1171,7 +1175,7 @@ def _chamfer_edge_set(kind, attrs, order, flipped=None):
     ('DistanceAndAngleChamferEdgeSet', {'angle': math.pi/4}, 'angle_deg', 45),
 ])
 @pytest.mark.parametrize('order,flipped,reference_flip', [
-    # Distance one runs along edge.faces[0]; isFlipped moves it to edge.faces[1].
+    # Distance one is on the face whose boundary runs along the edge; isFlipped moves it to the other face.
     # SolidCraft's flip=false puts it on the face that faces up most (the top).
     ('top_first', None, False),
     ('top_first', False, False),
@@ -1221,7 +1225,8 @@ def test_asymmetric_chamfer_refuses_ties_and_mixed_sides():
         extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
     vertical = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(1, 0, 0))))
     vertical2 = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0, 1, 0))))
-    es.edges = [obj('BRepEdge', pointOnEdge=pt(0, 0, 0), faces=[vertical, vertical2])]
+    es.edges = [obj('BRepEdge', pointOnEdge=pt(0, 0, 0), coEdges=[
+        NS(isOpposedToEdge=False, loop=NS(face=vertical)), NS(isOpposedToEdge=True, loop=NS(face=vertical2))])]
     with pytest.raises(Unsupported, match='tied'):
         extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
 
@@ -2150,7 +2155,8 @@ def test_asymmetric_chamfer_reference(kind, attrs, key, expected):
     from extract.features import extract_chamfer
     top = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,0,1))))
     side = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0,-1,0))))
-    edge = obj('BRepEdge', pointOnEdge=pt(2,0,1), faces=[top, side])
+    edge = obj('BRepEdge', pointOnEdge=pt(2,0,1), coEdges=[
+        NS(isOpposedToEdge=True, loop=NS(face=side)), NS(isOpposedToEdge=False, loop=NS(face=top))])
     es = obj(kind, distanceOne=0.1, edges=[edge], referenceFace=top, **attrs)
     result = extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
     assert result['reference_flip'] is False
@@ -2720,7 +2726,8 @@ def test_extrude_mixed_planar_extents(target_side, operation):
     feature.startExtent = obj('OffsetStartDefinition', offset=fakes.param(.2))
     sides = [obj('DistanceExtentDefinition', distance=fakes.param(.7)) for _ in range(2)]
     sides[target_side] = obj('ToEntityExtentDefinition', entity=obj('ConstructionPlane',
-        geometry=NS(origin=pt(0, 0, 1.2 if target_side == 0 else -.8), normal=pt(0, 0, -1))),
+        # The offset goes along the plane's normal, which points away from the sketch on both sides.
+        geometry=NS(origin=pt(0, 0, 1.2 if target_side == 0 else -.8), normal=pt(0, 0, 1 if target_side == 0 else -1))),
         offset=fakes.param(.1))
     feature.extentOne, feature.extentTwo = sides
     result = extract_design(fakes.fake_app(), design)
@@ -2738,7 +2745,7 @@ def test_extrude_slanted_target_names_missing_limit_support():
         entity=obj('BRepFace', geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 1, 1))))
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
-    assert 'target face has no evaluated interior point' in entry['reason']
+    assert "couldn't find where the profile meets its target" in entry['reason']
 
 
 class UnavailableExtrudeTarget:
@@ -2785,76 +2792,129 @@ def test_extrude_body_target_names_missing_limit_support():
     design.timeline.item(1).entity.extentOne = obj('ToEntityExtentDefinition', entity=obj('BRepBody'))
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
-    assert 'evaluated ray hits are unavailable' in entry['reason']
+    assert "couldn't find where the profile meets its target" in entry['reason']
 
 
-@pytest.mark.parametrize('surface', ['Plane', 'Cylinder', 'Cone', 'Sphere', 'Torus'])
-def test_extrude_evaluated_terminal_face(surface):
-    from extract.features import _extrude_to_entity
-    points = [pt(0, 0, 0), pt(4, 0, 0), pt(4, 4, 0), pt(0, 4, 0), pt(0, 0, 0)]
-    evaluator = NS(getParameterExtents=lambda: (True, 0, 1),
-                   getStrokes=lambda *args: (True, points))
-    profile = fakes.profile_for(fakes.box_sketch())
-    profile.profileLoops = [NS(profileCurves=[NS(geometry=NS(evaluator=evaluator))])]
-    geometry = obj(surface)
-    if surface == 'Plane':
-        geometry.origin, geometry.normal = pt(0, 0, 2), pt(0, 1, 1)
-    target = obj('BRepFace', geometry=geometry, pointOnFace=pt(2, 2, 2))
-    definition = obj('ToEntityExtentDefinition', entity=target)
-    assert _extrude_to_entity(definition, profile, 0) == {
-        'type': 'to_entity', 'point_mm': [20, 20, 20], 'extend_to_face': False}
-    target.pointOnFace = pt(5, 2, 2)
-    from extract.features import Unsupported
-    with pytest.raises(Unsupported, match='profile sweep'):
-        _extrude_to_entity(definition, profile, 0)
-    target.geometry = obj('NurbsSurface')
-    with pytest.raises(Unsupported, match='unsupported terminal surface NurbsSurface'):
-        _extrude_to_entity(definition, profile, 0)
-
-
-@pytest.mark.parametrize('offset', [-.3, .2])
-def test_slanted_face_offset(offset):
-    from extract.features import _extrude_to_entity
-    profile = fakes.profile_for(fakes.box_sketch())
-    points = [pt(0, 0, 0), pt(4, 0, 0), pt(4, 4, 0), pt(0, 4, 0), pt(0, 0, 0)]
+def _square(low, high):
+    points = [pt(low, low, 0), pt(high, low, 0), pt(high, high, 0), pt(low, high, 0), pt(low, low, 0)]
     evaluator = NS(getParameterExtents=lambda: (True, 0, 1), getStrokes=lambda *args: (True, points))
-    profile.profileLoops = [NS(profileCurves=[NS(geometry=NS(evaluator=evaluator))])]
-    target = obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 2), normal=pt(0, 1, 1)),
-                 pointOnFace=pt(2, 2, 2))
-    result = _extrude_to_entity(obj('ToEntityExtentDefinition', entity=target, offset=fakes.param(offset)), profile, 0)
-    assert result['to_offset'] == pytest.approx(offset * 10)
-    assert result['point_mm'] == [20, 20, 20]
+    return NS(profileCurves=[NS(geometry=NS(evaluator=evaluator))])
 
 
-@pytest.mark.parametrize('fallback,miss,direction', [(False, False, 1), (True, False, 1),
-                                                   (False, True, 1), (False, False, -1)])
-def test_body_ray_target(monkeypatch, fallback, miss, direction):
+@pytest.mark.parametrize('kind', ['ConstructionPlane', 'BRepFace'])
+@pytest.mark.parametrize('height', [3, -3])
+@pytest.mark.parametrize('outward', [1, -1])
+@pytest.mark.parametrize('offset', [.2, -.2])
+def test_flat_target_and_start_offsets_go_outward_from_the_object(kind, height, outward, offset):
+    from extract.features import _extrude_to_entity
+    profile = fakes.profile_for(fakes.box_sketch())
+    # A face states its outside only through its evaluator: its plane's normal may point inward.
+    plane = NS(origin=pt(0, 0, height), normal=pt(0, 0, outward if kind == 'ConstructionPlane' else -outward))
+    entity = obj(kind, geometry=plane, pointOnFace=pt(1, 1, height),
+                 evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, outward))))
+    end = (height + outward * offset) * 10
+    extent = _extrude_to_entity(obj('ToEntityExtentDefinition', entity=entity, offset=fakes.param(offset)), profile, 0)
+    assert extent['type'] == 'distance'
+    assert extent['distance_mm'] * (1 if extent['direction'] == 'positive' else -1) == pytest.approx(end)
+
+    design, _ = box_design()
+    design.timeline.item(1).entity.startExtent = obj('FromEntityStartDefinition', entity=entity, offset=fakes.param(offset))
+    assert extract_design(fakes.fake_app(), design)['timeline'][1]['start_offset_mm'] == pytest.approx(end)
+
+
+def _ray_setup(monkeypatch, heights, loops=None, reaches=lambda x, y: True):
+    """A profile at z = 0 and a component whose faces lines along z meet at the given heights.
+
+    As in Fusion, only the component can find faces along a line (a body can't), a one-sided
+    extrude doesn't state its direction, and the hits come back in no useful order."""
     import sys
-    from extract.features import _extrude_to_entity, Unsupported
     core = NS(Point3D=NS(create=pt), Vector3D=NS(create=pt), ObjectCollection=NS(create=list))
     fusion = NS(BRepEntityTypes=NS(BRepFaceEntityType=1))
     monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
     monkeypatch.setitem(sys.modules, 'adsk.core', core)
     monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    body, other = obj('BRepBody', name='Target'), obj('BRepBody', name='Other')
+    # Every face of the target points up, so an extrude from above meets it head on.
+    outward = NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1)))
+    faces = {z: obj('BRepFace', body=body, evaluator=outward) for z in heights}
+    near = obj('BRepFace', body=other)
     calls = []
-    def cast(origin, ray, kind, tolerance, points):
-        calls.append(origin)
-        assert ray.z == direction
-        if not miss and (not fallback or len(calls) > 1):
-            points.extend([pt(origin.x, origin.y, direction * z) for z in (5, -2, 3)])
-        return []
+
+    def find(origin, ray, kind, tolerance, visible_only, points):
+        calls.append((origin, ray.z))
+        found = [(z, face) for z, face in faces.items() if (z - origin.z) * ray.z > 0 and reaches(origin.x, origin.y)]
+        found.append((origin.z + ray.z * .5, near))  # another body in between
+        points.extend(pt(origin.x, origin.y, z) for z, _face in found)
+        return [face for _z, face in found]
+
+    body.parentComponent = NS(findBRepUsingRay=find)
     profile = fakes.profile_for(fakes.box_sketch())
-    profile.areaProperties = lambda: NS(centroid=pt(1, 1, 0))
-    entity = NS(startSketchPoint=NS(geometry=pt(0, 0, 0)), endSketchPoint=NS(geometry=pt(2, 0, 0)))
-    profile.profileLoops = [NS(profileCurves=[NS(sketchEntity=entity)])]
-    definition = obj('ToEntityExtentDefinition', entity=obj('BRepBody', findByRay=cast))
-    if miss:
-        with pytest.raises(Unsupported, match='no ray hits'):
-            _extrude_to_entity(definition, profile, 0, direction)
-    else:
-        result = _extrude_to_entity(definition, profile, 0, direction)
-        assert result['point_mm'][2] == direction * 30
-        assert len(calls) == (3 if fallback else 1)
+    profile.profileLoops = loops or [_square(0, 4)]
+    profile.areaProperties = lambda: NS(centroid=pt(2, 2, 0))
+    return body, faces, profile, calls
+
+
+@pytest.mark.parametrize('height', [2, -2])
+@pytest.mark.parametrize('surface', ['Plane', 'Cylinder', 'Cone', 'Sphere', 'Torus'])
+def test_extrude_evaluated_terminal_face(monkeypatch, surface, height):
+    from extract.features import _extrude_to_entity, Unsupported
+    _body, faces, profile, _calls = _ray_setup(monkeypatch, [height, height * 2])
+    target = faces[height]
+    target.pointOnFace = pt(50, 50, height)  # not under the profile, which must not matter
+    target.geometry = obj(surface)
+    if surface == 'Plane':
+        target.geometry.origin, target.geometry.normal = pt(0, 0, height), pt(0, 1, 1)
+    definition = obj('ToEntityExtentDefinition', entity=target)
+    assert _extrude_to_entity(definition, profile, 0) == {
+        'type': 'to_entity', 'point_mm': [20, 20, height * 10], 'extend_to_face': False}
+    target.geometry = obj('NurbsSurface')
+    with pytest.raises(Unsupported, match='unsupported terminal surface NurbsSurface'):
+        _extrude_to_entity(definition, profile, 0)
+
+
+@pytest.mark.parametrize('height,along', [(2, 1), (-2, -1)])
+@pytest.mark.parametrize('offset', [-.3, .2])
+def test_slanted_face_offset(monkeypatch, offset, height, along):
+    from extract.features import _extrude_to_entity
+    _body, faces, profile, _calls = _ray_setup(monkeypatch, [height])
+    faces[height].geometry = obj('Plane', origin=pt(0, 0, height), normal=pt(0, 1, 1))
+    result = _extrude_to_entity(obj('ToEntityExtentDefinition', entity=faces[height], offset=fakes.param(offset)), profile, 0)
+    assert result['to_offset'] == pytest.approx(along * offset * 10)
+    assert result['point_mm'] == [20, 20, height * 10]
+
+
+@pytest.mark.parametrize('heights,expected', [([5, 3], 30), ([-5, -3], -30)])
+def test_body_target_takes_the_nearest_face(monkeypatch, heights, expected):
+    from extract.features import _extrude_to_entity
+    body, _faces, profile, _calls = _ray_setup(monkeypatch, heights)
+    result = _extrude_to_entity(obj('ToEntityExtentDefinition', entity=body), profile, 0)
+    assert result['point_mm'] == [20, 20, expected]
+
+
+def test_target_search_stays_inside_the_profile(monkeypatch):
+    from extract.features import _extrude_to_entity
+    # A ring: its centroid lies in the hole, and only its right side is over the target.
+    body, _faces, profile, calls = _ray_setup(monkeypatch, [3], loops=[_square(0, 4), _square(1, 3)],
+                                             reaches=lambda x, y: x > 3)
+    result = _extrude_to_entity(obj('ToEntityExtentDefinition', entity=body), profile, 0)
+    assert result['point_mm'][0] > 30 and result['point_mm'][2] == 30
+    assert not any(1 < origin.x < 3 and 1 < origin.y < 3 for origin, _way in calls)
+
+
+@pytest.mark.parametrize('heights,reason', [([], "doesn't meet its target"), ([3, -3], 'both sides')])
+def test_unclear_target_is_refused(monkeypatch, heights, reason):
+    from extract.features import _extrude_to_entity, Unsupported
+    body, _faces, profile, _calls = _ray_setup(monkeypatch, heights)
+    with pytest.raises(Unsupported, match=reason):
+        _extrude_to_entity(obj('ToEntityExtentDefinition', entity=body), profile, 0)
+
+
+def test_target_in_another_component_is_refused(monkeypatch):
+    from extract.features import _extrude_to_entity, Unsupported
+    body, _faces, profile, _calls = _ray_setup(monkeypatch, [3])
+    profile.parentSketch.parentComponent = NS(name='Other component')
+    with pytest.raises(Unsupported, match='another component'):
+        _extrude_to_entity(obj('ToEntityExtentDefinition', entity=body), profile, 0)
 
 
 @pytest.mark.parametrize('selection', ['inputEntities', 'inputFaces'])
