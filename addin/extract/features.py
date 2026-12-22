@@ -1346,7 +1346,7 @@ def extract_base(feature, tid, name, suppressed, ctx):
                 # A file without the solid comes from a component that is hidden in the design.
                 text = _isolated_step_text(manager, home, body, path)
                 # A temporary copy has no color, and Fusion's API can name another one than it shows.
-                colored = _colored_step_text(manager, home, body, path + ".color")
+                colored = _colored_step_text(manager, home, body, os.path.join(directory, f"{index}-color.step"))
                 if colored is not None:
                     text = _with_color(text, colored)
             payloads.append({"name": str(body.name), "step_text": text})
