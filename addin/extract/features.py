@@ -2246,11 +2246,6 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     modeled = _required(feature, 'isModeled')
     if not isinstance(modeled, bool):
         raise Unsupported(f'ThreadFeature {name}: unknown isModeled')
-    # These catalogues use designations accepted by solid.thread; do not
-    # convert inch sizes to metric or infer a series from the face diameter.
-    standard = str(_required(info, 'threadType'))
-    if standard not in ('ISO Metric profile', 'ANSI Unified Screw Threads'):
-        raise Unsupported(f'ThreadFeature {name}: standard {standard}')
     faces_value = getattr(feature, 'inputCylindricalFaces', None)
     if faces_value is None:
         faces_value = getattr(feature, 'threadedFaces', None)
@@ -2292,11 +2287,6 @@ def extract_thread(feature, tid, name, suppressed, ctx):
                 _thread=[_thread_cylinder(face, name) for face in faces])
 
 
-def _thread_faces(feature):
-    faces = getattr(feature, 'inputCylindricalFaces', None)
-    return items(getattr(feature, 'threadedFaces', None) if faces is None else faces)
-
-
 def _thread_cylinder(face, name):
     """The cylinder's radius in mm, whether it is a hole, a point on its axis in mm, and the axis."""
     inside = getattr(face, 'isParamReversed', None)
@@ -2318,7 +2308,9 @@ def settle_thread(feature, entry):
     classes is needed, so this holds for every standard. Returns the rows it takes, one per amount;
     none when every cylinder already had the size of its thread."""
     name, before = entry['name'], entry.pop('_thread')
-    faces = _thread_faces(feature)
+    # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`,
+    # in the same order.
+    faces = items(getattr(feature, 'faces', None))
     if len(faces) != len(before) or any(type_name(face.geometry) != 'Cylinder' for face in faces):
         raise Unsupported(f"ThreadFeature {name}: Fusion doesn't give the cylinders it resized")
     amounts = {}

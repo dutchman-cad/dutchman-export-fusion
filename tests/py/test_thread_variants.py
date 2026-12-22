@@ -56,7 +56,6 @@ def test_source_faces_take_precedence():
     ({'isModeled': 1}, 'unknown isModeled'),
     ({'isFullLength': False, 'threadLength': fakes.param(.5),
       'threadOffset': fakes.param(.1)}, 'partial length start end is unavailable'),
-    ({'threadInfo': NS(threadType='Unsupported profile')}, 'standard Unsupported profile'),
 ])
 def test_named_refusals(changes, reason):
     with pytest.raises(Unsupported, match='ThreadFeature Thread1: ' + reason):
@@ -121,7 +120,7 @@ def test_partial_length_end_is_verified(thread_enum):
 def test_partial_length_passes_model_schema(thread_enum):
     after = shaft()
     after.geometry.radius = .989525
-    item, = settle_thread(NS(inputCylindricalFaces=[after]), extract(partial()))
+    item, = settle_thread(NS(faces=[after]), extract(partial()))
     validate(dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version='test', document='thread'),
                   units='mm', parameters=[], timeline=[item], bodies=[], warnings=[]))
 
@@ -170,7 +169,7 @@ def test_full_cosmetic_never_reads_partial_properties():
 
 def settled(before, after, **kw):
     item = extract(thread(inputCylindricalFaces=before, **kw))
-    return settle_thread(NS(inputCylindricalFaces=after), item)
+    return settle_thread(NS(faces=after), item)
 
 
 # Radii measured in Fusion for cylinders of the nominal diameter, 40 mm long.
@@ -232,11 +231,17 @@ def test_the_timeline_reads_the_size_just_after_the_thread():
     from test_extract import box_design
     design, _ = box_design()
     entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+
+    def before(place):
+        if design.timeline.markerPosition >= place:
+            raise RuntimeError("3 : Didn't roll editing feature back.")
+        return [face('Body1')]
     feature = type('Thread', (), {
         'objectType': 'adsk::fusion::ThreadFeature', 'isModeled': False, 'isFullLength': True,
         'threadInfo': thread().threadInfo,
-        'inputCylindricalFaces': property(lambda self: [
-            face('Body1', radius=.98 if design.timeline.markerPosition >= 3 else 1)])})()
+        # As in Fusion: the input reads only before the step, and the faces it made only after it.
+        'inputCylindricalFaces': property(lambda self: before(3)),
+        'faces': property(lambda self: [face('Body1', radius=.98)] if design.timeline.markerPosition >= 3 else [])})()
     design.timeline = fakes.Timeline(entries + [fakes.timeline_object(feature, 'Thread1')])
     model = extract_design(fakes.fake_app(), design)
     validate(model)
