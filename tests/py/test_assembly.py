@@ -1534,6 +1534,24 @@ def test_axes_that_fit_two_spaces_are_refused():
     assert 'joint axes are not parallel' in refused(export(0), 'Frame:1/Hinge')
 
 
+def test_a_joint_list_that_fusion_refuses_does_not_stop_the_export():
+    def design(refuse):
+        design, _, frame, hinge = frame_with_hinge()
+        design.rootComponent.occurrences = [at('Frame:1', frame, TURN_Z)]
+        seen_through(hinge, *design.rootComponent.occurrences)
+        if refuse:
+            class Refusing(NS):
+                @property
+                def allJoints(self):
+                    raise RuntimeError("3 : object does not belong to the occurrence's component")
+            design.rootComponent = Refusing(**vars(design.rootComponent))
+        return design
+    plain, _ = exported(design(False))
+    joints, notes = exported(design(True))
+    assert joints == plain and len(joints) == 1
+    assert len(notes) == 1 and "can't list the joints of all placements" in notes[0]
+
+
 def test_a_top_design_hinge_between_equally_turned_parts():
     # What Fusion gives for two parts turned the same way: the circle the hinge sits on faces along the
     # parts' own Z, which is the top design's X, and the stated axis is (0, 0, -1).
