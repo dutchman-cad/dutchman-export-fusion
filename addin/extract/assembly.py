@@ -218,8 +218,8 @@ def extract_assembly(app, design):
     # The model states joints for the top design only. Fusion lists a joint inside a component once
     # and states it in the top design's space, seen through one placement of the component. It is
     # brought back into the component's space and written once for every place it stands.
-    root_joints = []       # (joint row, {side: occurrence names})
-    component_joints = {}  # component key -> [(component name, joint row, {side: occurrence names}, only joint origins)]
+    root_joints = []       # (joint row, {side: occurrence names}, custom slide direction, what was left out)
+    component_joints = {}  # component key -> [(component name, joint row, {side: occurrence names}, only joint origins, left out)]
     placements = []        # (component key, occurrence names from the top, matrix to the top or None)
     placed = {}            # occurrence names from the top -> (name of its own part or None, refusal or None)
     stands = {}            # occurrence names from the top -> (matrix to the top, component)
@@ -229,7 +229,7 @@ def extract_assembly(app, design):
         if key in inspected:
             return
         inspected.add(key)
-        from .joints import extract_joint, only_joint_origins, side_path
+        from .joints import extract_joint, has_custom_slide, only_joint_origins, side_path
         for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
                 try:
@@ -237,16 +237,17 @@ def extract_assembly(app, design):
                         notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
                         continue
                     as_built = collection == 'asBuiltJoints'
+                    left_out = []
                     if component is root:
-                        row = extract_joint(joint, as_built)
+                        row = extract_joint(joint, as_built, top=True, notes=left_out)
                     # Side `a` is Fusion's second occurrence, as in extract_joint.
                     sides = dict(a=side_path(joint, 'occurrenceTwo'), b=side_path(joint, 'occurrenceOne'))
                     if component is root:
-                        root_joints.append((row, sides))
+                        root_joints.append((row, sides, has_custom_slide(joint), left_out))
                         continue
                     component_joints.setdefault(key, []).append((
-                        str(component.name), extract_joint(joint, as_built), sides,
-                        only_joint_origins(joint, as_built)))
+                        str(component.name), extract_joint(joint, as_built, notes=left_out), sides,
+                        only_joint_origins(joint, as_built), left_out))
                 except Exception as exc:
                     notes.append(f"Info: {component.name}/{joint.name}: origin frames, limits and offsets: {exc}; skipped")
         for joint_origin in items(getattr(component, 'jointOrigins', None)):
@@ -397,23 +398,29 @@ def extract_assembly(app, design):
                 {side: chain[len(path):] for side, chain in sides.items()})
 
     def place_joints():
-        from .joints import place
-        for row, sides in root_joints:
+        from .joints import confirm_slide_space, place
+        for row, sides, custom, left_out in root_joints:
             try:
-                joints.append(dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
-                                           for side, chain in sides.items()}))
+                placed_row = dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
+                                          for side, chain in sides.items()})
+                if custom:
+                    confirm_slide_space(row, [stands[chain][0] for chain in sides.values()])
             except ValueError as exc:
                 notes.append(f"Info: {root.name}/{row['name']}: {exc}; skipped")
+                continue
+            joints.append(placed_row)
+            notes.extend(f"Info: {root.name}/{row['name']}: {text}" for text in left_out)
         local = {}
         for key, found in component_joints.items():
-            for owner, row, sides, only_origins in found:
+            for owner, row, sides, only_origins, left_out in found:
                 try:
-                    local.setdefault(key, []).append(in_component(key, row, sides, only_origins))
+                    local.setdefault(key, []).append(
+                        (*in_component(key, row, sides, only_origins), left_out))
                 except ValueError as exc:
                     notes.append(f"Info: {owner}/{row['name']}: {exc}; skipped")
         used = {row['name'] for row in joints}
         for key, path, world in placements:
-            for row, sides in local.get(key, []):
+            for row, sides, left_out in local.get(key, []):
                 base = '/'.join(path + (row['name'],))
                 try:
                     ends = {side: placed_part(path + below) for side, below in sides.items()}
@@ -427,6 +434,7 @@ def extract_assembly(app, design):
                 used.add(name)
                 joints.append(dict(row, name=name, **{
                     side: dict(place(row[side], world), occurrence=part) for side, part in ends.items()}))
+                notes.extend(f"Info: {name}: {text}" for text in left_out)
 
     occurrences = contents(root, set())
     place_joints()

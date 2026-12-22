@@ -245,12 +245,6 @@ def test_joint_types_frames_and_limits(kind, as_built):
     assert model['assembly']['joints'] == [row]
 
 
-def test_joint_one_sided_limit_refuses():
-    from extract.joints import limit
-    with pytest.raises(ValueError, match='one-sided'):
-        limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
-
-
 @pytest.mark.parametrize('owned', [False, True])
 def test_assembly_construction_items_and_plane_joint_frame(owned):
     design, leaf = assembly_design()
@@ -1261,3 +1255,171 @@ def test_a_rigid_joint_with_parallel_axes_keeps_its_own_frames():
     row = seated('rigid', [], [0, 0, 5], facing=-1, offset=5)
     assert row['b'] == dict(occurrence='moving', point=[0, 0, 5], x=[1, 0, 0], z=[0, 0, -1])
     assert (row['flip'], row['offset']) == (False, 5)
+
+
+# Limits, rest values, and motion. Fusion's values are in cm and radians, the model's in mm and degrees.
+
+def bounds(low=None, high=None, rest=None):
+    return NS(isMinimumValueEnabled=low is not None, minimumValue=low or 0,
+              isMaximumValueEnabled=high is not None, maximumValue=high or 0,
+              isRestValueEnabled=rest is not None, restValue=rest or 0)
+
+
+def degrees(value):
+    return value * 3.141592653589793 / 180
+
+
+def top_joint(motion, as_built=False, moved=(0, 0, 0), first=STILL, second=STILL):
+    """A design with one joint, on its top component, whose moving side stands `moved` cm away."""
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    root.occurrences = [at('Block:1', leaf, first), at('Block:2', leaf, second)]
+    moving = joint_geometry()
+    moving.origin = NS(**dict(zip('xyz', moved)))
+    joint = NS(name='Travel', jointMotion=motion, occurrenceOne=root.occurrences[0],
+               occurrenceTwo=root.occurrences[1], geometry=joint_geometry(), geometryOrOriginOne=moving,
+               geometryOrOriginTwo=joint_geometry(), isFlipped=False, offset=NS(value=0), angle=NS(value=0))
+    setattr(root, 'asBuiltJoints' if as_built else 'joints', [joint])
+    return design
+
+
+def slide(limits, value=0, direction=2, **extra):
+    return NS(jointType=2, slideDirection=direction, slideLimits=limits, slideValue=value, **extra)
+
+
+def turn(limits, value=0, **extra):
+    return NS(jointType=1, rotationAxis=2, rotationLimits=limits, rotationValue=value, **extra)
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+@pytest.mark.parametrize('motion,left_out', [
+    (slide(bounds(low=-.7)), 'slide limits: only the minimum (-7 mm)'),
+    (slide(bounds(high=1.9)), 'slide limits: only the maximum (19 mm)'),
+    (turn(bounds(low=degrees(-30))), 'rotation limits: only the minimum (-30 degrees)'),
+    (turn(bounds(high=degrees(90))), 'rotation limits: only the maximum (90 degrees)')])
+def test_a_one_sided_limit_is_left_out_by_name(motion, left_out, as_built):
+    joints, notes = exported(top_joint(motion, as_built))
+    assert [j['limits'] for j in joints] == [[None]]
+    assert notes == [f'Info: Root/Travel: exported without {left_out} is set, and a joint limit needs both sides']
+
+
+def test_a_one_sided_limit_leaves_the_other_motion_limited():
+    motion = NS(jointType=3, rotationAxis=2, rotationLimits=bounds(low=0), rotationValue=0,
+                slideLimits=bounds(-.7, 1.9), slideValue=0)
+    joints, notes = exported(top_joint(motion))
+    assert joints[0]['limits'] == [None, [-7, 19]]
+    assert len(notes) == 1 and 'without rotation limits: only the minimum (0 degrees)' in notes[0]
+
+
+@pytest.mark.parametrize('limits,expected', [(bounds(-.7, 1.9, rest=.4), [-7, 19]), (bounds(rest=.4), None)])
+def test_a_rest_value_is_left_out_by_name_and_the_limits_stay(limits, expected):
+    joints, notes = exported(top_joint(slide(limits)))
+    assert joints[0]['limits'] == [expected]
+    assert notes == ['Info: Root/Travel: the rest value (4 mm) of the slide limits was left out']
+
+
+def test_what_was_left_out_is_named_for_each_placement_of_a_component():
+    design, _, frame, hinge = frame_with_hinge()
+    hinge.jointMotion.rotationLimits = bounds(high=degrees(90))
+    design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
+    seen_through(hinge, design.rootComponent.occurrences[0])
+    joints, notes = exported(design)
+    assert [j['limits'] for j in joints] == [[None], [None]]
+    assert [note.split(': exported without rotation limits')[0] for note in notes] == [
+        'Info: Frame:1/Hinge', 'Info: Frame:2/Hinge']
+
+
+@pytest.mark.parametrize('motion,expected', [
+    # The parts stand at 20 degrees: -30 - 20 = -50 and 90 - 20 = 70.
+    (turn(bounds(degrees(-30), degrees(90)), degrees(20)), [[-50, 70]]),
+    # The parts stand at -20 degrees: -30 + 20 = -10 and 90 + 20 = 110.
+    (turn(bounds(degrees(-30), degrees(90)), degrees(-20)), [[-10, 110]]),
+    # The parts stand at 3 mm: -7 - 3 = -10 and 19 - 3 = 16.
+    (slide(bounds(-.7, 1.9), .3), [[-10, 16]]),
+    # The parts stand at -4 mm: -7 + 4 = -3 and 19 + 4 = 23.
+    (slide(bounds(-.7, 1.9), -.4), [[-3, 23]]),
+    (slide(bounds(-.7, 1.9), .3, direction=0), [[-10, 16]]),
+    # At the upper stop: -7 - 19 = -26 and 19 - 19 = 0.
+    (slide(bounds(-.7, 1.9), 1.9), [[-26, 0]]),
+    (slide(bounds(), .3), [None]),
+    (NS(jointType=3, rotationAxis=2, rotationLimits=bounds(degrees(-30), degrees(90)),
+        rotationValue=degrees(20), slideLimits=bounds(-.7, 1.9), slideValue=.3), [[-50, 70], [-10, 16]])])
+def test_as_built_limits_count_from_where_the_parts_stand(motion, expected):
+    joints, notes = exported(top_joint(motion, as_built=True))
+    assert notes == []
+    assert len(joints[0]['limits']) == len(expected)
+    for got, want in zip(joints[0]['limits'], expected):
+        assert got == (want and pytest.approx(want, abs=1e-9))
+    assert 'values' not in joints[0]
+
+
+def unstated(motion, member):
+    delattr(motion, member)
+    return motion
+
+
+@pytest.mark.parametrize('motion,reason', [
+    (unstated(turn(bounds(-1, 1), .5), 'rotationAxis'), r'axis direction \(rotationAxis\) is not stated'),
+    (unstated(slide(bounds(-1, 1), .5), 'slideDirection'), r'axis direction \(slideDirection\) is not stated'),
+    (slide(bounds(-1, 1), 1.5), 'stands outside its limits'),
+    (NS(jointType=4, rotationAxis=2, slideDirection=2, rotationLimits=bounds(), rotationValue=0,
+        slideLimits=bounds(-1, 1), slideValue=.5), 'as-built pin_slot joint with nonzero motion'),
+    (NS(jointType=5, normalDirection=2, primarySlideLimits=bounds(-1, 1), primarySlideValue=.5,
+        secondarySlideLimits=bounds(), secondarySlideValue=0, rotationLimits=bounds(), rotationValue=0),
+     'as-built planar joint with nonzero motion'),
+    (NS(jointType=6, rollLimits=bounds(), rollValue=0, pitchLimits=bounds(), pitchValue=0,
+        yawLimits=bounds(-1, 1), yawValue=.5), 'ball joint away from its rest position')])
+def test_an_as_built_joint_that_cannot_be_rebased_is_refused(motion, reason):
+    from extract.joints import extract_joint
+    joint = top_joint(motion, as_built=True).rootComponent.asBuiltJoints[0]
+    with pytest.raises(ValueError, match=reason):
+        extract_joint(joint, True)
+
+
+def custom(value=0, limits=None, vector=(.6, .8, 0)):
+    return slide(limits or bounds(-1, 2), value, direction=3, slideDirectionVector=fakes.pt(*vector))
+
+
+@pytest.mark.parametrize('vector', [(.6, .8, 0), (3, 4, 0)])
+def test_a_custom_slide_direction_becomes_the_joint_axis(vector):
+    # 5 mm along (0.6, 0.8, 0) is (3, 4, 0) mm. Block:1 is turned, but in its space the same numbers
+    # would be the direction (-0.8, 0.6, 0), and the part would stand at (-4, 3, 0) mm.
+    joints, notes = exported(top_joint(custom(.5, vector=vector), moved=(.3, .4, 0), first=TURN_Z))
+    assert notes == []
+    row = joints[0]
+    for side in ('a', 'b'):
+        assert row[side]['z'] == pytest.approx([.6, .8, 0])
+        assert row[side]['x'] == pytest.approx([0, 0, 1])
+    assert (row['a']['point'], row['b']['point']) == ([0, 0, 0], pytest.approx([3, 4, 0]))
+    assert (row['values'], row['limits'], row['flip']) == ([5], [[-10, 20]], True)
+
+
+def test_an_as_built_custom_slide_direction_with_motion():
+    joints, notes = exported(top_joint(custom(.5), as_built=True))
+    assert notes == []
+    assert joints[0]['a']['z'] == pytest.approx([.6, .8, 0])
+    assert joints[0]['limits'] == [[-15, 15]]  # -10 - 5 and 20 - 5
+
+
+@pytest.mark.parametrize('change,reason', [
+    (dict(first=TURN_Z), "can't be shown to be in the top design's space"),
+    (dict(second=TURN_Z), "can't be shown to be in the top design's space"),
+    (dict(first=TURN_Z, as_built=True, motion=custom(.5)), "can't be shown to be in the top design's space"),
+    (dict(moved=(-.4, .3, 0), motion=custom(.5)), 'joint position does not match'),
+    (dict(motion=custom(vector=(0, 0, 0))), 'slideDirectionVector has no length'),
+    (dict(motion=slide(bounds(-1, 1), direction=3)), 'slideDirectionVector is unavailable')])
+def test_an_uncertain_custom_slide_direction_is_refused(change, reason):
+    joints, notes = exported(top_joint(**dict(dict(motion=custom()), **change)))
+    assert joints == []
+    assert len(notes) == 1 and reason in notes[0] and notes[0].endswith('; skipped')
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_custom_slide_direction_inside_a_component_is_refused(as_built):
+    design, _, frame, hinge = frame_with_hinge(as_built)
+    hinge.jointMotion = custom()
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    joints, notes = exported(design)
+    assert joints == []
+    assert len(notes) == 1 and 'not supported yet for a joint inside a component; skipped' in notes[0]

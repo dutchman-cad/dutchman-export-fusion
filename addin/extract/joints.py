@@ -7,6 +7,7 @@ offset, value and limit keeps its sign.
 import math
 
 TYPES = ('rigid', 'revolute', 'slider', 'cylindrical', 'pin_slot', 'planar', 'ball')
+CUSTOM = 3  # JointDirections.CustomJointDirection
 
 
 def required(value, member):
@@ -166,21 +167,101 @@ def slide_axis(row, direction):
     return row
 
 
-def limit(value, scale):
+def custom_axis(frames, motion):
+    """Turn both frames so that the custom slide direction is their Z. Their X is square to it."""
+    direction = vector(required(motion, 'slideDirectionVector'))
+    size = math.hypot(*direction)
+    if size < 1e-9:
+        raise ValueError('slider slideDirectionVector has no length')
+    z = [v/size + 0.0 for v in direction]
+    fixed = frames[0]
+    # The frame axis furthest from the slide direction is never close to parallel with it.
+    seed = min((fixed['x'], fixed['z']), key=lambda axis: abs(_dot(axis, z)))
+    square = [p - _dot(seed, z)*q for p, q in zip(seed, z)]
+    size = math.hypot(*square)
+    x = [v/size + 0.0 for v in square]
+    for frame in frames:
+        # A slider never turns its parts, so one pair of axes for both sides holds them as they stand.
+        frame['z'], frame['x'] = list(z), list(x)
+
+
+def confirm_slide_space(row, matrices):
+    """Refuse a custom slide direction unless it must be in the top design's space.
+
+    `matrices` place the two sides' parts in the top design. The direction could have been stated in
+    the space of either part. That reading is harmless when it gives the same direction, and it is
+    ruled out when it would put the moving part elsewhere: seat() has checked the travel to 1e-4 mm.
+    """
+    direction, travel = row['a']['z'], (row.get('values') or [0.0])[0]
+    for matrix in matrices:
+        other = place(row['a'], matrix)['z']
+        apart = math.dist(direction, other)
+        if apart > 1e-7 and abs(travel)*apart < 1e-3:
+            raise ValueError("custom slide direction can't be shown to be in the top design's space")
+
+
+def limit(value, scale, name='', notes=None):
+    """The two bounds, or None. What the model can't state is left out and named in `notes`."""
+    notes = [] if notes is None else notes
+    unit = 'mm' if scale == 10 else 'degrees'
+
+    def stated(member):
+        number = getattr(value, member, None)
+        return '' if number is None else f' ({float(number)*scale:.6g} {unit})'
     if getattr(value, 'isRestValueEnabled', False):
-        raise ValueError('joint rest limits are not supported')
+        notes.append(f"the rest value{stated('restValue')} of the {name} limits was left out")
     lo, hi = required(value, 'isMinimumValueEnabled'), required(value, 'isMaximumValueEnabled')
     if not lo and not hi:
         return None
     if not lo or not hi:
-        raise ValueError('one-sided joint limits are not supported')
+        side = 'minimum' if lo else 'maximum'
+        notes.append(f"exported without {name} limits: only the {side}{stated(side + 'Value')} is set, "
+                     'and a joint limit needs both sides')
+        return None
     bounds = [float(required(value, 'minimumValue'))*scale, float(required(value, 'maximumValue'))*scale]
     if not all(math.isfinite(v) for v in bounds) or bounds[0] > bounds[1]:
         raise ValueError('invalid joint limits')
     return bounds
 
 
-def extract_joint(joint, as_built=False):
+def rebase(kind, motion, limits, values):
+    """Limits of an as-built joint counted from where the parts stand, which is its zero.
+
+    The stored placement is the position at the current motion value, and both sides count the same
+    way along the same axis, so each bound is moved by minus that value.
+    """
+    if kind == 'ball':
+        raise ValueError('ball joint away from its rest position is not supported yet')
+    if kind not in ('revolute', 'slider', 'cylindrical'):
+        # The frame's X would have to be known at the current turn, and that is not confirmed.
+        raise ValueError(f'as-built {kind} joint with nonzero motion is not supported yet')
+    axis = 'slideDirection' if kind == 'slider' else 'rotationAxis'
+    if getattr(motion, axis, None) is None:
+        raise ValueError(f'as-built joint with nonzero motion: its axis direction ({axis}) is not stated')
+    moved = []
+    for bounds, value in zip(limits, values):
+        if bounds is not None:
+            lo, hi = bounds[0] - value, bounds[1] - value
+            if lo > 1e-9 or hi < -1e-9:
+                raise ValueError('as-built joint stands outside its limits')
+            bounds = [min(lo, 0.0), max(hi, 0.0)]  # rounding must not put zero outside
+        moved.append(bounds)
+    return moved
+
+
+def _limits_name(member):
+    return {'primarySlideLimits': 'primary slide', 'secondarySlideLimits': 'secondary slide'}.get(
+        member, member.removesuffix('Limits'))
+
+
+def has_custom_slide(joint):
+    motion = getattr(joint, 'jointMotion', None)
+    return getattr(motion, 'jointType', None) == 2 and getattr(motion, 'slideDirection', None) == CUSTOM
+
+
+def extract_joint(joint, as_built=False, top=False, notes=None):
+    """The joint's row. `top` says it is a joint of the top design, and what the row can't state is
+    added to `notes`. The caller must hold a custom slide direction to confirm_slide_space()."""
     if getattr(joint, 'isSuppressed', False):
         return None
     motion = required(joint, 'jointMotion')
@@ -215,15 +296,15 @@ def extract_joint(joint, as_built=False):
         'ball': [('rollLimits', angular), ('pitchLimits', angular), ('yawLimits', angular)],
     }
     for attr, scale in channels[row['type']]:
-        limits.append(limit(required(motion, attr), scale))
+        limits.append(limit(required(motion, attr), scale, _limits_name(attr), notes))
         value = float(required(motion, attr.replace('Limits', 'Value'))) * scale
         if not math.isfinite(value):
             raise ValueError('nonfinite joint position')
         values.append(value)
+    if as_built and any(abs(v) > 1e-9 for v in values):
+        limits = rebase(row['type'], motion, limits, values)
     if limits:
         row['limits'] = limits
-    if as_built and any(abs(v) > 1e-9 for v in values):
-        raise ValueError('as-built joint with nonzero motion requires rebased limits')
     if not as_built and values:
         row['values'] = values
     if not as_built:
@@ -237,13 +318,19 @@ def extract_joint(joint, as_built=False):
         direction = getattr(motion, 'slideDirection', None)
         if direction is None:
             raise ValueError('slider slideDirection is unavailable')
-        if direction not in (0, 1, 2):
+        if direction == CUSTOM and not top:
+            raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not '
+                             'supported yet for a joint inside a component')
+        if direction not in (0, 1, 2, CUSTOM):
             raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not supported yet')
         if direction != 2:
             # These act in the original joint frame, before the slide-axis change.
             # Passing them through would instead apply them about/along the slide axis.
             if not as_built and (row['flip'] or row['offset'] != 0 or row['angle'] != 0):
                 raise ValueError('non-Z slider with flip, origin offset, or angle is not supported yet; slider along X/Y with a joint offset or angle is not supported')
+        if direction == CUSTOM:
+            custom_axis((ob, oa), motion)
+        elif direction != 2:
             for frame in (oa, ob):
                 x, z = frame['x'], frame['z']
                 y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2],

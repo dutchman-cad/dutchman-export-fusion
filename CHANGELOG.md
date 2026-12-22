@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export joints with a one-sided limit or a rest value, and name what was left out: SolidCraft's joint limit needs both sides and has no rest value. Export as-built revolute, slider, and cylindrical joints that stand away from zero, with their limits counted from where the parts stand, and sliders of the top design along a custom direction when that direction is certain. All of these were skipped.
 - Export joints that sit inside a component of the assembly, once for each place where the component stands. They were skipped. A joint is still skipped, with the reason, when its placement is mirrored, an occurrence is missing, or a side can't be tied to one placed part. Joints of the top design whose part sits deeper in a subassembly now name the right part, and rigid joints whose two axes aren't parallel are exported when both origins are at one point.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.

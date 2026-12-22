@@ -65,3 +65,42 @@ with the frame of the second occurrence. Solving the joint then moves nothing.
 
 Any other joint with axes that aren't parallel, or a rigid one with its origins apart, is
 skipped with "joint axes are not parallel where the parts stand".
+
+## Limits and rest values
+
+A joint limit in the model has both a minimum and a maximum, or it isn't there. When Fusion
+sets only one of them, the joint is exported without that limit, and a warning names the
+side that was left out, with its value. The joint's other limits stay. A rest value has no
+counterpart either: the limits are exported, and a warning names the rest value.
+
+## As-built joints away from zero
+
+The zero of an as-built joint in SolidCraft is where the parts stand. Fusion's stored
+placement is the position at the joint's current value, so both limits move by that value:
+
+```
+minimum = Fusion's minimum - current value
+maximum = Fusion's maximum - current value
+```
+
+A hinge with limits of -30 and 90 degrees that stands at 20 degrees gets -50 and 70. A
+slider with limits of -7 and 19 mm that stands at -4 mm gets -3 and 23. The axis and its
+direction stay the same, so no sign changes.
+
+This covers revolute, slider, and cylindrical joints. Such a joint is skipped when Fusion
+doesn't state its axis direction, or when the parts stand outside its limits. As-built
+pin-slot and planar joints away from zero are skipped, because the direction of their slide
+after a turn isn't confirmed. Every ball joint away from rest is skipped.
+
+## Sliders along a custom direction
+
+The custom direction becomes the axis of the joint. It has to be in the top design's space,
+like the rest of the joint, so it is used only when one of these holds for each side:
+
+- the part isn't turned relative to that direction, so its own space gives the same one, or
+- the slider stands away from zero, and the parts stand where that direction puts them and
+  not where the part's own space would.
+
+Otherwise the joint is skipped. An as-built joint has no such position to compare, so only
+the first one can apply. A flip, an offset, or an angle is refused. The same is true of a
+slider along X or Y. A slider along a custom direction inside a component is always skipped.
