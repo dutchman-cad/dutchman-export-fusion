@@ -158,6 +158,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx)
+                if not suppressed:
+                    features.check_mirror_links(entry, ctx)
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
@@ -194,7 +196,17 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not read_only:
                         _roll_after(tl, tobj, marker, "the bodies it makes")
                     entry["result_bodies"] = features.split_result_bodies(entity)
+                feature_mirror = entry.pop("_feature_mirror", None)
+                bodies_before = entry.pop("_bodies_before", None)
+                if bodies_before is not None:
+                    _roll_after(tl, tobj, marker, "the bodies it makes")
+                    features.record_mixed_mirror(entity, entry, bodies_before, ctx)
                 timeline.append(entry)
+                if feature_mirror is not None:
+                    timeline.append(feature_mirror)
+                    if not suppressed:
+                        ctx.warn(f"Info: {name}: its inputs are bodies and features; written as two mirrors, "
+                                 "the bodies first and then the features")
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
                 entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"

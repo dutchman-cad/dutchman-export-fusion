@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a mirror of both bodies and features as two mirrors: first the bodies, then the features. Refuse one that also joins the mirrored bodies (`isCombine`), and any later step that names a body it made. A mirror of bodies only now keeps `isCombine`.
 - Start the Linux program on older systems. Debian 12 and Ubuntu 22.04 now work. It needed glibc 2.39; now it needs 2.35 or lower.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
