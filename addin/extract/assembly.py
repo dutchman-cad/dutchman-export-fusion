@@ -215,18 +215,21 @@ def extract_assembly(app, design):
 
     inspected = set()
     joints = []
-    # The model states joints for the top design only. A joint inside a component is read once, in
-    # that component's space, and written once for every place where the component stands.
-    component_joints = {}  # component key -> [(joint row, {side: occurrence names below the component})]
+    # The model states joints for the top design only. Fusion lists a joint inside a component once
+    # and states it in the top design's space, seen through one placement of the component. It is
+    # brought back into the component's space and written once for every place it stands.
+    root_joints = []       # (joint row, {side: occurrence names})
+    component_joints = {}  # component key -> [(component name, joint row, {side: occurrence names}, only joint origins)]
     placements = []        # (component key, occurrence names from the top, matrix to the top or None)
     placed = {}            # occurrence names from the top -> (name of its own part or None, refusal or None)
+    stands = {}            # occurrence names from the top -> (matrix to the top, component)
 
     def inspect(component):
         key = component_key(component)
         if key in inspected:
             return
         inspected.add(key)
-        from .joints import extract_joint, side_path
+        from .joints import extract_joint, only_joint_origins, side_path
         for collection in ('joints', 'asBuiltJoints'):
             for joint in items(getattr(component, collection, None)):
                 try:
@@ -235,11 +238,15 @@ def extract_assembly(app, design):
                         continue
                     as_built = collection == 'asBuiltJoints'
                     if component is root:
-                        joints.append(extract_joint(joint, as_built))
-                        continue
+                        row = extract_joint(joint, as_built)
                     # Side `a` is Fusion's second occurrence, as in extract_joint.
                     sides = dict(a=side_path(joint, 'occurrenceTwo'), b=side_path(joint, 'occurrenceOne'))
-                    component_joints.setdefault(key, []).append((extract_joint(joint, as_built), sides))
+                    if component is root:
+                        root_joints.append((row, sides))
+                        continue
+                    component_joints.setdefault(key, []).append((
+                        str(component.name), extract_joint(joint, as_built), sides,
+                        only_joint_origins(joint, as_built)))
                 except Exception as exc:
                     notes.append(f"Info: {component.name}/{joint.name}: origin frames, limits and offsets: {exc}; skipped")
         for joint_origin in items(getattr(component, 'jointOrigins', None)):
@@ -289,7 +296,8 @@ def extract_assembly(app, design):
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
-                nested = contents(child, ancestry | {key}, True, here, compose(world, row['matrix_mm']))
+                stands[here] = (compose(world, row['matrix_mm']), child)
+                nested = contents(child, ancestry | {key}, True, here, stands[here][0])
                 has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None))) or bool(items(getattr(child, 'meshBodies', None)))
                 if nested:
                     row['children'] = nested
@@ -315,8 +323,8 @@ def extract_assembly(app, design):
             placed[here] = (own_part, refusal)
         return rows
 
-    def placed_part(path):
-        """The exported name of the one part that stands at `path`, or the reason there is none."""
+    def standing(path):
+        """The exported name of the part at `path`, None without geometry of its own, or a refusal."""
         for depth in range(1, len(path) + 1):
             name = '/'.join(path[:depth])
             if path[:depth] not in placed:
@@ -324,15 +332,88 @@ def extract_assembly(app, design):
             part, refusal = placed[path[:depth]]
             if refusal:
                 raise ValueError(f'{refusal}: {name}')
-        if part is None:
-            raise ValueError(f'cannot be tied to one placed part, the subassembly has no geometry of its own: {name}')
         return part
+
+    def placed_part(path):
+        """The exported name of the one part that stands at `path`, or the reason there is none."""
+        part = standing(path)
+        if part is None:
+            raise ValueError('cannot be tied to one placed part, the subassembly has no geometry '
+                             f"of its own: {'/'.join(path)}")
+        return part
+
+    def reference(key, chain):
+        """The longest start of a side's occurrence chain that is a placement of the component."""
+        paths = {path for placed_key, path, _ in placements if placed_key == key}
+        return next((chain[:depth] for depth in range(len(chain), 0, -1) if chain[:depth] in paths), None)
+
+    def prove_component_space(key, row, sides):
+        """Refuse a joint that names no placement, unless its points fit only the component's space."""
+        from .joints import lies_on, place, unplace
+
+        def fits(path, frames):
+            for side, below in sides.items():
+                matrix, component = stands[path + below]
+                if not lies_on(items(getattr(component, 'bRepBodies', None)),
+                               unplace(frames[side], matrix)['point']):
+                    return False
+            return True
+
+        usable = []
+        for placed_key, path, world in placements:
+            if placed_key == key:
+                try:
+                    for below in sides.values():
+                        placed_part(path + below)
+                except ValueError:
+                    continue  # refused by name when the joint is written for this placement
+                usable.append((path, world))
+        for path, world in usable:
+            if not fits(path, {side: place(row[side], world) for side in sides}):
+                raise ValueError("it names no placement of its component, and its frames can't be "
+                                 "shown to be in the component's space")
+            if world != IDENTITY and fits(path, row):
+                raise ValueError('it names no placement of its component, and its frames fit both the '
+                                 "component's space and the top design's")
+
+    def in_component(key, row, sides, only_origins):
+        """The joint with its frames in the component's space and its sides named from there."""
+        from .joints import unplace
+        paths = {side: reference(key, chain) for side, chain in sides.items()}
+        if paths['a'] != paths['b']:
+            one, two = ('/'.join(paths[side] or ()) or 'none' for side in ('b', 'a'))
+            raise ValueError(f'its sides name different placements of the component: {one} and {two}')
+        path = paths['a']
+        if path is None:
+            prove_component_space(key, row, sides)
+            return row, sides
+        standing(path)
+        world = stands[path][0]
+        if only_origins and world != IDENTITY:
+            # Picked geometry is known to be in the top design's space, and seat() holds a joint
+            # origin on the other side to it. Two joint origins have nothing to be held to.
+            raise ValueError('its frames come from joint origins only, and their space is not confirmed')
+        return (dict(row, **{side: unplace(row[side], world) for side in sides}),
+                {side: chain[len(path):] for side, chain in sides.items()})
 
     def place_joints():
         from .joints import place
+        for row, sides in root_joints:
+            try:
+                joints.append(dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
+                                           for side, chain in sides.items()}))
+            except ValueError as exc:
+                notes.append(f"Info: {root.name}/{row['name']}: {exc}; skipped")
+        local = {}
+        for key, found in component_joints.items():
+            for owner, row, sides, only_origins in found:
+                try:
+                    local.setdefault(key, []).append(in_component(key, row, sides, only_origins))
+                except ValueError as exc:
+                    notes.append(f"Info: {owner}/{row['name']}: {exc}; skipped")
         used = {row['name'] for row in joints}
         for key, path, world in placements:
-            for row, sides in component_joints.get(key, []):
+            for row, sides in local.get(key, []):
                 base = '/'.join(path + (row['name'],))
                 try:
                     ends = {side: placed_part(path + below) for side, below in sides.items()}

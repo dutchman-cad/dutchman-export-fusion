@@ -57,7 +57,7 @@ def origin(geometry, occurrence):
 
 
 def side_path(joint, member):
-    """The names of a joint side's occurrence, from the component that owns the joint down to it."""
+    """The names of a joint side's occurrence, from the top of its assembly context down to it."""
     occurrence = getattr(joint, member, None)
     if occurrence is None:
         raise ValueError(f'missing occurrence: the joint has no {member}')
@@ -76,6 +76,33 @@ def place(frame, matrix):
                 z=turned(frame['z']), x=turned(frame['x']))
 
 
+def unplace(frame, matrix):
+    """The frame that `place` moves to this one: the exact inverse of a rigid placement."""
+    def turned(v):
+        return [sum(matrix[k*4+r] * v[k] for k in range(3)) + 0.0 for r in range(3)]
+    return dict(frame, point=turned([p - matrix[r*4+3] for r, p in enumerate(frame['point'])]),
+                z=turned(frame['z']), x=turned(frame['x']))
+
+
+def only_joint_origins(joint, as_built):
+    """Whether every frame of the joint comes from a JointOrigin, and none from picked geometry."""
+    members = ('geometry',) if as_built else ('geometryOrOriginOne', 'geometryOrOriginTwo')
+    return all(hasattr(required(joint, member), 'geometry') for member in members)
+
+
+def lies_on(bodies, point):
+    """Whether a point in mm, in the bodies' own space, is in or on one of them."""
+    try:
+        import adsk.core
+        import adsk.fusion
+        kinds = adsk.fusion.PointContainment
+        touching = (kinds.PointInsidePointContainment, kinds.PointOnPointContainment)
+        spot = adsk.core.Point3D.create(*(v / 10 for v in point))
+        return any(body.pointContainment(spot) in touching for body in bodies)
+    except Exception as exc:
+        raise ValueError(f'Fusion could not tell whether the joint lies on its part ({exc})') from None
+
+
 def _dot(a, b):
     return sum(p*q for p, q in zip(a, b))
 
@@ -91,7 +118,14 @@ def seat(row):
     y = _cross(axis, x)
     facing = _dot(axis, moving['z'])
     if abs(abs(facing) - 1) > 1e-7:
-        raise ValueError('joint axes are not parallel where the parts stand')
+        # A rigid joint only holds the parts where they stand, and the axis Fusion reports for a
+        # side need not be the one it aligned. With both origins at one point (to 0.001 mm), one
+        # frame for both sides states that placement: solving the joint then moves nothing.
+        if (kind != 'rigid' or abs(row['offset']) > 1e-9 or abs(row['angle']) > 1e-9
+                or math.dist(fixed['point'], moving['point']) > 1e-3):
+            raise ValueError('joint axes are not parallel where the parts stand')
+        moving.update(point=list(fixed['point']), z=list(axis))
+        facing = 1.0
     values = row.get('values') or []
     if kind == 'ball' and any(abs(v) > 1e-9 for v in values):
         raise ValueError('ball joint away from its rest position is not supported yet')

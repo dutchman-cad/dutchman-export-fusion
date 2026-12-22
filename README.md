@@ -185,7 +185,9 @@ schema item, so they are skipped with an Info note. Joint frames still use Fusio
 evaluated geometry, including frames referencing construction planes.
 Grounding is read only for top-level occurrences; nested occurrences export as
 not grounded. Supported joint types are unchanged. Joints inside a component are
-exported once for each placement of it; see [assemblies](docs/fusion-assemblies.md).
+exported once for each placement of it. A rigid joint whose two axes aren't parallel
+is exported when both origins are at one point and it has no offset or angle; any other
+joint with such axes is skipped. See [assemblies](docs/fusion-assemblies.md).
 
 ## Sidecars and sketch profiles
 
