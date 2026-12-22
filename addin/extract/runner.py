@@ -285,6 +285,9 @@ def recompute(design):
 
 
 _MASS_REL_TOL = 1e-5
+# Fusion integrates the area of curved faces less exactly than the volume, and less exactly again
+# after a roll: up to 1.4e-5 for 36 bodies of a large assembly whose volumes and centers stayed.
+_AREA_REL_TOL = 1e-4
 
 
 def _center_tolerance(body):
@@ -294,12 +297,12 @@ def _center_tolerance(body):
 
 def _same_bodies(a, b):
     # Fusion roll/restore recomputation has shown relative volume noise 4.4e-7,
-    # area noise 3.2e-6, and COM coordinate noise 6e-8 / 2.8e-7 / 8.1e-8.
+    # area noise 1.4e-5, and COM coordinate noise 6e-8 / 2.8e-7 / 8.1e-8.
     # Allow mass-property noise and scale COM tolerance to the body's size,
     # retaining the absolute floor for tiny and zero-volume bodies.
     return len(a) == len(b) and all(
         math.isclose(x[0], y[0], rel_tol=_MASS_REL_TOL, abs_tol=0.0)
-        and math.isclose(x[1], y[1], rel_tol=_MASS_REL_TOL, abs_tol=0.0)
+        and math.isclose(x[1], y[1], rel_tol=_AREA_REL_TOL, abs_tol=0.0)
         and all(math.isclose(u, v, rel_tol=0.0, abs_tol=_center_tolerance(x))
                 for u, v in zip(x[2], y[2])) for x, y in zip(a, b))
 
@@ -512,15 +515,18 @@ def extract_preserving_design(app, design, extractor=None):
                 (b[0]*1000, b[1]*100, *(v*10 for v in b[2])))):
                 delta = abs(new - old)
                 relative = delta / abs(old) if old else (0.0 if not delta else "undefined (zero baseline)")
-                tolerance = (_MASS_REL_TOL * max(abs(old), abs(new)) if index < 2
+                allowed = (_MASS_REL_TOL, _AREA_REL_TOL)[index] if index < 2 else 0.0
+                tolerance = (allowed * max(abs(old), abs(new)) if index < 2
                              else _center_tolerance(a) * 10)
-                if math.isclose(old, new, rel_tol=_MASS_REL_TOL if index < 2 else 0.0,
+                if math.isclose(old, new, rel_tol=allowed,
                                 abs_tol=0.0 if index < 2 else tolerance):
                     continue
-                kind = f"rel_tol={_MASS_REL_TOL}" if index < 2 else f"abs_tol_mm={tolerance!r}"
+                kind = f"rel_tol={allowed}" if index < 2 else f"abs_tol_mm={tolerance!r}"
                 details.append(f"body[{i}] {label}: before={old!r} after={new!r} abs={delta!r} "
                                f"rel={relative}; exceeded {kind} (allowed_abs={tolerance!r})")
         message = "Export changed the design. Undo in Fusion before exporting again: " + ", ".join(changed) + "; " + "; ".join(details)
+        if error is not None:
+            message += f"; the export had also stopped: {error}"
         # Return a serializable failure, so callers that open model.json before
         # extracting cannot leave an empty artifact when the guard trips.
         from .model import MODEL_SCHEMA

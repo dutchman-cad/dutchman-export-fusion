@@ -74,6 +74,37 @@ def test_guard_noise_and_real_change():
     json.dumps(error, allow_nan=False)
 
 
+def test_area_noise_of_curved_faces_is_not_a_change_but_volume_still_is():
+    import fakes
+    body = fakes.fake_body('curved', 1, 1, (1, 1, 1))
+    design = fakes.fake_design([], [body])
+
+    def noise(app, design):
+        body.physicalProperties.area *= 1 + 1.5e-5   # measured: up to 1.42e-5, volume and center unchanged
+        return {'ok': True}
+    assert runner.extract_preserving_design(fakes.fake_app(), design, noise) == {'ok': True}
+
+    def bigger(app, design):
+        body.physicalProperties.area *= 1 + 2e-4
+    assert 'area_mm2' in runner.extract_preserving_design(fakes.fake_app(), design, bigger)['error']
+
+    def volume(app, design):
+        body.physicalProperties.volume *= 1 + 1.5e-5
+    assert 'volume_mm3' in runner.extract_preserving_design(fakes.fake_app(), design, volume)['error']
+
+
+def test_a_changed_design_does_not_hide_why_the_export_stopped():
+    import fakes
+    body = fakes.fake_body('box', 1, 1, (1, 1, 1))
+    design = fakes.fake_design([], [body])
+
+    def fail(app, design):
+        body.physicalProperties.volume *= 1 + 1e-3
+        raise ValueError('the sketch went away')
+    error = runner.extract_preserving_design(fakes.fake_app(), design, fail)['error']
+    assert 'volume_mm3' in error and 'the sketch went away' in error
+
+
 class _RecomputingTimeline:
     """A timeline whose first roll re-evaluates a body, as Fusion does for a modeled thread's area."""
     count = 3
