@@ -1126,7 +1126,10 @@ def extract_base(feature, tid, name, suppressed, ctx):
             temporary = None
             base = None
             try:
-                if len(component_bodies) != 1 or token(component_bodies[0]) != token(body):
+                # A component's STEP file also holds the components inside it.
+                if (len(component_bodies) != 1 or token(component_bodies[0]) != token(body)
+                        or (getattr(ctx, "isolate_from_children", False)
+                            and items(getattr(component, "occurrences", None)))):
                     import adsk.core
                     import adsk.fusion
                     design = component.parentDesign
