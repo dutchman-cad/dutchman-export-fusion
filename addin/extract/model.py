@@ -2,7 +2,7 @@
 
 from . import features
 from .bodies import extract_bodies
-from .common import Context, native, type_name
+from .common import NOT_CARRIED_OVER, Context, native, no_shape_notes, type_name
 from .parameters import extract_parameters
 from .sketch import extract_sketch
 
@@ -135,6 +135,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 ctx.warn(f"Info: {name}: {ftype} carries no geometry; skipped")
                 # A joint origin only defines a frame for joints (read where a joint uses it);
                 # it makes no geometry, so the part path has nothing to translate.
+                n -= 1
+                continue
+            elif ftype in NOT_CARRIED_OVER:
+                for note in no_shape_notes(ftype, name, suppressed):
+                    if note:
+                        ctx.warn(note)
                 n -= 1
                 continue
             elif ftype in _FEATURES:
