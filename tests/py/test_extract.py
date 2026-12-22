@@ -3674,24 +3674,28 @@ def test_symmetric_pattern_refuses_what_is_not_exact(changes, reason):
     assert reason in _refusal(_edge_pattern(isSymmetricInDirectionOne=True, **changes))
 
 
-def test_a_copied_body_keeps_its_colors():
-    gray, red, blue = (NS(name=name) for name in ('Gray', 'Red', 'Blue'))
-    source = NS(appearance=gray, faces=[NS(appearance=gray), NS(appearance=red), NS(appearance=blue)])
-    copy = NS(appearance=None, faces=[NS(appearance=None) for _ in range(3)])
-    features._copy_colors(source, copy)
-    assert copy.appearance is gray
-    # A face that only shows its body's color is left alone.
-    assert [face.appearance for face in copy.faces] == [None, red, blue]
+def _styled(rgb, extra=''):
+    return ("#1=MANIFOLD_SOLID_BREP('Body1',#2);\n#3=STYLED_ITEM('',(#4),#1);\n#4=PRESENTATION_STYLE_ASSIGNMENT((#5));\n"
+            f"#5=SURFACE_STYLE_USAGE(.BOTH.,#6);\n#6=COLOUR_RGB('',{rgb});\n#7=COLOUR_RGB('',0.6,0.6,0.6);\n{extra}")
 
 
-def test_colors_never_stop_an_export():
-    class Refuses:
-        faces = []
-        appearance = property(lambda self: None, lambda self, value: (_ for _ in ()).throw(RuntimeError('3 : no')))
-    features._copy_colors(NS(appearance=NS(name='Red'), faces=[]), Refuses())
-    features._copy_colors(NS(faces=[]), NS(faces=[]))
-    # Another number of faces can't be matched, so only the body's own color is taken.
-    copy = NS(appearance=None, faces=[NS(appearance=None)])
-    red = NS(name='Red')
-    features._copy_colors(NS(appearance=red, faces=[NS(appearance=red), NS(appearance=NS(name='Blue'))]), copy)
-    assert copy.appearance is red and copy.faces[0].appearance is None
+def test_a_copied_body_takes_the_color_fusion_shows():
+    gray, yellow = _styled('0.6,0.6,0.6'), _styled('0.9,0.68,\n0.14')
+    assert features._with_color(gray, yellow) == _styled('0.9,0.68,0.14')
+    # Two colors on one body, or none, can't be put on the copy.
+    two = _styled('0.9,0.6,0.1', "#8=OVER_RIDING_STYLED_ITEM('',(#9),#2,#3);\n#9=COLOUR_RGB('',0.,0.,1.);\n")
+    assert features._with_color(gray, two) == gray
+    assert features._with_color(gray, "#1=MANIFOLD_SOLID_BREP('Body1',#2);") == gray
+
+
+def test_colors_never_stop_an_export(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=NS(Matrix3D=NS(create=lambda: None))))
+    monkeypatch.setitem(sys.modules, 'adsk.core', NS(Matrix3D=NS(create=lambda: None)))
+    gone = []
+    def refuse(_):
+        raise RuntimeError('3 : the body is in another design')
+    holder = NS(component=NS(), deleteMe=lambda: gone.append(1))
+    design = NS(rootComponent=NS(occurrences=NS(addNewComponent=lambda _: holder)))
+    assert features._colored_step_text(None, design, NS(copyToComponent=refuse), 'x') is None
+    assert gone == [1]

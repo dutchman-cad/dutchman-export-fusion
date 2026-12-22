@@ -1235,26 +1235,53 @@ def _step_text(manager, component, path):
         return stream.read()
 
 
-def _copy_colors(source, target):
-    """Give a copied body the appearance of its original, which a temporary copy doesn't have. Colors
-    never stop an export: what Fusion doesn't take is left as it is."""
-    def look(thing):
-        found = getattr(thing, "appearance", None)
-        return found, getattr(found, "name", None)
+def _styles(text):
+    """The STEP records behind each styled shape: [COLOUR_RGB record number, its color text] by shape."""
+    import re
+    records = dict(re.findall(r"^#(\d+)\s*=\s*(.*?);\s*$", text, re.M | re.S))
+    found = []
+    for record in records.values():
+        if not record.startswith(("STYLED_ITEM", "OVER_RIDING_STYLED_ITEM")):
+            continue
+        # Follow only the style, which is the first list, down to its color.
+        queue, seen = re.findall(r"#(\d+)", record.split(")", 1)[0]), set()
+        while queue:
+            number = queue.pop()
+            if number in seen:
+                continue
+            seen.add(number)
+            inside = records.get(number, "")
+            if inside.startswith("COLOUR_RGB"):
+                found.append((number, inside))
+            queue += re.findall(r"#(\d+)", inside)
+    return found
+
+
+def _with_color(text, colored):
+    """`text` with the color of the one shape in `colored`, or as it is when that isn't clear."""
+    import re
+    theirs = {re.sub(r"\s", "", record.split(",", 1)[1]) for _, record in _styles(colored)}
+    ours = {number for number, _ in _styles(text)}
+    if len(theirs) != 1 or len(ours) != 1:
+        return text
+    return re.sub(rf"^(#{ours.pop()}\s*=\s*COLOUR_RGB\('[^']*',)[^;]*;", lambda m: m[1] + next(iter(theirs)) + ";",
+                  text, count=1, flags=re.M)
+
+
+def _colored_step_text(manager, design, body, path):
+    """The STEP file of the body as Fusion itself copies it, which has the right color. Fusion may move
+    that copy, so only its color is used. None when Fusion can't copy it, as from a linked design."""
+    import adsk.core
+    holder = None
     try:
-        own, name = look(source)
-        if own is not None:
-            target.appearance = own
-        # A copy keeps the order of its faces. Setting a face is slow, so only one with a color of its own.
-        faces, copies = items(source.faces), items(target.faces)
-        if len(faces) != len(copies):
-            return
-        for face, copy in zip(faces, copies):
-            color, other = look(face)
-            if color is not None and other != name:
-                copy.appearance = color
-    except (AttributeError, RuntimeError):
-        return
+        holder = design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+        body.copyToComponent(holder)
+        return _step_text(manager, holder.component, path)
+    except (AttributeError, RuntimeError, OSError, Unsupported):
+        return None
+    finally:
+        if holder is not None:
+            holder.deleteMe()
 
 
 def _isolated_step_text(manager, design, body, path):
@@ -1279,7 +1306,6 @@ def _isolated_step_text(manager, design, body, path):
         # "Body1", and the converter skips a body whose name doesn't match.
         for stored_body in items(isolated.bRepBodies):
             stored_body.name = str(body.name)
-            _copy_colors(body, stored_body)
         return _step_text(manager, isolated, path)
     finally:
         try:
@@ -1319,6 +1345,10 @@ def extract_base(feature, tid, name, suppressed, ctx):
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
                 text = _isolated_step_text(manager, home, body, path)
+                # A temporary copy has no color, and Fusion's API can name another one than it shows.
+                colored = _colored_step_text(manager, home, body, path + ".color")
+                if colored is not None:
+                    text = _with_color(text, colored)
             payloads.append({"name": str(body.name), "step_text": text})
     return {"id": tid, "name": name, "kind": "base_step", "suppressed": suppressed,
             "step_bodies": payloads}
