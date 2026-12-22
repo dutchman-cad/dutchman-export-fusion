@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from extract import extract_design
+from extract import extract_design, features
 from extract.model import MODEL_SCHEMA
 
 import fakes
