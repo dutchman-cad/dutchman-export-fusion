@@ -43,24 +43,79 @@ def _target_point(definition):
     return units.point3_mm(point)
 
 
-def _extrude_face_pick(target, profile, start_offset, direction=1):
-    """Use an interior face pick only when its projection lies in the swept region."""
+def _profile_samples(profile):
+    """Points strictly inside the profile, in its own axes: the centroid, then a grid, nearest first."""
     from types import SimpleNamespace
-    origin, x, y, normal = _profile_frame(profile)
-    point = getattr(target, "pointOnFace", None)
-    if point is None:
-        raise Unsupported("to-entity extrude: target face has no evaluated interior point")
-    delta = [a-b for a, b in zip(units.point3_mm(point), units.point3_mm(origin))]
-    travel = geometry.dot(delta, geometry.normalize(units.vector3(normal))) - start_offset
-    local = SimpleNamespace(x=geometry.dot(delta, units.vector3(x))/10,
-                            y=geometry.dot(delta, units.vector3(y))/10)
+    center = profile.areaProperties().centroid
+    if type_name(profile) == "BRepFace":
+        origin, x, y, _normal = _profile_frame(profile)
+        delta = [a-b for a, b in zip(units.vector3(center), units.vector3(origin))]
+        center = SimpleNamespace(x=geometry.dot(delta, units.vector3(x)), y=geometry.dot(delta, units.vector3(y)))
+        yield center  # the ray itself shows whether it meets the target
+        return
+    if _profile_contains(profile, center):
+        yield center
+    points = []
+    for loop in items(profile.profileLoops):
+        for curve in items(loop.profileCurves):
+            evaluator = curve.geometry.evaluator
+            ok, low, high = evaluator.getParameterExtents()
+            if ok:
+                ok, stroke = evaluator.getStrokes(low, high, 1e-3)
+                points.extend(stroke if ok else [])
+    if not points:
+        return
+    low, high = [min(p.x for p in points), min(p.y for p in points)], [max(p.x for p in points), max(p.y for p in points)]
+    steps = 8
+    grid = [SimpleNamespace(x=low[0] + (high[0]-low[0])*(i+.5)/steps, y=low[1] + (high[1]-low[1])*(j+.5)/steps)
+            for i in range(steps) for j in range(steps)]
+    for point in sorted(grid, key=lambda p: (p.x-center.x)**2 + (p.y-center.y)**2):
+        if _profile_contains(profile, point):
+            yield point
+
+
+def _target_hit(target, body, profile, start_offset, direction):
+    """Where a line from inside the profile first meets the target, on which face, and which way it goes.
+
+    Fusion doesn't state which way a one-sided extrude to an object goes, so without a
+    `direction` both ways are tried. A target on both sides is refused.
+    """
     try:
-        reached = _profile_contains(profile, local)
-    except (AttributeError, RuntimeError, TypeError):
-        reached = False
-    if travel * direction <= 1e-7 or not reached:
-        raise Unsupported("to-entity extrude: no interior target face point proven inside the profile sweep")
-    return point
+        import adsk.core
+        import adsk.fusion
+        component = body.parentComponent
+        sketch = getattr(profile, "parentSketch", None)
+        owner = getattr(sketch, "parentComponent", None) or getattr(getattr(profile, "body", None), "parentComponent", None)
+        if owner is not None and owner != component:
+            raise Unsupported("to-entity extrude: the target is in another component than the profile")
+        origin, x, y, normal = _profile_frame(profile)
+        n = geometry.normalize(units.vector3(normal))
+        for local in _profile_samples(profile):
+            base = [o + local.x * a + local.y * b + start_offset / 10 * c
+                    for o, a, b, c in zip(units.vector3(origin), units.vector3(x), units.vector3(y), n)]
+            sides = []
+            for way in (direction,) if direction else (1, -1):
+                points = adsk.core.ObjectCollection.create()
+                faces = component.findBRepUsingRay(
+                    adsk.core.Point3D.create(*base), adsk.core.Vector3D.create(*(way * v for v in n)),
+                    adsk.fusion.BRepEntityTypes.BRepFaceEntityType, -1.0, False, points)
+                reached = []
+                for face, point in zip(items(faces), items(points)):
+                    if (face.body if target == body else face) != target:
+                        continue
+                    travel = way * geometry.dot([v - o for v, o in zip(units.vector3(point), base)], n)
+                    if math.isfinite(travel) and travel > 1e-8:
+                        reached.append((travel, point, face))
+                if reached:
+                    _travel, point, face = min(reached, key=lambda hit: hit[0])
+                    sides.append((point, face, way))
+            if len(sides) > 1:
+                raise Unsupported("to-entity extrude: the target lies on both sides of the profile")
+            if sides:
+                return sides[0]
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        raise Unsupported("to-entity extrude: Fusion couldn't find where the profile meets its target") from None
+    raise Unsupported("to-entity extrude: the profile doesn't meet its target")
 
 
 def _face_extent(definition, target, profile, start_offset, direction):
@@ -71,62 +126,49 @@ def _face_extent(definition, target, profile, start_offset, direction):
         raise Unsupported("to-entity extrude: unsupported terminal surface " + (kind or "unknown"))
     # The runner refuses versions older than 0.61, which includes both the
     # slanted-face (0.44) and analytic terminal-face (0.52) capabilities.
-    point = _extrude_face_pick(target, profile, start_offset, direction)
-    return _object_extent(definition, point)
+    return _object_extent(definition, profile, *_target_hit(
+        target, getattr(target, "body", None), profile, start_offset, direction))
 
 
-def _object_extent(definition, point):
+def _outward_offset(definition, profile, target, point, way):
+    """The definition's offset in mm along the extrude (`way` is 1 along the profile's normal, or -1).
+
+    Fusion measures it outward from the target: along the normal of a face, or of a construction
+    plane. So the same value makes an extrude longer or shorter, depending on the side it comes from.
+    """
+    offset = units.cm_to_mm(param_value(getattr(definition, "offset", None), 0.0))
+    if not offset:
+        return 0.0
+    if type_name(target) == "BRepFace":
+        try:
+            ok, outward = target.evaluator.getNormalAtPoint(point)
+        except AttributeError:
+            ok = False
+        if not ok:
+            raise Unsupported("to-entity offset: the target face's outside is unavailable")
+    else:
+        outward = target.geometry.normal
+    along = way * geometry.dot(units.vector3(outward), geometry.normalize(units.vector3(_profile_frame(profile)[3])))
+    if abs(along) < 1e-9:
+        raise Unsupported("to-entity offset: the target runs along the extrude")
+    return offset if along > 0 else -offset
+
+
+def _object_extent(definition, profile, point, face, way):
     result = {"type": "to_entity", "point_mm": units.point3_mm(point),
               "extend_to_face": bool(getattr(definition, "isExtended", False))}
-    # Fusion's signed offset is along the termination direction, as in To Object.
-    offset = units.cm_to_mm(param_value(getattr(definition, "offset", None), 0.0))
+    # SolidCraft's offset is along the extrude, as in To Object.
+    offset = _outward_offset(definition, profile, face, point, way)
     if offset:
         result["to_offset"] = offset
     return result
 
 
 def _body_extent(definition, body, profile, start_offset, direction):
-    try:
-        import adsk.core
-        import adsk.fusion
-    except ImportError:
-        raise Unsupported("to-entity body: evaluated ray hits are unavailable") from None
-    origin, x, y, normal = _profile_frame(profile)
-    n = geometry.normalize(units.vector3(normal))
-    ray = adsk.core.Vector3D.create(*(direction * v for v in n))
-
-    def hits(local):
-        base = [o + local.x * a + local.y * b + start_offset / 10 * c
-                for o, a, b, c in zip(units.vector3(origin), units.vector3(x),
-                                       units.vector3(y), n)]
-        points = adsk.core.ObjectCollection.create()
-        body.findByRay(adsk.core.Point3D.create(*base), ray,
-                       adsk.fusion.BRepEntityTypes.BRepFaceEntityType, -1, points)
-        reached = []
-        for point in items(points):
-            travel = direction * geometry.dot(
-                [v - o for v, o in zip(units.vector3(point), base)], n)
-            if math.isfinite(travel) and travel > 1e-8:
-                reached.append((travel, point))
-        return reached
-
-    try:
-        reached = hits(profile.areaProperties().centroid)
-        if not reached:
-            for loop in items(profile.profileLoops):
-                for curve in items(loop.profileCurves):
-                    entity = curve.sketchEntity
-                    for vertex in (entity.startSketchPoint, entity.endSketchPoint):
-                        reached.extend(hits(vertex.geometry))
-        if reached:
-            _travel, point = min(reached, key=lambda hit: next(iter(hit)))
-            return _object_extent(definition, point)
-    except (AttributeError, RuntimeError, TypeError):
-        raise Unsupported("to-entity body: evaluated ray hits are unavailable") from None
-    raise Unsupported("to-entity body: no ray hits ahead of the profile")
+    return _object_extent(definition, profile, *_target_hit(body, body, profile, start_offset, direction))
 
 
-def _extrude_to_entity(definition, profile, start_offset, direction=1):
+def _extrude_to_entity(definition, profile, start_offset, direction=None):
     # Resolving entity can fail in Fusion's internal targets.size() validation.
     target = None
     for attribute in ("entity", "toEntity"):
@@ -164,8 +206,9 @@ def _extrude_to_entity(definition, profile, start_offset, direction=1):
             return _face_extent(definition, target, profile, start_offset, direction)
         delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
         distance = geometry.dot(delta, n) - start_offset
-        offset = units.cm_to_mm(param_value(getattr(definition, "offset", None), 0.0))
-        distance += offset if distance >= 0 else -offset
+        way = 1 if distance >= 0 else -1
+        distance += way * _outward_offset(definition, profile, target,
+                                          getattr(target, "pointOnFace", None), way)
         return geometry.extrude_extent("one_side", distance)
     except RuntimeError:
         raise Unsupported("to-entity extrude: evaluated target geometry or offset is unavailable") from None
@@ -557,7 +600,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if type_name(start) == "OffsetStartDefinition":
         start_offset = units.cm_to_mm(param_value(start.offset))
     elif type_name(start) == "FromEntityStartDefinition":
-        plane = getattr(native(getattr(start, "entity", None)), "geometry", None)
+        start_target = native(getattr(start, "entity", None))
+        plane = getattr(start_target, "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("from-entity start has no evaluated plane")
         origin, _x, _y, normal = _profile_frame(items(feature.profile)[0])
@@ -566,7 +610,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
             raise Unsupported("from-entity start is not parallel to the sketch")
         start_offset = geometry.dot([a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
-        start_offset += units.cm_to_mm(param_value(getattr(start, "offset", None), 0.0))
+        start_offset += _outward_offset(start, items(feature.profile)[0], start_target,
+                                        getattr(start_target, "pointOnFace", None), 1)
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
@@ -611,8 +656,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            extent = _extrude_to_entity(defn, items(feature.profile)[0], start_offset,
-                                        -1 if int(getattr(feature, "extentDirection", 0)) == 1 else 1)
+            extent = _extrude_to_entity(defn, items(feature.profile)[0], start_offset)
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
@@ -1091,10 +1135,13 @@ def extract_base(feature, tid, name, suppressed, ctx):
                     base = isolated.features.baseFeatures.add()
                     base.startEdit()
                     copied = adsk.fusion.TemporaryBRepManager.get().copy(body)
-                    stored_body = isolated.bRepBodies.add(copied, base)
-                    stored_body.name = str(body.name)
+                    isolated.bRepBodies.add(copied, base)
                     base.finishEdit()
                     base = None
+                    # Fusion drops a name given during the edit: the STEP file then says
+                    # "Body1", and the converter skips a body whose name doesn't match.
+                    for stored_body in items(isolated.bRepBodies):
+                        stored_body.name = str(body.name)
                     component = isolated
                 options = manager.createSTEPExportOptions(path, component)
                 exported = manager.execute(options)
@@ -1279,9 +1326,12 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
     if kind != "EqualDistanceChamferEdgeSet":
         flips = []
         for edge in edges:
-            faces = items(getattr(edge, "faces", None))
-            if len(faces) != 2:
+            # Fusion puts the first distance on the face whose boundary runs the same way as the edge,
+            # and isFlipped moves it to the other face. The order of edge.faces says nothing about it.
+            co_edges = items(getattr(edge, "coEdges", None))
+            if len(co_edges) != 2 or bool(co_edges[0].isOpposedToEdge) == bool(co_edges[1].isOpposedToEdge):
                 raise Unsupported(kind + ": two adjacent faces required")
+            faces = [ce.loop.face for ce in sorted(co_edges, key=lambda ce: bool(ce.isOpposedToEdge))]
             normals = []
             for face in faces:
                 ok, normal = face.evaluator.getNormalAtPoint(edge.pointOnEdge)
@@ -1290,8 +1340,7 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
                 normals.append(normal.z)
             if abs(normals[0] - normals[1]) < 1e-9:
                 raise Unsupported(kind + ": tied upward reference faces")
-            # The Fusion API puts the first distance on the first face of edge.faces, and isFlipped moves
-            # it to the second. SolidCraft's flip=false puts it on the face that faces up most.
+            # SolidCraft's flip=false puts the first distance on the face that faces up most.
             first = 1 if getattr(edge_set, "isFlipped", None) is True else 0
             flips.append(normals[first] < normals[1-first])
         if len(set(flips)) != 1:

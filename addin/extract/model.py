@@ -53,16 +53,40 @@ def _unsupported(tid, name, suppressed, fusion_type):
     }
 
 
-def _roll_for_read(timeline, obj, before, marker, ctx, name):
+# These hold their own evaluated result, or are refused or skipped whatever the timeline shows, so
+# they read the same at the end of the timeline. Every other type reads faces, edges, points,
+# profiles, or bodies, which later features can change or consume.
+_READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence",
+                      *features.SHEET_METAL_REFUSALS}
+
+# Read with the marker just after the feature, because they need the feature's own result.
+_READ_AFTER = {"Sketch", "ConstructionPlane", "BaseFeature", "BoxFeature", "CylinderFeature",
+               "SphereFeature", "TorusFeature"}
+
+
+def _roll(timeline, obj, before, marker):
+    """Roll to just before or just after `obj`. Fusion refuses some rolls from a rolled-back
+    position, so a refused one is tried once more from the user's marker. Returns whether it
+    worked; after a refusal the marker is back at the user's position when Fusion allows it."""
     for _ in range(2):
         try:
             if obj.rollTo(before) is not False:
                 return True
         except RuntimeError:
             pass
-        timeline.markerPosition = marker
-    ctx.warn(f"Info: {name}: timeline rollback unavailable; reading stated feature definition")
+        try:
+            timeline.markerPosition = marker
+        except RuntimeError:
+            return False  # the export guard restores the marker, or says that it couldn't
     return False
+
+
+def _roll_after(timeline, obj, marker, what):
+    """Roll to just after `obj` to read `what` from its result. At any other position it would be
+    read from the finished design, so the feature is refused instead."""
+    if not _roll(timeline, obj, False, marker):
+        raise features.Unsupported(f"Fusion couldn't roll its timeline to just after this feature, "
+                                   f"so {what} can't be read")
 
 
 def _extract_timeline(design, ctx, marker, *, read_only=False):
@@ -95,11 +119,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             continue
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
-                before = ftype not in ("Sketch", "ConstructionPlane", "BaseFeature", "BoxFeature", "CylinderFeature", "SphereFeature", "TorusFeature")
-                if not read_only:
-                    positioned = _roll_for_read(tl, tobj, before, marker, ctx, name)
-                    if not positioned and ftype in ("BoxFeature", "CylinderFeature", "SphereFeature", "TorusFeature"):
-                        raise features.Unsupported("box: creation-time operand geometry unavailable without rollback")
+                before = ftype not in _READ_AFTER
+                if not read_only and not _roll(tl, tobj, before, marker):
+                    if ftype not in _READS_NO_GEOMETRY:
+                        raise features.Unsupported(
+                            f"Fusion couldn't roll its timeline to just {'before' if before else 'after'} "
+                            "this feature, so its geometry can't be read as it was there")
+                    ctx.warn(f"Info: {name}: Fusion couldn't roll its timeline to this item; "
+                             "it was read at the timeline marker, where it is the same")
             if ftype == "Sketch":
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
                 timeline.append(entry)
@@ -138,16 +165,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
                     if not read_only:
-                        _roll_for_read(tl, tobj, False, marker, ctx, name)
+                        _roll_after(tl, tobj, marker, "the name of the body it makes")
                     entry["body_name"] = features._body_name(entity)
                 if entry.pop("_ends_on_model", False) and not suppressed:
                     if not read_only:
-                        _roll_for_read(tl, tobj, False, marker, ctx, name)
+                        _roll_after(tl, tobj, marker, "where its through-all side ends")
                     features.fill_through_all_end(entity, entry)
                 if entry.get("kind") == "sheet_face" and not suppressed:
                     # The sheet metal rule may only exist once the base flange has been made.
                     if not read_only:
-                        _roll_for_read(tl, tobj, False, marker, ctx, name)
+                        _roll_after(tl, tobj, marker, "its sheet metal rule")
                     features.fill_sheet_face_rule(entity, entry)
                     ctx.sheet_bases.append(entry)
                     if not hasattr(ctx, 'sheet_rule_records'):
@@ -155,17 +182,17 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
                 if entry.get("kind") == "sheet_contour" and not suppressed:
                     if not read_only:
-                        _roll_for_read(tl, tobj, False, marker, ctx, name)
+                        _roll_after(tl, tobj, marker, "its sheet metal rule")
                     features.fill_sheet_contour_rule(entity, entry)
                 if "_width" in entry and not suppressed:
                     # The bend the width is measured from only exists after the feature.
                     if not read_only:
-                        _roll_for_read(tl, tobj, False, marker, ctx, name)
+                        _roll_after(tl, tobj, marker, "its flange width")
                     features.fill_sheet_flange_width(entity, entry, ctx)
                 entry.pop("_width", None)
                 if entry.get("kind") == "split" and not suppressed:
                     if not read_only:
-                        _roll_for_read(tl, tobj, False, marker, ctx, name)
+                        _roll_after(tl, tobj, marker, "the bodies it makes")
                     entry["result_bodies"] = features.split_result_bodies(entity)
                 timeline.append(entry)
             else:
@@ -185,22 +212,29 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
             timeline.append(entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
-        finally:
-            if not read_only:
-                tl.markerPosition = marker
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
     return timeline
 
 
 def extract_timeline(design, ctx):
-    marker = design.timeline.markerPosition
+    timeline = design.timeline
+    marker = timeline.markerPosition
+    if marker == 0 and timeline.count:
+        raise ValueError("timeline marker is at the very start: nothing to export; move the marker forward and export again")
     try:
-        if marker == 0 and design.timeline.count:
-            raise ValueError("timeline marker is at the very start: nothing to export; move the marker forward and export again")
-        return _extract_timeline(design, ctx, marker)
-    finally:
-        design.timeline.markerPosition = marker
+        entries = _extract_timeline(design, ctx, marker)
+    except BaseException:
+        try:
+            timeline.markerPosition = marker
+        except RuntimeError:
+            pass  # keep the first error; the export guard restores the marker, or says that it couldn't
+        raise
+    # The bodies are measured next, so an export can't go on from another position.
+    timeline.markerPosition = marker
+    if timeline.markerPosition != marker:
+        raise RuntimeError("Fusion didn't put the timeline marker back after the features were read")
+    return entries
 
 
 def _extract_part(app, design, *, read_only=False):

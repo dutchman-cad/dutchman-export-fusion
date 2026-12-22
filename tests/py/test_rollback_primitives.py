@@ -26,8 +26,12 @@ def test_fillet_roll_retry_and_definition(failures, raises):
         return True
     entry.rollTo = roll
     result = extract_timeline(design, Context())
-    assert result[0]['kind'] == 'fillet'
-    assert result[0]['edge_sets'][0]['radius_mm'] == 2
+    if failures == 2:
+        assert result[0]['kind'] == 'unsupported'
+        assert "FilletFeature Round: Fusion couldn't roll its timeline to just before" in result[0]['reason']
+    else:
+        assert result[0]['kind'] == 'fillet'
+        assert result[0]['edge_sets'][0]['radius_mm'] == 2
     assert calls == [1, 1]
     assert design.timeline.markerPosition == 1
 
@@ -37,12 +41,16 @@ def test_restore_after_refused_read():
                fakes.timeline_object(obj('FilletFeature', edgeSets=[]), 'Next')]
     design = fakes.fake_design(entries)
     original = entries[1].rollTo
+    positions = []
     def roll(before):
-        assert design.timeline.markerPosition == 2
+        positions.append(design.timeline.markerPosition)
+        if design.timeline.markerPosition != 2:
+            return False
         return original(before)
     entries[1].rollTo = roll
     result = extract_timeline(design, Context())
     assert all(e['kind'] == 'unsupported' for e in result)
+    assert positions == [0, 2]
     assert design.timeline.markerPosition == 2
 
 
@@ -85,7 +93,7 @@ def test_unavailable_primitive_definition_names_missing_data(kind):
     assert 'operand dimensions and placement' in entry['reason']
 
 
-def test_split_reads_definition_when_both_rolls_fail():
+def test_split_refused_when_both_rolls_fail():
     feature = obj('SplitBodyFeature', splitBody=NS(name='Stock'),
                   splittingTool=NS(geometry=NS(origin=pt(1, 0, 0), normal=pt(1, 0, 0))), bodies=[])
     entry = fakes.timeline_object(feature, 'Divide')
@@ -95,9 +103,8 @@ def test_split_reads_definition_when_both_rolls_fail():
         raise RuntimeError("Didn't roll editing feature back")
     entry.rollTo = fail
     result, = extract_timeline(design, Context())
-    assert result['kind'] == 'split'
-    assert result['body'] == 'Stock'
-    assert result['plane'] == {'origin': [10, 0, 0], 'normal': [-1, 0, 0]}
+    assert result['kind'] == 'unsupported'
+    assert "SplitBodyFeature Divide: Fusion couldn't roll its timeline to just before" in result['reason']
     assert design.timeline.markerPosition == 1
 
 
@@ -163,3 +170,69 @@ def test_curved_primitive_schema(kind):
     sketch, = result.pop('_path_sketches')
     for entry in (result, sketch):
         jsonschema.validate(entry, {'$ref': '#/$defs/timelineItem', '$defs': schema['$defs']})
+
+
+@pytest.mark.parametrize('fields,reason', [
+    ({'body_name': ''}, 'the name of the body it makes'),
+    ({'_ends_on_model': True}, 'where its through-all side ends'),
+    ({'kind': 'sheet_face'}, 'its sheet metal rule'),
+    ({'kind': 'sheet_contour'}, 'its sheet metal rule'),
+    ({'_width': True}, 'its flange width'),
+    ({'kind': 'split'}, 'the bodies it makes'),
+])
+def test_result_reads_require_roll_after(monkeypatch, fields, reason):
+    from extract import model
+    entry = fakes.timeline_object(obj('ExtrudeFeature'), 'Result')
+    design = fakes.fake_design([entry])
+    calls = []
+    def roll(before):
+        calls.append(before)
+        return before
+    entry.rollTo = roll
+    monkeypatch.setitem(model._FEATURES, 'ExtrudeFeature',
+                        lambda *args: dict({'kind': 'extrude'}, **fields))
+    result, = extract_timeline(design, Context())
+    assert result['kind'] == 'unsupported'
+    assert "Fusion couldn't roll its timeline to just after this feature" in result['reason']
+    assert reason in result['reason']
+    assert calls == [True, False, False]
+
+
+@pytest.mark.parametrize('kind', ['Sketch', 'ConstructionPlane'])
+def test_self_contained_reads_survive_refused_roll(kind):
+    entity = (fakes.box_sketch() if kind == 'Sketch' else
+              obj(kind, geometry=NS(origin=pt(0, 0, 2), normal=pt(0, 0, 1))))
+    entry = fakes.timeline_object(entity, 'Self contained')
+    design = fakes.fake_design([entry])
+    entry.rollTo = lambda before: False
+    ctx = Context()
+    result, = extract_timeline(design, ctx)
+    assert result['kind'] == ('sketch' if kind == 'Sketch' else 'construction_plane')
+    assert any(note.startswith('Info: Self contained:') and
+               'where it is the same' in note for note in ctx.warnings)
+
+
+@pytest.mark.parametrize('count', [1, 20])
+def test_successful_walk_only_resets_marker_at_end(count):
+    from extract import model
+    entries = [fakes.timeline_object(obj('FilletFeature', edgeSets=[]), str(i))
+               for i in range(count)]
+    design = fakes.fake_design(entries)
+    class Timeline(fakes.Timeline):
+        @property
+        def markerPosition(self):
+            return self.position
+        @markerPosition.setter
+        def markerPosition(self, value):
+            self.position = value
+            self.moves = getattr(self, 'moves', 0) + 1
+    design.timeline = Timeline(entries)
+    # Model timeline rolls separately from explicit marker assignments.
+    for i, entry in enumerate(entries):
+        def roll(before, i=i):
+            design.timeline.position = i if before else i + 1
+            return True
+        entry.rollTo = roll
+    design.timeline.moves = 0
+    model.extract_timeline(design, Context())
+    assert design.timeline.moves == 1

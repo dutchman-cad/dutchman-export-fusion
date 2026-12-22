@@ -412,17 +412,51 @@ def _modified(app):
         return None
 
 
+def restore_marker(design, marker, count):
+    """Put the timeline marker back at `marker`. Returns None, or what to tell the user."""
+    timeline = design.timeline
+
+    def at():
+        try:
+            return timeline.markerPosition
+        except RuntimeError:
+            return None
+
+    def put():
+        timeline.markerPosition = marker
+
+    # Setting the position can fail where moving to the end still works.
+    for move in (put, put) + ((lambda: timeline.moveToEnd(),) if marker == count else ()):
+        try:
+            move()
+        except (AttributeError, RuntimeError):
+            continue
+        if at() == marker:
+            return None
+    now = at()
+    where = "Its position can't be read now" if now is None else f"It's now at position {now}"
+    return (f"{UNRESTORED_MARKER} {where}; it was at position {marker} of {count}. "
+            "Drag the marker back to where it was, or close the design without saving.")
+
+
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
             "rolled its timeline back and forward, so you can close it without saving.")
 class ExportStopped(Exception):
-    """The export failed after it had moved parts or joints that couldn't be put back."""
+    """The export left the timeline marker, parts, or joints somewhere it couldn't put back."""
 
-    def __init__(self, cause, moved):
+    def __init__(self, cause, moved, marker_note=None):
         self.moved = moved
-        super().__init__(f"The export stopped: {cause}\n{UNRESTORED}{', '.join(moved)}")
+        self.marker_note = marker_note
+        lines = [f"The export stopped: {cause}"]
+        if marker_note:
+            lines.append(marker_note)
+        if moved:
+            lines.append(UNRESTORED + ", ".join(moved))
+        super().__init__("\n".join(lines))
 
 
 UNRESTORED = "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
+UNRESTORED_MARKER = "The export moved the timeline marker and could not put it back."
 
 
 def extract_preserving_design(app, design, extractor=None):
@@ -430,7 +464,7 @@ def extract_preserving_design(app, design, extractor=None):
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
-    marker = design.timeline.markerPosition
+    marker, count = design.timeline.markerPosition, design.timeline.count
     poses, places = joint_poses(design), placements(design)
     was_modified = _modified(app)
     before = None
@@ -446,11 +480,15 @@ def extract_preserving_design(app, design, extractor=None):
         error = exc
     finally:
         # A second restoration protects callers even if an extractor fails early.
-        design.timeline.markerPosition = marker
+        # The joints and placements are put back even when the marker can't be.
+        marker_note = restore_marker(design, marker, count)
         # Joints first: they carry their parts along.
         stuck = restore_joint_poses(poses) + restore_placements(places)
         # Putting a part back can turn a joint again. This sets only what still differs.
         stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
+    if marker_note:
+        # Measured at another position, the bodies would say nothing about the design.
+        raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, marker_note) from error
     after = design_state(design)
     if before is None:
         # The recompute itself failed: only the marker can be compared, and the error is raised below.

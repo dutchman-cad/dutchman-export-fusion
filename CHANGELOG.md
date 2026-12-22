@@ -4,6 +4,11 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the shape of a mirrored component. It came over empty, without a warning.
+- Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
+- Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.
+- Measure an offset from a target or start object the way Fusion does, outward from the object. The exported extrude was too long or too short when the object faced the sketch.
+- Put the two distances of a chamfer, or its distance and angle, on the right faces. They came out swapped for about half of all edges.
 - The copied list no longer starts with an invisible character on Windows.
 - Copy the export list on Windows when a body or feature name has a symbol, an emoji, or another character outside the Windows code page; the copy failed with "'charmap' codec can't encode characters".
 - Preserve mesh body names and hide hidden meshes in parts and assemblies using named OBJ imports.
@@ -136,7 +141,7 @@ All notable changes to this project are listed here.
 - Resolve removed body proxies to their bodies, including the bodies of occurrences.
 - Group mirror proxies by their native component owner.
 - Recover rotated and boolean box operands from creation-time feature planes and corners; export cylindrical, spherical, and ring-torus operands from analytic feature faces as extrusions or revolves. Refuse incomplete or inconsistent face sets.
-- Restore the timeline marker after every feature read, retry failed rolls once, and try stated definitions when rollback remains unavailable.
+- Retry failed timeline rolls once, refuse geometry-dependent reads when rollback remains unavailable, and reset the marker only after refused rolls and at the end. Retry marker restoration while always restoring joint poses and component placements; stop with recovery instructions if the marker stays moved.
 - Translate box primitives to sketches and extrudes, and keep the existing coil reader.
 
 - Map single hems using the verified Fusion outer-apex length datum.
