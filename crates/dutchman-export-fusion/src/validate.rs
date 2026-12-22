@@ -150,7 +150,7 @@ fn distance(expected: &Value, actual: &Value) -> f64 {
     }
 }
 
-/// Put the built bodies in the model's order: SolidCraft lists an assembly's in its own.
+/// Put the built bodies in the model's order: SolidCraft lists them in its own.
 fn in_model_order(expected: &[Value], mut actual: Vec<Value>) -> Vec<Value> {
     let mut order: Vec<Option<Value>> = vec![None; expected.len()];
     // Exact matches first, so that one wrong body does not take a right one's partner.
@@ -193,9 +193,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             }),
         };
     }
-    if model.get("assembly").is_some() {
-        actual = in_model_order(&expected, actual);
-    }
+    actual = in_model_order(&expected, actual);
     let mut problems: Vec<String> = Vec::new();
     if expected.len() != actual.len() {
         problems.push(format!(
@@ -373,6 +371,21 @@ mod tests {
         assert!(!report.ok);
         assert_eq!(report.json["bodies"][0]["ok"], json!(true));
         assert_eq!(report.json["bodies"][1]["ok"], json!(false));
+    }
+
+    #[test]
+    fn bodies_of_one_part_match_in_any_order() {
+        let body = |name: &str, x: f64| {
+            json!({"name": name, "volume_mm3": 12000.0, "area_mm2": 3800.0,
+                "center_of_mass_mm": [x, 15.0, 5.0]})
+        };
+        let model = json!({"bodies": [body("Body1", 20.0), body("Body2", 120.0)]});
+        let report = compare(&model, &built(&[[120.0, 15.0, 5.0], [20.0, 15.0, 5.0]]));
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(report.json["bodies"][1]["name"], json!("Body2"));
+        // Two bodies at one place are not a match for bodies at two places.
+        let report = compare(&model, &built(&[[20.0, 15.0, 5.0], [20.0, 15.0, 5.0]]));
+        assert!(!report.ok);
     }
 
     #[test]
