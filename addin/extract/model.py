@@ -5,6 +5,7 @@ from .bodies import extract_bodies
 from .common import NOT_CARRIED_OVER, Context, native, no_shape_notes, type_name
 from .parameters import extract_parameters
 from .sketch import extract_sketch
+from .start_shape import SKIP, StartShapes
 
 MODEL_SCHEMA = "dutchman-export.model/1"
 
@@ -95,6 +96,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
     tl = design.timeline
     n = 0
     rolled_back = 0
+    starts = ctx.starts = StartShapes(design, ctx, tl, lambda obj, before: _roll(tl, obj, before, marker), read_only)
+    refused = False  # the part is kept as finished shape, so it needs no starting shapes
     for i in range(tl.count):
         tobj = tl.item(i)
         # A group is a folder in the timeline; its features are listed as items of their own.
@@ -115,6 +118,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             entry = _unsupported(tid, name, suppressed, "Unknown")
             entry["reason"] = "Fusion timeline entity could not be read"
             timeline.append(entry)
+            refused = refused or not suppressed
             ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
             continue
         try:
@@ -167,6 +171,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
+                start = None if refused else starts.prepare(tobj, entity, tid, name, entry, ftype in _READ_AFTER)
+                if start is SKIP:
+                    ctx.warn(f"Info: {name}: it only changes bodies of other components, so it does "
+                             "nothing in this part; skipped")
+                    n -= 1
+                    continue
+                if start is not None:
+                    timeline.append(start)
                 if "body_name" in entry and not suppressed:
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
@@ -207,6 +219,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 entry = _unsupported(tid, name, suppressed, ftype)
                 entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
                 timeline.append(entry)
+                refused = refused or not suppressed
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
@@ -214,11 +227,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             reason, lead = str(why), f"{ftype} {name}: "
             entry["reason"] = reason if reason.startswith(lead) else lead + reason
             timeline.append(entry)
+            refused = refused or not suppressed
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
             entry = _unsupported(tid, name, suppressed, ftype)
             entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
             timeline.append(entry)
+            refused = refused or not suppressed
             ctx.warn(f"{name}: {ftype} could not be read: {exc}")
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
@@ -278,6 +293,10 @@ def _extract_part(app, design, *, read_only=False):
         # Never replay a partial feature history alongside the evaluated final shape.
         if stored:
             timeline = stored
+    else:
+        timeline += ctx.starts.leftovers()
+        for note in ctx.starts.notes:
+            ctx.warn(note)
     for component in items(design.allComponents):
         for mesh in features.extract_meshes(component, ctx):
             timeline.append(mesh)

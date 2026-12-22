@@ -51,12 +51,32 @@ Why the add-in leaves the mark in place:
 - Both extraction and the guard restore the marker in `finally`. The guard also
   restores joint poses and occurrence transforms only when they differ. These
   writes are needed to put the design back after timeline evaluation.
-- Extraction creates no temporary design objects to delete. The isolated base
-  feature fallback writes a temporary STEP file through the export manager;
-  its options and file are not inserted into the design.
+- A stored shape goes through a temporary STEP file. When the body shares its
+  component with other bodies or with components inside it, extraction copies it
+  into a temporary component and deletes that again right after. A failed or
+  canceled export deletes it too.
 
 Fusion offers add-ins no supported way to clear its modified mark, and saving
 for you would store your design without asking, so the add-in leaves the mark
 as it is. If the design had no unsaved edits before the export, the export
 message says so, and closing without saving loses nothing. If you had unsaved
 edits, they are kept, and Fusion's save prompt is about them.
+
+## A step on a body that no step of the part makes
+
+A part is written with the steps of its own component. A body can come from
+somewhere else: a feature of another component, a timeline step that belongs to
+no component, or a component made from, mirrored from, or copied with its
+bodies. When a step uses such a body, its shape just before that step is stored
+first (a `base_step` row), and the export list names the body. Later steps on the
+same body use that one stored shape.
+
+The part is kept as its finished shape, with the reason, when:
+
+- Fusion can't roll to that position or can't write the shape there.
+- The body is a surface, or its STEP file doesn't hold exactly one solid.
+- Two bodies have the same name, and only one of them comes from a step of the part.
+- The step works on a body of another component. A move or removal of only such
+  bodies is skipped instead, and a cut keeps the bodies of this part.
+
+A linked design's timeline is never rolled, so there the part is refused.

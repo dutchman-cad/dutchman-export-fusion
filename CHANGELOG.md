@@ -6,6 +6,7 @@ All notable changes to this project are listed here.
 
 - Build designs with several extrudes from model faces. Our helper sketches all had the same name, and SolidCraft stopped the whole design at the second one.
 - Keep the finished shape of a part that is hidden, has other parts below it, or has a closed inner void. It came over empty.
+- Rebuild parts whose first step changes a body that comes from outside the part, such as a pattern, a removal, or a face offset on a body that another component's feature made. The body's shape just before that step is now stored first. These parts came out empty.
 - Put a joint's axis in the right direction when its parts are turned. A hinge, slider, or other moving joint between two parts turned the same way could come out with a wrong axis, without a warning.
 - Give each place of a repeated component its own joint positions. Parts inside it now stand where they do in that place, not where they do in the first one, and a joint whose stated position doesn't fit its parts is skipped by name.
 - Export joints that sit inside a component of the assembly, once for each place where the component stands. They were skipped. A joint is still skipped, with the reason, when its placement is mirrored, an occurrence is missing, or a side can't be tied to one placed part. Joints of the top design whose part sits deeper in a subassembly now name the right part, and rigid joints whose two axes aren't parallel are exported when both origins are at one point.
