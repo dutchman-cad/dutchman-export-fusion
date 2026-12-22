@@ -531,7 +531,16 @@ def extract_assembly(app, design):
         # Every placement's entry of a joint, under its type and the full chains of both sides. As-built
         # joints are left out: Fusion lists the first placement again instead of the second.
         entries = {}
-        for joint in items(getattr(root, 'allJoints', None)) if component_joints else []:
+        listed = []
+        if component_joints:
+            try:
+                listed = items(getattr(root, 'allJoints', None))
+            except Exception:
+                # Fusion refuses the whole list when one joint in it is broken. The position in
+                # each placement is then derived from where the parts stand.
+                notes.append(f"Info: {root.name}: Fusion can't list the joints of all placements; "
+                             'their positions are derived from the parts')
+        for joint in listed:
             try:
                 kind = TYPES[int(joint.jointMotion.jointType)]
                 chains = side_path(joint, 'occurrenceTwo'), side_path(joint, 'occurrenceOne')
