@@ -15,19 +15,24 @@ exports a cosmetic thread as `offset_faces`, using the class diameter minus the
 source diameter, divided by two. This preserves shape but does not create
 SolidCraft thread annotation metadata.
 
-`addin/extract/thread_table.py` calculates the external major-diameter zone
-from ISO 965-1. With nominal diameter d and pitch P in mm, es is
-−(50 + 11P), −(30 + 11P), −(15 + 11P), or zero µm for e, f, g, or h.
-Grade-6 Td is 180P^(2/3) − 3.15/√P µm; grades 4 and 8 use factors
-0.63 and 1.6. Values use ISO R40 preferred-number rounding followed by
-whole-micrometre rounding (halfway integers round to even). The exported
-diameter is d + (es − Td/2)/1000, the middle of the tolerance zone.
+We use measured cylinder offsets by pitch for external 6g and 4g6g, and
+internal 6H. We refuse all other classes and unmeasured pitches by name,
+with the existing stored-shape fallback. The measurements cover pitches
+from 0.075 through 8 mm, including M1.2x0.2 6H.
+
+A cylinder midpoint determines only the combined quantity es − Td/2. Both
+external classes have major-diameter grade 6, so their identical cylinders
+do not provide a second independent equation. We cannot attribute the
+external discrepancies to either term from these measurements alone.
+M170x4 likewise does not establish size dependence: we need another size
+at pitch 4, plus independently confirmed limits. We use its measured offset
+without inventing separate limits. Nominal diameter is additive in the
+pitch-based tolerance model.
 
 For M20x2.5 6g, es = −42 µm and Td = 335 µm give limits 19.958 and
 19.623 mm. Their midpoint is 19.7905 mm (radius 9.89525 mm, displayed by
-Fusion as 9.8953 mm), matching the supplied live probe. Table regression
-expectations cover pitches 0.5 through 3 mm. Other dimensions use the same
-system. The full-length live Fusion probes below use nominal-diameter cylinders
+Fusion as 9.8953 mm), matching the supplied live probe. We retain independent tolerance expectations where measured midpoints
+confirm them. We use measured offsets elsewhere. The full-length live Fusion probes below use nominal-diameter cylinders
 40 mm long. Regression tests check the resized radius and cylinder volume.
 
 | Designation | Class | Face radius (mm) | Body volume (mm³) |
@@ -43,7 +48,7 @@ The second part controls major diameter: `6g` gives 11.8335 mm for M12x1.75.
 Only explicit metric designations containing nominal diameter and pitch are
 parsed, for example `M20x2.5`. Unsupported standards, unparseable
 designations, and unsupported classes receive named refusals. External classes use
-grades 4, 6, and 8 with e, f, g, and h; internal classes use grades 4 to 8 with G and H. External selections of several faces and unknown face orientation are
+6g and 4g6g; internal classes use 6H. External selections of several faces and unknown face orientation are
 also refused. There is no nominal-diameter fallback.
 
 For the supplied cylinder of diameter 20 mm, Z 0 to 40, length 15 mm, and offset
@@ -66,24 +71,17 @@ radius was before. The length and all other cylinders stay the same.
 | M6x1 | 6H | 3.25 | 2.5175 |
 | M5x0.8 | 6H | 2.5 | 2.117 |
 
-The basic minor diameter D1 is D − (5√3/8)P, about D − 1.0825P, rounded to whole
-micrometres. EI is 15 + 11P µm for G and zero for H. Grade-6 TD1 is
-433P − 190P^1.22 µm up to a pitch of 0.8 mm, and 230P^0.7 µm from 1 mm. Grades 4, 5,
-7, and 8 use factors 0.63, 0.8, 1.25, and 1.6, with the same rounding as above.
-The standard's table takes precedence over its formulas, so we list the entries
-that differ, for example 140 µm instead of 132 µm for pitch 0.5 at grade 6. The
-diameter is D1 + (EI + TD1/2)/1000. For M6x1 6H the limits are 4.917 and 5.153 mm,
-and the midpoint is 5.035 mm.
+We use the 6H minor-diameter tolerance table with the basic diameter rounded
+to whole micrometres. For M6x1 6H we use limits of 4.917 to
+5.153 mm, giving a midpoint of 5.035 mm.
 
 A hole's face normal points to its axis, so a positive `offset_faces` distance
 adds material and makes the hole smaller. One step has one distance: holes of
 different start radii become one step per radius.
 
-These cases are refused by name: modeled internal threads, partial-length internal
-threads, Unified inch internal threads, pitches over
-6 mm, other pitches the standard's table doesn't list, grades the table leaves out for small pitches, and four classes whose
-table value we have not confirmed (pitch 0.25 grade 5, 1.5 grade 8, 4.5 grade 7,
-and 6 grade 8).
+We refuse modeled internal threads, partial-length internal threads,
+Unified inch internal threads, classes other than 6H, and unmeasured pitches
+by name. We retain the existing stored-shape fallback.
 
 ## Modeled threads
 

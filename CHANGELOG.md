@@ -3,6 +3,7 @@
 All notable changes to this project are listed here.
 
 ## Unreleased
+- We use measured ISO metric cylinder diameters for 6g, 4g6g, and 6H, and refuse unoffered classes and unmeasured pitches.
 
 - Export cosmetic internal ISO metric threads, such as tapped M6x1 6H holes, with the part's steps. Every selected hole gets the middle of its ISO 965-1 minor-diameter limits, as in Fusion. One such thread used to replace all steps of the part with its finished shape.
 - Keep the shape of a mirrored component. It came over empty, without a warning.

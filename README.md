@@ -205,11 +205,12 @@ See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, 
 
 ThreadFeature exports use Fusion's input cylindrical faces. Cosmetic ISO metric
 threads resize an external cylinder to the midpoint of its ISO 965-1 major-diameter
-tolerance zone with `solid.offset_face`. Supported external classes use grades
-4, 6, or 8 with positions e, f, g, or h. Unparseable designations and unsupported
+tolerance zone with `solid.offset_face`. We support measured external classes 6g and 4g6g, and internal class 6H,
+for the measured pitches from 0.075 through 8 mm. Other classes and unmeasured
+pitches receive named refusals and fall back to the stored shape. Unparseable designations and unsupported
 classes receive named refusals; no nominal size is substituted. Cosmetic annotation metadata is not emitted.
 Internal threads set every selected hole to the midpoint of its minor-diameter zone,
-for grades 4 to 8 with positions G or H. Holes of different start radii become one
+for class 6H. Holes of different start radii become one
 offset step per radius. Partial-length internal threads are refused.
 Modeled threads are refused for both full-length and partial extents because
 their shape differs from Fusion.

@@ -210,7 +210,7 @@ def test_iso_major_diameter_table(pitch, td, es):
 @pytest.mark.parametrize('position,es', [('e', -80), ('f', -56), ('g', -42), ('h', 0)])
 def test_external_grades_and_positions(grade, td, position, es):
     from extract.thread_table import external_tolerances
-    assert external_tolerances(2.5, grade, position) == (es, td)
+    assert external_tolerances(2.5, grade, position) == ((es, td) if (grade, position) == (6, 'g') else None)
 
 
 def test_measured_m20_and_other_nominal_diameter():
@@ -243,8 +243,8 @@ def test_two_part_class_uses_major_diameter_second():
     assert major_diameter('ISO Metric profile', 'M12x1.75', '4g6g') == pytest.approx(11.8335)
     assert major_diameter('ISO Metric profile', 'M12x1.75', '4g6g') == major_diameter(
         'ISO Metric profile', 'M12x1.75', '6g')
-    assert major_diameter('ISO Metric profile', 'M12x1.75', '6g4g') == major_diameter(
-        'ISO Metric profile', 'M12x1.75', '4g')
+    assert major_diameter('ISO Metric profile', 'M12x1.75', '6g4g') is None
+    assert major_diameter('ISO Metric profile', 'M12x1.75', '4g') is None
 
 
 # Published ISO 965-1 minor-diameter limits of internal threads at 6H, in mm.
@@ -268,11 +268,11 @@ def test_internal_minor_diameter_limits(designation, low, high):
 def test_internal_grades_and_positions(pitch, grade, td1, position):
     from extract.thread_table import internal_tolerances
     ei = {.5: 20, 1: 26, 1.5: 32}[pitch] if position == 'G' else 0
-    assert internal_tolerances(pitch, grade, position) == (ei, td1)
+    assert internal_tolerances(pitch, grade, position) == ((ei, td1) if (grade, position) == (6, 'H') else None)
 
 
 @pytest.mark.parametrize('pitch,grade', [
-    (.25, 6), (.45, 7), (.75, 8), (1.1, 6), (0, 6), (1, 3),  # not in the table
+    (.45, 7), (.75, 8), (1.1, 6), (0, 6), (1, 3),  # not in the table
     (.25, 5), (1.5, 8), (4.5, 7), (6, 8),  # table value not confirmed
 ])
 def test_internal_tolerance_outside_the_table_is_refused(pitch, grade):
@@ -283,8 +283,8 @@ def test_internal_tolerance_outside_the_table_is_refused(pitch, grade):
 def test_two_part_internal_class_uses_minor_diameter_second():
     from extract.thread_table import minor_diameter
     # 4.917 + 0.236 / 2, and 4.917 + 0.190 / 2.
-    assert minor_diameter('ISO Metric profile', 'M6x1', '5H6H') == pytest.approx(5.035)
-    assert minor_diameter('ISO Metric profile', 'M6x1', '6H5H') == pytest.approx(5.012)
+    assert minor_diameter('ISO Metric profile', 'M6x1', '5H6H') is None
+    assert minor_diameter('ISO Metric profile', 'M6x1', '6H5H') is None
 
 
 def hole(radius_mm, x=0, reverse=True):
@@ -345,3 +345,30 @@ def test_internal_thread_with_two_start_radii_gives_two_steps():
 def test_internal_thread_refusals(feature, reason):
     with pytest.raises(Unsupported, match='ThreadFeature Thread1: ' + reason):
         extract(feature)
+
+
+# Independent measured expectations, including all source fields.
+import json
+from pathlib import Path
+
+
+@pytest.mark.parametrize('row', json.loads(Path(__file__).with_name('fusion_threads.json').read_text()))
+def test_measured_thread_cylinders(row):
+    from extract.thread_table import major_diameter, minor_diameter
+    calculate = minor_diameter if row['internal'] else major_diameter
+    assert calculate('ISO Metric profile', row['d'], row['c']) == pytest.approx(
+        row['diameter'], abs=.0005, rel=0)
+
+
+@pytest.mark.parametrize('cls', ['6g4g', '4g', '8g', '6e', '5H6H', '6G', '8H'])
+def test_unoffered_thread_classes(cls):
+    from extract.thread_table import major_diameter, minor_diameter
+    assert major_diameter('ISO Metric profile', 'M6x1', cls) is None
+    assert minor_diameter('ISO Metric profile', 'M6x1', cls) is None
+
+
+@pytest.mark.parametrize('cls', ['6g', '4g6g', '6H'])
+def test_unmeasured_thread_pitch(cls):
+    from extract.thread_table import major_diameter, minor_diameter
+    assert major_diameter('ISO Metric profile', 'M6x1.1', cls) is None
+    assert minor_diameter('ISO Metric profile', 'M6x1.1', cls) is None
