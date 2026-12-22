@@ -2349,6 +2349,8 @@ def extract_coil(feature, tid, name, suppressed, ctx):
     axis = getattr(axis, 'geometry', axis)
     if not hasattr(axis, 'origin') or not hasattr(axis, 'direction'):
         raise Unsupported(f'CoilFeature {name}: axis origin/direction unavailable')
+    # Not worked out from the bodies: that needs the exact volume of the coil.
+    _required(feature, 'operation')
     p = dict(diameter=units.cm_to_mm(param_value(_required(feature, 'diameter'))),
              section_size=units.cm_to_mm(param_value(_required(feature, 'sectionSize'))),
              pitch=units.cm_to_mm(param_value(_required(feature, 'pitch'))),
@@ -3256,12 +3258,24 @@ def refuse_primitive(feature, tid, name, suppressed, ctx):
                       "are not exposed by this reader; result bounds cannot recover the original operand")
 
 
+def _primitive_operation(feature, ctx, name):
+    """The operation of a primitive step, or None when its Fusion object has none. The caller then
+    works it out from the bodies before and after the step (primitive_operation.py)."""
+    try:
+        feature.operation
+    except AttributeError:
+        return None
+    except RuntimeError as exc:
+        raise Unsupported(f"its operation can't be read: {exc}") from exc
+    return _operation(feature, ctx, name)
+
+
 def extract_box(feature, tid, name, suppressed, ctx):
     """Recover only an exact rectangular operand, never a boolean result's bounds."""
     if getattr(feature, "faces", None) is not None:
         return extract_primitive(feature, tid, name, suppressed, ctx)
-    operation = _operation(feature, ctx, name)
-    if operation != "new":
+    operation = _primitive_operation(feature, ctx, name)
+    if operation not in ("new", None):
         raise Unsupported("box join/cut/intersect: original box operand placement and dimensions unavailable")
     bodies = items(getattr(feature, "bodies", None))
     if len(bodies) != 1:
@@ -3290,11 +3304,16 @@ def extract_box(feature, tid, name, suppressed, ctx):
     sketch = dict(id=tid+"_profile", name=name+" profile", kind="sketch", suppressed=suppressed,
                   plane=dict(origin=lo, x_dir=[1, 0, 0], y_dir=[0, 1, 0]),
                   lines=lines, arcs=[], circles=[], points=[])
-    return dict(id=tid, name=name, kind="extrude", suppressed=suppressed,
-                sketch=sketch["id"], profiles=[dict(loops=[dict(outer=True, curves=[l["id"] for l in lines])])],
-                operation=operation, extent=dict(type="distance", distance_mm=h, direction="positive"),
-                taper_deg=0, start_offset_mm=0, body_name=_body_name(feature), targets=[],
-                _path_sketches=[sketch])
+    result = dict(id=tid, name=name, kind="extrude", suppressed=suppressed,
+                  sketch=sketch["id"], profiles=[dict(loops=[dict(outer=True, curves=[l["id"] for l in lines])])],
+                  operation=operation, extent=dict(type="distance", distance_mm=h, direction="positive"),
+                  taper_deg=0, start_offset_mm=0, body_name=_body_name(feature) if operation else None,
+                  targets=[], _path_sketches=[sketch])
+    if operation is None:
+        # The size comes from the finished body, so it is the box's own only if the body is new.
+        result["_operand"] = dict(shape="box", center=[(a + b) / 2 for a, b in zip(lo, hi)],
+                                  axes=[[1, 0, 0], [0, 1, 0], [0, 0, 1]], sizes=[w, d, h], from_body=True)
+    return result
 
 
 def _primitive_unit(vector):
@@ -3362,6 +3381,8 @@ def extract_primitive(feature, tid, name, suppressed, ctx):
             if len(corners) != 4 or any(min(abs(c), abs(c-size)) > 1e-6 for p in local for c, size in zip(p, sizes)):
                 raise Unsupported('box: mismatching face corners')
         w, d, height = sizes
+        operand = dict(shape='box', axes=[x, y, z], sizes=sizes, center=[
+            o + sum(size / 2 * axis[i] for size, axis in zip(sizes, (x, y, z))) for i, o in enumerate(origin)])
         outline = [[0, 0], [w, 0], [w, d], [0, d]]
         lines = [dict(id=f'e{i}', start=a, end=b, construction=False)
                  for i, (a, b) in enumerate(zip(outline, [outline[1], outline[2], outline[3], outline[0]]))]
@@ -3380,6 +3401,8 @@ def extract_primitive(feature, tid, name, suppressed, ctx):
         origin = [a + min(ends)*b for a, b in zip(center, z)]
         x, y = _primitive_frame(z)
         radius = units.cm_to_mm(cylinder.radius)
+        operand = dict(shape='cylinder', axis=z, radius=radius, height=height,
+                       center=[o + height / 2 * v for o, v in zip(origin, z)])
         circles = [dict(id='c0', center=[0, 0], radius_mm=radius, construction=False)]
     elif kind in ('SphereFeature', 'TorusFeature'):
         expected = 'Sphere' if kind == 'SphereFeature' else 'Torus'
@@ -3391,6 +3414,7 @@ def extract_primitive(feature, tid, name, suppressed, ctx):
         x, unused = _primitive_frame(y)
         if expected == 'Sphere':
             radius = units.cm_to_mm(surface.radius)
+            operand = dict(shape='sphere', center=origin, radius=radius)
             arcs = [dict(id='a0', center=[0, 0], start=[0, -radius], end=[0, radius], radius_mm=radius, sweep_deg=180, construction=False)]
             lines = [dict(id='e0', start=[0, radius], end=[0, -radius], construction=False)]
         else:
@@ -3398,6 +3422,7 @@ def extract_primitive(feature, tid, name, suppressed, ctx):
             major = units.cm_to_mm(surface.majorRadius)
             if not math.isfinite(major) or major <= radius:
                 raise Unsupported('torus: ring radii required')
+            operand = dict(shape='torus', center=origin, axis=y, radius=radius, major=major)
             circles = [dict(id='c0', center=[major, 0], radius_mm=radius, construction=False)]
     else:
         return refuse_primitive(feature, tid, name, suppressed, ctx)
@@ -3410,9 +3435,12 @@ def extract_primitive(feature, tid, name, suppressed, ctx):
     curves = [c['id'] for c in lines + arcs + circles]
     sketch = dict(id=tid+'_profile', name=name+' profile', kind='sketch', suppressed=suppressed,
                   plane=dict(origin=origin, x_dir=x, y_dir=y), lines=lines, arcs=arcs, circles=circles, points=[])
+    operation = _primitive_operation(feature, ctx, name)
     result = dict(id=tid, name=name, suppressed=suppressed, sketch=sketch['id'],
-                  profiles=[dict(loops=[dict(outer=True, curves=curves)])],
-                  operation=_operation(feature, ctx, name), body_name=_body_name(feature), _path_sketches=[sketch])
+                  profiles=[dict(loops=[dict(outer=True, curves=curves)])], operation=operation,
+                  body_name=_body_name(feature) if operation else None, _path_sketches=[sketch])
+    if operation is None:
+        result['_operand'] = operand
     if height is not None:
         result.update(kind='extrude', extent=dict(type='distance', distance_mm=height, direction='positive'), taper_deg=0, start_offset_mm=0, targets=[])
     else:

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export box, cylinder, sphere, and torus steps when Fusion doesn't give their operation. Every box was skipped. The operation now comes from the part's bodies just before and just after the step, and a step that isn't certain is refused with the reason.
 - Export patterns of complete feature faces, along edges, and with an odd symmetric count when their instances prove the result; refuse unproven or suppressed patterns by name.
 - Check before each release that exported designs rebuild in SolidCraft. The new check counts the steps that were rebuilt, left out with a reason, or lost, and fails when a step is lost or a body differs from Fusion.
 - Finish the export of large assemblies. It could stop at the end with "Export changed the design" when Fusion measured the area of some bodies very slightly differently after the timeline moved.

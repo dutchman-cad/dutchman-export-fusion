@@ -323,4 +323,4 @@ once. Bodies hidden inside shown parts retain their body visibility. Older
 SolidCraft targets keep the body-level fallback. Running the emitted script
 alone uses that fallback; the add-in performs the occurrence visibility pass.
 
-Complete creation-time primitive faces export rotated and boolean boxes and cylinders as sketch extrusions, and spheres and ring tori as full revolves. Incomplete or inconsistent operand faces are refused. The existing axis-aligned new-body box fallback and coil reader remain available.
+Complete creation-time primitive faces export rotated and boolean boxes and cylinders as sketch extrusions, and spheres and ring tori as full revolves. Incomplete or inconsistent operand faces are refused. The existing axis-aligned new-body box fallback and coil reader remain available. Fusion's box step doesn't give its operation. When it is missing on a primitive step, we compare the volume, center of mass, and corners of the part's bodies just before and just after the step, and export the step only if exactly one of new, join, cut, and intersect fits.

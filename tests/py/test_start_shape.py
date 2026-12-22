@@ -481,3 +481,20 @@ def test_a_first_cut_that_names_no_body_stores_every_body_there(raises):
         part = exported(design)
         assert kinds(part) == ['sketch', 'base_step', 'extrude']
         assert volumes(part['timeline'][1]) == [('Body1', '1'), ('Other', '7')]
+
+
+def test_a_box_cut_without_an_operation_starts_from_the_body_it_changed():
+    # A box of 8 cm3 inside a body of 64 cm3 that a step of another component made.
+    corners = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    faces = [NS(geometry=obj('Plane', origin=pt(*[end * (i == axis) for i in range(3)]),
+                             normal=pt(*[int(i == axis) for i in range(3)])),
+                vertices=[NS(geometry=pt(*p)) for p in corners if p[axis] == end])
+             for axis in range(3) for end in (-1, 1)]
+    design = plate(lambda body: ('Box1', obj('BoxFeature', faces=faces), 'Plate', {('Plate', 'Body1'): 56}),
+                   first=('Extrude1', elsewhere(), 'Arm', {('Plate', 'Body1'): 64}))
+    design.body('Plate', 'Body1').vertices = []
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'base_step', 'extrude']
+    assert volumes(part['timeline'][1]) == [('Body1', '64')]
+    assert part['timeline'][-1]['operation'] == 'cut'
+    assert part['timeline'][-1]['targets'] == ['Body1']

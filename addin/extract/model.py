@@ -1,6 +1,6 @@
 """Walks the timeline and builds the neutral model."""
 
-from . import features
+from . import features, primitive_operation
 from .bodies import extract_bodies
 from .common import NOT_CARRIED_OVER, Context, component_key, native, no_shape_notes, type_name
 from .parameters import extract_parameters
@@ -115,6 +115,24 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only):
     return [native(made_by.entity) for (made_by, _, _), _ in makers]
 
 
+def _settle_primitive(timeline, obj, marker, component, entry, operand, read_only):
+    """Work out the operation of a primitive step from the part's bodies just after and just before
+    it. The marker is just after it, and is there again afterward. Returns the bodies it changed."""
+    if entry["suppressed"]:
+        primitive_operation.refuse("the step is suppressed, so no body shows it")
+    if read_only:
+        primitive_operation.refuse("a linked design's timeline isn't rolled, so the bodies before it can't be read")
+    if component is None:
+        primitive_operation.refuse("it isn't known which component's bodies it changes")
+    after = primitive_operation.read_bodies(component, "after")
+    if not _roll(timeline, obj, True, marker):
+        primitive_operation.refuse("Fusion couldn't roll its timeline to just before it to read the bodies there")
+    before = primitive_operation.read_bodies(component, "before")
+    changed = primitive_operation.settle(entry, operand, before, after)
+    _roll_after(timeline, obj, marker, "its result")
+    return changed
+
+
 def _extract_timeline(design, ctx, marker, *, read_only=False):
     # Linked designs are evaluated at their own end; never roll their timeline.
     timeline = []
@@ -218,11 +236,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if options["seeds"]:
                         entity = native(tobj.entity)
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                changed, operand = None, entry.pop("_operand", None)
+                if operand:
+                    changed = _settle_primitive(tl, tobj, marker, starts.component, entry, operand, read_only)
+                    entity = native(tobj.entity)
                 features.settle_copied_bodies(entity, entry, ctx)
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
-                start = None if refused else starts.prepare(tobj, entity, tid, name, entry, ftype in _READ_AFTER)
+                start = None if refused else starts.prepare(
+                    tobj, entity, tid, name, entry, ftype in _READ_AFTER, changed)
                 if start is SKIP:
                     ctx.warn(f"Info: {name}: it only changes bodies of other components, so it does "
                              "nothing in this part; skipped")
@@ -235,7 +258,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     raise features.Unsupported(f"no exported step names its source body {copied}")
                 if start is not None:
                     timeline.append(start)
-                if ("body_name" in entry and not suppressed
+                if ("body_name" in entry and not suppressed and operand is None
                         and entry.get("operation") not in ("join", "cut", "intersect")):
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.

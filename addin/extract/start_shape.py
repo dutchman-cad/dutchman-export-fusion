@@ -245,8 +245,9 @@ class StartShapes:
                 raise features.Unsupported(f"the STEP file of {body['name']} doesn't hold exactly one solid")
         return entry
 
-    def prepare(self, tobj, entity, tid, name, entry, read_after):
-        """Called for each row that was read, before it is added to the part's timeline.
+    def prepare(self, tobj, entity, tid, name, entry, read_after, changed=None):
+        """Called for each row that was read, before it is added to the part's timeline. `changed`
+        names the bodies it works on when they are known from what the step did.
 
         Returns the row to put before it, None when it needs none, or SKIP. Raises Unsupported when
         the part can't be rebuilt from its steps.
@@ -274,7 +275,8 @@ class StartShapes:
         self.rolled = False
         present = self._present()
         row.names = None if present is None else {_name(body) for body in present}
-        used = used_bodies(entity, entry)
+        used = ([body for body in present or [] if _name(body) in changed] if changed
+                else used_bodies(entity, entry))
         elsewhere = [body for body in used or [] if self._elsewhere(body)]
         if elsewhere:
             used = [body for body in used if not any(body is other for other in elsewhere)]
