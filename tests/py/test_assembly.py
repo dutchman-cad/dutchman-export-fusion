@@ -1647,3 +1647,65 @@ def test_linked_part_with_a_rigid_group_keeps_its_features():
     assert all(note.startswith('Info:') for part in model['assembly']['documents'].values()
                for note in part['warnings'])
     assert any("Group1: the rigid group isn't carried over" in w for w in model['warnings'])
+
+
+def free_hinge(one, two, side_one, side_two, **more):
+    """A hinge of the top design between two placed parts, with a frame for each side."""
+    return NS(name='Hinge', jointMotion=NS(jointType=1, rotationLimits=FREE, rotationValue=0),
+              occurrenceOne=one, occurrenceTwo=two, geometryOrOriginOne=side_one, geometryOrOriginTwo=side_two,
+              isFlipped=False, offset=NS(value=0), angle=NS(value=0), **more)
+
+
+def frame_at(x, y, z, **more):
+    return NS(origin=fakes.pt(x, y, z), primaryAxisVector=fakes.pt(0, 0, 1),
+              secondaryAxisVector=fakes.pt(1, 0, 0), **more)
+
+
+@pytest.mark.parametrize('member', ['offsetX', 'offsetY'])
+@pytest.mark.parametrize('turn, offset, point', [
+    (STILL, 1, dict(offsetX=[90, 20, 60], offsetY=[80, 30, 60])),
+    (TURN_Z, 0, dict(offsetX=[80, 20, 60], offsetY=[80, 20, 60])),
+    (TURN_Z, 1, None),
+])
+def test_a_shifted_joint_origin_needs_a_known_direction(member, turn, offset, point):
+    """Turned about the hinge axis, that axis reads the same either way, but the shift doesn't."""
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    root.occurrences = [at('Base:1', leaf, turn), at('Arm:1', leaf, turn)]
+    base, arm = root.occurrences
+
+    def shifted():
+        shift = dict(offsetX=NS(value=0), offsetY=NS(value=0), offsetZ=NS(value=0))
+        shift[member] = NS(value=offset)
+        return NS(geometry=frame_at(8, 2, 6), angle=NS(value=0), isFlipped=False, **shift)
+    root.joints = [free_hinge(arm, base, shifted(), shifted())]
+    joints, notes = exported(design)
+    if point is None:
+        assert joints == []
+        assert len(notes) == 1 and 'JointOrigin component axes are not confirmed' in notes[0]
+    else:
+        assert notes == []
+        assert [joints[0][side]['point'] for side in ('a', 'b')] == [point[member]] * 2
+
+
+@pytest.mark.parametrize('turn, exports', [(STILL, True), (TURN_X, False)])
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_hinge_picked_on_a_part_that_is_neither_side(as_built, turn, exports):
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    sub = NS(name='Sub', entityToken='sub', bRepBodies=[], occurrences=[
+        at('Pin:1', leaf, turn), at('Lever:1', leaf)])
+    root.occurrences = [at('Base:1', leaf), at('Sub:1', sub)]
+    list_occurrences(design)
+    base, _, pin, lever = root.allOccurrences
+    assert [part.name for part in (base, pin, lever)] == ['Base:1', 'Pin:1', 'Lever:1']
+    picked = frame_at(8, 2, 6, entityOne=NS(assemblyContext=pin))
+    joint = free_hinge(lever, base, picked, frame_at(8, 2, 6), geometry=picked)
+    setattr(root, 'asBuiltJoints' if as_built else 'joints', [joint])
+    joints, notes = exported(design)
+    if exports:
+        assert notes == []
+        assert joints[0]['a']['z'] == joints[0]['b']['z'] == [0, 0, 1]
+    else:
+        assert joints == []
+        assert len(notes) == 1 and 'deep geometry axes are not confirmed' in notes[0]
