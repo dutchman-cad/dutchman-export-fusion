@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Give each place of a repeated component its own joint positions. Parts inside it now stand where they do in that place, not where they do in the first one, and a joint whose stated position doesn't fit its parts is skipped by name.
 - Export joints that sit inside a component of the assembly, once for each place where the component stands. They were skipped. A joint is still skipped, with the reason, when its placement is mirrored, an occurrence is missing, or a side can't be tied to one placed part. Joints of the top design whose part sits deeper in a subassembly now name the right part, and rigid joints whose two axes aren't parallel are exported when both origins are at one point.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.

@@ -15,17 +15,34 @@ The model lists joints for the top design only, with each side naming one placed
 and giving its frame in the top design's space. A part document can't hold a joint, so a
 joint inside a component is exported once for each placement of the component.
 
-Fusion lists such a joint once, on the component, but states it in the top design's space:
-the occurrence chain of each side starts at the top and runs through one placement of the
-component, and the frames are where that placement puts them. The longest start of the
-chain that is a placement of the component is the one the joint was read through. The
-inverse of that placement brings both frames back into the component's space, and each
-placement then moves them to where it stands. Nested placements are multiplied from the
-top down.
+Fusion lists such a joint once, on the component, seen through one placement of it. The
+occurrence chain of each side starts at the top and runs through that placement: it is the
+longest start of the chain that is a placement of the component. The joint's origins are in
+the top design's space, but its axes are in the component's space, so the exporter turns the
+axes, and only the axes, by that placement.
+
+### The position in each placement
+
+A joint's position belongs to a placement, not to the component. When a component is placed
+twice and its hinge is turned, only the parts of one placement move.
+
+- **Parts:** each part stands where the top design's list of all occurrences has it.
+- **Frames:** each side's frame stays on its own part, so it moves with that part from the
+  placement the joint was read through to the other one.
+- **Position:** the difference between the two placements gives the joint's position for
+  revolute, slider, cylindrical, and planar joints. The top design's list of all joints also
+  has an entry for each placement. If exactly one entry has the same joint type and the same
+  full chains on both sides, its values are used. They must agree with the parts to
+  0.0001 mm and 0.001 degrees, and so must its origins.
+- **Whole turns:** without such an entry, the parts show an angle only up to whole turns. The
+  one inside the joint's limits is used.
+- **As-built joints:** only the parts are used. Fusion's list repeats the first placement in
+  place of the second. An as-built joint is exported where it is at rest.
 
 If the chains name no placement of the component, the joint is read as already being in
 the component's space, but only when its origins lie on the named parts that way and not
-when read in the top design's space. Otherwise it is skipped.
+when read in the top design's space, and only when the component stands in one place.
+Otherwise it is skipped.
 
 The exported name is the path of the placement and then the joint's name, for example
 `Frame:2/Hinge`. A number is added if that name is already taken.
@@ -43,7 +60,20 @@ A joint in a component is skipped with a note that says which of these applies:
 - **its sides name different placements of the component**: the two chains run through
   different placements, or only one of them names a placement.
 - **it names no placement of its component**: the frames can't be shown to be in the
-  component's space, as described above.
+  component's space, or the component stands in more than one place.
+- **joint position does not match where the parts stand**: the parts differ between two
+  placements in a way this joint can't make, or the entry for this placement doesn't fit them.
+- **the joint's axes fit both the component's space and the part's**: a part is turned inside
+  the component, so the two readings differ, and both give parallel axes. Rigid joints don't
+  need this check.
+- **can't be derived from its parts**: a ball or pin-slot joint stands differently in this
+  placement than in the one it was read through.
+- **its parts stand outside the joint's limits**, or **its limits allow more than one turn**:
+  no whole turn, or more than one, fits the limits.
+- **Fusion doesn't list where the part stands**: the list of all occurrences has no single
+  matrix for a part.
+- **as-built joint with nonzero motion**: it is away from rest in this placement. Placements
+  where it is at rest are still exported.
 - **its frames come from joint origins only**: nothing confirms which space they are in.
   This applies only when the placement the joint was read through moves the component.
 
