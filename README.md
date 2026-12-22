@@ -152,6 +152,9 @@ Read from the timeline, in order:
   equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
   degrees) are refused by name.
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
+- **Move with selected faces**: Fusion's API gives no distance for it, so the vector is worked out from the faces
+  just before and just after the step and exported as face offsets. Turned faces, cylinders moved sideways, freeform faces,
+  and touching faces that need different offsets are refused by name. See [moved faces](docs/fusion-moved-faces.md).
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 

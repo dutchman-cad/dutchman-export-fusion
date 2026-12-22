@@ -3,6 +3,7 @@
 from . import features
 from .bodies import extract_bodies
 from .common import Context, native, type_name
+from .moved_faces import extract_moved_faces
 from .parameters import extract_parameters
 from .sketch import extract_sketch
 
@@ -196,6 +197,18 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     entry["result_bodies"] = features.split_result_bodies(entity)
                 timeline.append(entry)
             else:
+                # Fusion has no type of its own for some steps. One that moved faces can be read
+                # from its result; that takes rolling, so not in a linked design.
+                if ftype == "Feature" and not suppressed and not read_only:
+                    def roll(before, tobj=tobj):
+                        if not _roll(tl, tobj, before, marker):
+                            raise features.Unsupported(
+                                f"Fusion couldn't roll its timeline to just {'before' if before else 'after'} "
+                                "this feature, so its faces can't be read as they were there")
+                    moves = extract_moved_faces(entity, tid, name, roll)
+                    if moves is not None:
+                        timeline.extend(moves)
+                        continue
                 entry = _unsupported(tid, name, suppressed, ftype)
                 entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
                 timeline.append(entry)

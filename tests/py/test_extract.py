@@ -2944,3 +2944,255 @@ def test_remove_resolves_stated_inputs(selection, occurrence):
     assert entry['kind'] == 'remove'
     assert entry['bodies'] == ['Body1']
     validate(extract_design(fakes.fake_app(), design))
+
+
+# Move with a face selection: Fusion gives a plain Feature that only names the moved faces.
+
+R2 = math.sqrt(2)
+_DIFFERENT, _SIDEWAYS, _CONE = 'by different distances', 'a cylinder was moved sideways', 'axis of a moved cone'
+# 16 steps of a large public CNC assembly: the vector, then (distance, faces) or the reason it is refused.
+# The recorded cones have no axis, so a step with one is refused for that unless something else comes first.
+MOVED = [
+    ((0, 0, -36), (-36, 1)), ((0, -3, 0), (3, 1)), ((0, 0, -4), _CONE), ((0, 0, -1.5), _DIFFERENT),
+    ((0, 0, 1.5), _DIFFERENT), ((0, -10, 0), (-10, 1)), ((0, -3, 0), (3, 2)), ((0, -2, 0), _SIDEWAYS),
+    ((0, 1.5, 0), (-1.5, 4)), ((0, 0, 3), _SIDEWAYS), ((0, -1, 0), (1, 1)), ((0, 0, 8), _CONE),
+    ((0, 0, -4), _CONE), ((0, -2, 0), _SIDEWAYS), ((0, 0, 3), _DIFFERENT), ((0, 2, 0), (2, 12)),
+]
+
+
+def recorded_move(index):
+    """A step's faces that moved or changed; the ones that stayed the same are left out."""
+    def faces(rows):
+        found = {}
+        for kind, key, area, low, high, *surface in rows:
+            found[key] = dict(t=kind, area=area, box=[low, high], **dict(zip(('o', 'n', 'r'), surface)))
+            if surface:
+                found[key]['out'] = surface[1]
+        return found
+    with open(os.path.join(os.path.dirname(__file__), 'moved_faces.json'), encoding='utf-8') as f:
+        step = json.load(f)[index]
+    return faces(step['before']), faces(step['after']), step['moved']
+
+
+@pytest.mark.parametrize('index', range(16))
+def test_recorded_face_moves_give_their_vector_and_offsets(index):
+    from extract.features import Unsupported
+    from extract.moved_faces import check_others, move_as_offsets, solve_move
+    before, after, moved = recorded_move(index)
+    vector, expected = MOVED[index]
+    assert solve_move([(before[k], after[k]) for k in moved]) == pytest.approx(vector, abs=1e-5)
+    check_others(before, after, set(moved))
+    if isinstance(expected, str):
+        with pytest.raises(Unsupported, match=expected):
+            move_as_offsets(before, after, moved)
+    else:
+        (distance, faces), = move_as_offsets(before, after, moved)[1]
+        assert (distance, len(faces)) == (pytest.approx(expected[0], abs=1e-5), expected[1])
+
+
+def nudge(face):
+    """Change one number, so that the face leaves its surface by 0.01 mm or more."""
+    if face['t'] == 'Plane':
+        face['o'][max(range(3), key=lambda i: abs(face['n'][i]))] += .02
+    elif face['t'] == 'Cylinder':
+        face['o'][min(range(3), key=lambda i: abs(face['n'][i]))] += .02
+    else:
+        face['box'][0][0] += .02
+
+
+@pytest.mark.parametrize('index', [i for i in range(16) if i not in (0, 1, 5, 10)])
+def test_one_moved_face_that_went_elsewhere_refuses_the_step(index):
+    from extract.features import Unsupported
+    from extract.moved_faces import solve_move
+    before, after, moved = recorded_move(index)
+    nudge(after[moved[-1]])
+    if len(moved) == 2 and before[moved[1]]['t'] == 'Cone':
+        reason = 'changed its shape'
+    else:
+        reason = "didn't all move by the same distance|changed its shape"
+    with pytest.raises(Unsupported, match=reason):
+        solve_move([(before[k], after[k]) for k in moved])
+
+
+@pytest.mark.parametrize('index', [i for i in range(16) if i not in (7, 9)])  # those two changed no other face
+def test_one_unselected_face_that_left_its_surface_refuses_the_step(index):
+    from extract.features import Unsupported
+    from extract.moved_faces import move_as_offsets
+    before, after, moved = recorded_move(index)
+    nudge(next(face for key, face in after.items() if key in before and key not in moved))
+    with pytest.raises(Unsupported, match="a face that wasn't selected changed its surface"):
+        move_as_offsets(before, after, moved)
+
+
+def test_faces_that_leave_a_direction_open_take_the_shortest_vector():
+    from extract.moved_faces import solve_move
+    face = lambda n, o: dict(t='Plane', area=1, box=[[0, 0, 0], [1, 1, 0]], n=n, o=o)
+    s = 1 / R2
+    # One plane tilted 45 degrees, moved 3 along x: 3/sqrt(2) along its normal, which is (1.5, 1.5, 0).
+    assert solve_move([(face([s, s, 0], [0, 0, 0]), face([s, s, 0], [3, 0, 0]))]) == pytest.approx([1.5, 1.5, 0])
+    # A second plane fixes x and y; nothing shows z, so it stays 0.
+    assert solve_move([(face([s, s, 0], [0, 0, 0]), face([s, s, 0], [3, 0, 7])),
+                       (face([0, 1, 0], [0, 5, 0]), face([0, 1, 0], [9, 5, 2]))]) == pytest.approx([3, 0, 0])
+
+
+def cylinder_face(origin, axis, radius=2):
+    return dict(t='Cylinder', area=1, box=[[0, 0, 0], [1, 1, 1]], o=origin, n=axis, r=radius)
+
+
+def test_a_cylinder_shows_only_the_shift_across_its_axis():
+    from extract.features import Unsupported
+    from extract.moved_faces import solve_move
+    moved = (cylinder_face([0, 0, 0], [0, 0, 1]), cylinder_face([1, 2, 9], [0, 0, -1]))
+    assert solve_move([moved]) == pytest.approx([1, 2, 0])
+    with pytest.raises(Unsupported, match='changed its radius'):
+        solve_move([(moved[0], cylinder_face([1, 2, 9], [0, 0, 1], 2.1))])
+    with pytest.raises(Unsupported, match='was turned'):
+        solve_move([(moved[0], cylinder_face([1, 2, 0], [0, .6, .8]))])
+    with pytest.raises(Unsupported, match='none of its faces moved off its own surface'):
+        solve_move([(moved[0], cylinder_face([0, 0, 5], [0, 0, 1]))])
+
+
+def test_a_post_with_a_chamfer_is_refused_because_the_offsets_differ():
+    """Step 3 with its cone's axis: a 45 degree, 0.3 mm chamfer on a post of radius 1.954 mm."""
+    from extract.features import Unsupported
+    from extract.moved_faces import move_as_offsets
+    before, after, moved = recorded_move(2)
+    # The cone's radius is 1.954 at z = 15.7, so at 45 degrees its tip is at z = 17.654.
+    for faces, tip in ((before, 17.654), (after, 13.654)):
+        faces[moved[1] if faces[moved[1]]['t'] == 'Cone' else moved[0]].update(
+            o=[0, 0, tip], n=[0, 0, -1], k=1.0, out=[1 / R2, 0, 1 / R2])
+    with pytest.raises(Unsupported, match=_DIFFERENT):  # -4 for the top, -4/sqrt(2) for the chamfer
+        move_as_offsets(before, after, moved)
+
+
+def plane_face(axis, side, low, high):
+    """A flat face of a box (mm) with its outward normal along `side` times the axis."""
+    normal = [0, 0, 0]
+    normal[axis] = side
+    at = high[axis] if side > 0 else low[axis]
+    box = [[*low], [*high]]
+    box[0][axis] = box[1][axis] = at
+    cm = lambda p: pt(*(v / 10 for v in p))
+    middle = cm([(a + b) / 2 for a, b in zip(*box)])
+    a, b = (box[1][i] - box[0][i] for i in range(3) if i != axis)
+    return obj('BRepFace', geometry=obj('Plane', origin=middle, normal=pt(*normal)), area=a * b / 100,
+               boundingBox=NS(minPoint=cm(box[0]), maxPoint=cm(box[1])), pointOnFace=middle,
+               evaluator=NS(getNormalAtPoint=lambda _p: (True, pt(*normal))))
+
+
+def box_body(low, high, name='Body1'):
+    body = NS(name=name, isSolid=True)
+    body.faces = [plane_face(axis, side, low, high) for axis in range(3) for side in (-1, 1)]
+    for index, face in enumerate(body.faces):
+        face.tempId, face.body = index + 1, body
+    return body
+
+
+def moved_design(before, after, moved, name='MoveFace1', **attrs):
+    """A box, then a plain Feature that turns body `before` into `after` and names the faces `moved`."""
+    design, _ = box_design()
+    timeline = [design.timeline.item(i) for i in range(2)]
+
+    class Component:
+        name = 'Part'
+
+        @property
+        def bRepBodies(self):
+            position = design.timeline.markerPosition
+            body = after if position >= 3 else before
+            body.physicalProperties = fakes.fake_body('x', 1, 1, (0, 0, 0)).physicalProperties
+            return [body]
+
+    class Feature:
+        objectType = 'adsk::fusion::Feature'
+        entityToken = 'moved'
+        parentComponent = Component()
+
+        @property
+        def faces(self):
+            return [after.faces[i - 1] for i in moved] if design.timeline.markerPosition >= 3 else []
+
+    for key, value in attrs.items():
+        setattr(Feature, key, value)
+    design.timeline = fakes.Timeline(timeline + [fakes.timeline_object(Feature(), name)])
+    return design
+
+
+def moved_entries(design):
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert design.timeline.markerPosition == 3
+    return model
+
+
+@pytest.mark.parametrize('name', ['MoveFace1', 'FlächeVerschieben1', 'Lid height'])
+def test_a_moved_top_face_exports_as_an_offset(name):
+    # Face 6 is the top. It goes from z = 10 to z = 13; the pick is its middle before the step.
+    model = moved_entries(moved_design(box_body((0, 0, 0), (40, 30, 10)), box_body((0, 0, 0), (40, 30, 13)), [6], name))
+    assert model['timeline'][2:] == [{'id': 't3', 'name': name, 'kind': 'offset_faces', 'suppressed': False,
+                                      'distance_mm': 3, 'faces': [[20, 15, 10]]}]
+
+
+def test_two_far_faces_moved_the_same_way_take_two_offsets():
+    # A 40 mm box moved 3 mm along x by its two ends: +3 at the far end, -3 at the near one.
+    model = moved_entries(moved_design(box_body((0, 0, 0), (40, 30, 10)), box_body((3, 0, 0), (43, 30, 10)), [1, 2]))
+    assert [(e['id'], e['name'], e['distance_mm'], e['faces']) for e in model['timeline'][2:]] == [
+        ('t3', 'MoveFace1', -3, [[0, 15, 5]]), ('t3_2', 'MoveFace1 (2)', 3, [[40, 15, 5]])]
+
+
+def refusal(design):
+    model = moved_entries(design)
+    return ' '.join(w for w in model['warnings'] if w.startswith('MoveFace1: '))
+
+
+def test_faces_that_pass_each_other_are_refused():
+    # A 2 mm wall moved by 3 mm: with one side moved first, nothing would be left of it.
+    assert 'meet or pass each other' in refusal(
+        moved_design(box_body((0, 0, 0), (2, 30, 10)), box_body((3, 0, 0), (5, 30, 10)), [1, 2]))
+
+
+def test_an_unselected_face_that_moved_is_refused():
+    assert "a face that wasn't selected changed its surface" in refusal(
+        moved_design(box_body((0, 0, 0), (40, 30, 10)), box_body((0, 0, -1), (40, 30, 13)), [6]))
+
+
+def test_a_plain_feature_that_moved_nothing_is_refused():
+    box = (0, 0, 0), (40, 30, 10)
+    assert 'none of its faces moved' in refusal(moved_design(box_body(*box), box_body(*box), [6]))
+
+
+def test_a_plain_feature_that_made_its_faces_is_refused():
+    after = box_body((0, 0, 0), (40, 30, 13))
+    after.faces[5].tempId = 99
+    assert "isn't there before the step" in refusal(moved_design(box_body((0, 0, 0), (40, 30, 10)), after, [6]))
+
+
+def test_a_plain_feature_without_faces_stays_refused():
+    box = (0, 0, 0), (40, 30, 10)
+    assert 'Feature is not supported yet' in refusal(moved_design(box_body(*box), box_body(*box), []))
+
+
+def test_a_face_move_whose_timeline_does_not_roll_is_refused():
+    design = moved_design(box_body((0, 0, 0), (40, 30, 10)), box_body((0, 0, 0), (40, 30, 13)), [6])
+    entry = design.timeline.item(2)
+    roll = entry.rollTo
+    entry.rollTo = lambda before: False if before else roll(before)
+    assert "couldn't roll its timeline to just before this feature" in refusal(design)
+
+
+@pytest.mark.parametrize('angle', [math.pi / 4, -math.pi / 4])
+def test_a_cone_moved_along_its_axis_is_an_offset(angle):
+    """A cone's tip comes from a point of the face, whatever sign its angle has."""
+    from extract.moved_faces import _read_face, move_as_offsets
+    records = []
+    for lift in (0, .2):  # cm
+        # The radius is 0.5 cm at the origin and 0.3 cm one point 0.2 cm up: 45 degrees, tip at 0.5 cm.
+        records.append(_read_face(obj(
+            'BRepFace', area=1.0, pointOnFace=pt(.3, 0, .2 + lift),
+            geometry=obj('Cone', origin=pt(0, 0, lift), axis=pt(0, 0, 1), radius=.5, halfAngle=angle),
+            boundingBox=NS(minPoint=pt(-.5, -.5, lift), maxPoint=pt(.5, .5, .3 + lift)),
+            evaluator=NS(getNormalAtPoint=lambda _p: (True, pt(1 / R2, 0, 1 / R2)))), True))
+    assert records[0]['o'] == pytest.approx([0, 0, 5]) and records[0]['n'] == pytest.approx([0, 0, -1])
+    vector, ((distance, _faces),) = move_as_offsets({1: records[0]}, {1: records[1]}, [1])
+    assert vector == pytest.approx([0, 0, 2])
+    assert distance == pytest.approx(2 / R2)  # 2 mm up, against a normal 45 degrees off
