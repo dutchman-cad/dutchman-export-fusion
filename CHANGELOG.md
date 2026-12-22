@@ -5,6 +5,9 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Export patterns of complete feature faces, along edges, and with an odd symmetric count when their instances prove the result; refuse unproven or suppressed patterns by name.
+- Check before each release that exported designs rebuild in SolidCraft. The new check counts the steps that were rebuilt, left out with a reason, or lost, and fails when a step is lost or a body differs from Fusion.
+- Finish the export of large assemblies. It could stop at the end with "Export changed the design" when Fusion measured the area of some bodies very slightly differently after the timeline moved.
+- Compare the bodies of a part with Fusion's in any order. `validate` reported a difference when SolidCraft had made the same bodies in another order.
 - Build designs with several extrudes from model faces. Our helper sketches all had the same name, and SolidCraft stopped the whole design at the second one.
 - Keep the finished shape of a part that is hidden, has other parts below it, or has a closed inner void. It came over empty.
 - Rebuild parts whose first step changes a body that comes from outside the part, such as a pattern, a removal, or a face offset on a body that another component's feature made. The body's shape just before that step is now stored first. These parts came out empty.
