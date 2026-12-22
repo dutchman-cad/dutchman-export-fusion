@@ -150,7 +150,7 @@ fn evaluated_feature_parameters_are_preserved() {
 fn parameter(name: &str, kind: &str, expression: &str, unit: &str, value: f64) -> Value {
     let quantity = match unit {
         "" => "unitless",
-        "deg" => "angle",
+        "deg" | "rad" | "grad" => "angle",
         _ => "length",
     };
     json!({"name": name, "kind": kind, "expression": expression, "unit": unit,
@@ -188,6 +188,31 @@ fn a_parameter_follows_the_ones_it_uses_and_counts_have_no_unit() {
             json!({"name": "Frame", "expression": "Rail + 5 mm"}),
         ]
     );
+}
+
+#[test]
+fn a_plain_number_keeps_the_unit_of_its_parameter() {
+    let (written, warnings) = written_parameters(json!([
+        parameter("Tilt", "user", "30", "deg", 30.0),
+        parameter("Twice", "user", "Tilt * 2", "deg", 60.0),
+        parameter("Turn", "user", "2", "rad", 114.59155902616465),
+        parameter("Gap", "user", "5", "mil", 0.127),
+        parameter("Length", "user", "5", "mm", 5.0),
+        parameter("Slope", "user", "50", "grad", 45.0),
+    ]));
+    assert_eq!(
+        written,
+        [
+            json!({"name": "Tilt", "expression": "30", "unit": "deg"}),
+            json!({"name": "Twice", "expression": "Tilt * 2", "unit": "deg"}),
+            json!({"name": "Turn", "expression": "2", "unit": "rad"}),
+            json!({"name": "Gap", "expression": "5", "unit": "mil"}),
+            json!({"name": "Length", "expression": "5"}),
+            // SolidCraft has no gradians, so the value is written.
+            json!({"name": "Slope", "expression": "45 deg"}),
+        ]
+    );
+    assert!(warnings.iter().any(|w| w.contains("Slope")));
 }
 
 #[test]

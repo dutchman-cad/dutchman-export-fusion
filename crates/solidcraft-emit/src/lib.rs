@@ -253,16 +253,25 @@ fn is_portable_expression(expr: &str, quantities: &HashMap<&str, Option<&str>>) 
             .all(|n| quantities.contains_key(n) != SHARED_NAMES.contains(n))
 }
 
+/// The units of a parameter that SolidCraft knows, apart from millimeters, which it assumes.
+const STATED_UNITS: [&str; 9] = ["um", "cm", "m", "mil", "in", "ft", "yd", "deg", "rad"];
+
+/// Whether SolidCraft reads a plain number in the parameter's expression as the source does.
+fn has_known_unit(p: &Value) -> bool {
+    let unit = str_of(p, "unit").unwrap_or("");
+    str_of(p, "quantity") == Some("unitless") || unit == "mm" || STATED_UNITS.contains(&unit)
+}
+
 fn parameter_command(p: &Value, name: &str, expression: &str) -> Value {
     let mut params = Map::new();
     params.insert("name".into(), json!(name));
     params.insert("expression".into(), json!(expression));
-    // Without a unit SolidCraft reads a plain number as millimeters: a count of 2 becomes 2 mm, and
-    // a 5 in an inch parameter becomes 5 mm.
+    // Without a unit SolidCraft reads a plain number as millimeters: a count of 2 becomes 2 mm, a 5
+    // in an inch parameter becomes 5 mm, and a 30 in a degree parameter becomes 30 mm.
     let unit = str_of(p, "unit").unwrap_or("");
     if str_of(p, "quantity") == Some("unitless") {
         params.insert("unit".into(), json!(""));
-    } else if ["cm", "m", "in", "ft", "rad"].contains(&unit) {
+    } else if STATED_UNITS.contains(&unit) {
         params.insert("unit".into(), json!(unit));
     }
     cmd("parameters.add", Value::Object(params))
@@ -297,7 +306,7 @@ fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Ve
         let mut later = Vec::new();
         for (p, name) in waiting {
             let expr = str_of(p, "expression").unwrap_or("");
-            if is_portable_expression(expr, &listed) {
+            if has_known_unit(p) && is_portable_expression(expr, &listed) {
                 if expression_names(expr).all(|n| written.contains(n) || !listed.contains_key(n)) {
                     out.push(parameter_command(p, name, expr));
                     written.insert(name);
