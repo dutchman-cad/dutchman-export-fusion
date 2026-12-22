@@ -2211,7 +2211,19 @@ fn placement_visibility_records_build_results_for_top_level_and_nested_parts() {
     model["assembly"]["occurrences"][1]["visible"] = json!(true);
     model["assembly"]["documents"]["block"]["bodies"][0]["visible"] = json!(false);
     let emitted = emit(&model).unwrap();
-    assert!(emitted.script.get("occurrence_visibility").is_none());
+    // Its body is hidden by the names the script gave it, and a copy's body by its placement.
+    let visibility = &emitted.script["occurrence_visibility"];
+    assert!(visibility["placements"].as_array().unwrap().is_empty());
+    let hides = visibility["body_hides"].as_array().unwrap();
+    assert!(hides[0].get("placement").is_none());
+    for hide in &hides[1..] {
+        let index = hide["placement"].as_u64().unwrap() as usize;
+        assert_eq!(
+            emitted.script["commands"][index]["command"],
+            "occurrence.copy"
+        );
+        assert_eq!(hide["params"]["items"], hides[0]["params"]["items"]);
+    }
     assert!(!visibility_commands(&emitted.script).is_empty());
 }
 

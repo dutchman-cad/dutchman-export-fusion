@@ -1,12 +1,14 @@
 import copy
+import itertools
 import json
 import math
 from pathlib import Path
+import time
 
 import pytest
 import fakes
 from fakes import NS
-from extract import extract_design
+from extract import extract_design, features
 from extract.assembly import matrix_mm
 from test_extract import box_design, validate
 
@@ -811,8 +813,10 @@ def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
         'Block is linked from another design and one of its features could not be read; it is left empty']
 
 
-def test_nested_linked_extrude_never_reads_rollback_only_participants():
+def test_nested_linked_extrude_never_reads_rollback_only_participants(monkeypatch):
+    record_steps(monkeypatch)
     host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
     nested, _ = box_design()
     child = nested.allComponents[0]
     child.name, child.entityToken, child.occurrences = 'Nested', 'nested', []
@@ -1970,3 +1974,111 @@ def test_as_built_limits_are_rebased_separately_in_each_placement():
     assert by_name['Frame:1/Lid hinge']['limits'][0] == pytest.approx([-30, 120])
     assert by_name['Frame:2/Lid hinge']['limits'][0] == pytest.approx([-120, 30])
     assert all('values' not in by_name[f'Frame:{i}/Lid hinge'] for i in (1, 2))
+
+
+class NoHistory:
+    """A design made with direct modeling: Fusion raises when it is asked for its timeline."""
+    designType = 0
+
+    def __init__(self, source, manager):
+        self.__dict__.update({k: v for k, v in vars(source).items()
+                              if k not in ('timeline', 'userParameters', 'allParameters')})
+        self.exportManager = manager
+
+    def refuse(self):
+        raise RuntimeError('3 : this is not a parametric design')
+
+    timeline = userParameters = allParameters = property(refuse)
+
+
+def stored_body():
+    body = fakes.fake_body('Body1', 1, 6, (0, 0, 0))
+    body.entityToken, body.faces = 'b1', [1]
+    return body
+
+
+def record_steps(monkeypatch):
+    """Notes which design's export manager writes each component's STEP file."""
+    written = []
+    monkeypatch.setattr(features, '_step_text',
+                        lambda manager, component, path: written.append((manager, component.name)) or 'STEP')
+    monkeypatch.setattr(features, '_solids', lambda text: 1)
+    return written
+
+
+def test_design_without_a_timeline_exports_its_parts_as_finished_shapes(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf = assembly_design()
+    direct = NoHistory(host, 'host manager')
+    leaf.bRepBodies = [stored_body()]
+    leaf.parentDesign = direct
+    model = extract_design(fakes.fake_app(), direct)
+    part = model['assembly']['documents']['c1']
+    assert model['assembly']['refusals'] == []
+    assert [(s['kind'], [b['name'] for b in s['step_bodies']]) for s in part['timeline']] == [('base_step', ['Body1'])]
+    assert part['warnings'] == ['Info: Block: the design has no timeline in Fusion (direct modeling), so its shapes are '
+                                'exported without steps']
+    assert model['warnings'] == [] and written == [('host manager', 'Block')]
+
+
+def test_linked_design_without_a_timeline_is_exported_through_the_open_design(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    source = NoHistory(linked, 'linked manager')
+    leaf.parentDesign = source
+    leaf.bRepBodies = [stored_body()]
+    model = extract_design(fakes.fake_app(), host)
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['base_step']
+    # Without the mark the converter treats the part like any other, stored shapes included.
+    assert 'linked' not in part['source']
+    assert model['warnings'] == [] and written == [('host manager', 'Block')]
+
+
+def test_linked_part_with_an_unreadable_feature_keeps_its_shape(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    leaf.bRepBodies = [stored_body()]
+    linked.timeline.entries[1].entity = NS(objectType='adsk::fusion::NewKindFeature', parentComponent=leaf)
+    model = extract_design(fakes.fake_app(), host)
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['base_step'] and 'linked' not in part['source']
+    assert not [note for note in part['warnings'] if not note.startswith('Info:')]
+    assert model['warnings'] == ['Block is linked from another design and its features could not all be read; its shape '
+                                 'is kept as stored geometry']
+    assert written == [('host manager', 'Block')]
+
+
+def test_part_with_steps_also_carries_its_stored_shape(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    leaf.bRepBodies = [stored_body()]
+    # A clock that moves a second at each reading, so the cost is long enough to be said.
+    monkeypatch.setattr(time, 'monotonic', itertools.count().__next__)
+    model = extract_design(fakes.fake_app(), host)
+    validate(model)
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert part['source']['linked']
+    assert part['stored']['kind'] == 'base_step'
+    assert [b['name'] for b in part['stored']['step_bodies']] == ['Body1']
+    assert 'Info: stored shapes written beside the steps: 1 STEP file(s) in 1.0 s' in model['warnings']
+    # A linked design is only open for reading, so the open design writes the file.
+    assert written == [('host manager', 'Block')]
+
+
+def test_a_stored_shape_that_cannot_be_written_is_only_noted(monkeypatch):
+    def refuse(manager, component, path):
+        raise features.Unsupported('no STEP today')
+    monkeypatch.setattr(features, '_step_text', refuse)
+    design, _ = box_design()
+    component = design.allComponents[0]
+    component.name, component.bRepBodies = 'Block', [stored_body()]
+    component.parentDesign = NS(exportManager='manager')
+    part = extract_design(fakes.fake_app(), design)
+    assert 'stored' not in part
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert 'Info: Block: no stored shape to fall back on: no STEP today' in part['warnings']

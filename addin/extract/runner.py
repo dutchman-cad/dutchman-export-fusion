@@ -132,6 +132,53 @@ def ask_version(cli, runner=subprocess.run):
     return "", "SolidCraft did not start (exit code %d). Open SolidCraft once to see why, then export again." % code
 
 
+def _save_hiding(cli, name, script, script_path, path, runner):
+    """Build a design with hidden placements. The first build tells the placements' ids and the second
+    one hides them, because opening a large saved design again just to hide a part takes minutes."""
+    folder = os.path.dirname(script_path)
+    visibility = script["occurrence_visibility"]
+    start, end = visibility["fallback_start"], visibility["fallback_end"]
+    commands = script["commands"][:start] + script["commands"][end:]
+
+    def build(part, commands):
+        part = script_path + part
+        with open(part, "w", encoding="utf-8") as target:
+            json.dump({"commands": commands}, target)
+        return _run([cli, "run", part, "--save", path, "--results", "--quiet"], runner, folder)
+
+    done = build(".build.json", commands)
+    if done.returncode != 0 or not os.path.isfile(path):
+        why = (done.stderr or "").strip().splitlines()
+        return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
+    try:
+        results = json.loads(done.stdout)
+        # A command before the hidden steps keeps its place in the list.
+        occurrence = lambda index: results[index if index < start else index - (end - start)]["occurrence"]  # noqa: E731
+        hides = []
+        for hide in visibility["body_hides"]:
+            params = dict(hide["params"])
+            if "placement" in hide:
+                # SolidCraft names the body of a copied placement after the placement's id.
+                params["items"] = ['"%s"@occ[%d]' % (body, occurrence(hide["placement"])) for body in params["items"]]
+            hides.append({"command": hide["command"], "params": params})
+        if visibility["placements"]:
+            hides.append({"command": "browser.visibility", "params": {
+                "paths": [[occurrence(index)] for index in visibility["placements"]], "visible": False}})
+        with open(path, "rb") as source:
+            shown = source.read()
+        done = build(".visibility.json", commands + hides)
+        why = (done.stderr or "").strip().splitlines()[-1:] if done.returncode else []
+        failed = done.returncode != 0
+        if failed:
+            with open(path, "wb") as target:
+                target.write(shown)
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        failed, why = True, [str(error)]
+    if failed:
+        return path, name + " built it, but parts that are hidden in Fusion are shown: " + (why[0] if why else "it gave no reason")
+    return path, name + " built it."
+
+
 def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
     """Build the script in SolidCraft and save the design. Returns (path or None, a sentence for the person)."""
     found = find_solidcraft(environ, which, installed, runner)
@@ -157,25 +204,8 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
         else:
             supports_paths = False
         if supports_paths:
-            commands = script["commands"]
-            start, end = visibility["fallback_start"], visibility["fallback_end"]
-            build = {"commands": commands[:start] + commands[end:]}
-            build_path = script_path + ".build.json"
-            with open(build_path, "w", encoding="utf-8") as target:
-                json.dump(build, target)
-            done = _run([cli, "run", build_path, "--save", path, "--results", "--quiet"], runner, folder)
-            if done.returncode != 0:
-                raise ValueError((done.stderr or "SolidCraft could not build the parts").strip())
-            results = json.loads(done.stdout)
-            paths = [[results[index]["occurrence"]] for index in visibility["placements"]]
-            hides = visibility["body_hides"] + [{"command": "browser.visibility",
-                                                "params": {"paths": paths, "visible": False}}]
-            hide_path = script_path + ".visibility.json"
-            with open(hide_path, "w", encoding="utf-8") as target:
-                json.dump({"commands": hides}, target)
-            done = _run([cli, "run", hide_path, "--in", path, "--save", path, "--quiet"], runner, folder)
-        else:
-            done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
+            return _save_hiding(cli, name, script, script_path, path, runner)
+        done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         return None, name + " could not apply visibility: %s. Export again after checking SolidCraft." % error
     if done.returncode == 0 and os.path.isfile(path):
@@ -257,7 +287,7 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
 def design_state(design):
     """Snapshot every body's properties, including non-solid bodies, without saving."""
     from .bodies import _properties
-    from .common import items
+    from .common import items, timeline_of
     bodies = []
     for component in items(design.allComponents):
         for body in items(component.bRepBodies):
@@ -270,14 +300,16 @@ def design_state(design):
                 # A consistently unreadable body cannot supply a mass comparison;
                 # extraction records its named diagnostic in the model.
                 bodies.append((0.0, 0.0, (0.0, 0.0, 0.0)))
-    return (design.timeline.markerPosition, design.timeline.count, bodies)
+    timeline = timeline_of(design)
+    return (timeline.markerPosition, timeline.count, bodies)
 
 
 def recompute(design):
     """Roll the timeline one step back and forward, as the export does, so every body is measured
     on recomputed geometry. The marker ends where it was; a design with nothing in its timeline
     before the marker is left alone."""
-    timeline = design.timeline
+    from .common import timeline_of
+    timeline = timeline_of(design)
     marker = timeline.markerPosition
     if marker:
         timeline.markerPosition = marker - 1
@@ -417,7 +449,8 @@ def _modified(app):
 
 def restore_marker(design, marker, count):
     """Put the timeline marker back at `marker`. Returns None, or what to tell the user."""
-    timeline = design.timeline
+    from .common import timeline_of
+    timeline = timeline_of(design)
 
     def at():
         try:
@@ -467,7 +500,9 @@ def extract_preserving_design(app, design, extractor=None):
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
-    marker, count = design.timeline.markerPosition, design.timeline.count
+    from .common import timeline_of
+    timeline = timeline_of(design)
+    marker, count = timeline.markerPosition, timeline.count
     poses, places = joint_poses(design), placements(design)
     was_modified = _modified(app)
     before = None

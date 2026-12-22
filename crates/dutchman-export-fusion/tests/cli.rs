@@ -152,3 +152,52 @@ fn unsupported_base_keeps_refusal_without_writing_sidecars() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("identity mapping"));
     assert!(!dir.path().join("base-0-0.step").exists());
 }
+
+/// A stand-in `solidcraft-cli` that measures a body as right only when the script reads a
+/// stored shape.
+#[cfg(unix)]
+#[test]
+fn complete_switches_a_wrong_part_to_its_stored_shape() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let model_path = dir.path().join("model.json");
+    let script = dir.path().join("part.json");
+    let cli = dir.path().join("fake-cli");
+    let base: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("tests/models/base_step.json")).unwrap(),
+    )
+    .unwrap();
+    let mut model: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("tests/models/box.json")).unwrap(),
+    )
+    .unwrap();
+    model["stored"] = base["timeline"][0].clone();
+    model["bodies"] = serde_json::json!([{"name": "Seed", "volume_mm3": 1000.0,
+        "area_mm2": 600.0, "center_of_mass_mm": [5.0, 5.0, 5.0]}]);
+    std::fs::write(&model_path, model.to_string()).unwrap();
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
+volume=900.0
+grep -q file.insert_step "$2" && volume=1000.0
+printf '{"bodies":[{"name":"Seed","volume_mm3":%s,"area_mm2":600.0,"center_of_mass":[5,5,5],"bbox":{"min":[0,0,0],"max":[10,10,10]}}]}' "$volume"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = bin()
+        .arg("complete")
+        .arg(&model_path)
+        .arg("-o")
+        .arg(&script)
+        .arg("--solidcraft-cli")
+        .arg(&cli)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("parts kept as stored shapes: 1"), "{text}");
+    assert!(text.contains("its bodies did not match"), "{text}");
+    assert!(text.contains("bodies still wrong: 0"), "{text}");
+    assert!(dir.path().join("part.json.base-0-0.step").is_file());
+}

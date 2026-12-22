@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export assemblies that hold direct-modeling designs. Fusion gives those no timeline and no parameters, which stopped the whole export; their parts now come over as stored shapes, in place.
+- Name hidden bodies of repeated parts the way SolidCraft does. A wrong name stopped the build. A large assembly with hidden parts also builds in seconds now, not minutes, and a part that can't be hidden is shown instead of losing the design.
+- Keep every body of a large assembly. A part whose steps are refused or left incomplete now comes over as its stored shape, with one warning, and the new `complete` command also switches the parts that `validate` finds wrong. `emit --stored` does it for parts you name.
 - Export patterns whose direction or axis can't be read, and symmetric patterns with an even count, when every instance proves where they run. Patterns that stay out now say what is missing.
 - Export box, cylinder, sphere, and torus steps when Fusion doesn't give their operation. Every box was skipped. The operation now comes from the part's bodies just before and just after the step, and a step that isn't certain is refused with the reason.
 - Export patterns of complete feature faces, along edges, and with an odd symmetric count when their instances prove the result; refuse unproven or suppressed patterns by name.

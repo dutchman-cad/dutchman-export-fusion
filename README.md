@@ -65,7 +65,7 @@ pattern, and rule edits.
 | `addin/extract/` | Reads the design into the model. Plain functions, tested without Fusion. |
 | `model-schema/model.schema.json` | The neutral model (`dutchman-export.model/1`). CAD-neutral, shared with other exporters. |
 | `crates/solidcraft-emit` | Library: model JSON to SolidCraft command script. |
-| `crates/dutchman-export-fusion` | The module program (`info`, `install-addin`, `open-docs`, `emit`, `validate`). |
+| `crates/dutchman-export-fusion` | The module program (`info`, `install-addin`, `open-docs`, `emit`, `validate`, `complete`). |
 | `tests/models`, `tests/golden` | Hand-written models and the scripts they must emit. |
 
 ## Install
@@ -104,6 +104,9 @@ Fusion itself runs on Windows and macOS; the Linux program is for batch emission
 validation. For batch conversion outside Fusion, run
 `dutchman-export-fusion emit design.model.json -o design.solidcraft.json`.
 Use `dutchman-export-fusion emit --help` and `validate --help` for options.
+
+`dutchman-export-fusion complete design.model.json -o design.solidcraft.json` emits, validates,
+and switches the parts that come out wrong to their stored shapes, then lists what each part came to.
 
 In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
 

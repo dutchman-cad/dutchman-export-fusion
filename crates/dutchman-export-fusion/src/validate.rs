@@ -2,6 +2,7 @@
 //! model's mass properties.
 
 use serde_json::{json, Value};
+use solidcraft_emit::{part_name, parts, SINGLE_PART};
 use std::path::Path;
 use std::process::Command;
 
@@ -86,6 +87,7 @@ fn placed_bodies(
             for mut body in list(&documents[id], "bodies") {
                 let name = body["name"].as_str().unwrap_or("?").to_string();
                 body["name"] = json!(format!("{part}/{name}"));
+                body["part"] = json!(id);
                 if let Some(c) = vec3(body.get("center_of_mass_mm")) {
                     let at = |r: usize| {
                         world[r] * c[0] + world[r + 1] * c[1] + world[r + 2] * c[2] + world[r + 3]
@@ -120,8 +122,69 @@ fn expected_bodies(model: &Value) -> Vec<Value> {
     }
     if bodies.is_empty() {
         bodies = list(model, "bodies");
+        if model.get("assembly").is_none() {
+            for body in &mut bodies {
+                body["part"] = json!(SINGLE_PART);
+            }
+        }
     }
     bodies
+}
+
+/// The part called `name`, when only one has that name.
+fn only_part<'a>(model: &'a Value, matches: impl Fn(&str) -> bool) -> Option<&'a str> {
+    let mut found = parts(model)
+        .into_iter()
+        .filter(|(_, document)| matches(part_name(document)));
+    let (key, _) = found.next()?;
+    found.next().is_none().then_some(key)
+}
+
+/// The part a qualified name such as `Body1 (Block)` belongs to.
+fn part_of_name<'a>(model: &'a Value, name: &str) -> Option<&'a str> {
+    if model.get("assembly").is_none() {
+        return Some(SINGLE_PART);
+    }
+    only_part(model, |part| name.contains(&format!("({part})")))
+}
+
+/// The part whose commands hold step `step` (counted from 1) of the script.
+fn part_of_step<'a>(model: &'a Value, script: &Value, step: usize) -> Option<&'a str> {
+    if model.get("assembly").is_none() {
+        return Some(SINGLE_PART);
+    }
+    let before = script["commands"].as_array()?.get(..step)?;
+    // The assembly's own steps follow the last part, after the root is made active again.
+    if before
+        .iter()
+        .any(|c| c["command"] == "component.activate" && c["params"]["component"] == "root")
+    {
+        return None;
+    }
+    let component = before
+        .iter()
+        .rev()
+        .find(|c| c["command"] == "component.create")?["params"]["name"]
+        .as_str()?;
+    only_part(model, |part| part == component)
+}
+
+/// The number of the step that stopped a script, from what `solidcraft-cli` printed.
+fn failed_step(stderr: &str) -> Option<usize> {
+    stderr.lines().find_map(|line| {
+        let (_, rest) = line.split_once("step ")?;
+        let (number, rest) = rest.split_once(" (")?;
+        if !rest.contains("): ") {
+            return None;
+        }
+        number.parse().ok()
+    })
+}
+
+fn add_once(names: &mut Vec<String>, name: &str) {
+    if !names.iter().any(|n| n == name) {
+        names.push(name.to_string());
+    }
 }
 
 /// How far apart two bodies are: the largest difference among volume, area and center.
@@ -150,8 +213,9 @@ fn distance(expected: &Value, actual: &Value) -> f64 {
     }
 }
 
-/// Put the built bodies in the model's order: SolidCraft lists them in its own.
-fn in_model_order(expected: &[Value], mut actual: Vec<Value>) -> Vec<Value> {
+/// Put the built bodies in the model's order: SolidCraft lists them in its own. Gives the
+/// body built for each expected one, and the bodies left over.
+fn in_model_order(expected: &[Value], mut actual: Vec<Value>) -> (Vec<Option<Value>>, Vec<Value>) {
     let mut order: Vec<Option<Value>> = vec![None; expected.len()];
     // Exact matches first, so that one wrong body does not take a right one's partner.
     for pass in [TOLERANCE, f64::INFINITY] {
@@ -171,13 +235,13 @@ fn in_model_order(expected: &[Value], mut actual: Vec<Value>) -> Vec<Value> {
             }
         }
     }
-    order.into_iter().flatten().chain(actual).collect()
+    (order, actual)
 }
 
 /// Compare the model's bodies with the bodies in `solidcraft-cli eval` output.
 pub fn compare(model: &Value, eval: &Value) -> Report {
     let expected = expected_bodies(model);
-    let mut actual = list(eval, "bodies");
+    let actual = list(eval, "bodies");
     if expected.is_empty() {
         return Report {
             ok: false,
@@ -186,6 +250,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 "compared": false,
                 "tolerance": TOLERANCE,
                 "bodies": [],
+                "parts": [],
                 "problems": [format!(
                     "the model lists no bodies, so there was nothing to compare; SolidCraft built {}",
                     actual.len()
@@ -193,25 +258,35 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             }),
         };
     }
-    actual = in_model_order(&expected, actual);
+    let built = actual.len();
+    let (matched, extra) = in_model_order(&expected, actual);
+    let mut wrong: Vec<String> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
-    if expected.len() != actual.len() {
+    if expected.len() != built {
         problems.push(format!(
-            "the model has {} bodies, SolidCraft built {}",
+            "the model has {} bodies, SolidCraft built {built}",
             expected.len(),
-            actual.len()
         ));
     }
     let mut bodies = Vec::new();
-    for (i, (e, a)) in expected.iter().zip(actual.iter()).enumerate() {
+    for (i, (e, a)) in expected.iter().zip(matched.iter()).enumerate() {
         let name = e.get("name").and_then(Value::as_str).unwrap_or("?");
+        let part = e.get("part").and_then(Value::as_str);
+        let Some(a) = a else {
+            problems.push(format!("body {name}: SolidCraft did not build it"));
+            if let Some(part) = part {
+                add_once(&mut wrong, part);
+            }
+            bodies.push(json!({"index": i, "name": name, "part": part, "ok": false}));
+            continue;
+        };
         let ev = e.get("volume_mm3").and_then(Value::as_f64);
         let av = a.get("volume_mm3").and_then(Value::as_f64);
         let ea = e.get("area_mm2").and_then(Value::as_f64);
         let aa = a.get("area_mm2").and_then(Value::as_f64);
         let ec = vec3(e.get("center_of_mass_mm"));
         let ac = vec3(a.get("center_of_mass"));
-        let mut entry = json!({"index": i, "name": name});
+        let mut entry = json!({"index": i, "name": name, "part": part});
         let mut body_ok = true;
         if let (Some(ev), Some(av)) = (ev, av) {
             let err = rel_error(av, ev);
@@ -243,8 +318,17 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         if !body_ok {
             problems.push(format!("body {name}: mass properties differ from Fusion (tolerance {TOLERANCE}); see body comparison"));
         }
+        if let (false, Some(part)) = (body_ok, part) {
+            add_once(&mut wrong, part);
+        }
         entry["ok"] = json!(body_ok);
         bodies.push(entry);
+    }
+    for body in &extra {
+        let name = body.get("name").and_then(Value::as_str).unwrap_or("?");
+        if let Some(part) = part_of_name(model, name) {
+            add_once(&mut wrong, part);
+        }
     }
     let ok = problems.is_empty() && bodies.iter().all(|b| b["ok"] == json!(true));
     Report {
@@ -254,6 +338,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             "compared": true,
             "tolerance": TOLERANCE,
             "bodies": bodies,
+            "parts": wrong,
             "problems": problems,
         }),
     }
@@ -293,20 +378,57 @@ pub fn run(model: &Path, script: &Path, cli: Option<&Path>) -> Result<Report, St
         .map_err(|e| format!("cannot run {cli}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Ok(Report {
-            ok: false,
-            json: json!({
-                "ok": false,
-                "compared": true,
-                "tolerance": TOLERANCE,
-                "bodies": [],
-                "problems": [format!("solidcraft-cli eval failed: {}", stderr.trim())],
-            }),
-        });
+        let script_json = std::fs::read_to_string(script)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null);
+        return Ok(failed(&model_json, &script_json, &output.stdout, &stderr));
     }
     let eval: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("solidcraft-cli eval printed invalid JSON: {e}"))?;
     Ok(compare(&model_json, &eval))
+}
+
+/// The report of an `eval` that failed. A failing feature still leaves a measurement to
+/// compare; a step that stops the script leaves only its number.
+fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report {
+    let problem = format!("solidcraft-cli eval failed: {}", stderr.trim());
+    let measured = serde_json::from_slice::<Value>(stdout)
+        .ok()
+        .filter(|eval| eval["bodies"].is_array());
+    let step = if measured.is_none() {
+        failed_step(stderr)
+    } else {
+        None
+    };
+    let mut json = match &measured {
+        Some(eval) => compare(model, eval).json,
+        None => json!({"compared": true, "tolerance": TOLERANCE, "bodies": [], "parts": [],
+            "problems": []}),
+    };
+    let mut wrong: Vec<String> = list(&json, "parts")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    if let Some(step) = step {
+        if let Some(part) = part_of_step(model, script, step) {
+            add_once(&mut wrong, part);
+        }
+        json["failed_step"] = json!(step);
+    } else if measured.is_some() {
+        for line in stderr.lines() {
+            if let Some(part) = part_of_name(model, line) {
+                add_once(&mut wrong, part);
+            }
+        }
+    }
+    let mut problems = list(&json, "problems");
+    problems.push(json!(problem));
+    json["ok"] = json!(false);
+    json["parts"] = json!(wrong);
+    json["problems"] = Value::Array(problems);
+    Report { ok: false, json }
 }
 
 #[cfg(test)]
@@ -393,6 +515,57 @@ mod tests {
         let report = compare(&json!({"bodies": []}), &eval(12000.0));
         assert!(!report.ok);
         assert_eq!(report.json["compared"], json!(false));
+    }
+
+    #[test]
+    fn a_wrong_volume_names_the_part() {
+        let model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        let mut eval = built(&[[20.0, 15.0, 5.0], [120.0, 15.0, 5.0]]);
+        eval["bodies"][1]["volume_mm3"] = json!(11000.0);
+        let report = compare(&model, &eval);
+        assert!(!report.ok);
+        assert_eq!(report.json["parts"], json!(["c1"]));
+        assert_eq!(report.json["bodies"][0]["ok"], json!(true));
+        assert_eq!(report.json["bodies"][1]["part"], json!("c1"));
+    }
+
+    #[test]
+    fn a_missing_body_is_the_one_named() {
+        let body = |name: &str, x: f64| {
+            json!({"name": name, "volume_mm3": 12000.0, "area_mm2": 3800.0,
+                "center_of_mass_mm": [x, 15.0, 5.0]})
+        };
+        let model = json!({"bodies": [body("Body1", 20.0), body("Body2", 120.0)]});
+        let report = compare(&model, &built(&[[120.0, 15.0, 5.0]]));
+        assert_eq!(report.json["bodies"][0]["ok"], json!(false));
+        assert_eq!(report.json["bodies"][1]["ok"], json!(true));
+        assert_eq!(report.json["parts"], json!([SINGLE_PART]));
+    }
+
+    #[test]
+    fn a_step_that_stops_the_script_names_its_part() {
+        let mut model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        model["assembly"]["documents"]["c1"]["source"] = json!({"document": "Block"});
+        let script = json!({"commands": [
+            {"command": "component.create", "params": {"name": "Block"}},
+            {"command": "solid.fillet", "params": {}},
+            {"command": "component.activate", "params": {"component": "root"}},
+        ]});
+        let report = failed(
+            &model,
+            &script,
+            b"",
+            "error: step 2 (solid.fillet): no edge",
+        );
+        assert_eq!(report.json["parts"], json!(["c1"]));
+        assert_eq!(report.json["failed_step"], json!(2));
+        let report = failed(
+            &model,
+            &script,
+            b"",
+            "error: step 3 (component.activate): no",
+        );
+        assert_eq!(report.json["parts"], json!([]));
     }
 
     #[test]

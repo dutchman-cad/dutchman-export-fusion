@@ -5,10 +5,21 @@
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The schema string a model must carry.
 pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
+
+/// The key of the only part of a model that is not an assembly.
+pub const SINGLE_PART: &str = "part";
+
+/// A part written as its stored shape instead of its steps.
+#[derive(Debug, Clone)]
+pub struct StoredPart {
+    /// The part's document key in the assembly, or [`SINGLE_PART`].
+    pub key: String,
+    pub reason: String,
+}
 
 /// The result of an emit: the script and what could not be carried over.
 #[derive(Debug, Clone)]
@@ -26,6 +37,8 @@ pub struct Emitted {
     pub hidden_bodies: Vec<String>,
     /// Whether every solid body of the model is in `named_bodies`.
     pub all_bodies_named: bool,
+    /// The parts written as their `stored` shape instead of their steps.
+    pub stored: Vec<StoredPart>,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -1774,7 +1787,7 @@ fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
         .collect()
 }
 
-fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
+fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
     #[derive(Clone)]
     struct PartBodies {
@@ -1787,6 +1800,9 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     #[derive(Clone)]
     struct Builder<'a> {
         documents: &'a Value,
+        /// Documents to write as their stored shape, each with the reason.
+        forced: &'a BTreeMap<String, String>,
+        stored: Vec<StoredPart>,
         definitions: HashMap<String, String>,
         /// Per document: the definition's id and the part's body names, for
         /// naming bodies in each placement.
@@ -1921,29 +1937,53 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             }
                         };
                         let linked = source["source"]["linked"].as_bool() == Some(true);
-                        let result = emit(source);
-                        let refused = result.as_ref().map_or(true, |part| {
-                            !part.sidecars.is_empty()
-                                || part.warnings.iter().any(|note| !note.starts_with("Info:"))
+                        let result = emit_part(source, self.forced.get(doc).map(String::as_str));
+                        let refused = result.as_ref().map_or(true, |(part, kept)| {
+                            kept.is_none()
+                                && (!part.sidecars.is_empty()
+                                    || part.warnings.iter().any(|note| !note.starts_with("Info:")))
                         });
-                        let emitted = if linked && refused {
-                            self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
-                            emit(&json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}))?
+                        let (emitted, kept) = if linked && refused {
+                            let reason = match &result {
+                                Ok((part, _)) => part
+                                    .warnings
+                                    .iter()
+                                    .find(|note| !note.starts_with("Info:"))
+                                    .cloned()
+                                    .unwrap_or_else(|| "it needs stored files".into()),
+                                Err(reason) => reason.clone(),
+                            };
+                            match stored_part(source, &reason) {
+                                Ok((emitted, kept)) => (emitted, Some(kept)),
+                                Err(_) => {
+                                    self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
+                                    let empty = json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []});
+                                    (emit(&empty)?, None)
+                                }
+                            }
                         } else {
                             match result {
-                                Ok(emitted) => emitted,
+                                Ok(part) => part,
                                 Err(reason) => {
                                     self.warnings
                                         .push(format!("{name}: {reason}; document left empty"));
-                                    emit(
-                                        &json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}),
-                                    )?
+                                    let empty = json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []});
+                                    (emit(&empty)?, None)
                                 }
                             }
                         };
+                        if let Some(kept) = &kept {
+                            self.stored.push(StoredPart {
+                                key: doc.into(),
+                                reason: kept.reason.clone(),
+                            });
+                        }
                         for note in &emitted.warnings {
                             if note.starts_with("Info:") {
                                 self.infos.push(note.clone());
+                            } else if kept.as_ref().is_some_and(|kept| &kept.note == note) {
+                                // It names the part already.
+                                self.warnings.push(note.clone());
                             } else {
                                 self.warnings.push(format!("{name}: {note}"));
                             }
@@ -2101,20 +2141,33 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                     .get(doc)
                                     .is_some_and(|part| !part.all_named && part.features.is_empty())
                         });
+                // The placement command returns the actual occurrence id.
+                let placement = self.commands.iter().rposition(|command| {
+                    command["command"] == "component.create"
+                        || command["command"] == "occurrence.copy"
+                });
                 if !visible || hidden_stored_part {
-                    // The placement command returns the actual occurrence id.
-                    if let Some(index) = self.commands.iter().rposition(|command| {
-                        command["command"] == "component.create"
-                            || command["command"] == "occurrence.copy"
-                    }) {
-                        self.hidden_placements.push(index);
-                    }
+                    self.hidden_placements.extend(placement);
                 }
                 if let Some(doc) = item["document"].as_str() {
                     let start = self.hides.len();
                     self.hide(name, doc, &occurrence, visible);
-                    if visible {
-                        self.body_hides.extend_from_slice(&self.hides[start..]);
+                    if visible && self.hides.len() > start {
+                        let part = &self.parts[doc];
+                        let bodies = if self.documents.get(doc).is_some_and(all_hidden) {
+                            &part.named
+                        } else {
+                            &part.hidden
+                        };
+                        let mut hide = cmd(
+                            "browser.visibility",
+                            json!({"items": bodies, "visible": false}),
+                        );
+                        if known {
+                            // A copy's bodies are named after its id, which its command returns.
+                            hide["placement"] = json!(placement);
+                        }
+                        self.body_hides.push(hide);
                     }
                 }
             }
@@ -2148,6 +2201,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     }
     let mut builder = Builder {
         documents: &assembly["documents"],
+        forced,
+        stored: Vec::new(),
         definitions: HashMap::new(),
         parts: HashMap::new(),
         parameters: HashMap::new(),
@@ -2324,7 +2379,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         }
     }
     let mut script = json!({"commands":builder.commands});
-    if !builder.hidden_placements.is_empty() {
+    let copied = |hide: &Value| hide.get("placement").is_some();
+    if !builder.hidden_placements.is_empty() || builder.body_hides.iter().any(copied) {
         script["occurrence_visibility"] = json!({
             "placements": builder.hidden_placements,
             "body_hides": builder.body_hides,
@@ -2340,6 +2396,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         named_bodies: Vec::new(),
         hidden_bodies: Vec::new(),
         all_bodies_named: false,
+        stored: builder.stored,
     })
 }
 
@@ -2402,7 +2459,159 @@ fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
     renamed
 }
 
-pub fn emit(model: &Value) -> Result<Emitted, String> {
+/// The parts of a model with their documents: every placed document of an assembly by its
+/// key, else the model itself as [`SINGLE_PART`].
+pub fn parts(model: &Value) -> Vec<(&str, &Value)> {
+    fn placed<'a>(items: &'a [Value], depth: usize, keys: &mut BTreeSet<&'a str>) {
+        if depth > 60 {
+            return;
+        }
+        for item in items {
+            if item["suppressed"].as_bool() == Some(true) {
+                continue;
+            }
+            if let Some(key) = item["document"].as_str() {
+                keys.insert(key);
+            }
+            placed(arr_of(item, "children"), depth + 1, keys);
+        }
+    }
+    let Some(assembly) = model.get("assembly") else {
+        return vec![(SINGLE_PART, model)];
+    };
+    let mut keys = BTreeSet::new();
+    placed(arr_of(assembly, "occurrences"), 0, &mut keys);
+    keys.into_iter()
+        .filter_map(|key| {
+            assembly["documents"]
+                .get(key)
+                .map(|document| (key, document))
+        })
+        .collect()
+}
+
+/// The name of a part, as its document states it.
+pub fn part_name(document: &Value) -> &str {
+    document["source"]["document"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(SINGLE_PART)
+}
+
+/// The key of the part `selector` names: a document key, or a part name that only one
+/// part has.
+pub fn resolve_part(model: &Value, selector: &str) -> Result<String, String> {
+    let parts = parts(model);
+    if parts.iter().any(|(key, _)| *key == selector) {
+        return Ok(selector.to_string());
+    }
+    let named: Vec<&str> = parts
+        .iter()
+        .filter(|(_, document)| part_name(document) == selector)
+        .map(|(key, _)| *key)
+        .collect();
+    match named.as_slice() {
+        [key] => Ok((*key).to_string()),
+        [] => Err(format!("no part has the key or name {selector:?}")),
+        keys => Err(format!(
+            "several parts are named {selector:?}; give one of their keys: {}",
+            keys.join(", ")
+        )),
+    }
+}
+
+/// Why a part was written as its stored shape, and the warning that says so.
+struct Kept {
+    reason: String,
+    note: String,
+}
+
+/// A part's `stored` shape in place of its steps. Meshes are not in it, so they stay.
+fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
+    let mut item = model.get("stored").ok_or("no stored shape")?.clone();
+    if str_of(&item, "kind") != Some("base_step") {
+        return Err("the stored shape is not a base_step item".into());
+    }
+    // A surface body has no solid to certify, and it is not one of the bodies compared.
+    let solids: Vec<Value> = arr_of(&item, "step_bodies")
+        .iter()
+        .filter(|body| {
+            str_of(body, "step_text").map_or(true, |text| {
+                text.contains("MANIFOLD_SOLID_BREP(") || text.contains("BREP_WITH_VOIDS(")
+            })
+        })
+        .cloned()
+        .collect();
+    item["step_bodies"] = Value::Array(solids);
+    let mut timeline = vec![item];
+    timeline.extend(
+        arr_of(model, "timeline")
+            .iter()
+            .filter(|step| str_of(step, "kind") == Some("base_mesh"))
+            .cloned(),
+    );
+    let mut part = model.clone();
+    part["timeline"] = Value::Array(timeline);
+    let (mut emitted, loss) = emit_steps(&part)?;
+    if let Some(loss) = loss {
+        return Err(loss);
+    }
+    let surfaces = arr_of(&model["stored"], "step_bodies").len()
+        - arr_of(&part["timeline"][0], "step_bodies").len();
+    if surfaces > 0 {
+        emitted.warnings.push(format!(
+            "{}: its stored shape has no place for {surfaces} surface bodies; they are left out",
+            part_name(model)
+        ));
+    }
+    let note = format!("{}: kept as stored shape: {reason}", part_name(model));
+    emitted.warnings.push(note.clone());
+    Ok((
+        emitted,
+        Kept {
+            reason: reason.to_string(),
+            note,
+        },
+    ))
+}
+
+/// One part: its steps, or its stored shape when that is asked for (`forced`, the reason) or
+/// when the steps are refused or leave a body missing or incomplete.
+fn emit_part(model: &Value, forced: Option<&str>) -> Result<(Emitted, Option<Kept>), String> {
+    check_record(model)?;
+    let mut unusable = None;
+    if let Some(reason) = forced {
+        match stored_part(model, reason) {
+            Ok((emitted, kept)) => return Ok((emitted, Some(kept))),
+            Err(why) => unusable = Some(why),
+        }
+    }
+    match emit_steps(model) {
+        Ok((mut emitted, loss)) => {
+            let untried = unusable.is_none() && model.get("stored").is_some();
+            if let (Some(reason), true) = (&loss, untried) {
+                match stored_part(model, reason) {
+                    Ok((emitted, kept)) => return Ok((emitted, Some(kept))),
+                    Err(why) => unusable = Some(why),
+                }
+            }
+            if let Some(why) = unusable {
+                emitted.warnings.push(format!(
+                    "{}: its stored shape can't be used, so its steps are kept: {why}",
+                    part_name(model)
+                ));
+            }
+            Ok((emitted, None))
+        }
+        Err(reason) => match stored_part(model, &reason) {
+            Ok((emitted, kept)) => Ok((emitted, Some(kept))),
+            Err(_) => Err(reason),
+        },
+    }
+}
+
+/// Refuse an error record and a model of another schema.
+fn check_record(model: &Value) -> Result<(), String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
     }
@@ -2412,6 +2621,17 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             "unsupported model schema {schema:?}; expected {MODEL_SCHEMA:?}"
         ));
     }
+    Ok(())
+}
+
+/// The script for a model.
+pub fn emit(model: &Value) -> Result<Emitted, String> {
+    emit_with(model, &BTreeMap::new())
+}
+
+/// [`emit`], writing the parts in `forced` (key to reason) as their stored shape.
+pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
+    check_record(model)?;
     if let Some(assembly) = model.get("assembly") {
         let metadata_result = (|| -> Result<(), String> {
             // Older synthetic models have no assembly mass record.
@@ -2471,7 +2691,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             }
             Ok(())
         })();
-        let mut emitted = emit_assembly(assembly)?;
+        let mut emitted = emit_assembly(assembly, forced)?;
         if let Err(reason) = metadata_result {
             emitted
                 .warnings
@@ -2485,6 +2705,21 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         );
         return Ok(emitted);
     }
+    let (mut emitted, kept) = emit_part(model, forced.get(SINGLE_PART).map(String::as_str))?;
+    if let Some(kept) = kept {
+        emitted.stored.push(StoredPart {
+            key: SINGLE_PART.into(),
+            reason: kept.reason,
+        });
+    }
+    Ok(emitted)
+}
+
+/// The script for one part's steps, and the first reason when a body is missing or incomplete
+/// because a step was left out.
+fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
+    let mut first_skip: Option<String> = None;
+    let mut body_lost = false;
     let mut commands: Vec<Value> = Vec::new();
     // Extractor diagnostics describe losses not necessarily encoded in timeline items.
     // Preserve them in the CLI report instead of reporting a silent conversion.
@@ -2986,7 +3221,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         if let Err(reason) = result {
             commands.truncate(checkpoint);
             named_bodies = body_checkpoint;
-            warnings.push(format!("{kind} {name}: {reason}; skipped"));
+            let skip = format!("{kind} {name}: {reason}");
+            warnings.push(format!("{skip}; skipped"));
+            // These make no solid; a feature that needed one of them is refused itself.
+            body_lost |= !matches!(
+                kind,
+                "sketch" | "construction_plane" | "base_wire" | "base_mesh"
+            );
+            first_skip.get_or_insert(skip);
         } else {
             for c in &commands[checkpoint..] {
                 if let Some(body) = c.get("params").and_then(|p| str_of(p, "body_name")) {
@@ -3043,7 +3285,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     }
     let all_bodies_named = named.len() == solids.len();
 
-    Ok(Emitted {
+    let emitted = Emitted {
         script: json!({ "commands": commands }),
         warnings,
         infos,
@@ -3051,7 +3293,9 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         named_bodies: named,
         hidden_bodies,
         all_bodies_named,
-    })
+        stored: Vec::new(),
+    };
+    Ok((emitted, first_skip.filter(|_| body_lost)))
 }
 
 /// Turn every number in `v` into a float, so `40` and `40.0` compare equal.
@@ -3208,6 +3452,70 @@ mod refusal_tests {
                 .count(),
             1
         );
+    }
+
+    /// The stored shape of the base STEP model, as the exporter adds it to a part.
+    fn stored_shape() -> Value {
+        let base: Value =
+            serde_json::from_str(include_str!("../../../tests/models/base_step.json")).unwrap();
+        base["timeline"][0].clone()
+    }
+
+    fn refused_part(document: &str, linked: bool) -> Value {
+        json!({"schema": MODEL_SCHEMA, "source":{"document":document,"linked":linked},
+            "stored": stored_shape(), "bodies":[{"name":"Seed"}], "timeline":[
+                {"kind":"unsupported","name":"A","fusion_type":"LoftFeature","reason":"no loft"},
+                {"kind":"unsupported","name":"B","reason":"no other"}]})
+    }
+
+    #[test]
+    fn a_refused_step_gives_the_stored_shape_with_one_warning() {
+        let emitted = emit(&refused_part("Block", false)).unwrap();
+        assert_eq!(emitted.sidecars.len(), 1);
+        assert_eq!(emitted.sidecars[0].body_name, "Seed");
+        assert_eq!(emitted.named_bodies, ["Seed"]);
+        assert_eq!(
+            emitted.warnings,
+            ["Block: kept as stored shape: unsupported A: A: LoftFeature: no loft"]
+        );
+        assert_eq!(emitted.stored.len(), 1);
+        assert_eq!(emitted.stored[0].key, SINGLE_PART);
+        let mut without = refused_part("Block", false);
+        without.as_object_mut().unwrap().remove("stored");
+        let emitted = emit(&without).unwrap();
+        assert!(emitted.sidecars.is_empty() && emitted.stored.is_empty());
+        assert_eq!(emitted.warnings.len(), 2);
+    }
+
+    #[test]
+    fn a_stored_shape_waits_until_it_is_needed_or_asked_for() {
+        let part = json!({"schema": MODEL_SCHEMA, "source":{"document":"Block"},
+            "stored": stored_shape(), "bodies":[], "timeline":[]});
+        assert!(emit(&part).unwrap().sidecars.is_empty());
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let emitted = emit_with(&part, &forced).unwrap();
+        assert_eq!(emitted.sidecars.len(), 1);
+        assert_eq!(emitted.warnings, ["Block: kept as stored shape: asked for"]);
+    }
+
+    #[test]
+    fn a_linked_part_in_an_assembly_keeps_its_stored_shape() {
+        let place = |name: &str| json!({"name":name,"document":"c1","suppressed":false,"grounded":false,"visible":true,"matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0]});
+        let model = json!({"schema": MODEL_SCHEMA, "bodies":[], "timeline":[], "assembly":{
+            "documents":{"c1": refused_part("Block", true)},
+            "occurrences":[place("Block:1"), place("Block:2")], "refusals":[]}});
+        let emitted = emit(&model).unwrap();
+        assert_eq!(
+            emitted.warnings,
+            ["Block: kept as stored shape: unsupported A: A: LoftFeature: no loft"]
+        );
+        assert_eq!(emitted.sidecars.len(), 1);
+        assert_eq!(emitted.sidecars[0].path, "document-1/base-0-0.step");
+        assert_eq!(emitted.sidecars[0].body_name, "Seed (Block)");
+        assert_eq!(emitted.stored[0].key, "c1");
+        assert_eq!(resolve_part(&model, "c1").unwrap(), "c1");
+        assert_eq!(resolve_part(&model, "Block").unwrap(), "c1");
+        assert!(resolve_part(&model, "Other").is_err());
     }
 
     #[test]

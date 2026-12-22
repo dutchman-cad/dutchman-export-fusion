@@ -6,6 +6,33 @@ def type_name(obj):
     return str(getattr(obj, "objectType", "")).split("::")[-1]
 
 
+DIRECT = "the design has no timeline in Fusion (direct modeling), so its shapes are exported without steps"
+
+
+class NoTimeline:
+    """Stands in for the timeline of a design made with direct modeling, which has none."""
+    count = 0
+    markerPosition = 0
+
+    def item(self, index):
+        raise IndexError(index)
+
+    def moveToEnd(self):
+        return True
+
+
+def is_direct(design):
+    """Whether Fusion keeps no history for this design; asking it for a timeline is an error then."""
+    try:
+        return int(design.designType) == 0  # DirectDesignType
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def timeline_of(design):
+    return NoTimeline() if is_direct(design) else design.timeline
+
+
 def token(obj):
     """A stable key for an entity: its entityToken, else its identity."""
     t = getattr(obj, "entityToken", None)
@@ -105,6 +132,8 @@ class Context:
 
     def __init__(self):
         self.design = None
+        # The open design that shows a linked part, for the shapes the linked design can't export itself.
+        self.host_design = None
         self.warnings = []
         self.step_directory = None
         # sketch entityToken -> timeline id, and entity token -> id within its sketch

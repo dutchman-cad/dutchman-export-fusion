@@ -2,7 +2,8 @@
 import math
 from types import SimpleNamespace
 
-from .common import NOT_CARRIED_OVER, component_key, items, native, no_shape_notes, type_name
+from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, native, no_shape_notes,
+                     timeline_of, type_name)
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -67,12 +68,13 @@ class ComponentTimeline:
 
 
 def extract_assembly(app, design):
-    from .model import _extract_part, MODEL_SCHEMA
+    from .model import _extract_part, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
+    stored_costs = []  # (STEP files, seconds) for each part's stored shape
     notes = []
     warnings = []
-    timeline = design.timeline
+    timeline = timeline_of(design)
     entries = [timeline.item(i) for i in range(timeline.count)]
     # Component maps cross document boundaries; sketch and entity token maps in
     # each extracted part remain local to that document and still use token().
@@ -143,7 +145,7 @@ def extract_assembly(app, design):
                 return design, timeline, False
             if key not in external_designs:
                 external_designs[key] = None
-                tl = source.timeline
+                tl = timeline_of(source)
                 linked_entries = [tl.item(i) for i in range(tl.count)]
                 collect(linked_entries, source.rootComponent)
                 external_designs[key] = (source, tl)
@@ -157,7 +159,6 @@ def extract_assembly(app, design):
             pass
         if component_key(component) not in unreadable:
             unreadable.add(component_key(component))
-            warnings.append(f"{component.name} is linked from another design and its features could not be read; open that design once and export again.")
         return design, timeline, True
 
     def definition(component):
@@ -169,15 +170,17 @@ def extract_assembly(app, design):
         source, source_timeline, read_only = source_design(component)
         proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, owned.get(key, [])),
                                 allComponents=[component],
-                                userParameters=getattr(source, 'userParameters', []),
-                                allParameters=getattr(source, 'allParameters', []))
+                                # Fusion raises for the parameters of a design without a timeline, too.
+                                userParameters=[] if is_direct(source) else getattr(source, 'userParameters', []),
+                                allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
         proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
         try:
-            documents[did] = _extract_part(app, proxy, read_only=read_only)
+            documents[did] = _extract_part(app, proxy, read_only=read_only, host=design)
         except Exception as exc:
             from .common import Context
             from .features import extract_base
             ctx = Context()
+            ctx.host_design = design if read_only else None
             try:
                 stored = extract_base(SimpleNamespace(bodies=component.bRepBodies,
                     parentComponent=component), 'stored', str(component.name), False, ctx)
@@ -188,28 +191,42 @@ def extract_assembly(app, design):
                 parameters=[], timeline=history, bodies=[],
                 warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
         part = documents[did]
-        if not read_only and not part['timeline'] and items(getattr(component, 'bRepBodies', None)):
-            # A component mirror gives its copy bodies without any feature in that component.
-            # Its shape has no other source, so a part without steps would come out empty.
+        direct = is_direct(source) and key not in unreadable
+        if not part['timeline'] and items(getattr(component, 'bRepBodies', None)):
+            # A component mirror gives its copy bodies without any feature in that component, a design
+            # made with direct modeling has no features at all, and a linked design may not say them.
+            # The shape has no other source then, so a part without steps would come out empty.
             from .common import Context
             from .features import extract_base
+            ctx = Context()
+            ctx.host_design = design if read_only else None
             try:
                 part['timeline'] = [extract_base(SimpleNamespace(bodies=component.bRepBodies,
-                    parentComponent=component), 'stored', str(component.name), False, Context())]
-                part['warnings'].append(f'{component.name}: no feature of its own makes its bodies; kept as stored geometry')
+                    parentComponent=component), 'stored', str(component.name), False, ctx)]
+                if direct:
+                    part['warnings'].append(f'Info: {component.name}: {DIRECT}')
+                elif not read_only:
+                    part['warnings'].append(f'{component.name}: no feature of its own makes its bodies; kept as stored geometry')
             except Exception as exc:
                 part['warnings'].append(f'{component.name}: no feature of its own makes its bodies, and their shape could not be exported: {exc}; it is left empty')
-        documents[did]['source']['document'] = str(component.name)
+        part['source']['document'] = str(component.name)
         if read_only:
-            documents[did]['source']['linked'] = True
-            if key in unreadable or any(
-                    item.get('kind') == 'unsupported' and not item.get('suppressed')
-                    for item in documents[did]['timeline']):
-                documents[did].update(timeline=[], bodies=[], warnings=[])
-                # No BRep sidecar exporter is available for linked designs.
-                warnings[:] = [w for w in warnings if not w.startswith(
-                    f"{component.name} is linked from another design")]
-                warnings.append(f"{component.name} is linked from another design and one of its features could not be read; it is left empty")
+            steps = part['timeline']
+            stored = bool(steps) and all(item.get('kind') == 'base_step' for item in steps)
+            unread = key in unreadable or any(not note.startswith('Info:') for note in part['warnings'])
+            if stored:
+                # Finished shapes need nothing more from the linked design, so the part is
+                # converted like any other. What was lost is said once, for the assembly.
+                part['warnings'][:] = [note for note in part['warnings'] if note.startswith('Info:')]
+                if unread:
+                    warnings.append(f"{component.name} is linked from another design and its features could not all be read; its shape is kept as stored geometry")
+            else:
+                part['source']['linked'] = True
+                if key in unreadable or any(item.get('kind') == 'unsupported' and not item.get('suppressed')
+                                            for item in steps):
+                    part.update(timeline=[], bodies=[], warnings=[])
+                    if items(getattr(component, 'bRepBodies', None)):
+                        warnings.append(f"{component.name} is linked from another design and one of its features could not be read; it is left empty")
 
         # Assembly occurrences are exported at their evaluated placements. Replaying
         # their pattern as a part edit would duplicate instances and lose identity.
@@ -219,6 +236,9 @@ def extract_assembly(app, design):
                     item['name'] + ': circular pattern Occurrence selections: '
                     'generated occurrence identities are unavailable; cannot replay '
                     'a component pattern alongside evaluated assembly placements'))
+
+        # Last, so it follows what was decided about the steps above.
+        stored_costs.append(attach_stored(documents[did], component, design if read_only else None))
 
         return did
 
@@ -244,6 +264,15 @@ def extract_assembly(app, design):
     placed = {}            # occurrence names from the top -> (name of its own part or None, refusal or None)
     stands = {}            # occurrence names from the top -> (matrix to the top, component)
 
+    def listing(component, collection):
+        try:
+            return items(getattr(component, collection, None))
+        except RuntimeError as exc:
+            # A design without a timeline has none, and says so with an error.
+            if not is_direct(getattr(component, 'parentDesign', design)):
+                notes.append(f"Info: {component.name}: its {collection} could not be read: {exc}; skipped")
+            return []
+
     def inspect(component):
         key = component_key(component)
         if key in inspected:
@@ -251,7 +280,7 @@ def extract_assembly(app, design):
         inspected.add(key)
         from .joints import extract_joint, side_path
         for collection in ('joints', 'asBuiltJoints'):
-            for joint in items(getattr(component, collection, None)):
+            for joint in listing(component, collection):
                 try:
                     if getattr(joint, 'isSuppressed', False):
                         notes.append(f"Info: {component.name}/{joint.name}: suppressed joint skipped")
@@ -266,7 +295,7 @@ def extract_assembly(app, design):
                         str(component.name), joint, as_built, sides))
                 except Exception as exc:
                     notes.append(f"Info: {component.name}/{joint.name}: origin frames, limits and offsets: {exc}; skipped")
-        for joint_origin in items(getattr(component, 'jointOrigins', None)):
+        for joint_origin in listing(component, 'jointOrigins'):
             # A joint origin is the frame joints reference; derive it once so one that cannot be
             # read exactly is still refused by name.
             try:
@@ -606,6 +635,7 @@ def extract_assembly(app, design):
     if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)) or items(getattr(root, 'meshBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
+    note_stored_cost(warnings, stored_costs)
     return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
                 bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,

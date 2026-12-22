@@ -7,7 +7,7 @@ sentence the caller turns into an "unsupported" entry plus a warning.
 import math
 
 from . import geometry, units
-from .common import component_key, items, native, param_value, token, type_name
+from .common import component_key, is_direct, items, native, param_value, token, type_name
 
 
 class Unsupported(Exception):
@@ -1243,12 +1243,16 @@ def _isolated_step_text(manager, design, body, path):
     base = None
     try:
         isolated = temporary.component
-        base = isolated.features.baseFeatures.add()
-        base.startEdit()
         copied = adsk.fusion.TemporaryBRepManager.get().copy(body)
-        isolated.bRepBodies.add(copied, base)
-        base.finishEdit()
-        base = None
+        if is_direct(design):
+            # Without a timeline there are no base features; bodies are added as they are.
+            isolated.bRepBodies.add(copied)
+        else:
+            base = isolated.features.baseFeatures.add()
+            base.startEdit()
+            isolated.bRepBodies.add(copied, base)
+            base.finishEdit()
+            base = None
         # Fusion drops a name given during the edit: the STEP file then says
         # "Body1", and the converter skips a body whose name doesn't match.
         for stored_body in items(isolated.bRepBodies):
@@ -1275,7 +1279,10 @@ def extract_base(feature, tid, name, suppressed, ctx):
     import os
     import tempfile
     payloads = []
-    manager = feature.parentComponent.parentDesign.exportManager
+    # A linked design can't take the temporary component: it is only open for reading. The design
+    # that shows it can, and its export manager reaches the linked component too.
+    home = getattr(ctx, "host_design", None) or feature.parentComponent.parentDesign
+    manager = home.exportManager
     with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
         for index, body in enumerate(bodies):
             path = os.path.join(directory, str(index) + ".step")
@@ -1288,7 +1295,7 @@ def extract_base(feature, tid, name, suppressed, ctx):
             text = _step_text(manager, component, path) if alone else None
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
-                text = _isolated_step_text(manager, component.parentDesign, body, path)
+                text = _isolated_step_text(manager, home, body, path)
             payloads.append({"name": str(body.name), "step_text": text})
     return {"id": tid, "name": name, "kind": "base_step", "suppressed": suppressed,
             "step_bodies": payloads}

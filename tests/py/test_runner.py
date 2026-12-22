@@ -520,10 +520,42 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
     if supports_paths:
         assert len(runs) == 2
         assert len(runs[0]) == 1
-        assert runs[1] == [{'command': 'browser.visibility',
-                            'params': {'paths': [[42]], 'visible': False}}]
+        assert runs[1] == runs[0] + [{'command': 'browser.visibility',
+                                      'params': {'paths': [[42]], 'visible': False}}]
     else:
         assert len(runs) == 1 and len(runs[0]) == 2
+
+
+@pytest.mark.parametrize('refuses', [False, True])
+def test_a_hidden_body_of_a_copy_is_named_by_its_placement_and_never_costs_the_design(tmp_path, refuses):
+    hide = {'command': 'browser.visibility', 'params': {'items': ['Clip (Part)'], 'visible': False}}
+    script = tmp_path / 'part.solidcraft.json'
+    script.write_text(json.dumps({'commands': [
+        {'command': 'component.create', 'params': {'name': 'Part'}},
+        {'command': 'occurrence.copy', 'params': {'component': 'Part'}}, hide,
+    ], 'occurrence_visibility': {'placements': [], 'fallback_start': 2, 'fallback_end': 3,
+                                 'body_hides': [hide, dict(hide, placement=1)]}}))
+    runs = []
+
+    def fake(args, **kwargs):
+        if args[1] == '--version':
+            return NS(returncode=0, stdout='solidcraft-cli 0.69.0', stderr='')
+        if args[1] == 'commands':
+            return NS(returncode=0, stdout='{"input": {"properties": {"paths": {}}}}', stderr='')
+        runs.append(json.load(open(args[2]))['commands'])
+        with open(args[args.index('--save') + 1], 'w') as target:
+            target.write('build %d' % len(runs))
+        if refuses and len(runs) == 2:
+            return NS(returncode=1, stdout='', stderr='error: no such body')
+        return NS(returncode=0, stdout='[{"occurrence":1},{"occurrence":147}]', stderr='')
+
+    path, message = runner.save_design(str(script), fake, {}, lambda name: '/cli', [])
+    assert [c['params']['items'] for c in runs[1][2:]] == [['Clip (Part)'], ['"Clip (Part)"@occ[147]']]
+    if refuses:
+        assert open(path).read() == 'build 1'
+        assert 'hidden in Fusion are shown: error: no such body' in message
+    else:
+        assert open(path).read() == 'build 2' and message.endswith('built it.')
 
 
 @pytest.mark.parametrize("volume,tolerance", [(8, 2e-5), (1e-12, 1e-7), (0, 1e-7)])
@@ -714,3 +746,17 @@ def test_marker_recovery_always_restores_joint_and_placement(mode, cancel):
     assert part.x == 6
     assert timeline.attempts == 2
     assert timeline.end_calls == (0 if mode == 'once' else 1)
+
+
+def test_a_design_without_a_timeline_is_exported():
+    class Direct:
+        designType = 0
+        allComponents = ()
+        rootComponent = None
+
+        @property
+        def timeline(self):
+            raise RuntimeError('3 : this is not a parametric design')
+
+    app = NS(activeDocument=NS(isModified=False, name='d'), version='2')
+    assert runner.extract_preserving_design(app, Direct(), lambda a, d: {'warnings': []}) == {'warnings': []}

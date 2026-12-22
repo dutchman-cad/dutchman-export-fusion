@@ -2,7 +2,8 @@
 
 from . import features, primitive_operation
 from .bodies import extract_bodies
-from .common import NOT_CARRIED_OVER, Context, component_key, native, no_shape_notes, type_name
+from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
+                     timeline_of, type_name)
 from .parameters import extract_parameters
 from .sketch import extract_sketch
 from .start_shape import SKIP, StartShapes
@@ -137,7 +138,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
     # Linked designs are evaluated at their own end; never roll their timeline.
     timeline = []
     done = []  # what face patterns can repeat: (timeline object, feature, exported entry)
-    tl = design.timeline
+    tl = timeline_of(design)
     n = 0
     rolled_back = 0
     starts = ctx.starts = StartShapes(design, ctx, tl, lambda obj, before: _roll(tl, obj, before, marker), read_only)
@@ -345,7 +346,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
 
 
 def extract_timeline(design, ctx):
-    timeline = design.timeline
+    timeline = timeline_of(design)
     marker = timeline.markerPosition
     if marker == 0 and timeline.count:
         raise ValueError("timeline marker is at the very start: nothing to export; move the marker forward and export again")
@@ -364,18 +365,19 @@ def extract_timeline(design, ctx):
     return entries
 
 
-def _extract_part(app, design, *, read_only=False):
+def _extract_part(app, design, *, read_only=False, host=None):
     """Return the neutral model of `design` as a dict."""
     from .common import items
     ctx = Context()
     ctx.design = design
     ctx.read_only = read_only
+    ctx.host_design = host if read_only else None
     try:
-        parameters = extract_parameters(design)
+        parameters = [] if is_direct(design) else extract_parameters(design)
     except Exception as exc:
         parameters = []
         ctx.warn(f"parameters: {exc}; left native")
-    timeline = (_extract_timeline(design, ctx, design.timeline.count, read_only=True)
+    timeline = (_extract_timeline(design, ctx, timeline_of(design).count, read_only=True)
                 if read_only else extract_timeline(design, ctx))
     bodies = extract_bodies(design, ctx)
     refused = [item for item in timeline if item.get("kind") == "unsupported"
@@ -397,6 +399,12 @@ def _extract_part(app, design, *, read_only=False):
         # Never replay a partial feature history alongside the evaluated final shape.
         if stored:
             timeline = stored
+    elif is_direct(design):
+        from types import SimpleNamespace
+        timeline = [features.extract_base(SimpleNamespace(bodies=component.bRepBodies, parentComponent=component),
+                                          "stored", str(component.name), False, ctx)
+                    for component in items(design.allComponents) if items(component.bRepBodies)]
+        ctx.warn(f"Info: {DIRECT}")
     else:
         timeline += ctx.starts.leftovers()
         for note in ctx.starts.notes:
@@ -420,6 +428,48 @@ def _extract_part(app, design, *, read_only=False):
     }
 
 
+STORED_ONLY = ("base_step", "base_mesh", "base_wire", "empty_base")
+
+
+def attach_stored(part, component, host=None):
+    """Give a part with real steps its final bodies as stored geometry too, under "stored", for the
+    converter to use when a step can't be rebuilt. Writes one STEP file per body, so it returns how
+    many it wrote and the seconds that took. `host` is the open design that shows a linked part."""
+    import time
+    from types import SimpleNamespace
+    from .common import items
+    if all(item.get("kind") in STORED_ONLY for item in part["timeline"]):
+        return 0, 0.0
+    bodies = items(getattr(component, "bRepBodies", None))
+    if not any(getattr(body, "isSolid", True) for body in bodies):
+        return 0, 0.0
+    # STEP files are written by the export manager of a design; without one there is nothing to try.
+    if host is None and getattr(component, "parentDesign", None) is None:
+        return 0, 0.0
+    ctx = Context()
+    ctx.host_design = host
+    name = str(getattr(component, "name", "Component"))
+    started = time.monotonic()
+    try:
+        stored = features.extract_base(SimpleNamespace(bodies=component.bRepBodies, parentComponent=component),
+                                       "stored", name, False, ctx)
+        if stored["kind"] != "base_step":
+            return 0, time.monotonic() - started
+    except Exception as exc:
+        part["warnings"].append(f"Info: {name}: no stored shape to fall back on: {exc}")
+        return 0, time.monotonic() - started
+    part["stored"] = stored
+    return len(stored["step_bodies"]), time.monotonic() - started
+
+
+def note_stored_cost(warnings, costs):
+    """Say once what the stored shapes added to the export, when it is long enough to notice."""
+    files = sum(cost[0] for cost in costs)
+    seconds = sum(cost[1] for cost in costs)
+    if seconds >= 1:
+        warnings.append(f"Info: stored shapes written beside the steps: {files} STEP file(s) in {seconds:.1f} s")
+
+
 def extract_design(app, design):
     """Keep the part path unchanged unless the root contains occurrences."""
     from .common import items
@@ -427,7 +477,12 @@ def extract_design(app, design):
     if root is None and hasattr(design, "rootComponent"):
         raise ValueError("No root component. Open a readable Fusion design and export again.")
     if not items(getattr(root, "occurrences", None)):
-        return _extract_part(app, design)
+        part = _extract_part(app, design)
+        owners = [c for c in items(getattr(design, "allComponents", None))
+                  if items(getattr(c, "bRepBodies", None))]
+        if len(owners) == 1:
+            note_stored_cost(part["warnings"], [attach_stored(part, owners[0])])
+        return part
     from .assembly import extract_assembly
     return extract_assembly(app, design)
 
