@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the features of a component that has a rigid group, motion link, canvas, or decal in its timeline. One such item, which makes no shape, turned the whole component into finished shape. The export now names each one that isn't carried over.
 - Start the Linux program on older systems. Debian 12 and Ubuntu 22.04 now work. It needed glibc 2.39; now it needs 2.35 or lower.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.

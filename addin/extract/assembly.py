@@ -2,7 +2,7 @@
 import math
 from types import SimpleNamespace
 
-from .common import component_key, items, native, type_name
+from .common import NOT_CARRIED_OVER, component_key, items, native, no_shape_notes, type_name
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -90,6 +90,15 @@ def extract_assembly(app, design):
                         continue
                 if kind == 'Snapshot':
                     notes.append(f"Info: {entry.name}: captured position skipped; occurrence positions are read from the occurrences")
+                    continue
+                if kind in NOT_CARRIED_OVER:
+                    # Said for the assembly, not in the part: a canvas or decal names no owner, and
+                    # a warning inside a linked part makes the converter leave that part empty.
+                    info, lost = no_shape_notes(kind, f"{owner_root.name}/{entry.name}",
+                                                bool(getattr(entry, 'isSuppressed', False)))
+                    notes.append(info)
+                    if lost:
+                        warnings.append(lost)
                     continue
                 if kind in ('ConstructionAxis', 'ConstructionPoint'):
                     notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
