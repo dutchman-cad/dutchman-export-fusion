@@ -236,9 +236,10 @@ fn is_portable_expression(expr: &str, quantities: &HashMap<&str, Option<&str>>) 
     });
     is_simple_expression(expr)
         && (!turns || states_angle)
+        // A parameter with a unit's name leaves open which of the two a formula means.
         && names
             .iter()
-            .all(|n| quantities.contains_key(n) || SHARED_NAMES.contains(n))
+            .all(|n| quantities.contains_key(n) != SHARED_NAMES.contains(n))
 }
 
 fn parameter_command(p: &Value, name: &str, expression: &str) -> Value {

@@ -217,7 +217,8 @@ fn a_name_solidcraft_does_not_know_never_reaches_it() {
         parameter("Rise", "user", "10 mm * sin(30 deg)", "mm", 5.0),
         parameter("Large", "user", "1e3", "", 1000.0),
         parameter("Decades", "user", "log(100)", "", 2.0),
-        parameter("deg", "user", "4 mm", "mm", 4.0),
+        parameter("cm", "user", "4 mm", "mm", 4.0),
+        parameter("Unclear", "user", "2 cm + 1 mm", "mm", 21.0),
         parameter("Base", "user", "Turns * 10 mm", "mm", 60.0),
     ]));
     assert_eq!(
@@ -227,6 +228,7 @@ fn a_name_solidcraft_does_not_know_never_reaches_it() {
             json!({"name": "Half", "expression": "-0.988", "unit": ""}),
             json!({"name": "Rise", "expression": "10 mm * sin(30 deg)"}),
             json!({"name": "Large", "expression": "1e3", "unit": ""}),
+            json!({"name": "Unclear", "expression": "21 mm"}),
             json!({"name": "Decades", "expression": "2", "unit": ""}),
             json!({"name": "Base", "expression": "Turns * 10 mm"}),
         ]
