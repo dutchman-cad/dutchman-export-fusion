@@ -509,6 +509,64 @@ fn base_step_matches_golden_and_returns_sidecar() {
 }
 
 #[test]
+fn a_stored_solid_with_a_void_is_kept_and_two_solids_are_not() {
+    let base = read(repo_root().join("tests/models/base_step.json")).to_string();
+    let hollow: Value =
+        serde_json::from_str(&base.replace("MANIFOLD_SOLID_BREP(", "BREP_WITH_VOIDS(")).unwrap();
+    let emitted = emit(&hollow).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    assert_eq!(emitted.sidecars.len(), 1);
+
+    let mut two = hollow.clone();
+    let text = hollow["timeline"][0]["step_bodies"][0]["step_text"]
+        .as_str()
+        .unwrap();
+    two["timeline"][0]["step_bodies"][0]["step_text"] =
+        json!(format!("{text}#999=MANIFOLD_SOLID_BREP('Other',#1);"));
+    assert!(emit(&two).unwrap().sidecars.is_empty());
+}
+
+#[test]
+fn sketches_with_the_same_name_get_their_own() {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let rows = model["timeline"].as_array().unwrap().clone();
+    let sketch = rows.iter().find(|row| row["kind"] == "sketch").unwrap();
+    let extrude = rows.iter().find(|row| row["kind"] == "extrude").unwrap();
+    let copy = |row: &Value, key: &str, value: &str, name: &str| {
+        let mut row = row.clone();
+        row[key] = json!(value);
+        row["name"] = json!(name);
+        row
+    };
+    let mut second = copy(extrude, "sketch", "s2", "Second");
+    second["id"] = json!("e2");
+    model["timeline"] = json!([
+        copy(sketch, "id", "s1", "Model face profile"),
+        copy(extrude, "sketch", "s1", "First"),
+        copy(sketch, "id", "s2", "Model face profile"),
+        second,
+        copy(sketch, "id", "s3", "First"),
+    ]);
+    let result = emit(&model).unwrap();
+    let commands = result.script["commands"].as_array().unwrap();
+    let values = |id: &str, key: &str| -> Vec<Value> {
+        commands
+            .iter()
+            .filter(|command| command["command"] == id)
+            .map(|command| command["params"][key].clone())
+            .collect()
+    };
+    assert_eq!(
+        values("sketch.create", "name"),
+        ["Model face profile", "Model face profile 2", "First 2"]
+    );
+    assert_eq!(
+        values("solid.extrude", "sketch"),
+        ["Model face profile", "Model face profile 2"]
+    );
+}
+
+#[test]
 fn base_step_refuses_wire_payload_by_body_name() {
     let result = emit(&json!({"schema":solidcraft_emit::MODEL_SCHEMA,"timeline":[{
         "kind":"base_step","name":"Base","step_bodies":[{"name":"Wire","step_text":"ISO-10303-21;"}]

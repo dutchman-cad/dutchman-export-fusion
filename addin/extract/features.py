@@ -1102,6 +1102,45 @@ def extract_plane(feature, tid, name, suppressed, ctx):
             "plane": {"origin": units.point3_mm(plane.origin), "x_dir": x, "y_dir": y}}
 
 
+def _solids(text):
+    return text.count("MANIFOLD_SOLID_BREP(") + text.count("BREP_WITH_VOIDS(")
+
+
+def _step_text(manager, component, path):
+    options = manager.createSTEPExportOptions(path, component)
+    if not manager.execute(options):
+        raise Unsupported("base feature STEP export failed for the isolated component")
+    with open(path, encoding="utf-8") as stream:
+        return stream.read()
+
+
+def _isolated_step_text(manager, design, body, path):
+    """The STEP file of a copy of `body` in a component of its own, which is deleted again."""
+    import adsk.core
+    import adsk.fusion
+    temporary = design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+    base = None
+    try:
+        isolated = temporary.component
+        base = isolated.features.baseFeatures.add()
+        base.startEdit()
+        copied = adsk.fusion.TemporaryBRepManager.get().copy(body)
+        isolated.bRepBodies.add(copied, base)
+        base.finishEdit()
+        base = None
+        # Fusion drops a name given during the edit: the STEP file then says
+        # "Body1", and the converter skips a body whose name doesn't match.
+        for stored_body in items(isolated.bRepBodies):
+            stored_body.name = str(body.name)
+        return _step_text(manager, isolated, path)
+    finally:
+        try:
+            if base is not None:
+                base.finishEdit()
+        finally:
+            temporary.deleteMe()
+
+
 def extract_base(feature, tid, name, suppressed, ctx):
     collection = getattr(feature, "bodies", None)
     if collection is None:
@@ -1119,43 +1158,17 @@ def extract_base(feature, tid, name, suppressed, ctx):
     with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
         for index, body in enumerate(bodies):
             path = os.path.join(directory, str(index) + ".step")
-            # STEP export geometry is a Component, not a BRepBody. Export only
-            # when that component contains exactly this base feature's body.
+            # STEP export geometry is a Component, not a BRepBody. Export the component itself only
+            # when it contains exactly this base feature's body, and nothing below it.
             component = feature.parentComponent
             component_bodies = items(getattr(component, "bRepBodies", None))
-            temporary = None
-            base = None
-            try:
-                if len(component_bodies) != 1 or token(component_bodies[0]) != token(body):
-                    import adsk.core
-                    import adsk.fusion
-                    design = component.parentDesign
-                    temporary = design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
-                    isolated = temporary.component
-                    base = isolated.features.baseFeatures.add()
-                    base.startEdit()
-                    copied = adsk.fusion.TemporaryBRepManager.get().copy(body)
-                    isolated.bRepBodies.add(copied, base)
-                    base.finishEdit()
-                    base = None
-                    # Fusion drops a name given during the edit: the STEP file then says
-                    # "Body1", and the converter skips a body whose name doesn't match.
-                    for stored_body in items(isolated.bRepBodies):
-                        stored_body.name = str(body.name)
-                    component = isolated
-                options = manager.createSTEPExportOptions(path, component)
-                exported = manager.execute(options)
-                if not exported:
-                    raise Unsupported("base feature STEP export failed for the isolated component")
-            finally:
-                try:
-                    if base is not None:
-                        base.finishEdit()
-                finally:
-                    if temporary is not None:
-                        temporary.deleteMe()
-            with open(path, encoding="utf-8") as stream:
-                payloads.append({"name": str(body.name), "step_text": stream.read()})
+            alone = (len(component_bodies) == 1 and token(component_bodies[0]) == token(body)
+                     and not items(getattr(component, "occurrences", None)))
+            text = _step_text(manager, component, path) if alone else None
+            if text is None or _solids(text) != 1:
+                # A file without the solid comes from a component that is hidden in the design.
+                text = _isolated_step_text(manager, component.parentDesign, body, path)
+            payloads.append({"name": str(body.name), "step_text": text})
     return {"id": tid, "name": name, "kind": "base_step", "suppressed": suppressed,
             "step_bodies": payloads}
 

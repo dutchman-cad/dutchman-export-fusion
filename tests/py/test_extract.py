@@ -504,7 +504,7 @@ def test_base_step_payload_and_cleanup(tmp_path):
             return path
         def execute(self, path):
             with open(path, "w") as stream:
-                stream.write("ISO-10303-21;\nEND-ISO-10303-21;")
+                stream.write("ISO-10303-21;\n#1=MANIFOLD_SOLID_BREP('Imported',#2);\nEND-ISO-10303-21;")
             return True
     ctx = Context()
     ctx.step_directory = str(tmp_path)
@@ -2618,6 +2618,51 @@ def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch)
     assert [entry['name'] for entry in result['step_bodies']] == exported == ['First', 'Second']
     assert len(deleted) == 2
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('hidden, below, exports', [(True, [], ['whole', 'copy']), (False, ['child'], ['copy']),
+                                                    (False, [], ['whole'])])
+def test_a_stored_body_is_exported_alone(tmp_path, monkeypatch, hidden, below, exports):
+    # Fusion leaves a hidden component's shape out of the STEP file, and adds the parts below it.
+    import sys
+    from extract.features import extract_base
+    from extract.common import Context
+    seen, deleted = [], []
+
+    class Bodies(list):
+        def add(self, body, base):
+            self.append(body)
+
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            return path, component
+
+        def execute(self, options):
+            path, component = options
+            seen.append(component.label)
+            with open(path, 'w') as stream:
+                if component.label == 'copy' or not hidden:
+                    stream.write("#1=MANIFOLD_SOLID_BREP('%s',#2);" % component.bRepBodies[0].name)
+            return True
+
+    def new_component(matrix):
+        base = NS(startEdit=lambda: None, finishEdit=lambda: None)
+        part = NS(label='copy', bRepBodies=Bodies(), features=NS(baseFeatures=NS(add=lambda: base)))
+        return NS(component=part, deleteMe=lambda: deleted.append(part))
+    core = NS(Matrix3D=NS(create=lambda: None))
+    fusion = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=lambda body: NS(name='Body1'))))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    body = NS(name='Cover')
+    design = NS(exportManager=Manager(), rootComponent=NS(occurrences=NS(addNewComponent=new_component)))
+    component = NS(label='whole', bRepBodies=[body], occurrences=below, parentDesign=design)
+    ctx = Context()
+    ctx.step_directory = str(tmp_path)
+    result = extract_base(NS(bodies=[body], parentComponent=component), 't1', 'Stored', False, ctx)
+    assert seen == exports
+    assert len(deleted) == exports.count('copy')
+    assert result['step_bodies'] == [dict(name='Cover', step_text="#1=MANIFOLD_SOLID_BREP('Cover',#2);")]
 
 
 @pytest.mark.parametrize("heal", [True, False])
