@@ -194,7 +194,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not read_only:
                         _roll_after(tl, tobj, marker, "the bodies it makes")
                     entry["result_bodies"] = features.split_result_bodies(entity)
+                more_steps = entry.pop("_more_steps", [])
                 timeline.append(entry)
+                timeline.extend(more_steps)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
                 entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"

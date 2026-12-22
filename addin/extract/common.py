@@ -95,6 +95,9 @@ class Context:
         self.base_edge_refs = {}
         # Exported base flange entries, in timeline order.
         self.sheet_bases = []
+        # Fusion feature name -> the names of the steps it was split into, or None when a
+        # pattern can't name them.
+        self.split_steps = {}
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):

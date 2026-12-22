@@ -13,6 +13,7 @@ All notable changes to this project are listed here.
 - The copied list no longer starts with an invisible character on Windows.
 - Copy the export list on Windows when a body or feature name has a symbol, an emoji, or another character outside the Windows code page; the copy failed with "'charmap' codec can't encode characters".
 - Preserve mesh body names and hide hidden meshes in parts and assemblies using named OBJ imports.
+- Export a hole feature whose holes stop on a face at different depths as one hole step per depth, and a fillet that mixes variable and constant edge sets as one step per set. Sets that share a vertex, setback corners on a variable radius, blind counterbores with a drill tip, and to-object holes with an offset are refused by name.
 
 - Hide stored-geometry placements by occurrence path and name unnamed imported STEP solids so individual hidden bodies can be hidden.
 - Export extrudes whose profile is several flat faces in one plane. Holes and shared edges are kept. A curved face, or faces in different planes, are refused with that reason.

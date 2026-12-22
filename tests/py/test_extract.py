@@ -1155,6 +1155,120 @@ def test_variable_fillet_evaluated_endpoints():
     assert result['tangent_chain'] is False
 
 
+def _straight_edge(a, b, connected=()):
+    """An edge from `a` to `b` in cm. Fusion lists the edge itself in its tangent chain."""
+    edge = obj('BRepEdge', pointOnEdge=pt(*[(p + q) / 2 for p, q in zip(a, b)]),
+               startVertex=NS(geometry=pt(*a)), endVertex=NS(geometry=pt(*b)))
+    edge.tangentiallyConnectedEdges = [edge, *connected]
+    return edge
+
+
+def _variable_set(edge, start, end, **kw):
+    return obj('VariableRadiusFilletEdgeSet', edges=[edge], startRadius=fakes.param(start),
+               endRadius=fakes.param(end), **kw)
+
+
+def _constant_set(edges, radius, **kw):
+    return obj('ConstantRadiusFilletEdgeSet', edges=edges, radius=fakes.param(radius), **kw)
+
+
+def _fillet_model(sets, *after, **kw):
+    fillet = obj('FilletFeature', name='Round', edgeSets=sets, **{'isTangentChain': False, **kw})
+    entries = [fakes.timeline_object(fillet, 'Round')]
+    entries += [fakes.timeline_object(make(fillet), name) for name, make in after]
+    return extract_design(fakes.fake_app(), box_design(entries)[0])
+
+
+def test_variable_and_constant_fillet_sets_become_one_step_each():
+    # Two upright edges and one top edge of a block; no two of them meet.
+    model = _fillet_model([
+        _constant_set([_straight_edge((0, 0, 0), (0, 0, 1))], .3),
+        _variable_set(_straight_edge((4, 0, 0), (4, 0, 1)), .1, .2),
+        _variable_set(_straight_edge((4, 3, 1), (0, 3, 1)), .4, .25)])
+    assert model['timeline'][2:] == [
+        {'id': 't3', 'name': 'Round_s1', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
+         'edge_sets': [{'radius_mm': 3, 'edges': [{'point': [0, 0, 5]}]}]},
+        {'id': 't3_s2', 'name': 'Round_s2', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
+         'fillet_type': 'variable', 'radius2_mm': 2, 'start': [40, 0, 0],
+         'edge_sets': [{'radius_mm': 1, 'edges': [{'point': [40, 0, 5]}]}]},
+        {'id': 't3_s3', 'name': 'Round_s3', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
+         'fillet_type': 'variable', 'radius2_mm': 2.5, 'start': [40, 30, 10],
+         'edge_sets': [{'radius_mm': 4, 'edges': [{'point': [20, 30, 10]}]}]},
+    ]
+    validate(model)
+
+
+def test_split_fillet_set_keeps_its_tangent_chain():
+    tail = _straight_edge((0, 1, 1), (0, 2, 1))
+    model = _fillet_model([_constant_set([_straight_edge((0, 0, 1), (0, 1, 1), [tail])], .3),
+                           _variable_set(_straight_edge((4, 0, 0), (4, 0, 1)), .1, .2)], isTangentChain=True)
+    assert model['timeline'][2]['edge_sets'] == [
+        {'radius_mm': 3, 'edges': [{'point': [0, 5, 10]}, {'point': [0, 15, 10]}]}]
+
+
+def test_constant_fillet_sets_that_share_a_vertex_stay_one_step():
+    model = _fillet_model([_constant_set([_straight_edge((0, 0, 0), (0, 0, 1))], .3),
+                           _constant_set([_straight_edge((0, 0, 1), (4, 0, 1))], .2)])
+    assert [step['name'] for step in model['timeline'][2:]] == ['Round']
+    assert [s['radius_mm'] for s in model['timeline'][2]['edge_sets']] == [3, 2]
+
+
+def test_mirror_repeats_every_step_of_a_split_fillet():
+    plane = NS(geometry=NS(origin=pt(5, 0, 0), normal=pt(1, 0, 0)))
+    model = _fillet_model(
+        [_constant_set([_straight_edge((0, 0, 0), (0, 0, 1))], .3),
+         _variable_set(_straight_edge((4, 0, 0), (4, 0, 1)), .1, .2)],
+        ('Mirror', lambda seed: obj('MirrorFeature', mirrorPlane=plane, inputEntities=[seed])))
+    assert model['timeline'][-1]['features'] == ['Round_s1', 'Round_s2']
+
+
+def _refused_fillets():
+    upright, top = ((0, 0, 0), (0, 0, 1)), ((0, 0, 1), (4, 0, 1))
+    far = ((4, 3, 0), (4, 3, 1))
+    unread = _straight_edge(*upright)
+    del unread.tangentiallyConnectedEdges
+    no_vertex = _straight_edge(*upright)
+    no_vertex.endVertex = None
+    corner = NS(vertex=NS(geometry=pt(0, 0, 1)), distances=[.3])
+    setback = dict(isRollingBallCorner=False, setbackVertices=[corner])
+    return [
+        ('shared vertex', [_variable_set(_straight_edge(*upright), .1, .2),
+                           _constant_set([_straight_edge(*top)], .3)], {},
+         'fillet edge sets 1 and 2 share a vertex'),
+        ('shared by chain', [_constant_set([_straight_edge((0, 3, 0), (0, 3, 1), [_straight_edge(*top)])], .3),
+                             _variable_set(_straight_edge(*upright), .1, .2)], dict(isTangentChain=True),
+         'fillet edge sets 1 and 2 share a vertex'),
+        ('variable chain', [_variable_set(_straight_edge(*upright, [_straight_edge(*top)]), .1, .2),
+                            _constant_set([_straight_edge(*far)], .3)], dict(isTangentChain=True),
+         'VariableRadiusFilletEdgeSet 1: one oriented open edge required'),
+        ('unread chain', [_constant_set([unread], .3), _variable_set(_straight_edge(*far), .1, .2)],
+         dict(isTangentChain=True), "ConstantRadiusFilletEdgeSet 1: its tangent chain can't be read"),
+        ('unknown chain', [_constant_set([_straight_edge(*upright, [_straight_edge(*top)])], .3),
+                           _variable_set(_straight_edge(*far), .1, .2)], dict(isTangentChain=None),
+         "ConstantRadiusFilletEdgeSet 1: Fusion doesn't say whether it follows its tangent chain"),
+        ('unread vertex', [_constant_set([no_vertex], .3), _variable_set(_straight_edge(*far), .1, .2)], {},
+         "ConstantRadiusFilletEdgeSet 1: the vertices of its edges can't be read"),
+        ('setback, one set', [_variable_set(_straight_edge(*upright), .1, .2)], setback,
+         'VariableRadiusFilletEdgeSet: setback corner'),
+        ('setback, two sets', [_variable_set(_straight_edge(*upright), .1, .2),
+                               _constant_set([_straight_edge(*far)], .3)], setback,
+         'setback fillet: multiple radius sets'),
+        ('middle radius', [_variable_set(_straight_edge(*upright), .1, .2, midRadii=[fakes.param(.3)])], {},
+         'intermediate radius interpolation unavailable'),
+        ('chord', [_constant_set([_straight_edge(*upright)], .3, isChordLength=True),
+                   _constant_set([_straight_edge(*far)], .3)], {},
+         'chord-length fillet multiple edge sets'),
+    ]
+
+
+@pytest.mark.parametrize('sets,options,message', [pytest.param(*case[1:], id=case[0]) for case in _refused_fillets()])
+def test_fillet_sets_that_stay_refused(sets, options, message):
+    entry = _fillet_model(sets, **options)['timeline'][-1]
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'].startswith('FilletFeature Round: ')
+    assert message in entry['reason']
+
+
 def _chamfer_edge_set(kind, attrs, order, flipped=None):
     """A box's top edge, running along the top or the side face (`order`: 'top_first' or 'side_first').
 
