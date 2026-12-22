@@ -854,6 +854,10 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     }
     let mut params = json!({"name":need_str(item,"name","chamfer")?,
         "edges":edges,"distance":distance,"tangent_chain":false});
+    // As for a fillet: a point on edges of two bodies is refused without it.
+    if let Some(body) = str_of(item, "body") {
+        params["body"] = json!(body);
+    }
     let two = item.get("distance2_mm").is_some();
     let angle = item.get("angle_deg").is_some();
     if two || angle {
@@ -1384,7 +1388,8 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+/// `target` is the body the holes drill, when it can be named safely.
+fn emit_hole(item: &Value, target: Option<&str>, out: &mut Vec<Value>) -> Result<(), String> {
     let name = need_str(item, "name", "hole")?;
     let what = format!("hole {name}");
     if let Some(thread) = item.get("thread") {
@@ -1462,6 +1467,10 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             format!("{name}_{}", i + 1)
         };
         p.insert("name".into(), json!(hole_name));
+        // `solid.hole` takes a `body` too, but ignores it.
+        if let Some(body) = target {
+            p.insert("targets".into(), json!([body]));
+        }
         out.push(cmd("solid.hole", Value::Object(p)));
     }
     Ok(())
@@ -2511,6 +2520,15 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
 
     let mut sidecars = Vec::new();
+    let mut infos = Vec::new();
+    // A cut can split a body, and its name then stands for one half. SolidCraft leaves out a
+    // hole that isn't in the body it is told to drill, without a word, so a hole names its
+    // body only in a part that ends with one.
+    let one_solid = arr_of(model, "bodies")
+        .iter()
+        .filter(|body| str_of(body, "kind") != Some("mesh"))
+        .count()
+        == 1;
     let timeline = arr_of(model, "timeline");
     let renamed = renamed_sketches(timeline);
     for (index, item) in timeline.iter().enumerate() {
@@ -2887,7 +2905,15 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 "loft" | "rib" | "web" => emit_loft_wall(item, &sketches, &mut commands)?,
                 "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
-                "hole" => emit_hole(item, &mut commands)?,
+                "hole" => {
+                    let body = str_of(item, "body");
+                    let target = body.filter(|body| one_solid && named_bodies.contains(*body));
+                    emit_hole(item, target, &mut commands)?;
+                    // Not a warning: one would leave a linked part of an assembly empty.
+                    if let (Some(body), None) = (body, target) {
+                        infos.push(format!("hole {name}: its body {body} could not be named in SolidCraft, which drills the first body it finds at the hole's place; check this hole"));
+                    }
+                }
                 // Sketches carry evaluated frames; no standalone plane command is needed.
                 "construction_plane" => {
                     need_val(item, "plane", "construction plane")?;
@@ -3028,7 +3054,6 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             }
         }
     }
-    let mut infos = Vec::new();
     let features = if !unnamed_hidden.is_empty() && all_hidden(model) {
         name_body_features(&mut commands, "")
     } else {
@@ -3533,5 +3558,111 @@ mod extent_offset_tests {
             .unwrap();
             assert_eq!(commands[0]["params"]["to_offset"], json!(offset));
         }
+    }
+}
+
+#[cfg(test)]
+mod picked_body_tests {
+    use super::*;
+
+    fn part(item: Value, bodies: &[&str]) -> Value {
+        let mut part: Value =
+            serde_json::from_str(include_str!("../../../tests/models/box_hole.json")).unwrap();
+        let timeline = part["timeline"].as_array_mut().unwrap();
+        timeline.retain(|item| item["kind"] != "hole");
+        for item in timeline.iter_mut().filter(|item| item["kind"] == "extrude") {
+            item["body_name"] = json!("Body1");
+        }
+        timeline.push(item);
+        part["bodies"] = bodies
+            .iter()
+            .map(|name| {
+                json!({"name": name, "volume_mm3": 1.0, "area_mm2": 6.0,
+                    "center_of_mass_mm": [0.0, 0.0, 0.0]})
+            })
+            .collect();
+        part
+    }
+
+    fn hole(body: Option<&str>) -> Value {
+        let mut hole = json!({"kind": "hole", "name": "Hole1", "hole_type": "simple",
+            "positions": [[5.0, 5.0, 10.0]], "direction": [0.0, 0.0, -1.0], "diameter_mm": 3.0,
+            "extent": {"type": "through_all"}});
+        if let Some(body) = body {
+            hole["body"] = json!(body);
+        }
+        hole
+    }
+
+    fn params(emitted: &Emitted, command: &str) -> Value {
+        arr_of(&emitted.script, "commands")
+            .iter()
+            .find(|c| c["command"] == command)
+            .unwrap()["params"]
+            .clone()
+    }
+
+    #[test]
+    fn a_hole_drills_the_body_it_names() {
+        let emitted = emit(&part(hole(Some("Body1")), &["Body1"])).unwrap();
+        let params = params(&emitted, "solid.hole");
+        assert_eq!(params["targets"], json!(["Body1"]));
+        // SolidCraft accepts `body` here and drills another body all the same.
+        assert!(params.get("body").is_none());
+        assert!(emitted.warnings.is_empty() && emitted.infos.is_empty());
+    }
+
+    #[test]
+    fn a_hole_whose_body_is_not_certain_is_named_in_the_report() {
+        for (body, bodies) in [
+            // A split can leave the name with one half.
+            ("Body1", &["Body1", "Body2"][..]),
+            // No command made this body under its name.
+            ("Body7", &["Body1"][..]),
+        ] {
+            let emitted = emit(&part(hole(Some(body)), bodies)).unwrap();
+            assert!(params(&emitted, "solid.hole").get("targets").is_none());
+            assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+            assert_eq!(emitted.infos.len(), 1, "{:?}", emitted.infos);
+            assert!(emitted.infos[0].contains(body), "{:?}", emitted.infos);
+        }
+    }
+
+    #[test]
+    fn a_hole_without_a_body_stays_as_it_was() {
+        let emitted = emit(&part(hole(None), &["Body1", "Body2"])).unwrap();
+        assert!(params(&emitted, "solid.hole").get("targets").is_none());
+        assert!(emitted.warnings.is_empty() && emitted.infos.is_empty());
+    }
+
+    #[test]
+    fn a_chamfer_names_the_body_of_its_edges() {
+        let mut chamfer = json!({"kind": "chamfer", "name": "Chamfer1", "distance_mm": 1.0,
+            "edges": [[0.0, 0.0, 5.0]]});
+        let emitted = emit(&part(chamfer.clone(), &["Body1"])).unwrap();
+        assert!(params(&emitted, "solid.chamfer").get("body").is_none());
+        chamfer["body"] = json!("Body1");
+        let emitted = emit(&part(chamfer, &["Body1"])).unwrap();
+        assert_eq!(params(&emitted, "solid.chamfer")["body"], "Body1");
+    }
+
+    #[test]
+    fn a_hole_in_an_assembly_names_the_body_of_its_component() {
+        let mut model: Value =
+            serde_json::from_str(include_str!("../../../tests/models/assembly_hole.json")).unwrap();
+        let drilled = &mut model["assembly"]["documents"]["drilled"];
+        for item in drilled["timeline"].as_array_mut().unwrap() {
+            if item["kind"] == "hole" {
+                item["body"] = json!("Body1");
+            }
+        }
+        // A linked part with a warning would be left empty.
+        drilled["source"]["linked"] = json!(true);
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        assert_eq!(
+            params(&emitted, "solid.hole")["targets"],
+            json!(["Body1 (drilled)"])
+        );
     }
 }

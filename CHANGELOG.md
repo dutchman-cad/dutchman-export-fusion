@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- A model can state the body that a hole drills and the body whose edges a chamfer selects, as it already could for a fillet. The script then names that body. When a hole's body can't be named safely, the export says so.
 - Drill each hole in its own part of an assembly. Parts are built at the same place before they are moved, and a hole in a later part could go into an earlier one, without a warning. The export now names the hole's body. When that body isn't known, for example in a part with several bodies, the finished parts wait out of the way while this one is built. The same goes for fillets and chamfers, which could stop the whole design.
 - Check before each release that exported designs rebuild in SolidCraft. The new check counts the steps that were rebuilt, left out with a reason, or lost, and fails when a step is lost or a body differs from Fusion.
 - Finish the export of large assemblies. It could stop at the end with "Export changed the design" when Fusion measured the area of some bodies very slightly differently after the timeline moved.

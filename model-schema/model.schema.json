@@ -1304,6 +1304,11 @@
         "edges"
       ],
       "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The body whose edges the points select."
+        },
         "kind": {
           "const": "chamfer"
         },
@@ -1366,6 +1371,11 @@
     },
     "hole": {
       "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The body the hole drills, by the name the feature that made it gives. Without it, SolidCraft drills the first body it finds at the position."
+        },
         "kind": {
           "const": "hole"
         },
