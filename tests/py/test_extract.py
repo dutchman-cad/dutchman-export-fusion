@@ -3134,7 +3134,7 @@ def test_a_suppressed_item_without_shape_loses_nothing(kind):
     assert model["warnings"] == [f"Info: Item1: suppressed {kind} skipped"]
 
 
-@pytest.mark.parametrize("kind", ["SomeNewFeature", "CopyPasteBody", "CutPasteBody", "Feature"])
+@pytest.mark.parametrize("kind", ["SomeNewFeature", "Feature"])
 def test_an_unknown_type_still_falls_back_to_stored_shape(monkeypatch, kind):
     from extract import features
 
@@ -3148,3 +3148,173 @@ def test_an_unknown_type_still_falls_back_to_stored_shape(monkeypatch, kind):
     assert [t["id"] for t in model["timeline"]] == ["stored1"]
     assert any("Odd1" in w and "kept as stored geometry" in w for w in model["warnings"])
     assert not any("Group1" in w and "stored geometry" in w for w in model["warnings"])
+
+
+def copied_body_design(later=(), source_attrs=(), copy_attrs=()):
+    """The 40 x 30 x 10 mm box, pasted in place as Body2, then the given steps."""
+    design, _ = box_design()
+    component = design.allComponents[0]
+    props = NS(volume=12.0, area=38.0, centerOfMass=pt(2, 1.5, 0.5))
+
+    def body(name, attrs):
+        return obj("BRepBody", **{**dict(name=name, isSolid=True, faces=[NS()] * 6, physicalProperties=props,
+                                         parentComponent=component), **dict(attrs)})
+    source, copied = body("Body1", source_attrs), body("Body2", copy_attrs)
+    component.bRepBodies = [source, copied]
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    entries[1].entity.bodies = [source]
+    # Fusion gives the step's own body only once the timeline stands after it.
+    feature = type("Copy", (), {
+        "objectType": "adsk::fusion::CopyPasteBody", "parentComponent": component, "sourceBody": [source],
+        "bodies": property(lambda self: [copied] if design.timeline.markerPosition >= 3 else [])})()
+    for step in later:
+        step.parentComponent = component
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(feature, "CopyPasteBody1")] + [
+        fakes.timeline_object(step, f"Later{i + 1}") for i, step in enumerate(later)])
+    return design
+
+
+def copied_edge(body):
+    return obj("BRepEdge", pointOnEdge=pt(4, 3, 0.5), body=NS(name=body))
+
+
+def copied_fillet(*bodies):
+    return obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet", radius=fakes.param(0.2),
+                                              edges=[copied_edge(b) for b in bodies])])
+
+
+def copied_cut(targets):
+    sketch = fakes.box_sketch("sk2", 1.0, 1.0)
+    sketch.name = "Sketch2"
+    return obj("ExtrudeFeature", profile=fakes.profile_for(sketch), operation=1, hasTwoExtents=False,
+               extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1.0)),
+               taperAngle=fakes.param(0.0), participantBodies=[obj("BRepBody", name=t) for t in targets])
+
+
+def test_copied_body_is_a_second_instance_in_place():
+    model = extract_design(fakes.fake_app(), copied_body_design())
+    assert [t["kind"] for t in model["timeline"]] == ["sketch", "extrude", "rectangular_pattern"]
+    assert model["timeline"][-1]["parameters"] == {
+        "bodies": ["Body1"], "join": False, "dir1": [1, 0, 0], "count1": 2,
+        "distance1": "count_spacing", "spacing1": 0, "name": "CopyPasteBody1", "body_name": "Body2"}
+    assert [b["name"] for b in model["bodies"]] == ["Body1", "Body2"]
+    assert model["warnings"] == []
+    validate(model)
+
+
+def test_cut_on_the_copy_only_names_the_copy():
+    model = extract_design(fakes.fake_app(), copied_body_design([copied_cut(["Body2"])]))
+    assert [t["kind"] for t in model["timeline"]] == ["sketch", "extrude", "rectangular_pattern", "sketch", "extrude"]
+    copied, cut = model["timeline"][2], model["timeline"][-1]
+    assert copied["parameters"]["body_name"] == "Body2"
+    assert cut["operation"] == "cut"
+    assert cut["targets"] == ["Body2"]
+    validate(model)
+
+
+@pytest.mark.parametrize("body", ["Body1", "Body2"])
+def test_fillet_after_a_copied_body_names_its_body(body):
+    model = extract_design(fakes.fake_app(), copied_body_design([copied_fillet(body)]))
+    fillet = model["timeline"][-1]
+    assert fillet["kind"] == "fillet" and fillet["body"] == body
+    assert fillet["edge_sets"][0]["edges"] == [{"point": [40, 30, 5]}]
+    validate(model)
+
+
+def copied_draft(body):
+    return obj("DraftFeature", isNeutralPlane=True, angle=fakes.param(math.pi / 60),
+               neutralPlane=NS(geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1))),
+               pullDirection=pt(0, 0, 1),
+               faces=[obj("BRepFace", pointOnFace=pt(4, 1.5, 0.5), body=NS(name=body))])
+
+
+def test_draft_after_a_copied_body_names_its_body():
+    model = extract_design(fakes.fake_app(), copied_body_design([copied_draft("Body2")]))
+    assert model["timeline"][-1]["parameters"]["body"] == "Body2"
+    validate(model)
+
+
+def copied_chamfer():
+    return obj("ChamferFeature", edgeSets=[obj("EqualDistanceChamferEdgeSet", distance=fakes.param(0.1),
+                                               edges=[copied_edge("Body2")])])
+
+
+def copied_offset():
+    return obj("OffsetFacesFeature", distance=fakes.param(0.2),
+               faces=[obj("BRepFace", pointOnFace=pt(2, 1.5, 1), body=NS(name="Body2"))])
+
+
+@pytest.mark.parametrize("step, reason", [
+    (copied_chamfer, "which body this chamfer step picks"),
+    (copied_offset, "which body this offset_faces step picks"),
+    (lambda: copied_fillet("Body1", "Body2"), "picks must be on one body"),
+    (lambda: copied_fillet("Other"), "picks must be on one body"),
+    (lambda: copied_cut([]), "must be stated by name"),
+])
+def test_steps_that_cannot_name_the_copied_body_are_refused(step, reason):
+    model = extract_design(fakes.fake_app(), copied_body_design([step()]))
+    refusals = [w for w in model["warnings"] if w.startswith("Later1: ")]
+    assert len(refusals) == 1 and reason in refusals[0]
+    assert not any(w.startswith("CopyPasteBody1: ") for w in model["warnings"])
+
+
+def test_a_point_is_enough_once_only_one_body_is_left():
+    design = copied_body_design([copied_chamfer()])
+    component = design.allComponents[0]
+    both = component.bRepBodies
+    # The source is removed before the chamfer: only the copy is left there.
+    remove = obj("RemoveFeature", bodies=[both[0]], parentComponent=component)
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    entries.insert(3, fakes.timeline_object(remove, "Remove1"))
+    design.timeline = fakes.Timeline(entries)
+
+    class Rolled:
+        name = "Component"
+        bRepBodies = property(lambda self: both if design.timeline.markerPosition < 4 else both[1:])
+    rolled = Rolled()
+    design.allComponents = [rolled]
+    for entry in entries:
+        entry.entity.parentComponent = rolled
+    both[0].parentComponent = both[1].parentComponent = rolled
+    model = extract_design(fakes.fake_app(), design)
+    assert [t["kind"] for t in model["timeline"]] == [
+        "sketch", "extrude", "rectangular_pattern", "remove", "chamfer"]
+
+
+@pytest.mark.parametrize("source_attrs, copy_attrs, reason", [
+    ({}, {"faces": [NS()] * 5}, "faces and volume"),
+    ({}, {"physicalProperties": NS(volume=11.9, area=38.0, centerOfMass=pt(2, 1.5, 0.5))}, "faces and volume"),
+    ({}, {"physicalProperties": NS(volume=12.0, area=38.0, centerOfMass=pt(3, 1.5, 0.5))}, "in the place"),
+    ({}, {"isSolid": False}, "only solid bodies"),
+    ({}, {"name": "Body1"}, "exactly one body"),
+    ({}, {"name": ""}, "no readable name"),
+    ({"parentComponent": None}, {}, "component of the source"),
+])
+def test_unsettled_copied_bodies_are_refused(source_attrs, copy_attrs, reason):
+    model = extract_design(fakes.fake_app(), copied_body_design(source_attrs=source_attrs, copy_attrs=copy_attrs))
+    assert any(w.startswith("CopyPasteBody1: ") and reason in w for w in model["warnings"])
+
+
+def test_copy_of_a_body_no_step_names_is_refused():
+    design = copied_body_design()
+    design.timeline.item(1).entity.bodies = []
+    model = extract_design(fakes.fake_app(), design)
+    assert any("no exported step names its source body Body1" in w for w in model["warnings"])
+
+
+def test_cut_paste_body_is_refused_by_name():
+    design, _ = box_design([fakes.timeline_object(obj("CutPasteBody"), "CutPasteBody1")])
+    entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert entry["reason"] == "CutPasteBody CutPasteBody1: a cut and pasted body is not supported yet"
+
+
+def test_copied_body_history_does_not_also_store_the_finished_shape(monkeypatch):
+    from extract import features
+
+    def unexpected_store(*args, **kwargs):
+        pytest.fail("a copied body with editable history must not also store its finished shape")
+    monkeypatch.setattr(features, "extract_base", unexpected_store)
+    model = extract_design(fakes.fake_app(), copied_body_design())
+    assert [step["kind"] for step in model["timeline"]] == ["sketch", "extrude", "rectangular_pattern"]
+    assert model["warnings"] == []

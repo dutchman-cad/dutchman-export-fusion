@@ -162,6 +162,10 @@ Read from the timeline, in order:
   an offset from the target, a target that isn't a plane square to the hole, a hole that doesn't start before its
   target, and a blind counterbore with a drill tip under 180 degrees. A through counterbore leaves the drill tip
   out, because it has no bottom.
+- **Copied body**: a body pasted in place, from the same component or, as a stored body, from another one.
+  Later chamfers, holes, shells, offset faces, cosmetic threads, and deleted faces are refused by name while
+  a point can't tell the copy from its source, and so are cut and pasted bodies
+  ([details](docs/fusion-copied-bodies.md)).
 - **Parameters**: user and model parameters with expression, value, and unit.
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 

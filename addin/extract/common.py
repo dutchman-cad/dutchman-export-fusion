@@ -119,6 +119,12 @@ class Context:
         # pattern can't name them.
         self.split_steps = {}
 
+
+        # Set once a copied body stands in the place of its source: "same component" or "other component".
+        self.body_copies = None
+        # Bodies the exported steps so far have named.
+        self.named_bodies = set()
+
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):
             if candidate is None:
