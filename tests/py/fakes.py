@@ -126,3 +126,30 @@ def component_document(components, file_id=None, name="Untitled"):
     for component in components:
         component.parentDesign = design
     return design
+
+
+def matrix(rows):
+    """A Matrix3D from its first three rows; lengths are in cm."""
+    cells = [list(row) for row in rows] + [[0, 0, 0, 1]]
+    return NS(getCell=lambda row, column: cells[row][column])
+
+
+def shift(x, y=0.0, z=0.0):
+    return matrix([[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z]])
+
+
+def pattern_elements(transforms):
+    return [NS(isSuppressed=False, transform=t) for t in transforms]
+
+
+def face(kind, area, center):
+    """A BRepFace with the values that place it: its surface type, area (cm2), and centroid (cm)."""
+    return obj("BRepFace", geometry=obj(kind), area=area, centroid=pt(*center))
+
+
+class ChangingFeature(NS):
+    """A feature whose faces depend on where the timeline marker is, as in Fusion."""
+
+    @property
+    def faces(self):
+        return self.faces_at(self.timeline.markerPosition)

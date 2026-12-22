@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export patterns of complete feature faces, along edges, and with an odd symmetric count when their instances prove the result; refuse unproven or suppressed patterns by name.
 - Build designs with several extrudes from model faces. Our helper sketches all had the same name, and SolidCraft stopped the whole design at the second one.
 - Keep the finished shape of a part that is hidden, has other parts below it, or has a closed inner void. It came over empty.
 - Put a joint's axis in the right direction when its parts are turned. A hinge, slider, or other moving joint between two parts turned the same way could come out with a wrong axis, without a warning.
