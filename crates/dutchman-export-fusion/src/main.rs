@@ -85,7 +85,7 @@ fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
     let mut model = read_json(model_path)?;
     let mut emitted = solidcraft_emit::emit(&model)?;
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
-        let unnamed = edge_bodies::name(commands);
+        let unnamed = edge_bodies::name(commands, &emitted.single_body_parts);
         emitted.warnings.extend(unnamed);
     }
     let parent = output.parent().unwrap_or_else(|| Path::new("."));

@@ -10,9 +10,13 @@ use serde_json::{json, Value};
 /// with a known name. A feature that can make a second body, or rename one, ends that for
 /// the rest of the part. A script for a single part stays as it is.
 ///
+/// `single` lists the components that end with one body. Only their holes get a name: a cut
+/// can split a part, and the old name then stands for one half. A hole in the other half
+/// would silently be left out.
+///
 /// Returns a warning for each hole whose body isn't known, unless it is in the first part
 /// that has one: nothing else stands there yet.
-pub fn name(commands: &mut [Value]) -> Vec<String> {
+pub fn name(commands: &mut [Value], single: &[String]) -> Vec<String> {
     // `None` until the first component: a single part's script creates none.
     let mut part: Option<Part> = None;
     let mut warnings = Vec::new();
@@ -22,7 +26,11 @@ pub fn name(commands: &mut [Value]) -> Vec<String> {
     for command in commands {
         let kind = command["command"].as_str().unwrap_or("").to_string();
         if kind == "component.create" {
-            part = Some(Part::default());
+            let component = command["params"]["name"].as_str();
+            part = Some(Part {
+                single: single.iter().any(|name| Some(name.as_str()) == component),
+                ..Part::default()
+            });
             others = bodies;
         } else if let Some(part) = &mut part {
             part.read(&kind, command);
@@ -49,6 +57,7 @@ fn makes_a_body(kind: &str) -> bool {
 struct Part {
     body: Option<String>,
     uncertain: bool,
+    single: bool,
 }
 
 impl Part {
@@ -62,8 +71,9 @@ impl Part {
             }
             // `solid.hole` takes a `body` too, but ignores it.
             "solid.hole" => {
-                let named = command["params"].get("targets").is_some();
-                if let Some(body) = self.body.as_ref().filter(|_| !self.uncertain && !named) {
+                let known =
+                    self.single && !self.uncertain && command["params"].get("targets").is_none();
+                if let Some(body) = self.body.as_ref().filter(|_| known) {
                     command["params"]["targets"] = json!([body]);
                 }
             }
@@ -120,7 +130,7 @@ mod tests {
     }
 
     fn fillet_bodies(mut commands: Vec<Value>) -> Vec<Value> {
-        name(&mut commands);
+        name(&mut commands, &[]);
         commands
             .iter()
             .filter(|c| c["command"] == "solid.fillet")
@@ -163,8 +173,12 @@ mod tests {
         let script = vec![extrude(Some("Body1")), fillet()];
         assert_eq!(fillet_bodies(script), [Value::Null]);
         let mut script = vec![extrude(Some("Body1")), hole()];
-        assert!(name(&mut script).is_empty());
+        assert!(name(&mut script, &both()).is_empty());
         assert_eq!(script[1], hole());
+    }
+
+    fn both() -> [String; 2] {
+        ["first".into(), "second".into()]
     }
 
     fn hole() -> Value {
@@ -180,10 +194,31 @@ mod tests {
             extrude(Some("Body1 (second)")),
             hole(),
         ];
-        assert!(name(&mut script).is_empty());
+        assert!(name(&mut script, &both()).is_empty());
         assert_eq!(script[4]["params"]["targets"], json!(["Body1 (second)"]));
         // SolidCraft accepts `body` here and drills the wrong part all the same.
         assert!(script[4]["params"].get("body").is_none());
+    }
+
+    #[test]
+    fn a_part_that_a_cut_split_gets_no_guess() {
+        // A slot leaves two halves. The first body's name stands for only one of them, and
+        // SolidCraft leaves out a hole that isn't in the named body, without a word.
+        let slot = json!({"command": "solid.extrude", "params": {"operation": "cut"}});
+        let mut script = vec![
+            create("first"),
+            extrude(Some("Body1 (first)")),
+            create("second"),
+            extrude(Some("Body1 (second)")),
+            slot,
+            hole(),
+        ];
+        let warnings = name(&mut script, &["first".into()]);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(script[5], hole());
+        // The same cut without a split: the part still ends with one body.
+        assert!(name(&mut script, &both()).is_empty());
+        assert_eq!(script[5]["params"]["targets"], json!(["Body1 (second)"]));
     }
 
     #[test]
@@ -192,10 +227,10 @@ mod tests {
         // Nothing else stands there while the first part is built.
         let mut script = part("first");
         script.push(hole());
-        assert!(name(&mut script).is_empty());
+        assert!(name(&mut script, &both()).is_empty());
         script.extend(part("second"));
         script.push(hole());
-        let warnings = name(&mut script);
+        let warnings = name(&mut script, &both());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].starts_with("hole Hole1: "), "{warnings:?}");
         assert!(script
