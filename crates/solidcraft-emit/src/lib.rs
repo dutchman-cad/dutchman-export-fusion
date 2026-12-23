@@ -2843,45 +2843,45 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
 
 /// Timeline items with a sketch whose name is already taken, with a free one in its place. That
 /// includes the sketches inside a stored wire. SolidCraft refuses the whole script at a second
-/// feature of the same name, and features address a sketch by its id.
+/// feature of the same name, and features address a sketch by its id. Only the items that change
+/// are copied: the others can hold hundreds of megabytes of stored geometry.
 fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
-    fn sketch_names(item: &mut Value) -> Vec<&mut Value> {
+    /// The sketch names in an item, each with its JSON pointer.
+    fn sketch_names(item: &Value) -> Vec<(String, &str)> {
         match str_of(item, "kind") {
-            Some("sketch") => item.get_mut("name").into_iter().collect(),
-            Some("base_wire") => item
-                .get_mut("sketches")
-                .and_then(Value::as_array_mut)
+            Some("sketch") => str_of(item, "name")
+                .map(|name| ("/name".to_owned(), name))
                 .into_iter()
-                .flatten()
-                .filter_map(|sketch| sketch.get_mut("name"))
+                .collect(),
+            Some("base_wire") => arr_of(item, "sketches")
+                .iter()
+                .enumerate()
+                .filter_map(|(at, sketch)| {
+                    Some((format!("/sketches/{at}/name"), str_of(sketch, "name")?))
+                })
                 .collect(),
             _ => Vec::new(),
         }
     }
-    let mut items = timeline.to_vec();
     // Names given so far. The other features keep theirs, so those come first.
-    let mut given: HashSet<String> = items
+    let mut given: HashSet<&str> = timeline
         .iter()
         .filter(|item| !matches!(str_of(item, "kind"), Some("sketch" | "base_wire")))
-        .filter_map(|item| str_of(item, "name").map(str::to_owned))
+        .filter_map(|item| str_of(item, "name"))
         .collect();
     // A new name must not be one that a later sketch has of its own either.
-    let mut reserved = given.clone();
-    for item in &mut items {
+    let mut reserved: HashSet<String> = given.iter().map(|&name| name.to_owned()).collect();
+    for item in timeline {
         reserved.extend(
             sketch_names(item)
-                .iter()
-                .filter_map(|name| name.as_str().map(str::to_owned)),
+                .into_iter()
+                .map(|(_, name)| name.to_owned()),
         );
     }
-    let mut renamed = HashMap::new();
-    for (index, mut item) in items.into_iter().enumerate() {
-        let mut changed = false;
-        for slot in sketch_names(&mut item) {
-            let Some(base) = slot.as_str().map(str::to_owned) else {
-                continue;
-            };
-            if given.insert(base.clone()) {
+    let mut renamed: HashMap<usize, Value> = HashMap::new();
+    for (index, item) in timeline.iter().enumerate() {
+        for (pointer, base) in sketch_names(item) {
+            if given.insert(base) {
                 continue;
             }
             let mut number = 2;
@@ -2890,11 +2890,10 @@ fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
                 number += 1;
                 name = format!("{base} {number}");
             }
-            *slot = json!(name);
-            changed = true;
-        }
-        if changed {
-            renamed.insert(index, item);
+            let copy = renamed.entry(index).or_insert_with(|| item.clone());
+            if let Some(slot) = copy.pointer_mut(&pointer) {
+                *slot = json!(name);
+            }
         }
     }
     renamed
