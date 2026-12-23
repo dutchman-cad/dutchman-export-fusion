@@ -2301,10 +2301,51 @@ def extract_copy_body(feature, tid, name, suppressed, ctx):
                           "may have changed since the step")
     sources = items(getattr(feature, "sourceBody", None))
     copies = items(getattr(feature, "bodies", None))
-    if len(sources) != 1 or len(copies) != 1:
-        raise Unsupported(f"one source body and one new body are required, but Fusion gives "
+    if len(sources) != len(copies) or not sources:
+        raise Unsupported(f"one new body for each source body is required, but Fusion gives "
                           f"{len(sources)} and {len(copies)}")
-    source, copied = sources[0], copies[0]
+    if len(sources) == 1:
+        return _copy_one(feature, sources[0], copies[0], tid, name, suppressed, ctx)
+    steps = [(f"s{n}", _copy_one(feature, source, copied, tid, f"{name}_s{n}", suppressed, ctx))
+             for n, (source, copied) in enumerate(_pair_copies(sources, copies), 1)]
+    fields = [(suffix, {key: value for key, value in step.items() if key not in ("id", "name")})
+              for suffix, step in steps]
+    return _split_steps({"id": tid, "name": name}, fields, ctx)
+
+
+def _copy_shape(body):
+    """What must agree between a body and its copy in place: faces, volume, area, center of mass,
+    and box."""
+    from .bodies import _properties
+    try:
+        properties, box = _properties(body), body.boundingBox
+        return (len(items(body.faces)), float(properties.volume), float(properties.area),
+                [*units.point3_mm(properties.centerOfMass), *units.point3_mm(box.minPoint),
+                 *units.point3_mm(box.maxPoint)])
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        raise Unsupported("the geometry of a source or new body can't be read, "
+                          "so they can't be paired") from exc
+
+
+def _pair_copies(sources, copies):
+    """Each source with its copy, when the geometry allows only one pairing."""
+    shapes = [_copy_shape(body) for body in sources]
+    pairs, taken = [], set()
+    for copied in copies:
+        faces, volume, area, places = _copy_shape(copied)
+        fits = [i for i, (f, v, a, at) in enumerate(shapes)
+                if f == faces and math.isclose(v, volume, rel_tol=1e-6) and math.isclose(a, area, rel_tol=1e-6)
+                and all(abs(x - y) <= 1e-3 for x, y in zip(at, places))]
+        if len(fits) != 1 or fits[0] in taken:
+            raise Unsupported(f"geometry doesn't tell which source body {getattr(copied, 'name', '')} copies"
+                              if fits else
+                              f"no source body has the geometry of {getattr(copied, 'name', '')}")
+        taken.add(fits[0])
+        pairs.append((sources[fits[0]], copied))
+    return pairs
+
+
+def _copy_one(feature, source, copied, tid, name, suppressed, ctx):
     if any(type_name(b) != "BRepBody" or getattr(b, "isSolid", None) is not True for b in (source, copied)):
         raise Unsupported("only solid bodies are supported")
     if not getattr(source, "name", None) or not getattr(copied, "name", None):

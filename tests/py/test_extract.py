@@ -3789,3 +3789,61 @@ def test_chamfer_sets_that_may_change_each_other_stay_out(second, reason):
         [fakes.timeline_object(_two_set_chamfer(second), 'Chamfer1')]))
     [entry] = model['timeline']
     assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+def _two_body_paste(second_copy_x=8.0, second_source_x=8.0, second_copy_volume=6.0):
+    """Two bodies made by the extrude, both pasted in place in one step."""
+    design, _ = box_design()
+    component = design.allComponents[0]
+
+    def body(name, x, volume=12.0):
+        return obj("BRepBody", name=name, isSolid=True, faces=[NS()] * 6, parentComponent=component,
+                   physicalProperties=NS(volume=volume, area=38.0, centerOfMass=pt(x, 1.5, 0.5)),
+                   boundingBox=NS(minPoint=pt(x - 2, 0, 0), maxPoint=pt(x + 2, 3, 1)))
+    sources = [body("Body1", 2.0), body("Body2", second_source_x, 6.0)]
+    # Listed the other way around: only their geometry pairs them.
+    copies = [body("Body4", second_copy_x, second_copy_volume), body("Body3", 2.0)]
+    made = [(2, sources[0]), (2, sources[1]), (3, copies[1]), (3, copies[0])]
+
+    class Present:
+        def __iter__(self):
+            return iter([b for step, b in made if design.timeline.markerPosition >= step])
+
+        def __getitem__(self, index):
+            return made[index][1]
+    component.bRepBodies = Present()
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    entries[1].entity.bodies = sources
+    feature = type("Copy", (), {
+        "objectType": "adsk::fusion::CopyPasteBody", "parentComponent": component, "sourceBody": sources,
+        "bodies": property(lambda self: copies if design.timeline.markerPosition >= 3 else [])})()
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(feature, "Paste1")])
+    return design
+
+
+def test_a_paste_of_two_bodies_is_one_copy_step_for_each(monkeypatch):
+    # The fake extrude states one body; say it makes both.
+    monkeypatch.setattr(features, "named_bodies", lambda timeline: {"Body1", "Body2"})
+    model = extract_design(fakes.fake_app(), _two_body_paste())
+    steps = model["timeline"][2:]
+    assert [(s["name"], s["parameters"]["name"], s["parameters"]["bodies"], s["parameters"]["body_name"])
+            for s in steps] == [("Paste1_s1", "Paste1_s1", ["Body2"], "Body4"),
+                                ("Paste1_s2", "Paste1_s2", ["Body1"], "Body3")]
+    assert steps[0]["id"] != steps[1]["id"] and not any("_copies" in s for s in steps)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"second_copy_volume": 7.0}, "no source body has the geometry of Body4"),
+    ({"second_copy_x": 8.1}, "no source body has the geometry of Body4"),
+    # Both sources are the same shape in the same place.
+    ({"second_source_x": 2.0, "second_copy_x": 2.0, "second_copy_volume": 12.0}, None),
+])
+def test_a_paste_that_geometry_cannot_pair_stays_out(monkeypatch, changes, reason):
+    monkeypatch.setattr(features, "named_bodies", lambda timeline: {"Body1", "Body2"})
+    design = _two_body_paste(**changes)
+    if reason is None:
+        first, second = design.timeline.item(1).entity.bodies
+        second.physicalProperties = first.physicalProperties
+        reason = "geometry doesn't tell which source body"
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][-1]["kind"] == "unsupported" and reason in model["timeline"][-1]["reason"]

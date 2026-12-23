@@ -268,9 +268,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     continue
                 if starts.moved:
                     rolled_after = False
-                copied = entry.pop("_copies", None)
-                if copied and copied not in features.named_bodies(timeline + ([start] if start else [])):
-                    raise features.Unsupported(f"no exported step names its source body {copied}")
+                for step in [entry, *entry.get("_more_steps", [])]:
+                    copied = step.pop("_copies", None)
+                    if copied and copied not in features.named_bodies(timeline + ([start] if start else [])):
+                        raise features.Unsupported(f"no exported step names its source body {copied}")
                 if start is not None:
                     timeline.append(start)
                 if ("body_name" in entry and not suppressed and operand is None

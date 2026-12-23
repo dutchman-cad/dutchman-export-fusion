@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a paste of several bodies as one copy step for each body, when each copy's geometry fits only one source. Bodies that can't be told apart stay as stored shape.
 - Export a chamfer with several equal-distance edge sets as one step for each set, when the edges prove that no set changes another. Sets that meet, or lie close together, stay as stored shape.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
