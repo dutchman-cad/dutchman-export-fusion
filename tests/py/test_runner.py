@@ -527,7 +527,7 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
         {'command': 'browser.visibility', 'params': {'items': ['body'], 'visible': False}},
     ], 'occurrence_visibility': {'placements': [0], 'fallback_start': 1,
                                  'fallback_end': 2, 'body_hides': []}}))
-    runs = []
+    runs, opened = [], []
 
     def fake(args, **kwargs):
         if args[1] == '--version':
@@ -537,8 +537,9 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
                       {'paths': {}} if supports_paths else {'items': {}}}}), stderr='')
         data = json.load(open(args[2]))
         runs.append(data['commands'])
+        opened.append(args[args.index('--in') + 1] if '--in' in args else None)
         with open(args[args.index('--save') + 1], 'w') as target:
-            target.write('design')
+            target.write('design %d' % len(runs))
         return NS(returncode=0, stdout='[{"occurrence":42}]', stderr='')
 
     path, message = runner.save_design(str(script), fake, {}, lambda name: '/cli', [])
@@ -546,8 +547,10 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
     if supports_paths:
         assert len(runs) == 2
         assert len(runs[0]) == 1
-        assert runs[1] == runs[0] + [{'command': 'browser.visibility',
-                                      'params': {'paths': [[42]], 'visible': False}}]
+        # The second run opens the design of the first one instead of building it again.
+        assert opened == [None, path]
+        assert runs[1] == [{'command': 'browser.visibility', 'params': {'paths': [[42]], 'visible': False}}]
+        assert open(path).read() == 'design 2'
     else:
         assert len(runs) == 1 and len(runs[0]) == 2
 
@@ -576,7 +579,7 @@ def test_a_hidden_body_of_a_copy_is_named_by_its_placement_and_never_costs_the_d
         return NS(returncode=0, stdout='[{"occurrence":1},{"occurrence":147}]', stderr='')
 
     path, message = runner.save_design(str(script), fake, {}, lambda name: '/cli', [])
-    assert [c['params']['items'] for c in runs[1][2:]] == [['Clip (Part)'], ['"Clip (Part)"@occ[147]']]
+    assert [c['params']['items'] for c in runs[1]] == [['Clip (Part)'], ['"Clip (Part)"@occ[147]']]
     if refuses:
         assert open(path).read() == 'build 1'
         assert 'hidden in Fusion are shown: error: no such body' in message

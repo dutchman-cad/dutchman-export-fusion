@@ -133,20 +133,21 @@ def ask_version(cli, runner=subprocess.run):
 
 
 def _save_hiding(cli, name, script, script_path, path, runner):
-    """Build a design with hidden placements. The first build tells the placements' ids and the second
-    one hides them, because opening a large saved design again just to hide a part takes minutes."""
+    """Build a design with hidden placements. The build tells the placements' ids; the saved design is
+    then opened to hide them. Its shapes are in it, so that takes seconds where a second build took as
+    long as the first."""
     folder = os.path.dirname(script_path)
     visibility = script["occurrence_visibility"]
     start, end = visibility["fallback_start"], visibility["fallback_end"]
     commands = script["commands"][:start] + script["commands"][end:]
 
-    def build(part, commands):
+    def run(part, commands, *options):
         part = script_path + part
         with open(part, "w", encoding="utf-8") as target:
             json.dump({"commands": commands}, target)
-        return _run([cli, "run", part, "--save", path, "--results", "--quiet"], runner, folder)
+        return _run([cli, "run", part, *options, "--quiet"], runner, folder)
 
-    done = build(".build.json", commands)
+    done = run(".build.json", commands, "--save", path, "--results")
     if done.returncode != 0 or not os.path.isfile(path):
         why = (done.stderr or "").strip().splitlines()
         return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
@@ -164,9 +165,12 @@ def _save_hiding(cli, name, script, script_path, path, runner):
         if visibility["placements"]:
             hides.append({"command": "browser.visibility", "params": {
                 "paths": [[occurrence(index)] for index in visibility["placements"]], "visible": False}})
+        if not hides:
+            return path, name + " built it."
         with open(path, "rb") as source:
             shown = source.read()
-        done = build(".visibility.json", commands + hides)
+        # Saved under the same name, because SolidCraft names the design after its file.
+        done = run(".visibility.json", hides, "--in", path, "--save", path)
         why = (done.stderr or "").strip().splitlines()[-1:] if done.returncode else []
         failed = done.returncode != 0
         if failed:
