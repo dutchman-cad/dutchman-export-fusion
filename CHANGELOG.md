@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep only the refused part of an assembly as a finished shape when other parts have the same name. Until now the exporter couldn't tell which part SolidCraft had stopped at, so the whole design wasn't built.
 - Export the color and transparency that an assembly gives a part linked from another design, such as a printed part that the assembly paints green. Until now only the linked design's own look was read, so such a part arrived in its material's gray.
 - Hide the sketches that Fusion hides, in every placement of a part. Until now SolidCraft showed every sketch that no extrude, revolve, or similar step uses, so hidden outlines floated beside the model.
 - Export an Emboss or Deboss of a sketch text on a flat face as an editable step. The letters keep their shape as outline curves, but they can't be edited as text, and the faces and volume in Fusion have to agree with the outlines, or the step is refused. It was refused before.

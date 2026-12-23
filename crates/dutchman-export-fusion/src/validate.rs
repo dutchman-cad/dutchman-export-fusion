@@ -15,6 +15,9 @@ pub const TOLERANCE: f64 = 1e-4;
 const BOX_TOLERANCE: f64 = 1e-3;
 const BOX_TOLERANCE_MM: f64 = 0.1;
 
+/// Where [`run`] puts the part of each component into the assembly it checks.
+const COMPONENTS: &str = "part_of_component";
+
 pub struct Report {
     pub ok: bool,
     pub json: Value,
@@ -170,10 +173,26 @@ fn only_part(model: &Value, matches: impl Fn(&str) -> bool) -> Option<&str> {
     found.next().is_none().then_some(key)
 }
 
+/// The part that a component of the script holds, as the writer of the script stated it.
+/// `matches` can fit the two components of a part that is also placed mirrored.
+fn stated_part(model: &Value, matches: impl Fn(&str) -> bool) -> Option<&str> {
+    let mut found = model["assembly"][COMPONENTS]
+        .as_object()?
+        .iter()
+        .filter(|(component, _)| matches(component))
+        .filter_map(|(_, part)| part.as_str());
+    let part = found.next()?;
+    found.all(|other| other == part).then_some(part)
+}
+
 /// The part a qualified name such as `Body1 (Block)` belongs to.
 fn part_of_name<'a>(model: &'a Value, name: &str) -> Option<&'a str> {
     if model.get("assembly").is_none() {
         return Some(SINGLE_PART);
+    }
+    let stated = stated_part(model, |component| name.contains(&format!("({component})")));
+    if stated.is_some() {
+        return stated;
     }
     only_part(model, |part| {
         name.contains(&format!("({part})")) || name.contains(&format!("({part} (mirrored))"))
@@ -198,6 +217,10 @@ fn part_of_step<'a>(model: &'a Value, script: &Value, step: usize) -> Option<&'a
         .rev()
         .find(|c| c["command"] == "component.create")?["params"]["name"]
         .as_str()?;
+    let stated = stated_part(model, |name| name == component);
+    if stated.is_some() {
+        return stated;
+    }
     only_part(model, |part| {
         component == part || component.strip_suffix(" (mirrored)") == Some(part)
     })
@@ -521,12 +544,24 @@ pub fn find_cli(explicit: Option<&Path>) -> String {
     }
 }
 
-/// Run `solidcraft-cli eval` on `script` and compare with `model`.
-pub fn run(model: &Path, script: &Path, cli: Option<&Path>) -> Result<Report, String> {
+/// Run `solidcraft-cli eval` on `script` and compare with `model`. `part_of_component` gives the
+/// part of each component of the script; it is empty for a script that is read from a file.
+pub fn run(
+    model: &Path,
+    script: &Path,
+    cli: Option<&Path>,
+    part_of_component: &BTreeMap<String, String>,
+) -> Result<Report, String> {
     let model_text = std::fs::read_to_string(model)
         .map_err(|e| format!("cannot read {}: {e}", model.display()))?;
-    let model_json: Value = serde_json::from_str(&model_text)
+    let mut model_json: Value = serde_json::from_str(&model_text)
         .map_err(|e| format!("{} is not valid JSON: {e}", model.display()))?;
+    if let Some(assembly) = model_json
+        .get_mut("assembly")
+        .and_then(Value::as_object_mut)
+    {
+        assembly.insert(COMPONENTS.to_string(), json!(part_of_component));
+    }
     let cli = find_cli(cli);
     // SolidCraft reads a script's stored-geometry STEP files relative to its
     // working folder, so run it from the script's folder.
@@ -782,6 +817,38 @@ mod tests {
             {"command": "solid.mirror", "params": {}},
         ]});
         assert_eq!(part_of_step(&model, &script, 2), Some("c1"));
+    }
+
+    #[test]
+    fn a_stopped_step_names_its_part_among_parts_of_the_same_name() {
+        let mut model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        let block = model["assembly"]["documents"]["c1"].clone();
+        model["assembly"]["documents"] = json!({"c1": block, "c2": block, "c3": block});
+        for key in ["c1", "c2", "c3"] {
+            model["assembly"]["documents"][key]["source"] = json!({"document": "Block"});
+        }
+        let script = json!({"commands": [
+            {"command": "component.create", "params": {"name": "Block"}},
+            {"command": "solid.extrude", "params": {}},
+            {"command": "component.create", "params": {"name": "Block (2)"}},
+            {"command": "face.delete", "params": {}},
+            {"command": "component.create", "params": {"name": "Block (mirrored)"}},
+            {"command": "solid.mirror", "params": {}},
+        ]});
+        // Only the names: three parts fit, so none is named.
+        assert_eq!(part_of_step(&model, &script, 2), None);
+        model["assembly"][COMPONENTS] =
+            json!({"Block": "c1", "Block (2)": "c2", "Block (mirrored)": "c1"});
+        assert_eq!(part_of_step(&model, &script, 2), Some("c1"));
+        assert_eq!(part_of_step(&model, &script, 4), Some("c2"));
+        assert_eq!(part_of_step(&model, &script, 6), Some("c1"));
+        assert_eq!(part_of_name(&model, "Body1 (Block (2))"), Some("c2"));
+        assert_eq!(part_of_name(&model, "\"Body1 (Block)\"@occ[7]"), Some("c1"));
+        let stderr = "error: step 4 (face.delete): invalid input: Delete Face";
+        assert_eq!(
+            failed(&model, &script, b"", stderr).json["parts"],
+            json!(["c2"])
+        );
     }
 
     #[test]

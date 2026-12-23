@@ -240,7 +240,7 @@ fn run_complete(
         }
         written = files;
         // The script is written, so the export goes on even if it can't be checked.
-        let report = validate::run(model_path, output, cli)
+        let report = validate::run(model_path, output, cli, &emitted.part_of_component)
             .unwrap_or_else(|problem| validate::not_run(&problem));
         if report.ok {
             break (emitted, report);
@@ -570,7 +570,8 @@ fn run() -> Result<ExitCode, String> {
             script,
             solidcraft_cli,
         } => {
-            let report = validate::run(&model, &script, solidcraft_cli.as_deref())?;
+            let report =
+                validate::run(&model, &script, solidcraft_cli.as_deref(), &BTreeMap::new())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report.json).map_err(|e| e.to_string())?

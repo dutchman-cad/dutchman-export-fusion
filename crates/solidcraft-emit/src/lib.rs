@@ -44,6 +44,9 @@ pub struct Emitted {
     pub stored: Vec<StoredPart>,
     /// In an assembly, the components of the parts that end with exactly one body.
     pub single_body_parts: Vec<String>,
+    /// In an assembly, the key of the part that each component of the script holds. Parts can
+    /// share a name, and a part with mirrored placements has a second component.
+    pub part_of_component: BTreeMap<String, String>,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -2869,6 +2872,14 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         .map(|(_, component)| component.clone())
         .collect();
     single_body_parts.sort();
+    let part_of_component = builder
+        .definitions
+        .iter()
+        .map(|(key, component)| {
+            let part = key.split_once('\0').map_or(key.as_str(), |(part, _)| part);
+            (component.clone(), part.to_string())
+        })
+        .collect();
     Ok(Emitted {
         script,
         warnings: builder.warnings,
@@ -2880,6 +2891,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         all_bodies_named: false,
         stored: builder.stored,
         single_body_parts,
+        part_of_component,
     })
 }
 
@@ -3894,6 +3906,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         all_bodies_named,
         stored: Vec::new(),
         single_body_parts: Vec::new(),
+        part_of_component: BTreeMap::new(),
     };
     Ok((emitted, first_skip.filter(|_| body_lost)))
 }
@@ -4542,7 +4555,17 @@ mod refusal_tests {
             "documents":{"c1": part},
             "occurrences":[place("Door:1", 1), place("Door:2", 1), place("Door:3", -1)],
             "refusals":[]}});
-        let script = emit(&model).unwrap().script;
+        let Emitted {
+            script,
+            part_of_component,
+            ..
+        } = emit(&model).unwrap();
+        let both = [("Door", "c1"), ("Door (mirrored)", "c1")];
+        assert_eq!(
+            part_of_component,
+            both.map(|(component, part)| (component.to_string(), part.to_string()))
+                .into()
+        );
         let commands = arr_of(&script, "commands");
         // Once for the part and once for its mirrored copy, each before any mirroring.
         assert_eq!(
@@ -4581,6 +4604,26 @@ mod refusal_tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn components_of_parts_with_the_same_name_state_their_part() {
+        let placement = |name: &str, document: &str| {
+            json!({
+                "name":name, "document":document, "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0],
+                "grounded":false, "visible":true
+            })
+        };
+        let part = json!({"schema": MODEL_SCHEMA, "source":{"document":"Block"}, "timeline":[]});
+        let model = json!({"schema": MODEL_SCHEMA, "assembly":{
+            "documents":{"c1":part, "c2":part},
+            "occurrences":[placement("a:1","c2"),placement("b:1","c1"),placement("a:2","c2")],
+            "refusals":[]
+        }});
+        let stated = emit(&model).unwrap().part_of_component;
+        assert_eq!(stated.len(), 2);
+        assert_eq!(stated["Block"], "c2");
+        assert_eq!(stated["Block (2)"], "c1");
     }
 
     #[test]
