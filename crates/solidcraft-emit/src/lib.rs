@@ -26,6 +26,8 @@ pub struct Emitted {
     pub hidden_bodies: Vec<String>,
     /// Whether every solid body of the model is in `named_bodies`.
     pub all_bodies_named: bool,
+    /// In an assembly, the components of the parts that end with exactly one body.
+    pub single_body_parts: Vec<String>,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -2332,6 +2334,13 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             "fallback_end": fallback_end,
         });
     }
+    let mut single_body_parts: Vec<String> = builder
+        .definitions
+        .iter()
+        .filter(|(doc, _)| arr_of(&assembly["documents"][doc.as_str()], "bodies").len() == 1)
+        .map(|(_, component)| component.clone())
+        .collect();
+    single_body_parts.sort();
     Ok(Emitted {
         script,
         warnings: builder.warnings,
@@ -2340,6 +2349,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         named_bodies: Vec::new(),
         hidden_bodies: Vec::new(),
         all_bodies_named: false,
+        single_body_parts,
     })
 }
 
@@ -3051,6 +3061,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         named_bodies: named,
         hidden_bodies,
         all_bodies_named,
+        single_body_parts: Vec::new(),
     })
 }
 

@@ -62,3 +62,22 @@ Use `windows` (and the `.exe` binary) or `macos` for the other archives.
 Before pushing a `v*` tag, add `release-notes/<tag>.md` or a matching version section
 in CHANGELOG.md. Missing notes stop the release. A manual Release workflow run uses
 an existing tag and uploads artifacts for review without publishing a release.
+
+### Rebuild check
+
+Every release needs this step. Before pushing the tag, rebuild real exports in SolidCraft with the
+program you are about to release:
+
+```
+python3 scripts/check-rebuild.py target/release/dutchman-export-fusion /path/to/solidcraft-cli /path/to/exports --json .lane/rebuild.json
+```
+
+Give it `*.model.json` files, or folders that hold them. It emits and builds each design and each
+part of an assembly, and compares volume, area, and center of mass with Fusion's numbers. Timeline
+steps that shape a body are counted as rebuilt, named (left out with a reason), or lost. It prints
+one line for each design or part that isn't fully rebuilt, with SolidCraft's reason, and then a total.
+
+Don't release while it exits with 1: a step is lost, a design differs, stops, or runs out of time, or
+nothing was compared. "Not compared" means the model has no numbers to compare with; it is never a
+pass, so export that design again. Two designs are checked at a time; change that with `--jobs`, and
+the time limit of each design or part with `--timeout`.
