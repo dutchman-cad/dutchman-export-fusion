@@ -1577,11 +1577,16 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     if tap_type == 3:
         raise Unsupported(f"HoleFeature {name}: taper tapped hole")
     if tap_type == 2:
-        modeled = getattr(feature, "isModeled", None)
-        if modeled is not False:
+        try:
+            modeled = getattr(feature, "isModeled", None)
+        except RuntimeError:
+            modeled = None
+        # Where Fusion doesn't say, the faces of the hole have to show that the thread is cosmetic,
+        # and they are only known to be the hole's own with the timeline just after it.
+        if modeled is not False and (modeled is not None or suppressed or getattr(ctx, "read_only", False)):
             raise Unsupported(f"HoleFeature {name}: modeled or unknown tapped thread geometry")
         info = _required(feature, "tappedHoleInfo")
-        tapped = {"minor": getattr(info, "minorDiameter", None)}
+        tapped = {"minor": getattr(info, "minorDiameter", None), "stated_cosmetic": modeled is False}
         item["thread"] = {
             "modeled": False,
             "standard": str(_required(info, "threadType")),
@@ -1622,9 +1627,15 @@ def settle_tapped_hole(feature, entry, state, read_only):
     marker just after it, except in a linked design, where later steps may have changed the face."""
     unread = f"HoleFeature {entry['name']}: the diameter Fusion cut for this tapped hole can't be read"
     try:
-        radii = [float(f.geometry.radius) for f in items(feature.sideFaces) if type_name(f.geometry) == "Cylinder"]
+        faces = items(feature.sideFaces if state["stated_cosmetic"] else feature.faces)
+        kinds = {type_name(f.geometry) for f in faces}
+        radii = [float(f.geometry.radius) for f in faces if type_name(f.geometry) == "Cylinder"]
     except (AttributeError, RuntimeError, TypeError):
         raise Unsupported(unread) from None
+    # A modeled thread has helical faces; a cosmetic one leaves the faces of a plain hole.
+    if not state["stated_cosmetic"] and not (kinds and kinds <= {"Cylinder", "Plane", "Cone"}):
+        raise Unsupported(f"HoleFeature {entry['name']}: modeled or unknown tapped thread geometry; its faces are "
+                          + (", ".join(sorted(k or "unknown" for k in kinds)) or "not given"))
     if "counterbore_diameter_mm" in entry:
         counterbore = entry["counterbore_diameter_mm"] / 20
         radii = [r for r in radii if abs(r - counterbore) > 1e-6]
