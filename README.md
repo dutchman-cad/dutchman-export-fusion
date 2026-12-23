@@ -170,9 +170,9 @@ Read from the timeline, in order:
 - **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points, a point, an edge, or the center of a circular edge. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
   Holes that reach a planar target at different depths become one step per depth (shallowest first). A pattern
   or mirror repeats every step; one is refused when a step it repeats has several holes. These are refused by name:
-  an offset from the target, a target that isn't a plane square to the hole, a hole that doesn't start before its
-  target, and a blind counterbore with a drill tip under 180 degrees. A through counterbore leaves the drill tip
-  out, because it has no bottom.
+  an offset from the target, a target that isn't a plane square to the hole, and a hole that doesn't start before
+  its target. A blind counterbore keeps its drill tip at the end of the narrow hole. A through counterbore leaves
+  the drill tip out, because it has no bottom.
 - **Copied body**: a body pasted in place, from the same component or, as a stored body, from another one.
   Later chamfers, holes, shells, offset faces, cosmetic threads, and deleted faces are refused by name while
   a point can't tell the copy from its source, and so are cut and pasted bodies

@@ -171,9 +171,24 @@ def counterbore(**kw):
                 counterboreDiameter=fakes.param(1), counterboreDepth=fakes.param(.2), **kw)
 
 
-def test_blind_counterbore_with_a_drill_tip_refuses_by_name():
-    with pytest.raises(Unsupported, match='Tap1: counterbore with a 118 degree drill tip'):
-        extract(counterbore())
+def test_blind_counterbore_keeps_its_drill_tip():
+    ctx = Context()
+    item = extract_hole(counterbore(), 'h', 'Tap1', False, ctx)
+    assert item['extent']['type'] == 'distance'
+    assert item['tip_angle_deg'] == pytest.approx(118)
+    assert (item['diameter_mm'], item['counterbore_diameter_mm'], item['counterbore_depth_mm']) == (5, 10, 2)
+    assert not any('drill tip' in warning for warning in ctx.warnings)
+
+
+def test_blind_counterbores_at_two_depths_each_keep_the_drill_tip():
+    drill = to_plane([(0, 0, 3), (1, 0, 2)], holeType=1,
+                     counterboreDiameter=fakes.param(1), counterboreDepth=fakes.param(.2))
+    item = extract(drill)
+    steps = [item, *item['_more_steps']]
+    assert [step['extent']['distance_mm'] for step in steps] == [10, 20]
+    for step in steps:
+        assert step['hole_type'] == 'counterbore'
+        assert step['tip_angle_deg'] == pytest.approx(118)
 
 
 def test_through_counterbore_leaves_the_drill_tip_out_and_says_so():
