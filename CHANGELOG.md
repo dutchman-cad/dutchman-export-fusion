@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Start a two-sided extrude in the right place when its second distance is negative. The minus was dropped, and the shape came over wrong, without a warning. Negative distances that we can't confirm are refused with a reason.
+- Export many designs without a click. `tools/fusion-runner` is a small Fusion add-in that takes jobs as JSON files: open, export, build a made-up part, close, and quit. It runs no code from a job, and it never saves into your designs. `check.py` beside it compares the exports with Fusion's own numbers in SolidCraft.
 - Drill each hole in its own part of an assembly. Parts are built at the same place before they are moved, and a hole in a later part could go into an earlier one, without a warning. The export now names the hole's body. When that body isn't known, for example in a part with several bodies, the finished parts wait out of the way while this one is built. The same goes for fillets and chamfers, which could stop the whole design.
 - Check before each release that exported designs rebuild in SolidCraft. The new check counts the steps that were rebuilt, left out with a reason, or lost, and fails when a step is lost or a body differs from Fusion.
 - Finish the export of large assemblies. It could stop at the end with "Export changed the design" when Fusion measured the area of some bodies very slightly differently after the timeline moved.
