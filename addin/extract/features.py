@@ -1119,6 +1119,44 @@ def _split_steps(entry, steps, ctx, plural=()):
     return {**made[0], "_more_steps": made[1:]}
 
 
+def split_extrude_bodies(feature, entry, sketch, ctx):
+    """A new-body extrude of several regions names no body, so later steps can't name them. When
+    each region's prism is shown to be one of the bodies, export one extrude for each region."""
+    profiles = entry["profiles"]
+    if sketch is None or len(profiles) < 2 or entry.get("thin") or any("point" not in p for p in profiles):
+        return entry
+    plane = sketch["plane"]
+    x, y = plane["x_dir"], plane["y_dir"]
+    normal = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    try:
+        bodies = items(feature.bodies)
+        names = [str(body.name) for body in bodies]
+        if len(bodies) != len(profiles) or not all(names) or len(set(names)) != len(names):
+            return entry
+        import adsk.core
+        made = []
+        for profile in profiles:
+            u, v = profile["point"]
+            base = [(o + u * a + v * b) / units.CM_TO_MM for o, a, b in zip(plane["origin"], x, y)]
+            holding = []
+            for name, body in zip(names, bodies):
+                middle = [(low + high) / 2 for low, high in zip(*_box(body, "extrude"))]
+                # The region's point, moved along the extrude to the middle of the body.
+                along = geometry.dot([m - b for m, b in zip(middle, base)], normal)
+                spot = adsk.core.Point3D.create(*[b + along * n for b, n in zip(base, normal)])
+                if int(body.pointContainment(spot)) == 0:
+                    holding.append(name)
+            if len(holding) != 1:
+                return entry
+            made.append(holding[0])
+    except (AttributeError, ImportError, RuntimeError, TypeError, Unsupported):
+        return entry
+    if len(set(made)) != len(made):
+        return entry
+    return _split_steps(entry, [(f"s{n}", {"profiles": [profile], "body_name": body})
+                                for n, (profile, body) in enumerate(zip(profiles, made), 1)], ctx)
+
+
 def _seed_names(entities, ctx):
     """The step names a pattern or mirror repeats, with every step of a split feature."""
     names = []
