@@ -1877,6 +1877,67 @@ def _part_body_names(feature, sources):
     return names if all(source in names for source in sources) else None
 
 
+def _copy_names(feature, before, sources, placements):
+    """The names Fusion gave the new bodies of a pattern or mirror of the bodies `sources`, in the
+    order SolidCraft makes them: source by source, and for each source placement by placement.
+    Each placement is the rows of a 3 x 4 matrix, in cm, and the body it made is the one with its
+    center of mass where the placement puts the source's. None when that doesn't name every new
+    body once; `before` holds the body names from just before the step."""
+    after = None if before is None else _part_body_names(feature, sources)
+    if after is None:
+        return None
+    new = [name for name in after if name not in before]
+    if len(new) != len(sources) * len(placements) or len(set(after)) != len(after):
+        return None
+    from .bodies import _properties
+    try:
+        centers = {str(b.name): units.vector3(_properties(b).centerOfMass)
+                   for b in items(feature.parentComponent.bRepBodies)
+                   if str(b.name) in new or str(b.name) in sources}
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+    names = []
+    for source in sources:
+        for placement in placements:
+            at = [geometry.dot(row[:3], centers[source]) + row[3] for row in placement]
+            hits = [name for name in new if geometry.close(at, centers[name], 1e-4)]
+            if len(hits) != 1 or hits[0] in names:
+                return None
+            names += hits
+    return names
+
+
+def _name_pattern_copies(feature, before, fit):
+    """State the new bodies' names on each pattern of `fit`, so later steps find them by the names
+    Fusion gave them. SolidCraft's own names for them are others."""
+    owns, placements = fit
+    moved = [p for p in placements if not _is_seed(p)]
+    groups = [moved]
+    if len(owns) == 2:
+        # The two halves of a symmetric pattern. The placements run from the far end of the
+        # second half to the far end of the first.
+        first = next(value for key, value in owns[0].items() if key.startswith('count')) - 1
+        groups = [moved[len(moved) - first:], moved[:len(moved) - first][::-1]]
+    sources = owns[0]['bodies']
+    names = _copy_names(feature, before, sources, [p for group in groups for p in group])
+    if names is None:
+        return
+    # Within one pattern the names go source by source, so take each pattern's share of each.
+    per_source = len(names) // len(sources)
+    start = 0
+    for own, group in zip(owns, groups):
+        own['body_names'] = [name for at in range(0, len(names), per_source)
+                             for name in names[at + start:at + start + len(group)]]
+        start += len(group)
+
+
+def note_pattern_bodies(feature, entry, check):
+    """The body names from just before a pattern of bodies, for settle_pattern to tell its copies."""
+    params = entry.get('parameters', {})
+    if params.get('bodies') and not params.get('join'):
+        check['before'] = _part_body_names(feature, params['bodies'])
+
+
 def settle_mirror(feature, entry, before, read_only):
     """Say whether each mirrored body was joined to its source. `feature` is read with the marker
     just after it, and `before` holds the body names from just before. A linked design's timeline
@@ -1899,6 +1960,14 @@ def settle_mirror(feature, entry, before, read_only):
         raise Unsupported("it can't be read whether the mirrored copies are joined to their bodies")
     if combine:
         entry["combine"] = True
+    elif after is not None:
+        normal = entry["plane"]["normal"]
+        twice = 2 * geometry.dot(normal, [v / 10 for v in entry["plane"]["origin"]])
+        image = [[(i == j) - 2 * normal[i] * normal[j] for j in range(3)] + [twice * normal[i]]
+                 for i in range(3)]
+        names = _copy_names(feature, before, entry["bodies"], [image])
+        if names:
+            entry["body_names"] = names
 
 
 def extract_move(feature, tid, name, suppressed, ctx):
@@ -2798,11 +2867,16 @@ def settle_pattern(feature, entry, check):
     if fits is None:
         if check['needs_proof']:
             raise Unsupported(check['what'] + ": Fusion doesn't give the positions of the pattern's instances")
+        if 'before' in check and candidates:
+            _name_pattern_copies(feature, check['before'], (candidates[0][0][:1], candidates[0][1]))
+            entry['parameters'].update({k: v for k, v in candidates[0][0][0].items() if k == 'body_names'})
         return []
     if not fits:
         raise Unsupported(check['what'] + ': ' + check.get(
             'misfit', "the pattern's instances aren't where its distance and direction put them")
             + _placement_numbers(candidates, placed))
+    if 'before' in check:
+        _name_pattern_copies(feature, check['before'], fits[0])
     first, *others = fits[0][0]
     entry['parameters'] = first
     return [{**entry, 'id': entry['id'] + '_opposite', 'name': params['name'], 'parameters': params}
@@ -3105,6 +3179,7 @@ def named_bodies(timeline):
             names.discard(entry["body"])
         names |= {body["name"] for key in ("step_bodies", "result_bodies") for body in entry.get(key, [])}
         for owner in (entry, entry.get("parameters", {})):
+            names |= set(owner.get("body_names", ()))
             if owner.get("body_name"):
                 names.add(owner["body_name"])
     return names

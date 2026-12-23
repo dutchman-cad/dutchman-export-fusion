@@ -1727,14 +1727,17 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
         }
     }
     for command in commands {
-        for key in ["name", "body_name"] {
-            if let Some(name) = command["params"][key].as_str() {
-                let qualified = parameters
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{name} ({component})"));
-                names.insert(name.to_string(), qualified);
-            }
+        let listed = command["params"]["body_names"].as_array();
+        for name in ["name", "body_name"]
+            .iter()
+            .filter_map(|key| command["params"][*key].as_str())
+            .chain(listed.into_iter().flatten().filter_map(Value::as_str))
+        {
+            let qualified = parameters
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("{name} ({component})"));
+            names.insert(name.to_string(), qualified);
         }
     }
     // STEP imports name their solids in the payload, not in a body_name
@@ -3200,6 +3203,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         }
                         params.insert("combine".into(), combine.clone());
                     }
+                    if let Some(names) = item.get("body_names") {
+                        params.insert("body_names".into(), names.clone());
+                    }
                     commands.push(cmd("solid.mirror", Value::Object(params)));
                 }
                 "split" => {
@@ -3526,8 +3532,16 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             first_skip.get_or_insert(skip);
         } else {
             for c in &commands[checkpoint..] {
-                if let Some(body) = c.get("params").and_then(|p| str_of(p, "body_name")) {
+                let Some(params) = c.get("params") else {
+                    continue;
+                };
+                if let Some(body) = str_of(params, "body_name") {
                     named_bodies.insert(body.to_string());
+                }
+                for body in arr_of(params, "body_names") {
+                    if let Some(body) = body.as_str() {
+                        named_bodies.insert(body.to_string());
+                    }
                 }
             }
         }

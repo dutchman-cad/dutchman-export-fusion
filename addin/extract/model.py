@@ -297,6 +297,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     changed = _settle_primitive(tl, tobj, marker, starts.component, entry, operand, read_only)
                     entity = native(tobj.entity)
                 features.settle_copied_bodies(entity, entry, ctx)
+                if "_pattern" in entry and not suppressed and not read_only:
+                    features.note_pattern_bodies(entity, entry, entry["_pattern"])
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
