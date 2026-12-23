@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Skip a fillet or chamfer that Fusion shows as failed and that selects only smooth edges, such as the line of a split face. It changes no shape, but SolidCraft refused it, so the part stayed as stored shape.
 - Refuse a loft with one guide rail by name, and keep the steps before it. SolidCraft grows every side of such a loft with the rail, so it gave another shape than in Fusion.
 - Keep the steps of a part that works on the copies of a patterned or mirrored body, such as combining them with a plate. SolidCraft gave the copies other names than Fusion, so the later step found no body. Each pattern or mirror now states the names that Fusion gave.
 - Color each body as Fusion shows it. Parts that were black or green through an appearance on their component or occurrence arrived gray, the color of their material. Colors of single faces are kept.

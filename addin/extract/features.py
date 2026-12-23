@@ -1267,6 +1267,25 @@ def _round_middles(edge, radius):
     return [([p - way * away * u for p, u in zip(point, unit)], unit) for way in (1, -1)]
 
 
+def only_smooth_edges(feature):
+    """Whether every edge that a fillet or chamfer selects is a smooth one: two faces that meet
+    tangentially, so there is nothing to cut. The marker is just before the feature. False when
+    that can't be read for one of them."""
+    try:
+        edges = [edge for es in items(feature.edgeSets)
+                 for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None))]
+        for edge in edges:
+            faces = items(edge.faces)
+            if len(faces) != 2 or _same_entity(*faces):
+                return False
+            a, b = (_outward(face, edge.pointOnEdge) for face in faces)
+            if math.dist(a, b) >= _SMOOTH:
+                return False
+    except (AttributeError, RuntimeError, TypeError, Unsupported):
+        return False
+    return bool(edges)
+
+
 def _faces_picked(pick):
     """The faces of a picked face or feature. The marker is just before the fillet."""
     kind = type_name(pick)

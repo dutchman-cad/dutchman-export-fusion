@@ -4825,3 +4825,28 @@ def test_a_placement_shows_its_own_body_appearance():
     row = extract_bodies(design, Context())[0]
     assert row["color"] == [10, 10, 10]
     validate({**extract_design(fakes.fake_app(), box_design()[0]), "bodies": [row]})
+
+
+@pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
+@pytest.mark.parametrize('health, second_normal, kept', [
+    (2, (0, 0, 1), False),   # failed in Fusion, on the line of a split face: there is nothing to cut
+    (0, (0, 0, 1), True),
+    (2, (1, 0, 0), True),    # failed for another reason, on a sharp edge
+])
+def test_a_failed_fillet_or_chamfer_on_smooth_edges_is_skipped(kind, health, second_normal, kept):
+    from extract.common import Context
+    from extract.model import extract_timeline
+
+    def side(normal):
+        return obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda point: (True, fakes.pt(*normal))))
+
+    edge = obj('BRepEdge', pointOnEdge=fakes.pt(2, 1.5, 1), faces=[side((0, 0, 1)), side(second_normal)])
+    edge_set = 'ConstantRadiusFilletEdgeSet' if kind == 'fillet' else 'EqualDistanceChamferEdgeSet'
+    size = {'radius' if kind == 'fillet' else 'distance': fakes.param(0.1)}
+    feature = obj('FilletFeature' if kind == 'fillet' else 'ChamferFeature',
+                  edgeSets=[obj(edge_set, edges=[edge], isTangentChain=False, **size)])
+    step = NS(entity=feature, name='Step1', isSuppressed=False, healthState=health)
+    ctx = Context()
+    rows = extract_timeline(fakes.fake_design([step]), ctx)
+    assert [row['kind'] for row in rows] == ([kind] if kept else []), rows
+    assert any('changes no shape' in warning for warning in ctx.warnings) != kept
