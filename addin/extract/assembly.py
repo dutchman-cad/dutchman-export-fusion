@@ -1,5 +1,6 @@
 """Fusion native component definitions and parent-local placements in the shared schema."""
 import math
+import re
 from types import SimpleNamespace
 
 from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, native, no_shape_notes,
@@ -47,6 +48,40 @@ def _suppressed(occurrence):
         return bool(getattr(occurrence.timelineObject, 'isSuppressed', False))
     except (AttributeError, RuntimeError):  # no timeline entry of its own
         return False
+
+
+_SAID_OF = re.compile(r'^(?:Info: )?(?:[^:]*/)?([^:]+): ')
+
+
+def _left_out(entry, component):
+    """What to say for a step of a component that holds no body, which isn't written."""
+    where = str(getattr(component, 'name', 'unnamed'))
+    kind, elsewhere = 'Unknown', []
+    try:
+        entity = native(entry.entity)
+        kind = type_name(entity) or kind
+        elsewhere = sorted({str(body.name) for body in items(getattr(entity, 'bodies', None))
+                            if component_key(body.parentComponent) != component_key(component)})
+    except (AttributeError, RuntimeError):
+        pass  # what it made can't be read; the step is still named
+    if elsewhere:
+        return (f"{where}/{entry.name}: {kind}: it works on a body of another component: "
+                f"{', '.join(elsewhere)}; {where} holds no body, so the step isn't exported")
+    return (f"Info: {where}/{entry.name}: {kind} isn't exported: {where} holds no body "
+            "at the end of the timeline")
+
+
+def _unwritten(entry):
+    """What to say for a step of a component that no document was written for."""
+    kind, where = 'Unknown', 'unnamed'
+    try:
+        entity = native(entry.entity)
+        kind = type_name(entity) or kind
+        owner = getattr(entity, 'parentComponent', None) or getattr(entity, 'component', None)
+        where = str(getattr(owner, 'name', where))
+    except (AttributeError, RuntimeError):
+        pass  # the step is still named
+    return f"{where}/{entry.name}: {kind} isn't exported: its component {where} isn't written to any part"
 
 
 def _offset_home(feature, owner):
@@ -280,6 +315,8 @@ def extract_assembly(app, design, later=None):
             part['warnings'].append(uneven_note(component.name, uneven))
 
     took = set()  # components whose steps went to a component under them, which now holds their bodies
+    carried = set()  # ids of those steps' timeline entries: the component under writes them
+    left_out = {}  # id of a timeline entry that no part writes -> what to say for it
     read_at = {}  # what stood in a component at a position of the timeline, so it is read once
 
     def moved_in(component, key):
@@ -361,8 +398,10 @@ def extract_assembly(app, design, later=None):
                 not_taken = taken.finish(part)
                 if not not_taken:
                     took.add(component_key(taken.above))
+                    carried.update(map(id, taken.entries))
+            handed = taken.entries if taken and not not_taken else owned.get(key, [])
             if not taken or not_taken:
-                part = read_part(owned.get(key, []))
+                part = read_part(handed)
             documents[did] = part
         except Exception as exc:
             from .common import Context
@@ -450,7 +489,13 @@ def extract_assembly(app, design, later=None):
         if not items(getattr(component, 'bRepBodies', None)) and not items(getattr(component, 'meshBodies', None)):
             # Its bodies were moved, removed, or pasted into another component. Building them
             # here as well would put a second copy into the design.
+            dropped = {item.get('name') for item in part['timeline'] if item.get('kind') not in _NO_BODY}
             part['timeline'] = [item for item in part['timeline'] if item.get('kind') in _NO_BODY]
+            if dropped and not read_only:
+                said = {found.group(1) for found in map(_SAID_OF.match, part['warnings']) if found}
+                for entry in handed:
+                    if entry.name in dropped - said and not getattr(entry, 'isSuppressed', False):
+                        left_out[id(entry)] = _left_out(entry, component)
 
         # Last, so it follows what was decided about the steps above.
         stored_costs.append(attach_stored(documents[did], component, design if read_only else None))
@@ -886,6 +931,19 @@ def extract_assembly(app, design, later=None):
         above = documents.get(definitions.get(key))
         if above and not above['bodies']:
             above['warnings'][:] = [note for note in above['warnings'] if note.startswith('Info:')]
+    # No step goes without a word: the ones whose component was never written, and the ones left
+    # out of a component without bodies.
+    written = {key for key, did in definitions.items() if did in documents}
+    unwritten = {id(entry) for key, found in owned.items() if key not in written for entry in found}
+    unwritten -= {id(entry) for key in written for entry in owned.get(key, [])}
+    for entry in entries:
+        if id(entry) in carried or getattr(entry, 'isSuppressed', False):
+            continue
+        if id(entry) in unwritten:
+            warnings.append(_unwritten(entry))
+        elif id(entry) in left_out:
+            text = left_out[id(entry)]
+            (notes if text.startswith('Info:') else warnings).append(text)
     note_stored_cost(warnings, stored_costs)
     model = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                  document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
@@ -945,7 +1003,7 @@ def extract_assembly(app, design, later=None):
                 if hidden is not None:
                     for item in value['timeline']:
                         # A profile taken from a face is no sketch of the design and stays hidden.
-                        if item.get('kind') == 'sketch' and not str(item.get('id')).endswith('_profile'):
+                        if item.get('kind') == 'sketch' and item['name'] != 'Model face profile':
                             item.pop('visible', None)
                             if item['name'] in hidden:
                                 item['visible'] = False

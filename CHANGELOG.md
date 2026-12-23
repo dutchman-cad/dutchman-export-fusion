@@ -8,6 +8,8 @@ All notable changes to this project are listed here.
   the export has to roll it to sort the steps.
 - Notice when an export would leave a surface body changed in the open design.
 - Hide the sketches of a part that's hidden, and the profiles that were taken from a face.
+- Export a sheet metal base flange whose sketch stands in another component than the flange, as Fusion can leave it when the flange and its body end up in the root component. It was refused, and the part stayed finished shape.
+- Name each timeline step that no part gets, such as a step of a component that holds no body or isn't written. It was left out without a word.
 - State the volume and center of a solid body for which Fusion gives a volume of zero at its highest accuracy, by asking at the next one. Such a part couldn't be compared with Fusion.
 - Fix a body that came over twice after it was moved to a component that isn't under its own, such as one beside it. Where it isn't certain that a body was moved, the part it came from is kept as a finished shape, with a note.
 - Keep the solid bodies of a component that has no steps and also holds a mesh, such as a mirrored copy of a component with a scan in it. Only the mesh arrived.

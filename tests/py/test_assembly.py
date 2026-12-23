@@ -16,7 +16,7 @@ from extract import model as model_module
 from extract.assembly import matrix_mm
 from extract.runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, extract_preserving_design,
                             has_linked)
-from test_extract import box_design, validate
+from test_extract import _base_flange, box_design, validate
 
 
 def occurrence(name, component, x=0, **flags):
@@ -3020,6 +3020,7 @@ def test_a_body_moved_into_a_component_of_the_same_design_keeps_its_steps(monkey
     assert [s['kind'] for s in parts['Holder']['timeline']] == ['sketch']  # no second copy of the body
     assert model['assembly']['occurrences'][0]['children'][-1]['matrix_mm'][3] == 50
     assert design.timeline.markerPosition == design.timeline.count
+    assert not any("isn't exported" in warning for warning in model['warnings'])  # the parts under it have the steps
 
 
 def test_components_of_the_same_design_share_the_steps_and_remove_the_others(monkeypatch):
@@ -3031,6 +3032,7 @@ def test_components_of_the_same_design_share_the_steps_and_remove_the_others(mon
         steps = parts[name]['timeline']
         assert [s['kind'] for s in steps] == ['sketch', 'extrude', 'sketch', 'extrude', 'remove']
         assert steps[-1]['bodies'] == [other]
+    assert not any("isn't exported" in warning for warning in model['warnings'])  # the parts under it have the steps
 
 
 def test_a_body_moved_on_its_own_in_the_same_design_stays_a_finished_shape(monkeypatch):
@@ -3386,3 +3388,101 @@ def test_a_sketch_that_fusion_hides_says_so(bulb, folder, hidden):
     validate(model)
     sketch = linked_part(model)['timeline'][0]
     assert sketch.get('visible') is (False if hidden else None)
+
+
+def flange_beside_its_sketch(moved=(0, 0), occurrences=1):
+    """What Fusion makes of a base flange made in the component Sheet through the API: the sketch
+    stays there, and the flange and its body stand in the root component."""
+    sketch, flange = _base_flange(bodies=[NS(name='Body1')])
+    design = fakes.fake_design([fakes.timeline_object(sketch, 'Sketch1'),
+                                fakes.timeline_object(flange, 'BaseFlange1')])
+    sheet = NS(name='Sheet', entityToken='sheet', bRepBodies=[], occurrences=[], parentDesign=design)
+    placed = [occurrence(f'Sheet:{n}', sheet, moved[0]) for n in range(1, occurrences + 1)]
+    for one in placed:
+        values = one.transform2.asArray()
+        values[11] = moved[1]
+        one.transform2 = NS(asArray=lambda values=values: values)
+    root = NS(name='Root', entityToken='root', occurrences=placed, allOccurrences=placed,
+              bRepBodies=[fakes.fake_body('Body1', 2.4, 26.8, (2, 1.5, 0.1))], parentDesign=design,
+              activeSheetMetalRule=flange.parentComponent.activeSheetMetalRule)
+    sketch.parentComponent, sketch.name = sheet, 'Sketch1'
+    flange.parentComponent, flange.name = root, 'BaseFlange1'
+    design.rootComponent, design.allComponents = root, [root, sheet]
+    return design
+
+
+def part_named(model, name):
+    return next(part for part in model['assembly']['documents'].values()
+                if part['source']['document'] == name)
+
+
+@pytest.mark.parametrize('moved,origin,offset', [
+    ((0, 0), [0, 0, 0], 0), ((0, 2), [0, 0, 20], 20), ((4, 0), [40, 0, 0], None)])
+def test_a_flange_whose_sketch_stands_in_another_component_is_exported(moved, origin, offset):
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(moved))
+    validate(model)
+    part = part_named(model, 'Root')
+    sketch, face = part['timeline']
+    assert (sketch['kind'], sketch['name'], face['kind'], face['name']) == (
+        'sketch', 'Sketch1', 'sheet_face', 'BaseFlange1')
+    assert face['sketch'] == sketch['id'] and face['body_name'] == 'Body1'
+    assert sketch['plane']['origin'] == pytest.approx(origin)
+    assert sketch['plane'].get('offset_mm') == offset
+    assert [w for w in part['warnings'] if 'no stored shape' not in w] == [
+        'Info: BaseFlange1: its sketch Sketch1 stands in component Sheet; it is exported here with the step']
+    assert [item['kind'] for item in part_named(model, 'Sheet')['timeline']] == ['sketch']
+    assert not any("isn't exported" in warning for warning in model['warnings'])
+
+
+def test_a_flange_sketch_without_a_proven_placement_is_refused_by_name():
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(occurrences=2))
+    assert any('BaseFlange1: base flange profile: it is in another component (Sheet) and component Sheet '
+               'has 2 matching occurrences' in warning for warning in part_named(model, 'Root')['warnings'])
+
+
+def test_each_step_of_a_component_without_bodies_is_named_once():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert [w for w in model['warnings'] if 'Extrude1' in w] == [
+        "Info: Block/Extrude1: ExtrudeFeature isn't exported: Block holds no body at the end of the timeline"]
+    assert not any('Sketch1' in warning for warning in model['warnings'])
+
+
+def test_a_step_whose_body_another_component_received_says_so():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    design.timeline.item(1).entity.bodies = [NS(name='Body1', parentComponent=design.rootComponent)]
+    model = extract_design(fakes.fake_app(), design)
+    assert [w for w in model['warnings'] if 'Extrude1' in w] == [
+        'Block/Extrude1: ExtrudeFeature: it works on a body of another component: Body1; '
+        "Block holds no body, so the step isn't exported"]
+
+
+def test_a_left_out_step_gets_no_note_when_it_is_suppressed_or_named_already():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    extrude = design.timeline.item(1).entity
+    fold = fakes.obj('FoldFeature', parentComponent=leaf)
+    design.timeline = fakes.Timeline([design.timeline.item(0), fakes.timeline_object(fold, 'Fold1'),
+                                      design.timeline.item(1),
+                                      fakes.timeline_object(extrude, 'Extrude2', True)])
+    model = extract_design(fakes.fake_app(), design)
+    assert [w.split(':')[1].strip() for w in model['warnings'] if "isn't exported" in w] == ['Block/Extrude1']
+
+
+@pytest.mark.parametrize('case', ['no occurrence', 'refused occurrence'])
+def test_each_step_of_a_component_that_is_not_written_is_named(case):
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    if case == 'no occurrence':
+        root.occurrences = [occurrence('Other:1', NS(name='Other', entityToken='other', occurrences=[],
+                                                     bRepBodies=[]))]
+    else:
+        root.occurrences = [occurrence('Block:1', leaf)]
+        root.occurrences[0].transform2 = NS(asArray=lambda: [2] * 16)
+    model = extract_design(fakes.fake_app(), design)
+    assert [w for w in model['warnings'] if "isn't exported" in w] == [
+        f"Block/{name}: {kind} isn't exported: its component Block isn't written to any part"
+        for name, kind in (('Sketch1', 'Sketch'), ('Extrude1', 'ExtrudeFeature'))]

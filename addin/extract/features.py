@@ -5174,6 +5174,41 @@ def fill_sheet_contour_rule(feature, entry):
         entry['rule']['gap'] = values['gap_mm']
 
 
+def carried_base_sketch(feature, sid, ctx, read_only):
+    """The sketch of a base flange whose profile stands in another component than the feature, as a
+    row in the feature's own component, or None when there is no such sketch. Fusion can leave a
+    flange made in one component, and its body, in the root component. Raises Unsupported when the
+    placements don't prove where the sketch lies there."""
+    try:
+        if int(feature.definitionType) != _FLANGE_BASE:
+            return None
+        profiles = feature.definition.profiles
+        profile = next(iter(items(profiles)))
+        sketch = profile.parentSketch
+        there, here = sketch.parentComponent, feature.parentComponent
+        if ctx.resolve(ctx.sketch_ids, sketch) is not None or component_key(there) == component_key(here):
+            return None
+    except (AttributeError, RuntimeError, TypeError, ValueError, StopIteration):
+        return None  # the flange reader says what is wrong
+    # The selection as the definition gives it still says which occurrence it was picked through.
+    raw = profiles if type_name(profiles) == 'Profile' else profile
+    carried = _from_other_component(raw, feature, not read_only, "base flange profile")
+    from .sketch import extract_sketch
+    row = extract_sketch(sketch, sid, str(sketch.name), False, ctx)
+    if carried:
+        from .joints import turned
+        relative, plane = carried[0], row['plane']
+        origin = _carried_point(relative, plane['origin'])
+        x, y = turned(relative, plane['x_dir']), turned(relative, plane['y_dir'])
+        row['plane'] = {'origin': origin, 'x_dir': x, 'y_dir': y}
+        standard, offset = geometry.classify_plane(origin, x, y)
+        if standard:
+            row['plane'].update(standard=standard, offset_mm=offset)
+    ctx.warn(f"Info: {feature.name}: its sketch {row['name']} stands in component {there.name}; "
+             "it is exported here with the step")
+    return row
+
+
 def _extract_base_flange(feature, definition, tid, name, suppressed, ctx):
     kind = type_name(feature)
     side = getattr(definition, 'orientation', None)
