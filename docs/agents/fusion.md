@@ -35,7 +35,8 @@ report it, fix it, install the fixed version, and test again. I don't click thro
 First check what you can find out yourself: whether Fusion, SolidCraft, Python, git, and `gh` are installed, and whether
 `gh auth status` works. Then ask me everything in ONE message:
 
-1. Which designs may I use: a folder with `.f3d` and `.f3z` files, or a project in Fusion?
+1. Which designs may I use: a folder with `.f3d` files, or a project in Fusion? An `.f3z` file (a design with linked parts)
+   can't be opened from a folder: upload it to a Fusion project first, and name that project.
 2. May I install what's missing? List it. A fix in Rust also needs [Rust](https://rustup.rs), and on Windows Microsoft's C++
    build tools, which are a large download. Ask for these now too, or stay with fixes in Python.
 3. May I close and start Fusion on my own? I never do that while a design has unsaved changes.
@@ -53,6 +54,7 @@ something these rules forbid.
   things may be public: the kind of feature, the reason, and a small made-up part with round numbers.
 - Copy reasons and numbers for GitHub only from what the made-up part produced, never from one of my designs. Before you
   publish a text, a change, or a file, check it with `check.py words`. If it refuses, or couldn't check, don't publish.
+  It also names the words it didn't look for. Read the text for those names yourself before you publish.
 - Never save into my designs, and never overwrite an export.
 - Never guess in a fix. When the exporter can't know something for certain, it has to say so. A wrong shape without a
   warning is the worst fault there is.
@@ -113,22 +115,7 @@ something these rules forbid.
 1. Look for a newer release of the exporter. Install it if there is one, and put your open fixes on top.
 2. Write `NOTES.md`, then take the next problem from `gaps.csv`.
 3. Stop when the list is empty or my plan's limit is near. Then tell me in at most 8 lines: how many designs match, what you
-   reported, what you fixed, and what only I can do. If the list is empty, offer me round 2.
-
-## Round 2: the same gaps without the exporter
-
-Only when I ask for it. [Dutchman](https://github.com/dutchman-cad/dutchman/releases/latest) reads the saved Fusion file itself,
-without the add-in. The export from round 1 shows what the right answer is. Follow
-[Dutchman's guide for this](https://github.com/dutchman-cad/dutchman/blob/main/docs/agents/fusion.md). The rules above hold there
-too, and these three things come on top:
-
-- Ask me once more, in one message: may you install Dutchman, and may you open issues and pull requests in its repository, and
-  in the one of [cadmpeg](https://github.com/cadmpeg/cadmpeg), which reads the file for it?
-- If my designs are in a Fusion project, there are no files of them here: use the made-up parts, which `build` saved as
-  `made/NAME.f3d`.
-- `check.py one "exports/NAME.model.json" "direct/NAME.sc" --report "direct/NAME.json"` compares the result with the export, and
-  shows the first step that Dutchman couldn't rebuild with its reason. A reason can hold a name from my design, so copy it only
-  from the made-up part. `check.py` can't look into a `.f3d`: attach one only after I said yes to that file.
+   reported, what you fixed, and what only I can do.
 
 ## The notes
 
@@ -136,14 +123,14 @@ too, and these three things come on top:
 
 ```markdown
 Answers: designs from FOLDER or PROJECT; may install, may restart Fusion, may publish: yes or no
-Setup: exporter preview.N, SolidCraft X.Y.Z, Fusion N, Dutchman X.Y.Z
+Setup: exporter preview.N, SolidCraft X.Y.Z, Fusion N
 Next: one sentence
 
 ## NAME (NN steps)
 
-| Feature | First stop with the exporter | First stop without it | Link |
-|---|---|---|---|
-| Rib1 | not supported yet | not looked at yet | issue or pull request |
+| Feature | First stop | Link |
+|---|---|---|
+| Rib1 | not supported yet | issue or pull request |
 
 Known: one line each
 Ruled out: one line each
