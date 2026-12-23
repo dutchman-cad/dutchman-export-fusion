@@ -82,10 +82,11 @@ class ComponentTimeline:
 def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
-    from .linked import References, Unusable, identity, made_above, read_linked, steps_above
+    from .linked import References, Unusable, identity, made_above, moved_out, read_linked, steps_above
     from .shared_steps import share_steps
     from .bodies import apply_looks, placed_looks, uneven_note
     from .sketch import hidden_sketches
+    from .features import named_bodies
     from .model import STORED_ONLY, _extract_part, _roll, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
@@ -263,7 +264,7 @@ def extract_assembly(app, design, later=None):
 
     def color_stored(part, component):
         """A part without body rows still has its stored shapes shown as Fusion shows them."""
-        if part['bodies']:
+        if any(row.get('kind') != 'mesh' for row in part['bodies']):
             return
         shapes = [shape for item in [part.get('stored'), *part['timeline']]
                   if item and item.get('kind') == 'base_step' for shape in item.get('step_bodies', [])]
@@ -275,17 +276,57 @@ def extract_assembly(app, design, later=None):
             part['warnings'].append(uneven_note(component.name, uneven))
 
     took = set()  # components whose steps went to a component under them, which now holds their bodies
+    read_at = {}  # what stood in a component at a position of the timeline, so it is read once
 
     def moved_in(component, key):
         """(the steps the component takes from the one above it, as a Taken, or None; why it can't)"""
         if not items(getattr(component, 'bRepBodies', None)):
             return None, None
         try:
-            return steps_above(design, ComponentTimeline(timeline, entries), owned, given, component), None
+            return steps_above(design, ComponentTimeline(timeline, entries), owned, given, component,
+                               read_at), None
         except Unusable as why:
             return None, str(why)
         except Exception as exc:
             return None, f'the steps of the component above it could not be read: {exc}'
+
+    def drop_moved_out(part, component, owned, marked=None, read=None, host=None):
+        """Take out of a part's result the bodies its steps make that now stand in a component under
+        it, which exports them. A part that keeps nothing of its own loses its steps instead."""
+        steps = part['timeline']
+        if (all(item.get('kind') in STORED_ONLY for item in steps)
+                or not (items(getattr(component, 'bRepBodies', None))
+                        or items(getattr(component, 'meshBodies', None)))):
+            return
+        try:
+            gone = moved_out(steps, component, owned, marked, read)
+            unnamed = sorted(set(gone) - named_bodies(steps))
+        except Exception as exc:
+            part['warnings'].append(f'{component.name}: whether bodies were moved into a component under it '
+                                    f'could not be checked: {exc}; they may be there twice')
+            return
+        if not unnamed:
+            if gone:
+                steps.append(dict(id='moved_out', name='Bodies moved to other components', kind='remove',
+                                  suppressed=False, bodies=gone))
+            return
+        lead = (f"{component.name}: no exported step names the body {', '.join(unnamed)}, which was moved "
+                "into a component under it")
+        try:
+            part['timeline'] = [finished_shape(component, host)]
+            part['warnings'].append(f'{lead}; it is kept as stored geometry')
+        except Exception as exc:
+            part['warnings'].append(f'{lead}, and its shape could not be exported: {exc}; it may be there twice')
+
+    def finished_shape(component, host):
+        """The component's bodies as the row a base feature gets. `host` is the design that shows a
+        linked component."""
+        from .common import Context
+        from .features import extract_base
+        ctx = Context()
+        ctx.host_design = host
+        return extract_base(SimpleNamespace(bodies=component.bRepBodies, parentComponent=component),
+                            'stored', str(component.name), False, ctx)
 
     def definition(component):
         key = component_key(component)
@@ -325,11 +366,17 @@ def extract_assembly(app, design, later=None):
                 history, outcome = [stored], 'kept as stored geometry'
             except Exception as stored_error:
                 history, outcome = [], f'left native: {stored_error}'
-            documents[did] = dict(schema=MODEL_SCHEMA, source={}, units='mm',
+            documents[did] = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version)),
+                units='mm',
                 parameters=[], timeline=history, bodies=[],
                 warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
         part = documents[did]
         direct = is_direct(source) and key not in unreadable
+        if not direct:
+            marked = None
+            if not read_only:
+                marked = ComponentTimeline(timeline, entries)
+            drop_moved_out(part, component, owned, marked, read_at, design if read_only else None)
         without_steps = not part['timeline']
         lost, again = None, False  # what to say for the assembly, and whether opening its design can help
         if not part['timeline'] and items(getattr(component, 'bRepBodies', None)):
@@ -367,8 +414,19 @@ def extract_assembly(app, design, later=None):
                 part['source']['linked'] = True
                 if key in unreadable or any(item.get('kind') == 'unsupported' and not item.get('suppressed')
                                             for item in steps):
-                    part.update(timeline=[], bodies=[], warnings=[])
-                    lost = f"{component.name} is linked from another design and one of its features could not be read; it is left empty"
+                    # Its steps go, and it gets the shape that the assembly shows. Meshes are
+                    # finished shapes already, and stay.
+                    part.update(timeline=[item for item in steps if item.get('kind') == 'base_mesh'],
+                                bodies=[row for row in part['bodies'] if row.get('kind') == 'mesh'], warnings=[])
+                    outcome = 'it is left empty'
+                    if items(getattr(component, 'bRepBodies', None)):
+                        try:
+                            part['timeline'].insert(0, finished_shape(component, design))
+                            del part['source']['linked']
+                            outcome = 'its shape is kept as stored geometry'
+                        except Exception as exc:
+                            part['warnings'].append(f'Info: {component.name}: no stored shape to fall back on: {exc}')
+                    lost = f"{component.name} is linked from another design and one of its features could not be read; {outcome}"
                     again = True
                 else:
                     # The converter also keeps the finished shape of a linked part that has a warning
@@ -808,7 +866,7 @@ def extract_assembly(app, design, later=None):
     # said about its steps has no use once that part has them.
     for key in took:
         above = documents.get(definitions.get(key))
-        if above:
+        if above and not above['bodies']:
             above['warnings'][:] = [note for note in above['warnings'] if note.startswith('Info:')]
     note_stored_cost(warnings, stored_costs)
     model = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
@@ -831,10 +889,11 @@ def extract_assembly(app, design, later=None):
         # The entries made_above() looks up by identity are the ones collected.
         marked = ComponentTimeline(tl, entries_read)
         marked.count = marker
+        linked_read_at = {}
 
         def read(component):
             entries = linked_owned.get(component_key(component), [])
-            taken = steps_above(source, marked, linked_owned, linked_given, component)
+            taken = steps_above(source, marked, linked_owned, linked_given, component, linked_read_at)
             if taken:
                 entries = taken.entries
             elif not entries:
@@ -845,6 +904,7 @@ def extract_assembly(app, design, later=None):
             why = taken.finish(part) if taken else None
             if why:
                 raise Unusable(why)
+            drop_moved_out(part, component, linked_owned, marked, linked_read_at)
             if tl.count > marker:
                 part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             return part, above
@@ -887,7 +947,7 @@ def extract_assembly(app, design, later=None):
         # was said about its steps has no use once that part has them.
         for file_id, above, did in taken:
             from_above = documents.get(documented.get((file_id, above)))
-            if from_above and results[did][0] == 'part':
+            if from_above and not from_above['bodies'] and results[did][0] == 'part':
                 from_above['warnings'][:] = [note for note in from_above['warnings'] if note.startswith('Info:')]
         # What was said about a design from inside the assembly gives way to what its own reading said.
         for file_id, new in said:

@@ -5,6 +5,8 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - State the volume and center of a solid body for which Fusion gives a volume of zero at its highest accuracy, by asking at the next one. Such a part couldn't be compared with Fusion.
+- Give a linked part that loses its steps its finished shape in the color that Fusion shows. A transparent part stays transparent. Until now such a part could arrive empty, such as one with a mesh whose own design can't be read.
+- Fix a body that came over twice after it was moved into a component under its own, when that component kept other bodies. The steps now remove the moved body, and the component below gets the steps that made it, or its finished shape.
 - Fix Fusion closing by itself when a design was closed some time after its export, or when an export read linked designs. The exporter now lets go of everything it read before a document can close.
 - Name the first face that doesn't fit and count the faces that differ in the refusal of a press or pull that took tangent faces along. Also refuse such a step when a rounding only touches the plane of a moved flat face without running on from it, because SolidCraft would leave that rounding where it was.
 - Say in plain words why a step stays finished shape, for steps such as extrude, sweep, fillet, chamfer, shape moves, remove, combine, thicken, and split, instead of naming internal fields.
