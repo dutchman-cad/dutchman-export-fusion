@@ -332,3 +332,49 @@ def test_a_hole_at_center_that_is_not_proven_stays_out(feature, suppressed, reas
     with pytest.raises(Unsupported) as refused:
         extract_hole(feature, 'h1', 'Hole1', suppressed, Context())
     assert 'AtCenterHolePositionDefinition' in str(refused.value) and reason in str(refused.value)
+
+
+def by_offsets(position=(1, 0.5, 2), direction=(0, 0, -1), **changed):
+    """A hole on the plane z = 2 cm, 1 cm from an edge along Y and 0.5 cm from one along X."""
+    def edge(a, b, kind='Line3D'):
+        return obj('BRepEdge', geometry=obj(kind, startPoint=point(*a), endPoint=point(*b)))
+    names = {'planarEntity': obj('BRepFace', geometry=obj('Plane', origin=point(3, 3, 2), normal=point(0, 0, 1))),
+             'edgeOne': edge((0, 0, 2), (0, 4, 2)), 'offsetOne': fakes.param(1),
+             'edgeTwo': edge((0, 0, 2), (4, 0, 2)), 'offsetTwo': fakes.param(-0.5), **changed}
+    definition = obj('PlaneAndOffsetsHolePositionDefinition',
+                     **{key: value for key, value in names.items() if value is not None})
+    return obj('HoleFeature', holeType=0, holePositionDefinition=definition, position=point(*position),
+               direction=point(*direction), holeDiameter=fakes.param(0.4),
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)))
+
+
+@pytest.mark.parametrize('changed', [
+    {}, {'edgeTwo': None, 'offsetTwo': None},
+    {'planarEntity': obj('ConstructionPlane', geometry=obj('Plane', origin=point(0, 0, 2), normal=point(0, 0, -1)))},
+])
+def test_a_hole_by_offsets_is_placed_where_they_put_it(changed):
+    entry = extract_hole(by_offsets(**changed), 'h1', 'Hole1', False, Context())
+    assert (entry['positions'], entry['direction']) == ([[10, 5, 20]], [0, 0, -1])
+
+
+SLANTED = obj('BRepEdge', geometry=obj('Line3D', startPoint=point(0, 0, 2), endPoint=point(0, 4, 3)))
+ROUND = obj('BRepEdge', geometry=circle())
+
+
+@pytest.mark.parametrize('feature, suppressed, reason', [
+    (by_offsets(position=(1.1, 0.5, 2)), False, "stated distance from the first edge"),
+    (by_offsets(position=(1, 0.6, 2)), False, "stated distance from the second edge"),
+    (by_offsets(position=(1, 0.5, 1)), False, "isn't on the plane"),
+    (by_offsets(direction=(1, 0, 0)), False, "square to the plane"),
+    (by_offsets(edgeOne=ROUND), False, "first edge isn't straight"),
+    (by_offsets(edgeOne=SLANTED), False, "first edge isn't parallel"),
+    (by_offsets(planarEntity=obj('BRepFace', geometry=obj('Cylinder'))), False, "isn't flat"),
+    (by_offsets(planarEntity=None), False, "doesn't give the plane"),
+    (by_offsets(edgeOne=None), False, "doesn't give its first edge"),
+    (by_offsets(offsetTwo=None), False, "doesn't give the distance from its second edge"),
+    (by_offsets(), True, 'just before the step'),
+])
+def test_a_hole_by_offsets_that_is_not_proven_stays_out(feature, suppressed, reason):
+    with pytest.raises(Unsupported) as refused:
+        extract_hole(feature, 'h1', 'Hole1', suppressed, Context())
+    assert 'PlaneAndOffsetsHolePositionDefinition' in str(refused.value) and reason in str(refused.value)

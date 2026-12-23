@@ -2317,6 +2317,61 @@ def _check_hole_at_center(definition, position, direction, refuse, feature, ctx)
         refuse("the hole's position isn't at the center of the circular edge it names")
 
 
+def _check_hole_by_offsets(definition, position, direction, refuse, feature, ctx):
+    """Fusion's evaluated position of a hole placed by offsets must be on the plane that its
+    definition names, square to it, and at the stated distance from each edge."""
+    def stated(what, *names):
+        for name in names:
+            try:
+                value = getattr(definition, name, None)
+            except RuntimeError:
+                value = None
+            if value is not None:
+                return value
+        refuse(f"Fusion doesn't give {what}")
+
+    flat = stated("the plane it is on", "planarEntity")
+    plane = getattr(native(flat), "geometry", None)
+    if getattr(plane, "origin", None) is None or getattr(plane, "normal", None) is None:
+        refuse("what it is placed on isn't flat")
+    plane = _plane_there(_reference(flat, feature, ctx, "the plane of the hole"), plane)
+    normal = geometry.normalize(units.vector3(plane.normal))
+    if abs(geometry.dot(normal, direction)) < 1 - 1e-9:
+        refuse("the hole doesn't run square to the plane it is on")
+    if abs(geometry.dot(_sub(position, units.point3_mm(plane.origin)), normal)) > 1e-3:
+        refuse("the hole's position isn't on the plane it names")
+
+    def check(which, edge, distance):
+        relative = _reference(edge, feature, ctx, f"the {which} edge of the hole")
+        line = _axis_line(getattr(native(edge), "geometry", None))
+        if line is None:
+            refuse(f"the {which} edge isn't straight")
+        start, along = line
+        if relative:
+            start, along = _xyz_there(relative, start), _way_there(relative, along)
+        along = geometry.normalize(units.vector3(along))
+        offset = _sub(position, units.point3_mm(start))
+        # Across the edge within the plane: an edge can lie beside the plane.
+        offset = _sub(offset, [geometry.dot(offset, normal) * v for v in normal])
+        if abs(geometry.dot(along, normal)) > 1e-9:
+            refuse(f"the {which} edge isn't parallel to the plane")
+        across = _sub(offset, [geometry.dot(offset, along) * v for v in along])
+        try:
+            distance = abs(units.cm_to_mm(float(param_value(distance))))
+        except (RuntimeError, TypeError, ValueError):
+            refuse(f"the distance from the {which} edge can't be read")
+        if abs(math.hypot(*across) - distance) > 1e-3:
+            refuse(f"the hole isn't at the stated distance from the {which} edge")
+
+    check("first", stated("its first edge", "edgeOne"), stated("the distance from its first edge", "offsetOne"))
+    try:
+        second = getattr(definition, "edgeTwo", None)
+    except RuntimeError:
+        refuse("its second edge can't be read")
+    if second is not None:
+        check("second", second, stated("the distance from its second edge", "offsetTwo"))
+
+
 def extract_hole(feature, tid, name, suppressed, ctx):
     hole_type = _HOLE_TYPES.get(int(feature.holeType))
     if hole_type is None:
@@ -2326,7 +2381,7 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     sketch_placements = ("SketchPointHolePositionDefinition", "SketchPointsHolePositionDefinition")
     if placement not in (*sketch_placements, "PointHolePositionDefinition",
                          "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition",
-                         "AtCenterHolePositionDefinition"):
+                         "AtCenterHolePositionDefinition", "PlaneAndOffsetsHolePositionDefinition"):
         raise Unsupported(f"HoleFeature {name}: placement {placement}")
     positions, direction = [], None
     if placement not in sketch_placements:
@@ -2336,12 +2391,14 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             raise Unsupported(f"HoleFeature {name}: {placement} has no evaluated position/direction")
         positions = [units.point3_mm(center)]
         direction = geometry.normalize(units.vector3(vector))
-        if placement == "AtCenterHolePositionDefinition":
+        checks = {"AtCenterHolePositionDefinition": _check_hole_at_center,
+                  "PlaneAndOffsetsHolePositionDefinition": _check_hole_by_offsets}
+        if placement in checks:
             def refuse(why):
                 raise Unsupported(f"HoleFeature {name}: placement {placement}: {why}")
             if suppressed or getattr(ctx, "read_only", False):
                 refuse("its edge can only be read just before the step, and the timeline isn't there")
-            _check_hole_at_center(pos_def, positions[0], direction, refuse, feature, ctx)
+            checks[placement](pos_def, positions[0], direction, refuse, feature, ctx)
     sketch_points = _raw(getattr(pos_def, "sketchPoints", None))
     if placement == "SketchPointHolePositionDefinition":
         point = getattr(pos_def, "sketchPoint", None)
