@@ -220,10 +220,14 @@ class StartShapes:
     def __init__(self, design, ctx, timeline, roll, read_only):
         components = items(getattr(design, "allComponents", None))
         self.component = components[0] if len(components) == 1 else None
+        # The component the steps stand in, when the design moved its bodies into this one. Until
+        # the move they are its bodies in Fusion, and this part's own all the same.
+        self.above = getattr(design, "above", None)
         self.ctx, self.timeline, self.roll, self.read_only = ctx, timeline, roll, read_only
         self.given = getattr(design, "given", {})  # steps that another component's part gets
         self.shared = getattr(design, "shared", {})  # steps that change bodies of several components
-        self.key = None if self.component is None or not self.shared else component_key(self.component)
+        self.key = None if self.component is None or not self.shared else component_key(
+            self.component if self.above is None else self.above)
         self.moved = False
         self.rows = []       # the exported rows that can use or make a body, in order
         self.made = set()    # names shown to come from one of those rows
@@ -386,7 +390,8 @@ class StartShapes:
     def _present(self):
         """The component's bodies at the timeline's current position, or None."""
         try:
-            return items(self.component.bRepBodies)
+            found = items(self.component.bRepBodies)
+            return found if self.above is None else found + items(self.above.bRepBodies)
         except (AttributeError, RuntimeError):
             return None
 
@@ -408,8 +413,10 @@ class StartShapes:
             owner = getattr(body, "parentComponent", None)
         except RuntimeError:
             return False
-        return (owner is not None and owner is not self.component
-                and component_key(owner) != component_key(self.component))
+        if owner is None or owner is self.component or owner is self.above:
+            return False
+        own = [self.component] if self.above is None else [self.component, self.above]
+        return component_key(owner) not in [component_key(component) for component in own]
 
     def _made_by(self, row, later, name):
         """Whether `row` makes the body. It isn't there before `row`, and it is before `later`."""

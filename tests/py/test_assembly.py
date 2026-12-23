@@ -2622,6 +2622,41 @@ def test_steps_from_above_are_only_taken_for_exactly_their_bodies(monkeypatch, m
     assert own.timeline.markerPosition == own.timeline.count
 
 
+def test_steps_from_above_that_work_on_the_moved_body_are_its_own(monkeypatch):
+    """Until the move, Fusion says the body belongs to the component the steps stand in."""
+    app, host, own = moved_down(monkeypatch)
+    above = own.rootComponent
+    body = stored_body()
+    body.parentComponent = above
+    sketch = fakes.box_sketch('sk2', 1, 1)
+    cut = fakes.obj('ExtrudeFeature', profile=fakes.profile_for(sketch), operation=1, hasTwoExtents=False,
+                    extentDefinition=fakes.obj('DistanceExtentDefinition', distance=fakes.param(1.0)),
+                    taperAngle=fakes.param(0.0), participantBodies=[body], parentComponent=above)
+    sketch.parentComponent = above
+    *made, moved = own.timeline._items
+    own.timeline = fakes.Timeline(made + [fakes.timeline_object(sketch, 'Sketch2'),
+                                          fakes.timeline_object(cut, 'Cut1'), moved])
+    fakes.rolls_only_when_active(own, app)
+    type(above).bRepBodies = property(lambda _: [body] if 2 <= own.timeline.markerPosition <= 4 else [])
+    made[1].entity.bodies = [body]
+
+    class Block:  # it has the body only once it is moved there
+        name, entityToken, id, parentDesign, occurrences = 'Block', 'block-own', 'block-id', own, ()
+
+        @property
+        def bRepBodies(self):
+            return [stored_body()] if own.timeline.markerPosition == own.timeline.count else []
+    above.occurrences[0].component = child = Block()
+    own.allComponents = [above, child]
+    model = open_and_extract(app, host)
+    validate(model)
+    block = by_name(model)['Block']
+    assert [s['kind'] for s in block['timeline']] == ['sketch', 'extrude', 'sketch', 'extrude']
+    assert block['timeline'][-1]['operation'] == 'cut'
+    assert not [w for w in block['warnings'] if 'another component' in w]
+    assert own.timeline.markerPosition == own.timeline.count
+
+
 def test_steps_after_a_step_that_cannot_be_exported_stay_in_an_opened_design(monkeypatch):
     from test_start_shape import REASON, Design, grow, odd, own_box
     app, host, leaf, own, _ = openable(monkeypatch)

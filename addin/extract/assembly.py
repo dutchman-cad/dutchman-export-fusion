@@ -204,7 +204,7 @@ def extract_assembly(app, design, later=None):
             unreadable.add(component_key(component))
         return design, timeline, True
 
-    def part_proxy(source, source_timeline, entries, component, given=None, shared=None):
+    def part_proxy(source, source_timeline, entries, component, given=None, shared=None, above=None):
         """The design as one component's part is read from it."""
         proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, entries),
                                 allComponents=[component],
@@ -213,6 +213,7 @@ def extract_assembly(app, design, later=None):
                                 allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
         proxy.given = given or {}
         proxy.shared = shared or {}
+        proxy.above = above
         proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
         return proxy
 
@@ -787,7 +788,7 @@ def extract_assembly(app, design, later=None):
                 if found:
                     above, entries = found
             part = _extract_part(app, part_proxy(source, tl, entries, component, linked_given,
-                                                 linked_shared))
+                                                 linked_shared, above))
             if tl.count > marker:
                 part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             return part, above
