@@ -2078,17 +2078,12 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
 
 
 def extract_path_pattern(feature, tid, name, suppressed, ctx):
-    """A single directed line with identical orientation is a linear pattern.
+    """A pattern along one straight line is a rectangular pattern, when its instances show that.
 
     Do not flatten a chain or sample a curve: those change instance placement.
     """
-    import math
     if bool(getattr(feature, 'isSymmetric', False)):
         raise Unsupported('PathPatternFeature symmetric distribution')
-    if getattr(feature, 'orientation', None) != 0:
-        raise Unsupported('PathPatternFeature orientation: only identical orientation is supported')
-    if param_value(getattr(feature, 'startPoint', None)) != 0:
-        raise Unsupported('PathPatternFeature startPoint: only an explicit zero offset is supported')
     path = items(getattr(feature, 'path', None))
     if len(path) != 1:
         raise Unsupported('PathPatternFeature path placement: requires one straight path entity')
@@ -2117,13 +2112,19 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
     params = _pattern_selection(feature, ctx)
-    params.update({'dir1': [v / length * (-1 if distance < 0 else 1) for v in delta],
-                   'count1': count,
-                   'distance1': 'count_spacing' if mode == _PATTERN_SPACING else 'count_extent',
-                   ('spacing1' if mode == _PATTERN_SPACING else 'extent1'): units.cm_to_mm(abs(distance)),
-                   'name': name})
-    return {'id': tid, 'name': name, 'kind': 'rectangular_pattern',
-            'suppressed': suppressed, 'parameters': params}
+    params['name'] = name
+    # Fusion states where the pattern starts, whether it is flipped, and whether instances turn
+    # with the path. On a straight line none of that needs interpreting: only instances that are
+    # moved along the line by this step, without turning, are a rectangular pattern.
+    direction = [v / length * (-1 if distance < 0 else 1) for v in delta]
+    _, ways = _pattern_ways(1, count, abs(distance), mode, False)
+    candidates = [(owns, [_pattern_shift(v) for v in offsets])
+                  for owns, offsets in ways(direction)]
+    if not distance:
+        raise Unsupported('PathPatternFeature distance: zero')
+    check = _pattern_check(feature, params, candidates, False, symmetric='PathPatternFeature placement')
+    return {'id': tid, 'name': name, 'kind': 'rectangular_pattern', 'suppressed': suppressed,
+            'parameters': check['candidates'][0][0][0], '_pattern': check}
 
 
 def extract_rule_fillet(feature, tid, name, suppressed, ctx):

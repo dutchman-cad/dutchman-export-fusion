@@ -1009,7 +1009,8 @@ def test_rectangular_pattern_unsupported_options(change, reason):
 
 def path_pattern_feature(**changes):
     values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')],
-                  orientation=0, startPoint=fakes.param(0), quantity=fakes.param(3),
+                  isOrientationAlongPath=False, startPoint=fakes.param(0), quantity=fakes.param(3),
+                  patternElements=fakes.pattern_elements([fakes.shift(i) for i in range(3)]),
                   distance=fakes.param(1), patternDistanceType=1,
                   path=[NS(entity=obj('SketchLine', worldGeometry=obj(
                       'Line3D', startPoint=pt(0, 0, 0), endPoint=pt(10, 0, 0))),
@@ -1029,8 +1030,10 @@ def test_straight_path_pattern_matches_golden_model():
 
 
 @pytest.mark.parametrize('changes, option', [
-    ({'orientation': 1}, 'orientation'),
-    ({'startPoint': fakes.param(0.5)}, 'startPoint'),
+    # Instances that turn with the path, or sit anywhere else, are not a rectangular pattern.
+    ({'patternElements': fakes.pattern_elements([fakes.shift(0), fakes.shift(1), fakes.shift(2.5)])},
+     "aren't where"),
+    ({'patternElements': []}, "doesn't give the positions"),
     ({'isSymmetric': True}, 'symmetric'),
     ({'path': []}, 'path placement'),
     ({'path': [NS(entity=obj('SketchArc', geometry=obj('Arc3D')))]}, 'curved'),
@@ -1046,6 +1049,16 @@ def test_path_pattern_refuses_options(changes, option):
     assert option in entry['reason']
 
 
+def test_path_pattern_runs_where_its_instances_are():
+    # The other way from the line's own direction, as a flipped pattern or a later start point gives.
+    feature = path_pattern_feature(isOrientationAlongPath=True, startPoint=fakes.param(0.5),
+                                   patternElements=fakes.pattern_elements([fakes.shift(-i) for i in range(3)]))
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['parameters']['dir1'] == [-1, 0, 0]
+    assert entry['parameters']['spacing1'] == 10
+
+
 @pytest.mark.parametrize('distance, mode, opposed, expected', [
     (2, 0, False, [1, 0, 0]),
     (-1, 1, False, [-1, 0, 0]),
@@ -1054,6 +1067,7 @@ def test_path_pattern_refuses_options(changes, option):
 def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
     feature = path_pattern_feature(distance=fakes.param(distance), patternDistanceType=mode)
     feature.path[0].isOpposedToEntity = opposed
+    feature.patternElements = fakes.pattern_elements([fakes.shift(i * expected[0]) for i in range(3)])
     design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'rectangular_pattern'

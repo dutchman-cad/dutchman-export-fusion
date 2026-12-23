@@ -4,7 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Export loft steps with free ends as editable steps, also the ones guided by rails or a centerline. Every loft was skipped, because the add-in asked Fusion for properties it doesn't have.
+- Export patterns along a straight line as editable steps, when their instances show where they run. Every pattern on a path was skipped, because the add-in asked for a property Fusion doesn't have. Patterns along a curve stay stored shapes.
+- Export loft steps with free ends, guided ones too, as editable steps. Every loft was skipped, because the add-in asked Fusion for properties it doesn't have.
 - Export draft steps about a fixed plane on flat faces, as editable steps. Every draft was skipped, because the add-in asked Fusion for a property it doesn't have. A draft that splits a face at the plane, follows a parting line, or turns a curved face stays a stored shape.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
