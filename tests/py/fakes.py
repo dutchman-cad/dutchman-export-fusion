@@ -371,6 +371,11 @@ def curve3d(kind, **attrs):
     return NS(objectType="adsk::core::" + kind, **attrs)
 
 
+def straight(start, end):
+    """A straight edge's geometry as Fusion gives it: two ends, and no origin or direction."""
+    return curve3d("Line3D", startPoint=pt(*start), endPoint=pt(*end))
+
+
 def outline(*corners):
     """A closed outline of straight lines."""
     return [curve3d("Line3D", startPoint=pt(*a), endPoint=pt(*b)) for a, b in zip(corners, corners[1:] + corners[:1])]

@@ -1386,6 +1386,18 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     return _revolve_entry(feature, tid, name, suppressed, ctx, *_profile_refs(feature.profile, ctx))
 
 
+def _axis_line(line):
+    """A point on a line, in cm, and its direction; None when `line` isn't a straight one. A
+    construction axis is an InfiniteLine3D, with an origin and a direction. A straight edge or
+    sketch line is a Line3D, which has only its two ends."""
+    if type_name(line) == "Line3D":
+        start, end = line.startPoint, line.endPoint
+        along = SimpleNamespace(x=end.x - start.x, y=end.y - start.y, z=end.z - start.z)
+        return (start, along) if along.x or along.y or along.z else None
+    origin, direction = getattr(line, "origin", None), getattr(line, "direction", None)
+    return None if origin is None or direction is None else (origin, direction)
+
+
 def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
     operation = _operation(feature, ctx, name)
     axis = native(feature.axis)
@@ -1409,16 +1421,11 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
             raise Unsupported("the revolve axis is not in an earlier sketch")
         axis_model = {"type": "sketch_line", "entity": axis_id}
     else:
-        if elsewhere is not None:
-            line = axis.worldGeometry  # in the space of the sketch's component
-            point = units.point3_mm(line.startPoint)
-            direction = geometry.normalize(_sub(units.point3_mm(line.endPoint), point))
-        else:
-            line = getattr(axis, "geometry", None)
-            if type_name(line) not in ("Line3D", "InfiniteLine3D"):
-                raise Unsupported("revolve axis is not an evaluated linear axis or edge")
-            point = units.point3_mm(line.origin)
-            direction = geometry.normalize(units.vector3(line.direction))
+        # A sketch line's worldGeometry is in the space of its sketch's component.
+        line = _axis_line(axis.worldGeometry if elsewhere is not None else getattr(axis, "geometry", None))
+        if line is None:
+            raise Unsupported("revolve axis is not an evaluated linear axis or edge")
+        point, direction = units.point3_mm(line[0]), geometry.normalize(units.vector3(line[1]))
         relative = elsewhere
         if relative is None and moved:
             carried = _from_other_component(feature.axis, feature, not getattr(ctx, "read_only", False),
@@ -5345,13 +5352,13 @@ def extract_coil(feature, tid, name, suppressed, ctx):
     if position not in ('inside', 'center', 'outside'):
         raise Unsupported(f'CoilFeature {name}: sectionPosition {position}')
     picked = _required(feature, 'axis')
-    axis = getattr(native(picked), 'geometry', native(picked))
-    if not hasattr(axis, 'origin') or not hasattr(axis, 'direction'):
+    entity = native(picked)
+    line = _axis_line(getattr(entity, 'worldGeometry' if type_name(entity) == 'SketchLine' else 'geometry', entity))
+    if line is None:
         raise Unsupported(f'CoilFeature {name}: axis origin/direction unavailable')
     relative = _reference(picked, feature, ctx, 'coil axis', suppressed)
     if relative:
-        axis = SimpleNamespace(origin=_xyz_there(relative, axis.origin),
-                               direction=_way_there(relative, axis.direction))
+        line = _xyz_there(relative, line[0]), _way_there(relative, line[1])
     if _required(feature, 'isDirectionFlipped'):
         raise Unsupported(f"CoilFeature {name}: a flipped direction, which SolidCraft's coil doesn't take")
     # Not worked out from the bodies: that needs the exact volume of the coil.
@@ -5360,7 +5367,7 @@ def extract_coil(feature, tid, name, suppressed, ctx):
              section_size=units.cm_to_mm(param_value(_required(feature, 'sectionSize'))),
              pitch=units.cm_to_mm(param_value(_required(feature, 'pitch'))),
              revolutions=param_value(_required(feature, 'revolutions')),
-             base=units.point3_mm(axis.origin), axis=geometry.normalize(units.vector3(axis.direction)),
+             base=units.point3_mm(line[0]), axis=geometry.normalize(units.vector3(line[1])),
              section=section, section_position=position,
              clockwise=bool(_required(feature, 'isClockwise')),
              reversed=bool(_required(feature, 'isDirectionFlipped')),

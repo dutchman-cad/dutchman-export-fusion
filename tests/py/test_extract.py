@@ -469,7 +469,8 @@ def test_revolve_evaluated_axis(kind):
     design, sketch = box_design()
     design.timeline.item(1).entity = obj('RevolveFeature',
         profile=fakes.profile_for(sketch), operation=3,
-        axis=obj(kind, geometry=obj('InfiniteLine3D', origin=pt(0, 0, 0), direction=pt(0, 1, 0))),
+        axis=obj(kind, geometry=fakes.straight((0, 0, 0), (0, 2, 0)) if kind == 'BRepEdge'
+                 else obj('InfiniteLine3D', origin=pt(0, 0, 0), direction=pt(0, 1, 0))),
         angleOne=fakes.param(2 * math.pi))
     result = extract_design(fakes.fake_app(), design)
     axis = result['timeline'][1]['axis']
@@ -1996,16 +1997,20 @@ def test_press_pull_resolved_offset():
     assert extract_press_pull(feature, 'p', 'Press', False, None)['distance_mm'] == -1
 
 
-def test_native_coil_evaluated_axis_and_units():
+@pytest.mark.parametrize('axis', [NS(origin=pt(1, 2, 3), direction=pt(0, 0, 1)),
+                                  obj('BRepEdge', geometry=fakes.straight((1, 2, 3), (1, 2, 5))),
+                                  obj('SketchLine', worldGeometry=fakes.straight((1, 2, 3), (1, 2, 5)))])
+def test_native_coil_evaluated_axis_and_units(axis):
     from extract.common import Context
     from extract.features import extract_coil
     feature = obj('CoilFeature', taperAngle=0, section='circular', sectionPosition='center',
-                  axis=NS(origin=pt(1, 2, 3), direction=pt(0, 0, 1)),
+                  axis=axis,
                   diameter=2, sectionSize=.2, pitch=.5, revolutions=3,
                   isClockwise=True, isDirectionFlipped=False, startAngle=math.pi / 2, operation=3)
     entry = extract_coil(feature, 'coil', 'Coil', False, Context())
     assert entry['kind'] == 'coil_native'
     assert entry['parameters']['base'] == [10, 20, 30]
+    assert entry['parameters']['axis'] == [0, 0, 1]
     assert entry['parameters']['start_angle'] == 90
     assert entry['parameters']['pitch'] == 5
 
@@ -5510,10 +5515,14 @@ def test_a_revolve_of_a_carried_sketch_keeps_its_own_line_as_axis():
     assert revolve["angle_deg"] == pytest.approx(180)
 
 
+@pytest.mark.parametrize("kind", ["ConstructionAxis", "BRepEdge"])
 @pytest.mark.parametrize("own,z", [(True, 2), (False, 0)])
-def test_a_revolve_of_a_carried_sketch_moves_a_model_axis_into_its_component(own, z):
+def test_a_revolve_of_a_carried_sketch_moves_a_model_axis_into_its_component(own, z, kind):
     design, feature, _sketch, (base, other) = _revolve_beside()
-    feature.axis = _construction_axis(base if own else other, z)
+    component = base if own else other
+    feature.axis = (_construction_axis(component, z) if kind == "ConstructionAxis" else
+                    obj("BRepEdge", body=NS(parentComponent=component),
+                        geometry=fakes.straight((0, 0, z), (2, 0, z))))
     revolve = _timeline_of(design)["timeline"][-1]
     assert revolve["kind"] == "revolve", revolve
     assert revolve["axis"]["point"] == pytest.approx([0, 0, 20])

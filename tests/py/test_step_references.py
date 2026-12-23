@@ -102,7 +102,7 @@ def revolve_axis(beside, kind):
         return beside.axis()
     if kind == "BRepEdge":
         return beside.proxy(obj("BRepEdge", body=NS(parentComponent=beside.other),
-                                geometry=obj("InfiniteLine3D", origin=pt(0, 0, 0), direction=pt(1, 0, 0))))
+                                geometry=fakes.straight((0, 0, 0), (2, 0, 0))))
     line = obj("SketchLine", parentSketch=beside.sketch(),
                worldGeometry=obj("Line3D", startPoint=pt(0, 0, 0), endPoint=pt(2, 0, 0)))
     return beside.proxy(line)
@@ -420,10 +420,11 @@ def test_a_trim_uses_the_plane_where_it_stands(monkeypatch):
     assert entry["plane"] == {"origin": [30, 0, 0], "normal": [-1, 0, 0]}
 
 
-def test_a_coil_stands_on_the_axis_where_it_stands():
+@pytest.mark.parametrize("kind", ["ConstructionAxis", "BRepEdge"])
+def test_a_coil_stands_on_the_axis_where_it_stands(kind):
     beside = Beside()
     model, entry = beside.run(obj(
-        "CoilFeature", taperAngle=fakes.param(0), section="circular", sectionPosition="center", axis=beside.axis(),
+        "CoilFeature", taperAngle=fakes.param(0), section="circular", sectionPosition="center", axis=revolve_axis(beside, kind),
         isDirectionFlipped=False, operation=3, diameter=fakes.param(1), sectionSize=fakes.param(.1),
         pitch=fakes.param(.2), revolutions=fakes.param(3), isClockwise=False, startAngle=fakes.param(0)))
     parameters = kept(model, entry, "coil_native")["parameters"]
