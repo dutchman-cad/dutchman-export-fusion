@@ -1049,3 +1049,143 @@ def test_one_face_offset_across_two_components_says_it_cannot_be_split():
     for document in ('Plate', 'Arm'):
         notes = exported(design, document)['warnings']
         assert any("can't be split between their parts" in note for note in notes), notes
+
+
+# A step of the top component on a part that is moved and turned: read in the part's own frame.
+
+# A quarter turn about Z, then moved by (50, 20, 30) mm; Fusion's numbers are in cm.
+TURNED = [0, -1, 0, 5, 1, 0, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1]
+
+
+def top_sketch():
+    sketch = fakes.box_sketch('top')
+    sketch.name = 'TopSketch'
+    return sketch
+
+
+def from_top(*steps, sketch=None, turned=('Arm',)):
+    """Plate (volume 4) and Arm (volume 3), each made by steps of its own, then `steps` of the top
+    component, which holds no body. A step is (name, make(body), changes)."""
+    holder = []
+    body = lambda part: holder[0].body(part, 'Body1')
+    arm_sketch = fakes.box_sketch('sk2')
+    arm = Late('ExtrudeFeature', profile=fakes.profile_for(arm_sketch), operation=3, hasTwoExtents=False,
+               bodies=lambda: [NS(name='Body1')], taperAngle=fakes.param(0),
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)))
+    sketch = sketch or top_sketch()
+    holder.append(Design(('Plate', 'Arm'), own_box(volume=4) + [
+        ('Sketch2', arm_sketch, 'Arm', {}), ('Own2', arm, 'Arm', {('Arm', 'Body1'): 3}),
+        ('TopSketch', sketch, 'Root', {}),
+        *[(name, make(body), 'Root', {(part, 'Body1'): volume for part, volume in changes.items()})
+          for name, make, changes in steps]]))
+    design = holder[0]
+    design.root.allOccurrences = design.root.occurrences
+    for occurrence in design.root.occurrences:
+        if occurrence.component.name in turned:
+            occurrence.transform2 = NS(asArray=lambda: TURNED)
+    return design, sketch
+
+
+def top_cut(sketch, *parts, **attrs):
+    def make(body):
+        feature = cut(*[lambda part=part: body(part) for part in parts], sketch=sketch)
+        feature.late.update(attrs)
+        return feature
+    return make
+
+
+def assert_moved_into_the_turned_part(row):
+    assert row['plane']['origin'] == pytest.approx([-20, 50, -30])
+    assert row['plane']['x_dir'] == pytest.approx([0, -1, 0])
+    assert row['plane']['y_dir'] == pytest.approx([1, 0, 0])
+
+
+def test_a_cut_from_the_top_component_into_a_turned_part_is_moved_over_with_its_later_steps():
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2.5}),
+                         ('Round1', rounding('fillet', ('Arm', 1)), {'Arm': 2.4}),
+                         ('Offset1', lost_offset('Arm'), {'Arm': 2.6}), sketch=sketch)
+    part = exported(design, 'Arm')
+    assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude', 'fillet', 'offset_faces']
+    own, moved, row = part['timeline'][0], part['timeline'][2], part['timeline'][3]
+    assert_moved_into_the_turned_part(moved)
+    assert own['plane']['origin'] == pytest.approx([0, 0, 0])
+    assert (row['sketch'], row['operation'], row['targets']) == (moved['id'], 'cut', ['Body1'])
+    assert row['extent'] == part['timeline'][1]['extent']
+    assert points(part['timeline'][4]) == [10]
+    assert part['timeline'][5]['faces'] == [[10, 10, 10]]
+    assert any('sketch TopSketch stands in component Root' in note for note in part['warnings'])
+    assert kinds(exported(design)) == ['sketch', 'extrude']
+
+
+def placed_twice(design):
+    occurrences = design.root.occurrences
+    occurrences.append(NS(name='Arm:2', component=design.parts['Arm'], transform2=NS(asArray=lambda: TURNED),
+                          isLightBulbOn=True, isGrounded=False))
+    occurrences[1].transform2 = NS(asArray=lambda: CELLS)
+    return occurrences[2]
+
+
+@pytest.mark.parametrize('through', [1, 2, 0])
+def test_a_part_placed_twice_takes_the_placement_the_cut_reaches_it_through(through):
+    sketch, seen = top_sketch(), []
+    proxy = lambda occurrence: NS(name='Body1', parentComponent=occurrence.component, assemblyContext=occurrence)
+    reached = lambda: [proxy(occurrence) for occurrence in seen]
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm', participantBodies=reached), {'Arm': 2.5}),
+                         sketch=sketch, turned=())
+    second = placed_twice(design)
+    seen += {1: [second], 2: [design.root.occurrences[1], second], 0: []}[through]
+    part = exported(design, 'Arm')
+    if through == 1:
+        assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude']
+        assert_moved_into_the_turned_part(part['timeline'][2])
+        return
+    assert kinds(part) == ['base_step']
+    why = 'reaches it through 2 of its occurrences' if through else "doesn't say through which occurrence"
+    assert any('Cut1' in note and why in note for note in part['warnings']), part['warnings']
+
+
+def test_a_sketch_that_two_parts_use_is_copied_into_each():
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2.5}),
+                         ('Cut2', top_cut(sketch, 'Plate'), {'Plate': 3.5}), sketch=sketch)
+    plate_part, arm = exported(design), exported(design, 'Arm')
+    for part in (plate_part, arm):
+        assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude']
+    assert plate_part['timeline'][2]['plane']['origin'] == pytest.approx([0, 0, 0])
+    assert_moved_into_the_turned_part(arm['timeline'][2])
+
+
+def test_a_step_that_changes_two_moved_parts_is_refused_by_name():
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm', 'Plate'), {'Arm': 2.5, 'Plate': 3.5}),
+                         sketch=sketch, turned=('Arm', 'Plate'))
+    for document, other in (('Plate', 'Arm'), ('Arm', 'Plate')):
+        part = exported(design, document)
+        assert kinds(part) == ['base_step']
+        assert any('Cut1' in note and f'changes bodies of {other} too' in note
+                   for note in part['warnings']), part['warnings']
+
+
+@pytest.mark.parametrize('attrs, why', [
+    (dict(operation=0, extentDefinition=obj('ThroughAllExtentDefinition')), 'through-all end'),
+    (dict(extentDefinition=obj('ToEntityExtentDefinition', entity=obj(
+        'BRepBody', parentComponent=NS(name='Elsewhere', entityToken='component-Elsewhere')))),
+     'body or a curved face of another component'),
+])
+def test_an_end_that_cannot_be_moved_over_is_refused(attrs, why):
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm', **attrs), {'Arm': 2.5}), sketch=sketch)
+    part = exported(design, 'Arm')
+    assert kinds(part) == ['base_step']
+    assert any('Cut1' in note and why in note for note in part['warnings']), part['warnings']
+
+
+def test_a_cut_that_also_makes_a_body_elsewhere_is_refused():
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2.5}), sketch=sketch)
+    name, feature, owner, changes = design.steps[-1]
+    design.steps[-1] = (name, feature, owner, {**changes, ('Plate', 'Body2'): 1})
+    part = exported(design, 'Arm')
+    assert kinds(part) == ['base_step']
+    assert any('also makes a body in component Plate' in note for note in part['warnings']), part['warnings']

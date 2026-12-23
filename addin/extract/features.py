@@ -229,7 +229,8 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
             if reflected(matrix):
                 refuse(f"component {getattr(component, 'name', 'unnamed')} is placed as a mirror image")
             return matrix
-        relative = compose(inverse(placement(here, None)), placement(there, picked))
+        # A step of another component that this part gets says through which occurrence.
+        relative = compose(inverse(placement(here, getattr(profile, "home_at", None))), placement(there, picked))
     except (AttributeError, RuntimeError, TypeError, ValueError):
         refuse("the occurrences' placements can't be read")
     if all(abs(a - b) <= 1e-9 for a, b in zip(relative, _IDENTITY)):
@@ -280,7 +281,7 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
     found = ctx.resolve(ctx.sketch_ids, sketch)
     if found is not None and found not in ctx.copied_sketches:
         return None
-    carried = _from_other_component(raw, feature, not read_only, what)
+    carried = _from_other_component(raw, getattr(ctx, "home", None) or feature, not read_only, what)
     relative, component = carried if carried else (None, None)
     if relative and suppressed:
         raise Unsupported(f"{what}: it is in another component ({component}) and the step is suppressed, "
@@ -305,9 +306,13 @@ class _MovedProfile:
 
     assemblyContext = None
 
-    def __init__(self, profile, relative, component):
+    def __init__(self, profile, relative, component, home_at=None, borrowed=False):
         from types import SimpleNamespace
-        origin, x, y, z = profile.parentSketch.transform.getAsCoordinateSystem()
+        # A step another component lends to this part can give the profile where an occurrence
+        # puts it; `relative` starts from the sketch's own component.
+        sketch = native(profile.parentSketch) if borrowed else profile.parentSketch
+        self.home_at = home_at
+        origin, x, y, z = sketch.transform.getAsCoordinateSystem()
         from .joints import turned
         vector = lambda v: SimpleNamespace(x=v[0], y=v[1], z=v[2])
         frame = (vector([v / units.CM_TO_MM for v in _carried_point(relative, units.point3_mm(origin))]),
@@ -332,6 +337,10 @@ def _in_feature_space(profile, feature, ctx):
     if sketch is None:
         return profile
     relative = _moved_by(ctx.resolve(ctx.sketch_ids, sketch), ctx)
+    home = getattr(ctx, "home", None)
+    if home is not None:
+        # Even a sketch that isn't moved now stands for this part, which the targets are read for.
+        return _MovedProfile(profile, relative or _IDENTITY, home.parentComponent, home.home_at, True)
     return profile if relative is None else _MovedProfile(profile, relative, feature.parentComponent)
 
 
@@ -900,6 +909,33 @@ def _face_profile(face, tid, frame=None, sketch=None):
     return sketch, [{"loops": loops}]
 
 
+def _check_borrowed(feature, profiles, home):
+    """Refuse what can't be moved into another component with an extrude that stands elsewhere."""
+    from . import surfaces
+    lead = "it stands in another component than the body it changes, and "
+    if surfaces.is_surface(feature) or any(type_name(p) != "Profile" for p in profiles):
+        raise Unsupported(lead + "only a profile of a sketch can be moved over")
+    two = bool(getattr(feature, "hasTwoExtents", False))
+    extents = ([feature.extentOne, feature.extentTwo] if two
+               else [getattr(feature, "extentOne", None) or feature.extentDefinition])
+    for extent in extents:
+        kind = type_name(extent)
+        if kind == "ThroughAllExtentDefinition" and int(feature.operation) != 1:
+            raise Unsupported(lead + "only a cut can be moved over with a through-all end")
+        if kind != "ToEntityExtentDefinition":
+            continue
+        try:
+            target = native(getattr(extent, "entity", None) or getattr(extent, "toEntity", None))
+        except RuntimeError:
+            continue  # the target reader says so
+        plane = getattr(target, "geometry", None)
+        curved = type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin"))
+        if type_name(target) == "BRepBody" or curved:
+            there = _owner_component(target)
+            if there is None or component_key(there) != component_key(home.parentComponent):
+                raise Unsupported(lead + "it ends on a body or a curved face of another component")
+
+
 def extract_extrude(feature, tid, name, suppressed, ctx):
     read_only = getattr(ctx, "read_only", False)
     if read_only and not getattr(ctx, "linked_extrude_note", False):
@@ -946,6 +982,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     texts = []
     profiles = items(feature.profile)
     from . import surfaces
+    if getattr(ctx, "home", None) is not None:
+        _check_borrowed(feature, profiles, ctx.home)
     open_curves = None
     if surfaces.is_surface(feature):
         surfaces.check_extrude(feature)
@@ -1096,8 +1134,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 if isinstance(profiles[0], _MovedProfile):
                     # The bodies are measured in the feature's component, where the sketch now is.
                     for body in bodies:
-                        other = _from_other_component(body, feature, not read_only, "through-all participant",
-                                                      strict=True)
+                        other = _from_other_component(body, getattr(ctx, "home", None) or feature,
+                                                      not read_only, "through-all participant", strict=True)
                         if other:
                             raise Unsupported(
                                 f"through-all participant: it is in another component ({other[1]}), and "

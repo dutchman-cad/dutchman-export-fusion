@@ -139,16 +139,24 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
     missed = set()  # components that couldn't be read since then
     shared = {}
 
+    names_of, gained, blind = {}, set(), set()  # of the last comparison, but for the names
+
     def compare():
         changes, unsure = {}, set()
+        gained.clear()
+        blind.clear()
         for key, component in components().items():
+            names_of[key] = str(getattr(component, "name", "unnamed"))
             read = _read(component, marks.get(key, {}))
             if read is None:
+                blind.add(key)
                 if key in last:
                     missed.add(key)
                 continue
             now, marks[key] = read
             if key in last:
+                if any(len(rows) > len(last[key].get(name, ())) for name, rows in now.items()):
+                    gained.add(key)
                 names = _changed(last[key], now)
                 if names:
                     changes[key] = names
@@ -181,6 +189,9 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
                 continue
             info = SimpleNamespace(owner=here, where=str(getattr(owner, "name", "unnamed")), changed=changes,
                                    unsure=late or bool(unsure),
+                                   gained={names_of[key] for key in gained if key not in changes},
+                                   blind={names_of[key] for key in blind},
+                                   names={key: names_of[key] for key in changes},
                                    same_space={key for key in others if same_space(here, key)})
             receivers = [key for key in others if key in built]
             shared[id(entry)] = info
