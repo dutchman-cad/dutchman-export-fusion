@@ -319,6 +319,12 @@
         "name": {
           "type": "string"
         },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "How see-through the application shows the body. Left out when it is opaque."
+        },
         "volume_mm3": {
           "type": "number"
         },
