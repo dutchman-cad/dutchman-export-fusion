@@ -1187,6 +1187,54 @@ def test_draft_that_is_not_proven_is_refused(made, change, reason):
     assert reason in entry['reason'] and 'Draft1' in entry['reason']
 
 
+def _rectangle(x0, x1, body=None):
+    """A flat face at z = 1 cm, from x0 to x1 and 3 cm deep."""
+    corners = [pt(x, y, 1) for x, y in ((x0, 0), (x1, 0), (x1, 3), (x0, 3))]
+    face = obj('BRepFace', geometry=obj('Plane'), area=(x1 - x0) * 3.0, pointOnFace=pt((x0 + x1) / 2, 1.5, 1),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))),
+               edges=[NS(geometry=obj('Line3D'))] * 4, vertices=[NS(geometry=corner) for corner in corners])
+    face.body = body
+    return face
+
+
+def _split_face(tool, pieces):
+    body = NS(name='Body1')
+    top = _rectangle(0, 4, body)
+    body.faces = [top]
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=[top],
+                  bodies=[NS(name='Body1', faces=[_rectangle(*span) for span in pieces])])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+@pytest.mark.parametrize('tool', [
+    obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0))),
+    obj('SketchLine', worldGeometry=obj('Line3D', startPoint=pt(2, 0, 1), endPoint=pt(2, 3, 1)),
+        parentSketch=NS(xDirection=pt(1, 0, 0), yDirection=pt(0, 1, 0))),
+])
+def test_split_face_along_a_plane_or_a_straight_line(tool):
+    model, entry = _split_face(tool, [(0, 2), (2, 4)])
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['body'] == 'Body1' and entry['faces'] == [[20, 15, 10]]
+    assert entry['plane']['origin'][0] == 20
+    assert [abs(v) for v in entry['plane']['normal']] == [1, 0, 0]
+    assert '_split_face' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('pieces, reason', [
+    ([(0, 4)], 'not the pieces'),
+    ([(0, 1), (1, 4)], 'not cut along the whole plane'),
+    ([(0, 2), (2, 3)], 'not the pieces'),
+])
+def test_split_face_that_is_not_proven_is_refused(pieces, reason):
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))
+    _, entry = _split_face(tool, pieces)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
 def _boxed(name, high, volume):
     return obj('BRepBody', name=name, volume=volume,
                boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(*high)))

@@ -4,6 +4,7 @@ Each function returns a neutral timeline item, or raises Unsupported with a
 sentence the caller turns into an "unsupported" entry plus a warning.
 """
 
+import itertools
 import math
 
 from . import geometry, units
@@ -1447,18 +1448,116 @@ def extract_move(feature, tid, name, suppressed, ctx):
             "bodies": [str(e.name) for e in entities], "matrix": matrix}
 
 
+def _split_tool_plane(tool):
+    """The plane that a splitting tool cuts along, as (origin in cm, unit normal), or None. A flat
+    face or plane states it; a straight sketch line cuts along the sketch's own normal."""
+    kind = type_name(tool)
+    try:
+        if kind in ('ConstructionPlane', 'BRepFace'):
+            plane = tool.geometry
+            if type_name(plane) != 'Plane':
+                return None
+            origin, normal = plane.origin, units.vector3(plane.normal)
+        elif kind == 'SketchLine':
+            line, sketch = tool.worldGeometry, tool.parentSketch
+            origin = line.startPoint
+            along = [b - a for a, b in zip(units.vector3(origin), units.vector3(line.endPoint))]
+            normal = geometry.cross(along, geometry.cross(units.vector3(sketch.xDirection),
+                                                          units.vector3(sketch.yDirection)))
+        else:
+            return None
+    except (AttributeError, RuntimeError):
+        return None
+    normal = geometry.normalize(normal)
+    if not geometry.dot(normal, normal) > 0.99:
+        return None
+    return units.vector3(origin), normal
+
+
+def _flat_piece(face, name):
+    """A flat face as numbers that outlive a timeline move: its plane, area, and outline. A face
+    with a curved edge is bounded by its box, which holds everything the outline does."""
+    if type_name(face.geometry) != 'Plane':
+        raise Unsupported(f'SplitFaceFeature {name}: only flat faces can be checked against the result')
+    ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
+    if not ok:
+        raise Unsupported(f'SplitFaceFeature {name}: face normal unavailable')
+    normal = geometry.normalize(units.vector3(normal))
+    if all(type_name(edge.geometry) == 'Line3D' for edge in items(face.edges)):
+        outline = [units.vector3(vertex.geometry) for vertex in items(face.vertices)]
+    else:
+        box = face.boundingBox
+        outline = [list(corner) for corner in itertools.product(*zip(units.vector3(box.minPoint),
+                                                                     units.vector3(box.maxPoint)))]
+    return dict(normal=normal, offset=geometry.dot(normal, units.vector3(face.pointOnFace)),
+                area=float(face.area), outline=outline)
+
+
+def _same_plane(a, b):
+    return geometry.close(a['normal'], b['normal'], 1e-7) and abs(a['offset'] - b['offset']) <= 1e-5
+
+
+def _sides(piece, origin, normal):
+    """(is some of it in front of the plane, is some of it behind)."""
+    heights = [geometry.dot([p - o for p, o in zip(point, origin)], normal) for point in piece['outline']]
+    return max(heights) > 1e-5, min(heights) < -1e-5
+
+
 def extract_split_face(feature, tid, name, suppressed, ctx):
-    """Refuse until tool semantics and pre-split face picks can be preserved."""
-    tool = native(getattr(feature, "splittingTool", None))
-    if tool is None:
-        raise Unsupported("split face: splittingTool is unavailable; tool type cannot be determined")
-    tool_type = type_name(tool)
+    """Faces split along one plane. Other tools need their projection and extension, so they are
+    refused. settle_split_face proves from the pieces that the whole plane did the cutting."""
+    selected = getattr(feature, 'splittingTool', None)
+    tools = items(selected)
+    if not tools:
+        raise Unsupported('split face: splittingTool is unavailable; tool type cannot be determined')
+    if len(tools) > 1:
+        raise Unsupported(f'split face with {len(tools)} tools: only one plane or straight line is supported')
+    tool_type = type_name(tools[0])
     if not tool_type:
-        raise Unsupported("split face: splittingTool.objectType is unavailable; tool type cannot be determined")
-    raise Unsupported(
-        f"split face with {tool_type} tool: exact tool projection, extension, and "
-        "target-face selection are not supported yet"
-    )
+        raise Unsupported('split face: splittingTool.objectType is unavailable; tool type cannot be determined')
+    plane = _split_tool_plane(tools[0])
+    if plane is None or suppressed:
+        raise Unsupported(
+            f'split face with {tool_type} tool: exact tool projection, extension, and '
+            'target-face selection are not supported yet')
+    faces = items(_required(feature, 'facesToSplit'))
+    if not faces:
+        raise Unsupported(f'SplitFaceFeature {name}: no faces')
+    bodies = {str(face.body.name) for face in faces}
+    if len(bodies) != 1:
+        raise Unsupported(f'SplitFaceFeature {name}: faces of several bodies')
+    origin, normal = plane
+    before = [_flat_piece(face, name) for face in faces]
+    if not all(all(_sides(piece, origin, normal)) for piece in before):
+        raise Unsupported(f'SplitFaceFeature {name}: the plane does not cross every face it splits')
+    body = bodies.pop()
+    entry = {'id': tid, 'name': name, 'kind': 'split_face', 'suppressed': suppressed, 'body': body,
+             'faces': [units.point3_mm(face.pointOnFace) for face in faces],
+             'plane': {'origin': [units.cm_to_mm(v) for v in origin], 'normal': normal}}
+    # Every face of the body in the planes being split, so the pieces can be counted and summed.
+    around = [_flat_piece(face, name) for face in items(faces[0].body.faces)
+              if type_name(face.geometry) == 'Plane']
+    entry['_split_face'] = dict(plane=plane, split=before,
+                                around=[p for p in around if any(_same_plane(p, q) for q in before)])
+    return entry
+
+
+def settle_split_face(feature, entry):
+    """In each plane that held a split face, the pieces must cover the same area, be more in number,
+    and each lie on one side of the splitting plane."""
+    name, check = entry['name'], entry.pop('_split_face')
+    origin, normal = check['plane']
+    made = [_flat_piece(face, name) for body in items(_required(feature, 'bodies'))
+            if str(body.name) == entry['body']
+            for face in items(body.faces) if type_name(face.geometry) == 'Plane']
+    for face in check['split']:
+        was = [p for p in check['around'] if _same_plane(p, face)]
+        now = [p for p in made if _same_plane(p, face)]
+        area = sum(p['area'] for p in was)
+        if len(now) <= len(was) or abs(sum(p['area'] for p in now) - area) > 1e-6 * area:
+            raise Unsupported(f'SplitFaceFeature {name}: the faces after it are not the pieces of the faces split')
+        if any(all(_sides(p, origin, normal)) for p in now):
+            raise Unsupported(f'SplitFaceFeature {name}: the result is not cut along the whole plane of its tool')
 
 
 def extract_split(feature, tid, name, suppressed, ctx):
@@ -2307,6 +2406,8 @@ def settle_copied_bodies(feature, entry, ctx):
         except (AttributeError, RuntimeError):
             pass
     parameters = entry.get("parameters", {})
+    if kind == "split_face":
+        return  # it names its body
     if kind in ("mirror", "rectangular_pattern", "circular_pattern", "scale") and (entry.get("bodies") or parameters.get("bodies")):
         return
     if kind in _TAKES_TARGETS | _TAKES_NONE:
