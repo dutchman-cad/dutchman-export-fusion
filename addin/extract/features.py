@@ -1630,17 +1630,64 @@ def extract_assembly_constraints(feature, tid, name, suppressed, ctx):
 def extract_shell(feature, tid, name, suppressed, ctx):
     inside = param_value(getattr(feature, "insideThickness", None), 0.0)
     outside = param_value(getattr(feature, "outsideThickness", None), 0.0)
-    if inside < 0 or outside < 0 or (inside > 0) == (outside > 0):
-        raise Unsupported("shell requires one positive inside or outside thickness; two-sided shells are unsupported")
+    if inside < 0 or outside < 0 or not (inside > 0 or outside > 0):
+        raise Unsupported("shell requires a positive inside or outside thickness")
+    both = inside > 0 and outside > 0
+    if both and abs(inside - outside) > 1e-9:
+        raise Unsupported(f"shell to both sides with {units.cm_to_mm(inside):g} mm inside and "
+                          f"{units.cm_to_mm(outside):g} mm outside: SolidCraft's two-sided shell puts "
+                          "half of one thickness on each side")
     selections = items(getattr(feature, "inputEntities", None))
     if not selections or any(type_name(e) != "BRepFace" for e in selections):
         raise Unsupported("shell requires explicit removable face selections; closed-body shells are unsupported")
     if int(getattr(feature, "shellType", 0)) != 0:
         raise Unsupported("rounded shell offsets are unsupported")
-    return {"id": tid, "name": name, "kind": "shell", "suppressed": suppressed,
-            "thickness_mm": units.cm_to_mm(inside or outside),
-            "direction": "inside" if inside else "outside",
-            "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
+    entry = {"id": tid, "name": name, "kind": "shell", "suppressed": suppressed,
+             "thickness_mm": units.cm_to_mm(inside + outside),
+             "direction": "both" if both else "inside" if inside else "outside",
+             "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
+    if both and not suppressed:
+        entry["_shell"] = _shell_growth(selections, outside)
+    return entry
+
+
+def _box(body):
+    box = getattr(body, "boundingBox", None)
+    if box is None:
+        raise Unsupported("shell to both sides: a body has no evaluated box to check the result with")
+    return units.vector3(box.minPoint), units.vector3(box.maxPoint)
+
+
+def _shell_growth(selections, outside):
+    """The body and the box in cm that a two-sided shell has to leave: grown by the outside
+    thickness on every side of the box, except where an opened face lies on that side."""
+    bodies = {str(face.body.name) for face in selections}
+    if len(bodies) != 1:
+        raise Unsupported("shell to both sides: opened faces of several bodies")
+    low, high = _box(selections[0].body)
+    grown = [[v - outside for v in low], [v + outside for v in high]]
+    for face in selections:
+        if type_name(face.geometry) != "Plane":
+            continue
+        ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
+        if not ok:
+            raise Unsupported("shell to both sides: face normal unavailable")
+        normal, point = geometry.normalize(units.vector3(normal)), units.vector3(face.pointOnFace)
+        for axis in range(3):
+            for side, edge, way in ((0, low, -1), (1, high, 1)):
+                if normal[axis] * way > 1 - 1e-9 and abs(point[axis] - edge[axis]) <= 1e-5:
+                    grown[side][axis] = edge[axis]
+    return dict(body=bodies.pop(), box=grown)
+
+
+def settle_shell(feature, entry):
+    """Compare the box of the shelled body with the one a two-sided shell leaves."""
+    check = entry.pop("_shell")
+    made = [body for body in items(_required(feature, "bodies")) if str(body.name) == check["body"]]
+    if len(made) != 1 or not all(geometry.close(now, expected, 1e-4)
+                                 for now, expected in zip(_box(made[0]), check["box"])):
+        raise Unsupported("shell to both sides: the body afterward doesn't reach where the outside "
+                          "thickness puts it")
 
 
 def extract_chamfer(feature, tid, name, suppressed, ctx):

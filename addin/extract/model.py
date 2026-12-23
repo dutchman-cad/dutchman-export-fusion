@@ -295,6 +295,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # The bend the width is measured from only exists after the feature.
                     features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
                 entry.pop("_width", None)
+                if "_shell" in entry:
+                    features.settle_shell(finished("the box of the shelled body"), entry)
                 if "_split_face" in entry:
                     features.settle_split_face(finished("the pieces it made"), entry)
                 if "_scale" in entry:

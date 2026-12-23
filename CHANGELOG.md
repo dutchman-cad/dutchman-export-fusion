@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export shells to both sides as editable steps, when the two thicknesses are equal. With different thicknesses they stay stored shapes.
 - Export split faces as editable steps, when the tool is a plane, a flat face, or a straight line that cuts right across. Other splitting tools stay stored shapes.
 - Export scaled bodies as editable steps, when the bodies afterward are where their factors put them.
 - Export patterns along a straight line as editable steps, when their instances show where they run. Every pattern on a path was skipped, because the add-in asked for a property Fusion doesn't have. Patterns along a curve stay stored shapes.

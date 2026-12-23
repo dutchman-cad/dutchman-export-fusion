@@ -866,6 +866,38 @@ def test_fusion_shell_matches_shared_model(inside, outside, direction):
     validate(model)
 
 
+def _two_sided_shell(inside, outside, after):
+    # The 40 x 30 x 10 mm box, opened on its top.
+    body = NS(name='Body1', boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))
+    top = obj('BRepFace', pointOnFace=pt(2, 1.5, 1), geometry=obj('Plane'),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))))
+    top.body = body
+    made = NS(name='Body1', boundingBox=NS(minPoint=pt(*after[0]), maxPoint=pt(*after[1])))
+    feature = obj('ShellFeature', insideThickness=fakes.param(inside), outsideThickness=fakes.param(outside),
+                  shellType=0, inputEntities=[top], bodies=[made])
+    design, _ = box_design([fakes.timeline_object(feature, 'Shell1')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_shell_to_both_sides_with_equal_thicknesses():
+    model, entry = _two_sided_shell(.1, .1, ((-.1, -.1, -.1), (4.1, 3.1, 1)))
+    assert entry['kind'] == 'shell', entry.get('reason')
+    assert entry['direction'] == 'both' and entry['thickness_mm'] == 2
+    assert '_shell' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('inside, outside, after, reason', [
+    (.2, .1, ((-.1, -.1, -.1), (4.1, 3.1, 1)), '2 mm inside and 1 mm outside'),
+    (.1, .1, ((0, 0, 0), (4, 3, 1)), "doesn't reach"),
+])
+def test_shell_to_both_sides_that_is_not_proven_is_refused(inside, outside, after, reason):
+    _, entry = _two_sided_shell(inside, outside, after)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
 def test_fusion_equal_chamfer_matches_shared_model():
     feature = obj('ChamferFeature', edgeSets=[obj('EqualDistanceChamferEdgeSet',
         distance=fakes.param(0.1), edges=[obj('BRepEdge', pointOnEdge=pt(2, 0, 1))])])
