@@ -30,6 +30,9 @@ both senses with them:
 2. When Fusion gives no transforms, the elements' faces must be exactly the
    seed's faces moved to each instance: same surface type, area, and centroid.
 
+A circular pattern's faces are also compared when its transforms fit neither
+sense.
+
 When both senses fit, as for a full turn, either is right. When neither fits, or
 the positions can't be read, the pattern is refused with that reason. A pattern
 on a construction axis is compared too when the transforms can be read, and

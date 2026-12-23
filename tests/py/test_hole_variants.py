@@ -70,10 +70,37 @@ def test_tapped_hole_with_unproven_diameter_refused(kwargs):
         tapped(**kwargs)
 
 
-@pytest.mark.parametrize('modeled', [True, None])
-def test_modeled_tapped_hole_refused(modeled):
+def test_modeled_tapped_hole_refused():
     with pytest.raises(Unsupported, match='Tap1: modeled or unknown tapped thread'):
-        extract(hole(holeTapType=2, isModeled=modeled))
+        extract(hole(holeTapType=2, isModeled=True))
+
+
+def unstated(kinds, read_only=False, suppressed=False):
+    """A tapped hole on which Fusion gives no isModeled, with faces of the `kinds`."""
+    info = NS(threadType='ISO Metric profile', threadDesignation='M10x1.5',
+              threadClass='6H', isRightHanded=True, minorDiameter=.8526)
+    faces = [NS(geometry=obj(kind, radius=.4263)) for kind in kinds]
+    feature = hole(holeTapType=2, tappedHoleInfo=info, faces=faces, sideFaces=faces)
+    item = extract_hole(feature, 't1', 'Tap1', suppressed, NS(read_only=read_only))
+    settle_tapped_hole(feature, item, item.pop('_tapped'), read_only)
+    return item
+
+
+def test_an_unstated_thread_on_plain_faces_is_cosmetic():
+    item = unstated(['Cylinder', 'Cone'])
+    assert item['thread']['modeled'] is False
+    assert item['diameter_mm'] == pytest.approx(8.526, abs=1e-9)
+
+
+@pytest.mark.parametrize('kinds, options, reason', [
+    (['Cylinder', 'NurbsSurface'], {}, 'its faces are Cylinder, NurbsSurface'),
+    ([], {}, 'the diameter|its faces are not given'),
+    (['Cylinder'], {'read_only': True}, 'modeled or unknown'),
+    (['Cylinder'], {'suppressed': True}, 'modeled or unknown'),
+])
+def test_an_unstated_thread_that_nothing_shows_is_cosmetic_is_refused(kinds, options, reason):
+    with pytest.raises(Unsupported, match=reason):
+        unstated(kinds, **options)
 
 
 def test_taper_tapped_hole_refused():

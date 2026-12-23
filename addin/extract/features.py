@@ -1119,6 +1119,44 @@ def _split_steps(entry, steps, ctx, plural=()):
     return {**made[0], "_more_steps": made[1:]}
 
 
+def split_extrude_bodies(feature, entry, sketch, ctx):
+    """A new-body extrude of several regions names no body, so later steps can't name them. When
+    each region's prism is shown to be one of the bodies, export one extrude for each region."""
+    profiles = entry["profiles"]
+    if sketch is None or len(profiles) < 2 or entry.get("thin") or any("point" not in p for p in profiles):
+        return entry
+    plane = sketch["plane"]
+    x, y = plane["x_dir"], plane["y_dir"]
+    normal = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    try:
+        bodies = items(feature.bodies)
+        names = [str(body.name) for body in bodies]
+        if len(bodies) != len(profiles) or not all(names) or len(set(names)) != len(names):
+            return entry
+        import adsk.core
+        made = []
+        for profile in profiles:
+            u, v = profile["point"]
+            base = [(o + u * a + v * b) / units.CM_TO_MM for o, a, b in zip(plane["origin"], x, y)]
+            holding = []
+            for name, body in zip(names, bodies):
+                middle = [(low + high) / 2 for low, high in zip(*_box(body, "extrude"))]
+                # The region's point, moved along the extrude to the middle of the body.
+                along = geometry.dot([m - b for m, b in zip(middle, base)], normal)
+                spot = adsk.core.Point3D.create(*[b + along * n for b, n in zip(base, normal)])
+                if int(body.pointContainment(spot)) == 0:
+                    holding.append(name)
+            if len(holding) != 1:
+                return entry
+            made.append(holding[0])
+    except (AttributeError, ImportError, RuntimeError, TypeError, Unsupported):
+        return entry
+    if len(set(made)) != len(made):
+        return entry
+    return _split_steps(entry, [(f"s{n}", {"profiles": [profile], "body_name": body})
+                                for n, (profile, body) in enumerate(zip(profiles, made), 1)], ctx)
+
+
 def _seed_names(entities, ctx):
     """The step names a pattern or mirror repeats, with every step of a split feature."""
     names = []
@@ -1577,11 +1615,16 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     if tap_type == 3:
         raise Unsupported(f"HoleFeature {name}: taper tapped hole")
     if tap_type == 2:
-        modeled = getattr(feature, "isModeled", None)
-        if modeled is not False:
+        try:
+            modeled = getattr(feature, "isModeled", None)
+        except RuntimeError:
+            modeled = None
+        # Where Fusion doesn't say, the faces of the hole have to show that the thread is cosmetic,
+        # and they are only known to be the hole's own with the timeline just after it.
+        if modeled is not False and (modeled is not None or suppressed or getattr(ctx, "read_only", False)):
             raise Unsupported(f"HoleFeature {name}: modeled or unknown tapped thread geometry")
         info = _required(feature, "tappedHoleInfo")
-        tapped = {"minor": getattr(info, "minorDiameter", None)}
+        tapped = {"minor": getattr(info, "minorDiameter", None), "stated_cosmetic": modeled is False}
         item["thread"] = {
             "modeled": False,
             "standard": str(_required(info, "threadType")),
@@ -1622,9 +1665,15 @@ def settle_tapped_hole(feature, entry, state, read_only):
     marker just after it, except in a linked design, where later steps may have changed the face."""
     unread = f"HoleFeature {entry['name']}: the diameter Fusion cut for this tapped hole can't be read"
     try:
-        radii = [float(f.geometry.radius) for f in items(feature.sideFaces) if type_name(f.geometry) == "Cylinder"]
+        faces = items(feature.sideFaces if state["stated_cosmetic"] else feature.faces)
+        kinds = {type_name(f.geometry) for f in faces}
+        radii = [float(f.geometry.radius) for f in faces if type_name(f.geometry) == "Cylinder"]
     except (AttributeError, RuntimeError, TypeError):
         raise Unsupported(unread) from None
+    # A modeled thread has helical faces; a cosmetic one leaves the faces of a plain hole.
+    if not state["stated_cosmetic"] and not (kinds and kinds <= {"Cylinder", "Plane", "Cone"}):
+        raise Unsupported(f"HoleFeature {entry['name']}: modeled or unknown tapped thread geometry; its faces are "
+                          + (", ".join(sorted(k or "unknown" for k in kinds)) or "not given"))
     if "counterbore_diameter_mm" in entry:
         counterbore = entry["counterbore_diameter_mm"] / 20
         radii = [r for r in radii if abs(r - counterbore) > 1e-6]
@@ -2685,22 +2734,36 @@ def _measured_check(params, measure, why, misfit):
             'needs_proof': True, 'what': why, 'misfit': misfit}
 
 
-def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False):
+def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False, faces_too=False):
     """What settle_pattern needs. A candidate is the parameters of one or more patterns and where
     they put the instances, in cm; the first one is what Fusion's own values say. A pattern of faces
-    always needs proof. `symmetric` names a symmetric direction, which does too."""
+    always needs proof. `symmetric` names a symmetric direction, which does too. `faces_too` lets
+    the instances' faces prove a candidate when their transforms fit none."""
     needs_proof = of_faces or symmetric or not stated and not all(
         _same_placements(c[1], candidates[0][1]) for c in candidates[1:])
     seed = None
-    if needs_proof:
+    if needs_proof or faces_too:
         try:
             seed = [face for entity in items(feature.inputEntities)
                     for face in _pattern_faces([entity] if type_name(entity) == 'BRepFace' else entity.faces)]
         except (AttributeError, RuntimeError, TypeError):
             pass  # the instances' transforms can still settle it
     return {'candidates': [([{**params, **own} for own in owns], placed) for owns, placed in candidates],
-            'needs_proof': needs_proof, 'seed': seed,
+            'needs_proof': needs_proof, 'seed': seed, 'faces_too': faces_too,
             'what': symmetric if symmetric else 'pattern of faces' if of_faces else 'pattern sense'}
+
+
+def _placement_numbers(candidates, placed):
+    """Where up to three instances were expected and where Fusion put them, for a warning."""
+    if not candidates or not placed:
+        return ''
+
+    def shown(placements):
+        moved = [p for p in placements if not _is_seed(p)][:3]
+        return ' '.join(str([[round(v, 4) + 0.0 for v in row] for row in p]) for p in moved)
+    expected = candidates[0][1]
+    return (f" (rows in cm; expected {len(expected)} instances, such as {shown(expected)}; "
+            f"read {len(placed)}, such as {shown(placed)})")
 
 
 def settle_pattern(feature, entry, check):
@@ -2713,7 +2776,7 @@ def settle_pattern(feature, entry, check):
         elements, hidden = [], False
     if hidden:
         raise Unsupported('pattern suppressed elements')
-    fits = None
+    fits, placed, candidates = None, [], check.get('candidates', [])
     try:
         placed = [[[float(e.transform.getCell(r, c)) for c in range(4)] for r in range(3)] for e in elements]
         # Instances that all sit on the seed say nothing about where the pattern runs.
@@ -2724,7 +2787,8 @@ def settle_pattern(feature, entry, check):
         candidates = check['measure'](placed) if 'measure' in check else check['candidates']
         times = sorted({1, check.get('repeats', 1)})
         fits = [c for c in candidates if any(_same_placements(placed, c[1] * n) for n in times)]
-    if fits is None and check['needs_proof'] and check.get('seed'):
+    unproven = fits is None and check['needs_proof'] or fits == [] and check.get('faces_too')
+    if unproven and check.get('seed'):
         try:
             found = [face for e in elements for face in _pattern_faces(e.faces)]
         except (AttributeError, RuntimeError, TypeError):
@@ -2737,7 +2801,8 @@ def settle_pattern(feature, entry, check):
         return []
     if not fits:
         raise Unsupported(check['what'] + ': ' + check.get(
-            'misfit', "the pattern's instances aren't where its distance and direction put them"))
+            'misfit', "the pattern's instances aren't where its distance and direction put them")
+            + _placement_numbers(candidates, placed))
     first, *others = fits[0][0]
     entry['parameters'] = first
     return [{**entry, 'id': entry['id'] + '_opposite', 'name': params['name'], 'parameters': params}
@@ -2900,7 +2965,8 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     entry['parameters'] = {**params, **candidates[0][0][0]}
     # Component patterns are never replayed: their occurrences are placed one by one.
     if not (stated and 'components' in params):
-        entry['_pattern'] = _pattern_check(feature, params, candidates, stated, of_faces=bool(seeds))
+        entry['_pattern'] = _pattern_check(feature, params, candidates, stated, of_faces=bool(seeds),
+                                           faces_too=True)
     return entry
 
 
@@ -3783,13 +3849,10 @@ def extract_boundary_fill(feature, tid, name, suppressed, ctx):
         if not cell.isSelected:
             continue
         solid = cell.cellBody
-        point = solid.physicalProperties.centerOfMass
-        # adsk.fusion.PointContainment: 0 is inside.
-        if int(solid.pointContainment(point)) != 0:
-            raise Unsupported(f'BoundaryFillFeature {name}: the center of a selected cell is not inside it')
-        points.append(units.point3_mm(point))
+        box = _box(solid, f'BoundaryFillFeature {name}')
+        points.append(units.point3_mm(_point_in_cell(solid, box, name)))
         volume += float(solid.volume)
-        boxes.append(_box(solid, f'BoundaryFillFeature {name}'))
+        boxes.append(box)
     if not points:
         raise Unsupported(f'BoundaryFillFeature {name}: no selected cells')
     entry = _native_item(tid, name, suppressed, 'boundary_fill', dict(
@@ -3797,6 +3860,25 @@ def extract_boundary_fill(feature, tid, name, suppressed, ctx):
     entry['_fill'] = dict(volume=volume, box=[[pick(box[side][axis] for box in boxes) for axis in range(3)]
                                               for side, pick in enumerate((min, max))])
     return entry
+
+
+def _point_in_cell(solid, box, name):
+    """A point that Fusion says is inside the cell: its center of mass, or else the middle of its
+    box. SolidCraft picks the cell by this point."""
+    # adsk.fusion.PointContainment: 0 is inside.
+    center = solid.physicalProperties.centerOfMass
+    first = int(solid.pointContainment(center))
+    if first == 0:
+        return center
+    import adsk.core
+    middle = adsk.core.Point3D.create(*[(low + high) / 2 for low, high in zip(*box)])
+    second = int(solid.pointContainment(middle))
+    if second == 0:
+        return middle
+    shown = lambda values: [round(v, 4) for v in values]
+    raise Unsupported(f'BoundaryFillFeature {name}: no point is proven inside a selected cell (in cm: center of mass '
+                      f'{shown(units.vector3(center))} has containment {first}, the middle of the box '
+                      f'{shown(units.vector3(middle))} has {second}, box {shown(box[0])} to {shown(box[1])})')
 
 
 def settle_boundary_fill(feature, entry):

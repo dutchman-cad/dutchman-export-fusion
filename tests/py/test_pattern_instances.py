@@ -355,3 +355,37 @@ def test_a_second_direction_of_no_length_adds_nothing(times):
 ])
 def test_a_second_direction_that_may_add_something_stays_out(elements, changes):
     assert 'direction Two' in refusal(flat_second(elements, **changes))
+
+
+def turned_face(angle):
+    """A flat face at radius 2 cm, turned about z by `angle` degrees."""
+    a = math.radians(angle)
+    return fakes.face('Plane', 1, (2 * math.cos(a), 2 * math.sin(a), 0))
+
+
+AXIS = obj('ConstructionAxis', geometry=NS(origin=pt(0, 0, 0), direction=pt(0, 0, 1)))
+
+
+def body_ring(angles):
+    """A full turn of one body whose transforms say something else than a turn about the axis."""
+    elements = [NS(isSuppressed=False, transform=fakes.shift(i), faces=[turned_face(a)])
+                for i, a in enumerate(angles or [])]
+    for element in elements:
+        if angles is None:
+            del element.faces
+    return obj('CircularPatternFeature', inputEntities=[obj('BRepBody', name='Tool', faces=[turned_face(0)])],
+               axis=AXIS, quantity=fakes.param(4), totalAngle=fakes.param(2 * math.pi), suppressedElementsIds=[],
+               patternElements=elements)
+
+
+def test_faces_prove_a_turn_that_the_transforms_do_not():
+    row, = export(body_ring([0, 90, 180, 270]))
+    assert row['kind'] == 'circular_pattern', row
+    assert (row['parameters']['bodies'], row['parameters']['count']) == (['Tool'], 4)
+
+
+@pytest.mark.parametrize('angles', [[0, 90, 180, 260], [0, 90, 180]])
+def test_a_turn_that_neither_shows_is_refused_with_the_numbers(angles):
+    why = refusal(body_ring(angles))
+    assert "aren't where its distance and direction put them (rows in cm; expected 4 instances, such as " in why
+    assert f'read {len(angles)}, such as [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]' in why

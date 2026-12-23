@@ -1,4 +1,6 @@
 import json
+import types
+import sys
 import math
 import os
 import re
@@ -1024,11 +1026,20 @@ def test_emboss_that_is_not_proven_is_refused(change, reason):
     assert reason in entry['reason']
 
 
-def _fill(volume=6.0, inside=0, **change):
+def _fill(monkeypatch, volume=6.0, inside=0, center=(1, 1.5, .5), **change):
+    # `inside` is what Fusion says about the middle of the cell's box; other points are outside.
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+
+    def containment(point):
+        return inside if (point.x, point.y, point.z) == (1, 1.5, .5) else 2
     # The left half of the 4 x 3 x 1 cm box, cut off by a plane at x = 2 cm.
     half = NS(minPoint=pt(0, 0, 0), maxPoint=pt(2, 3, 1))
-    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half, pointContainment=lambda point: inside,
-                                           physicalProperties=NS(centerOfMass=pt(1, 1.5, .5))))
+    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half, pointContainment=containment,
+                                           physicalProperties=NS(centerOfMass=pt(*center))))
     feature = obj('BoundaryFillFeature', operation=3, isRemoveTools=False,
                   tools=[obj('BRepBody', name='Body1'),
                          obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))],
@@ -1042,8 +1053,9 @@ def _fill(volume=6.0, inside=0, **change):
     return model, model['timeline'][-1]
 
 
-def test_boundary_fill_of_a_body_and_a_plane():
-    model, entry = _fill()
+@pytest.mark.parametrize('center', [(1, 1.5, .5), (0, 0, 0)], ids=['center', 'center not inside'])
+def test_boundary_fill_of_a_body_and_a_plane(monkeypatch, center):
+    model, entry = _fill(monkeypatch, center=center)
     assert entry['kind'] == 'boundary_fill', entry.get('reason')
     assert entry['body_name'] == 'Body2'
     assert entry['parameters'] == {'tools': ['Body1'], 'planes': [{'base': 'YZ', 'offset_mm': 20}],
@@ -1054,12 +1066,12 @@ def test_boundary_fill_of_a_body_and_a_plane():
 
 @pytest.mark.parametrize('change, reason', [
     ({'volume': 5.0}, 'not its selected cells'),
-    ({'inside': 2}, 'not inside'),
+    ({'inside': 2}, 'no point is proven inside a selected cell (in cm: center of mass [1.0, 1.5, 0.5] has containment 2'),
     ({'operation': 0}, 'new body'),
     ({'tools': [obj('BRepBody', name='Elsewhere')]}, 'no exported step names'),
 ])
-def test_boundary_fill_that_is_not_proven_is_refused(change, reason):
-    _, entry = _fill(**change)
+def test_boundary_fill_that_is_not_proven_is_refused(monkeypatch, change, reason):
+    _, entry = _fill(monkeypatch, **change)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
 
@@ -4594,3 +4606,48 @@ def test_a_paste_that_geometry_cannot_pair_stays_out(monkeypatch, changes, reaso
         reason = "geometry doesn't tell which source body"
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][-1]["kind"] == "unsupported" and reason in model["timeline"][-1]["reason"]
+
+
+def _two_pads(monkeypatch, containment):
+    """One new-body extrude of two rectangles, which makes Body1 and Body2 side by side."""
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setattr(features, '_centroid_inside', lambda profile: True)
+    spans = [(0.0, 2.0), (3.0, 4.5)]
+    lines, profiles = [], []
+    for n, (x0, x1) in enumerate(spans):
+        corners = [(x0, 0), (x1, 0), (x1, 2), (x0, 2)]
+        sides = [fakes.sketch_line(a, b, f"p{n}l{i}") for i, (a, b) in enumerate(zip(corners, corners[1:] + corners[:1]))]
+        lines += sides
+        profiles.append(sides)
+    sketch = fakes.fake_sketch("pads", lines=lines)
+    profiles = [obj("Profile", parentSketch=sketch,
+                    profileLoops=[NS(isOuter=True, profileCurves=[NS(sketchEntity=side) for side in sides])],
+                    areaProperties=lambda x0=x0, x1=x1: NS(centroid=pt((x0 + x1) / 2, 1, 0)))
+                for sides, (x0, x1) in zip(profiles, spans)]
+    bodies = [NS(name=f"Body{n}", boundingBox=NS(minPoint=pt(x0, 0, 0), maxPoint=pt(x1, 2, 1)),
+                 pointContainment=lambda p, x0=x0, x1=x1: containment(p, x0, x1))
+              for n, (x0, x1) in enumerate(spans, 1)]
+    extrude = obj("ExtrudeFeature", profile=profiles, operation=3, hasTwoExtents=False,
+                  extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1.0)),
+                  taperAngle=fakes.param(0.0), bodies=bodies)
+    design = fakes.fake_design([fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Pads")])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['timeline'][1:]
+
+
+def test_an_extrude_of_two_bodies_is_one_step_for_each(monkeypatch):
+    steps = _two_pads(monkeypatch, lambda p, x0, x1: 0 if x0 < p.x < x1 and p.z == 0.5 else 2)
+    assert [(s['name'], s['body_name'], len(s['profiles'])) for s in steps] == [('Pads_s1', 'Body1', 1),
+                                                                               ('Pads_s2', 'Body2', 1)]
+    assert features.named_bodies(steps) == {'Body1', 'Body2'}
+
+
+@pytest.mark.parametrize('containment', [2, 0], ids=['in neither body', 'in both bodies'])
+def test_an_extrude_whose_regions_bodies_are_not_shown_stays_one_step(monkeypatch, containment):
+    [step] = _two_pads(monkeypatch, lambda p, x0, x1: containment)
+    assert (step['name'], step['body_name'], len(step['profiles'])) == ('Pads', None, 2)

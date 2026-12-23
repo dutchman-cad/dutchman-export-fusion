@@ -339,6 +339,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # The bend the width is measured from only exists after the feature.
                     features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
                 entry.pop("_width", None)
+                if (entry.get("kind") == "extrude" and not suppressed and not read_only
+                        and entry.get("operation") == "new" and entry.get("body_name") is None
+                        and len(entry.get("profiles", ())) > 1):
+                    entry = features.split_extrude_bodies(finished("which body each region made"), entry,
+                                                          ctx.sketch_entries.get(entry["sketch"]), ctx)
                 if "_mirrored" in entry:
                     before_names = entry.pop("_mirrored")
                     if not suppressed:
