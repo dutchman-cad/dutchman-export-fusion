@@ -3356,8 +3356,11 @@ fn history_before(timeline: &[Value], step: &str) -> (Vec<Value>, Vec<String>) {
             continue;
         }
         let kind = str_of(item, "kind").unwrap_or("");
-        // Extra surfaces aren't compared, and nothing after an unreadable step can be built.
-        open &= at < stop && kind != "unsupported" && !kind.starts_with("surface_");
+        // Extra surfaces aren't compared, and a thicken can leave some. Nothing after an
+        // unreadable step can be built.
+        open &= at < stop
+            && !matches!(kind, "unsupported" | "thicken")
+            && !kind.starts_with("surface_");
         if !open || matches!(kind, "base_mesh" | "empty_base") {
             continue;
         }
