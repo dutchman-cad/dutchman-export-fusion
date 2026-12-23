@@ -470,8 +470,13 @@ def note_stored_cost(warnings, costs):
         warnings.append(f"Info: stored shapes written beside the steps: {files} STEP file(s) in {seconds:.1f} s")
 
 
-def extract_design(app, design):
-    """Keep the part path unchanged unless the root contains occurrences."""
+def extract_design(app, design, open_linked=False, later=None):
+    """Keep the part path unchanged unless the root contains occurrences.
+
+    `open_linked` opens linked designs for the steps that can't be read from the assembly. Fusion may
+    recompute them in memory. A caller that checks the assembly first gives a list as `later` instead,
+    and calls what is put there with the model.
+    """
     from .common import items
     root = getattr(design, "rootComponent", None)
     if root is None and hasattr(design, "rootComponent"):
@@ -484,7 +489,12 @@ def extract_design(app, design):
             note_stored_cost(part["warnings"], [attach_stored(part, owners[0])])
         return part
     from .assembly import extract_assembly
-    return extract_assembly(app, design)
+    pending = [] if later is None and open_linked else later
+    model = extract_assembly(app, design, pending)
+    if later is None:
+        for finish in pending or ():
+            finish(model)
+    return model
 
 _FEATURES["CombineFeature"] = features.extract_combine
 _FEATURES["OffsetFacesFeature"] = features.extract_offset_faces

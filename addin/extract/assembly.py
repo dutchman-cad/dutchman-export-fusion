@@ -67,7 +67,9 @@ class ComponentTimeline:
         self.timeline.markerPosition = value
 
 
-def extract_assembly(app, design):
+def extract_assembly(app, design, later=None):
+    """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
+    called with the model once everything of the assembly has been read and checked."""
     from .linked import References, Unusable, identity, read_linked
     from .model import STORED_ONLY, _extract_part, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
@@ -286,7 +288,7 @@ def extract_assembly(app, design):
 
         if not items(getattr(component, 'bRepBodies', None)):
             lost = None  # nothing to lose, and no shape to check an opened design against
-        elif again and not direct:
+        elif later is not None and again and not direct:
             reopen.append(linked_row(did, component, lost))
             return did
         if lost:
@@ -395,7 +397,8 @@ def extract_assembly(app, design):
             try:
                 row['matrix_mm'] = matrix_mm(occurrence.transform2)
                 child = occurrence.component
-                references.note(occurrence, child)
+                if later is not None:
+                    references.note(occurrence, child)
                 stands[here] = (compose(world, row['matrix_mm']), child)
                 real = listed.get(here)
                 if real and any(abs(p - q) > 1e-6 for p, q in zip(real, stands[here][0])):
@@ -689,7 +692,11 @@ def extract_assembly(app, design):
     if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)) or items(getattr(root, 'meshBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
-    name = str(app.activeDocument.name)
+    note_stored_cost(warnings, stored_costs)
+    model = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
+                 document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
+                 bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
+                     occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))
 
     # Opening another document comes after everything that is read from the assembly.
     def reader(source):
@@ -706,31 +713,32 @@ def extract_assembly(app, design):
             return part
         return read, said
 
-    results, said = read_linked(app, reopen, reader, warnings)
-    for row in reopen:
-        outcome, value = results[row['did']]
-        if outcome == 'part':
-            value['source']['document'] = row['name']
-            refuse_component_patterns(value)
-            if row['stored'] and not all(item.get('kind') in STORED_ONLY for item in value['timeline']):
-                value['stored'] = row['stored']
-            documents[row['did']] = value
-            continue
-        why = f"the linked design could not be used: {value}" if value else None
-        if row['warning']:
-            warnings.append(f"{row['warning']}; {why}" if why else row['warning'])
-        elif why:
-            documents[row['did']]['warnings'].append(f"Info: {row['name']}: {why}")
-    for file_id, new in said:
-        for all_said, old in zip((warnings, refusals), said_by_file.get(file_id, ([], [], []))[1:]):
-            for text in old:
-                if text in all_said:
-                    all_said.remove(text)
-        for all_said, opened in zip((notes, warnings, refusals), new):
-            all_said.extend(text for text in opened if text not in all_said)
+    def open_linked(model):
+        said_now = model['warnings']
+        results, said = read_linked(app, reopen, reader, said_now)
+        for row in reopen:
+            outcome, value = results[row['did']]
+            if outcome == 'part':
+                value['source']['document'] = row['name']
+                refuse_component_patterns(value)
+                if row['stored'] and not all(item.get('kind') in STORED_ONLY for item in value['timeline']):
+                    value['stored'] = row['stored']
+                documents[row['did']] = value
+                continue
+            why = f"the linked design could not be used: {value}" if value else None
+            if row['warning']:
+                said_now.append(f"{row['warning']}; {why}" if why else row['warning'])
+            elif why:
+                documents[row['did']]['warnings'].append(f"Info: {row['name']}: {why}")
+        # What was said about a design from inside the assembly gives way to what its own reading said.
+        for file_id, new in said:
+            for all_said, old in zip((said_now, refusals), said_by_file.get(file_id, ([], [], []))[1:]):
+                for text in old:
+                    if text in all_said:
+                        all_said.remove(text)
+            for all_said, opened in zip((said_now, said_now, refusals), new):
+                all_said.extend(text for text in opened if text not in all_said)
 
-    note_stored_cost(warnings, stored_costs)
-    return dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
-                document=name), units='mm', parameters=[], timeline=[],
-                bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
-                    occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))
+    if reopen:
+        later.append(open_linked)
+    return model

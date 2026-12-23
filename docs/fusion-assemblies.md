@@ -9,9 +9,19 @@ at the end of their own timeline, and the external marker isn't changed.
 
 ## Opening a linked design
 
-Some features can't be read that way: a linked design's timeline can't be rolled there. When
-a linked part would keep only its finished shape, or be left empty, the export opens the
-linked design in Fusion and reads the part's steps in it, as in any other design.
+Some features can't be read that way: a linked design's timeline can't be rolled there. The
+add-in asks whether to open linked designs for them, and nothing is opened unless you choose
+Yes. Then, when a linked part would keep only its finished shape, or be left empty, the export
+opens the linked design in Fusion and reads the part's steps in it, as in any other design.
+
+Fusion may recompute a linked design in memory while its timeline is rolled, and the assembly
+with it. After such an export, close the designs without saving.
+
+- **Assembly first:** everything of the assembly is read and checked before any linked design
+  is opened. If the assembly differs afterwards, the export is kept, and a warning names the
+  first body that differs.
+- **Recomputed designs:** when a linked design's own bodies change while it is read, its parts
+  keep their finished shape, and a warning names the design.
 
 - **Once:** each linked design is opened once, however many of its parts need it. A design
   you already have open is used as it is and stays open. A design the export opened is closed

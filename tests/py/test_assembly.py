@@ -10,6 +10,8 @@ import fakes
 from fakes import NS
 from extract import extract_design, features
 from extract.assembly import matrix_mm
+from extract.runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, extract_preserving_design,
+                            has_linked)
 from test_extract import box_design, validate
 
 
@@ -754,11 +756,6 @@ class ReadOnlyTimeline:
         return self.entries[index]
 
 
-# The plain linked fixture stands for a linked design that can't be opened: its component has no id.
-NO_ID = ("; the linked design could not be used: the component has no stable id: "
-         "'types.SimpleNamespace' object has no attribute 'id'")
-
-
 def linked_fixture():
     host, leaf = assembly_design()
     fakes.component_document([host.rootComponent], 'host')
@@ -815,7 +812,7 @@ def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
     part = model['assembly']['documents']['c1']
     assert part['timeline'] == [] and part['bodies'] == []
     assert model['warnings'] == [
-        'Block is linked from another design and one of its features could not be read; it is left empty' + NO_ID]
+        'Block is linked from another design and one of its features could not be read; it is left empty']
 
 
 def test_nested_linked_extrude_never_reads_rollback_only_participants(monkeypatch):
@@ -865,7 +862,7 @@ def test_unreadable_linked_feature_leaves_only_its_part_empty():
     assert model['assembly']['documents']['c2']['bodies'][0]['name'] == 'Host body'
     assert part['timeline'] == [] and part['bodies'] == []
     assert model['warnings'] == [
-        'Block is linked from another design and one of its features could not be read; it is left empty' + NO_ID]
+        'Block is linked from another design and one of its features could not be read; it is left empty']
 
 
 def test_mirror_proxy_uses_native_component_owner():
@@ -2062,7 +2059,7 @@ def test_linked_part_with_an_unreadable_feature_keeps_its_shape(monkeypatch):
     assert [s['kind'] for s in part['timeline']] == ['base_step'] and 'linked' not in part['source']
     assert not [note for note in part['warnings'] if not note.startswith('Info:')]
     assert model['warnings'] == ['Block is linked from another design and its features could not all be read; its shape '
-                                 'is kept as stored geometry' + NO_ID]
+                                 'is kept as stored geometry']
     assert written == [('host manager', 'Block')]
 
 
@@ -2149,6 +2146,10 @@ def openable(monkeypatch, version=3, latest=None, **design):
     return app, host, leaf, own, written
 
 
+def open_and_extract(app, host):
+    return extract_design(app, host, open_linked=True)
+
+
 def linked_part(model):
     return model['assembly']['documents']['c1']
 
@@ -2165,7 +2166,7 @@ def assert_stored(model, reason):
 def test_a_linked_part_gets_its_steps_from_its_own_design(monkeypatch):
     app, host, leaf, own, written = openable(monkeypatch)
     assembly = app.activeDocument
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     validate(model)
     part = linked_part(model)
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
@@ -2186,7 +2187,7 @@ def test_a_linked_part_gets_its_steps_from_its_own_design(monkeypatch):
 
 def test_the_version_the_assembly_uses_is_opened_when_a_newer_one_exists(monkeypatch):
     app, host, *_ = openable(monkeypatch, latest=5)
-    part = linked_part(extract_design(app, host))
+    part = linked_part(open_and_extract(app, host))
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
     assert app.log[0] == ('open', 'linked', 3, False)
 
@@ -2195,7 +2196,7 @@ def test_another_version_than_the_assembly_uses_keeps_the_stored_shape(monkeypat
     app, host, *_ = openable(monkeypatch)
     for placed in host.rootComponent.occurrences:
         placed.documentReference = NS(version=2, dataFile=fakes.DataFile('linked', 5))
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     assert_stored(model, 'the assembly uses version 2, and Fusion only offers version 5')
     assert app.log == []
 
@@ -2209,7 +2210,7 @@ def test_a_document_of_another_version_than_asked_for_is_closed_unread(monkeypat
         document.dataFile = fakes.DataFile('linked', 4)
         return document
     app.documents.open = newer
-    assert_stored(extract_design(app, host), 'Fusion opened something else than version 3 of it')
+    assert_stored(open_and_extract(app, host), 'Fusion opened something else than version 3 of it')
     assert app.log[-1] == ('close', 'Block v3') and app.activeDocument.name == 'Assembly'
 
 
@@ -2222,20 +2223,20 @@ def test_other_bodies_in_the_linked_design_keep_the_stored_shape(monkeypatch, bo
         component.bRepBodies = [fakes.fake_body('Body1', *body)]
     else:
         component.bRepBodies = [stored_body(), stored_body()]
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     assert_stored(model, 'its bodies differ from those of the linked component')
     assert app.log[-1] == ('close', 'Block v3') and app.activeDocument.name == 'Assembly'
 
 
 def test_another_component_in_the_linked_design_is_not_taken(monkeypatch):
     app, host, *_ = openable(monkeypatch, component_id='other')
-    assert_stored(extract_design(app, host), 'it has no component with the same id')
+    assert_stored(open_and_extract(app, host), 'it has no component with the same id')
 
 
 def test_a_linked_design_that_cannot_be_opened_keeps_the_stored_shape(monkeypatch):
     app, host, *_ = openable(monkeypatch)
     app.documents.cloud.clear()
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     assert_stored(model, "Fusion couldn't open it: 3 : the file can't be downloaded")
     assert app.activeDocument.name == 'Assembly'
 
@@ -2245,7 +2246,7 @@ def test_a_linked_design_the_user_has_open_stays_open(monkeypatch):
     users = fakes.Document(app, 'Block v3', fakes.DataFile('linked', 3), own)
     own.parentDocument = users
     app.documents.opened_now.append(users)
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     assert [s['kind'] for s in linked_part(model)['timeline']] == ['sketch', 'extrude']
     assert app.log == [] and not users.closed
     assert app.activeDocument.name == 'Assembly'
@@ -2257,14 +2258,14 @@ def test_a_document_fusion_loaded_for_the_assembly_is_closed_after_use(monkeypat
     loaded = fakes.Document(app, 'Block v3', fakes.DataFile('linked', 3), own, visible=False)
     own.parentDocument = loaded
     app.documents.opened_now.append(loaded)
-    extract_design(app, host)
+    open_and_extract(app, host)
     assert app.log == [('close', 'Block v3')]
 
 
 def test_a_document_that_refuses_to_be_active_while_hidden_is_opened_visibly(monkeypatch):
     app, host, *_ = openable(monkeypatch)
     app.documents.activates = False
-    part = linked_part(extract_design(app, host))
+    part = linked_part(open_and_extract(app, host))
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
     assert app.log == [('open', 'linked', 3, False), ('close', 'Block v3'),
                        ('open', 'linked', 3, True), ('close', 'Block v3')]
@@ -2283,9 +2284,9 @@ def test_the_assembly_is_active_again_after_an_error(monkeypatch, error):
     monkeypatch.setattr(model_module, '_extract_part', fail)
     if isinstance(error, KeyboardInterrupt):
         with pytest.raises(KeyboardInterrupt):
-            extract_design(app, host)
+            open_and_extract(app, host)
     else:
-        assert_stored(extract_design(app, host), 'reading it failed: broken')
+        assert_stored(open_and_extract(app, host), 'reading it failed: broken')
     assert app.log[-1] == ('close', 'Block v3')
     assert app.activeDocument.name == 'Assembly'
 
@@ -2293,7 +2294,7 @@ def test_the_assembly_is_active_again_after_an_error(monkeypatch, error):
 def test_nothing_is_opened_for_a_linked_design_without_a_timeline(monkeypatch):
     app, host, leaf, own, _ = openable(monkeypatch)
     leaf.parentDesign = NoHistory(leaf.parentDesign, 'linked manager')
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     assert app.log == [] and model['warnings'] == []
 
 
@@ -2301,7 +2302,7 @@ def test_an_unsupported_step_in_the_opened_design_keeps_the_stored_shape_by_name
     app, host, leaf, own, _ = openable(monkeypatch)
     own.timeline._items[1].entity = NS(objectType='adsk::fusion::NewKindFeature',
                                        parentComponent=own.rootComponent)
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     part = linked_part(model)
     assert [s['kind'] for s in part['timeline']] == ['base_step']
     assert any('Extrude1' in note and 'kept as stored geometry' in note for note in part['warnings'])
@@ -2316,7 +2317,7 @@ def test_a_linked_part_left_empty_gets_its_steps(monkeypatch):
         if component.parentDesign.exportManager != 'linked manager':
             raise features.Unsupported('no STEP today')
     monkeypatch.setattr(features, '_step_text', refuse)
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     part = linked_part(model)
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
     assert model['warnings'] == []
@@ -2327,12 +2328,13 @@ def test_a_component_nested_in_a_linked_design_is_found_by_its_id(monkeypatch):
     nested = own.rootComponent
     top = NS(name='Top', entityToken='top', id='top-id', bRepBodies=[], occurrences=[], parentDesign=own)
     own.rootComponent, own.allComponents = top, [top, nested]
-    model = extract_design(app, host)
+    model = open_and_extract(app, host)
     assert [s['kind'] for s in linked_part(model)['timeline']] == ['sketch', 'extrude']
     assert list(model['assembly']['documents']) == ['c1']
 
 
-def test_a_design_linked_inside_a_linked_design_is_opened_once_too(monkeypatch):
+def two_designs(monkeypatch):
+    """Block is linked from one design, and Deep inside it from another."""
     app, host, leaf, own, _ = openable(monkeypatch)
     child_view, _ = box_design()
     child = child_view.allComponents[0]
@@ -2348,7 +2350,12 @@ def test_a_design_linked_inside_a_linked_design_is_opened_once_too(monkeypatch):
     deep = opened_design(component_id='deep-id')
     app.documents.cloud[('deep', 7)] = ('Deep v7', deep)
     fakes.rolls_only_when_active(deep, app)
-    model = extract_design(app, host)
+    return app, host, leaf, own, child, deep
+
+
+def test_a_design_linked_inside_a_linked_design_is_opened_once_too(monkeypatch):
+    app, host, *_ = two_designs(monkeypatch)
+    model = open_and_extract(app, host)
     parts = {d['source']['document']: [s['kind'] for s in d['timeline']]
              for d in model['assembly']['documents'].values()}
     assert parts == {'Block': ['sketch', 'extrude'], 'Deep': ['sketch', 'extrude']}
@@ -2358,8 +2365,102 @@ def test_a_design_linked_inside_a_linked_design_is_opened_once_too(monkeypatch):
 
 def test_joints_and_placements_are_the_same_with_and_without_the_opened_design(monkeypatch):
     app, host, *_ = openable(monkeypatch)
-    opened = extract_design(app, host)['assembly']
+    opened = open_and_extract(app, host)['assembly']
     app.documents.cloud.clear()
-    closed = extract_design(app, host)['assembly']
+    closed = open_and_extract(app, host)['assembly']
     assert opened['occurrences'] == closed['occurrences']
     assert list(opened['documents']) == list(closed['documents'])
+
+
+def test_linked_designs_are_not_opened_unless_asked(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    model = extract_design(app, host)
+    assert app.log == []
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step'] and 'stored' not in part
+    assert model['warnings'] == ['Block is linked from another design and its features could not all be read; its '
+                                 'shape is kept as stored geometry']
+    host.rootComponent.allOccurrences = host.rootComponent.occurrences
+    assert has_linked(host)
+    for placed in host.rootComponent.occurrences:
+        placed.isReferencedComponent = False
+    assert not has_linked(host)
+
+
+def recomputes(design, *bodies):
+    """Rolling `design`'s timeline makes Fusion compute `bodies` anew, with another volume."""
+    for entry in design.timeline._items:
+        def roll(before, roll=entry.rollTo):
+            done = roll(before)
+            for body in bodies:
+                body.physicalProperties.volume = 1.5
+            return done
+        entry.rollTo = roll
+
+
+def guarded(app, host):
+    return extract_preserving_design(app, host, open_linked=True)
+
+
+def test_an_assembly_that_changes_while_linked_designs_are_read_keeps_the_export(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    recomputes(own, leaf.bRepBodies[0])
+    app.activeDocument.isModified = False
+    model = guarded(app, host)
+    assert 'error' not in model
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['sketch', 'extrude']
+    said = [w for w in model['warnings'] if w.startswith(RECOMPUTED)]
+    assert len(said) == 1
+    assert 'body Body1 of part Block' in said[0] and said[0].endswith('Close this design without saving.')
+    assert MODIFIED not in model['warnings']
+
+
+def test_an_assembly_that_changes_before_that_is_still_an_error_and_nothing_is_opened(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.timeline = fakes.Timeline([])
+
+    def change(app_, design, later):
+        model = extract_design(app_, design, later=later)
+        leaf.bRepBodies[0].physicalProperties.volume = 2.0
+        return model
+    model = extract_preserving_design(app, host, change, open_linked=True)
+    assert 'body mass properties' in model['error']
+    assert app.log == []
+
+
+def test_only_the_parts_of_a_recomputed_linked_design_keep_their_stored_shape(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    recomputes(deep, deep.rootComponent.bRepBodies[0])
+    model = guarded(app, host)
+    parts = {d['source']['document']: [s['kind'] for s in d['timeline']]
+             for d in model['assembly']['documents'].values()}
+    assert parts == {'Block': ['sketch', 'extrude'], 'Deep': ['base_step']}
+    said = [w for w in model['warnings'] if w.startswith(RECOMPUTED)]
+    assert len(said) == 1
+    assert said[0].startswith('Fusion recomputed the linked design Deep v7 while it was read: body Body1')
+    assert 'It was closed without saving.' in said[0]
+    assert any('Fusion recomputed it while it was read' in w and w.startswith('Deep ') for w in model['warnings'])
+    assert app.activeDocument.name == 'Assembly' and app.documents.count == 1
+
+
+def test_one_note_says_that_linked_designs_are_marked_as_modified(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    for (file_id, version), name, design in ((('linked', 3), 'Block v3', own), (('deep', 7), 'Deep v7', deep)):
+        users = fakes.Document(app, name, fakes.DataFile(file_id, version), design)
+        design.parentDocument = users
+        app.documents.opened_now.append(users)
+    model = guarded(app, host)
+    assert model['warnings'] == [LINKED_MODIFIED]
+    assert app.log == []
+
+
+def test_a_recomputed_design_that_stays_open_says_to_close_it(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    users = fakes.Document(app, 'Block v3', fakes.DataFile('linked', 3), own)
+    own.parentDocument = users
+    app.documents.opened_now.append(users)
+    recomputes(own, own.rootComponent.bRepBodies[0])
+    model = guarded(app, host)
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
+    assert any(w.startswith(RECOMPUTED) and w.endswith('Close it without saving.') for w in model['warnings'])
+    assert LINKED_MODIFIED not in model['warnings'] and not users.closed

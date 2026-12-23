@@ -769,7 +769,7 @@ def test_the_guard_keeps_an_assembly_as_it_was_after_opening_a_linked_design(mon
     app, host, leaf, own, _ = openable(monkeypatch)
     host.allComponents = [host.rootComponent]
     before = (own.timeline.markerPosition, host.timeline.markerPosition)
-    model = runner.extract_preserving_design(app, host)
+    model = runner.extract_preserving_design(app, host, open_linked=True)
     assert 'error' not in model and model['warnings'] == []
     part = model['assembly']['documents']['c1']
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']

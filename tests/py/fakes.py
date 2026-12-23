@@ -283,10 +283,11 @@ def fusion_app(host_design):
 
 
 def rolls_only_when_active(design, app):
-    """Fusion can only roll the timeline of the design in the active document."""
+    """Fusion can only roll the timeline of the design in the active document, and marks it modified."""
     for entry in design.timeline._items:
         def roll(before, roll=entry.rollTo):
             if app.activeDocument is not design.parentDocument:
                 raise RuntimeError("3 : the document is not active")
+            app.activeDocument.isModified = True
             return roll(before)
         entry.rollTo = roll

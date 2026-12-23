@@ -6,7 +6,8 @@ read. Opened as a document of its own it reads like any other design.
 
 from .bodies import _properties
 from .common import component_key, is_direct, items
-from .runner import MODIFIED, UNRESTORED, _same_bodies, extract_preserving_design
+from .runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, UNRESTORED, _same_bodies, changed_bodies,
+                     design_bodies, extract_preserving_design)
 
 
 class Unusable(Exception):
@@ -206,11 +207,34 @@ def _read_design(app, reference, wanted, reader, warnings):
         design = _design_of(document)
         if is_direct(design):
             return _read_parts(app, design, wanted, reader)
-        model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader))
+        home = component_key(design.rootComponent)[0]
+
+        def own_bodies():
+            return design_bodies(design, lambda component: component_key(component)[0] == home)
+        before = own_bodies()
+        model = failure = None
+        try:
+            model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader))
+        except Exception as exc:
+            failure = exc
+        changed = changed_bodies(before, own_bodies())
+        if changed:
+            # Steps read from a recomputed design may not give the shape that the assembly shows.
+            closing = "It was closed without saving." if ours else "Close it without saving."
+            warnings.append(f"{RECOMPUTED} the linked design {name} while it was read: {changed}. "
+                            f"Its parts are not taken from it. {closing}")
+            raise Unusable("Fusion recomputed it while it was read")
+        if failure is not None:
+            if not ours:
+                warnings.append(f"Linked design {name}: {failure}")
+            raise Unusable(f"reading it failed: {failure}")
         # A design that is closed without saving keeps nothing of what reading it did.
         if not ours:
             for note in model['warnings']:
-                if note == MODIFIED or note.startswith(UNRESTORED):
+                if note == MODIFIED:
+                    if LINKED_MODIFIED not in warnings:
+                        warnings.append(LINKED_MODIFIED)
+                elif note.startswith(UNRESTORED):
                     warnings.append(f"{note} (linked design {name})")
         if model.get('error'):
             if not ours:
@@ -220,8 +244,6 @@ def _read_design(app, reference, wanted, reader, warnings):
     except Unusable:
         raise
     except Exception as exc:
-        if not ours:
-            warnings.append(f"Linked design {name}: {exc}")
         raise Unusable(f"reading it failed: {exc}") from None
     finally:
         if ours:

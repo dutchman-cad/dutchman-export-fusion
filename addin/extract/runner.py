@@ -284,24 +284,45 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     return result
 
 
-def design_state(design):
-    """Snapshot every body's properties, including non-solid bodies, without saving."""
+def design_bodies(design, keep=lambda component: True):
+    """(part name, body name, mass properties) of every body, including non-solid ones."""
     from .bodies import _properties
-    from .common import items, timeline_of
+    from .common import items
     bodies = []
-    for component in items(design.allComponents):
+    for component in filter(keep, items(design.allComponents)):
         for body in items(component.bRepBodies):
             try:
                 props = _properties(body)
                 center = props.centerOfMass
-                bodies.append((float(props.volume), float(props.area),
-                               (float(center.x), float(center.y), float(center.z))))
+                measured = (float(props.volume), float(props.area),
+                            (float(center.x), float(center.y), float(center.z)))
             except Exception:
                 # A consistently unreadable body cannot supply a mass comparison;
                 # extraction records its named diagnostic in the model.
-                bodies.append((0.0, 0.0, (0.0, 0.0, 0.0)))
+                measured = (0.0, 0.0, (0.0, 0.0, 0.0))
+            bodies.append((str(getattr(component, "name", "a part")), str(getattr(body, "name", "a body")),
+                           measured))
+    return bodies
+
+
+def design_state(design):
+    """Snapshot the timeline and every body's properties without saving."""
+    from .common import timeline_of
+    bodies = [measured for _, _, measured in design_bodies(design)]
     timeline = timeline_of(design)
     return (timeline.markerPosition, timeline.count, bodies)
+
+
+def changed_bodies(before, after):
+    """What to call the bodies that differ between two results of design_bodies, or None."""
+    changed = [f"body {a[1]} of part {a[0]}" for a, b in zip(before, after)
+               if not _same_bodies([a[2]], [b[2]])]
+    extra = before[len(after):] or after[len(before):]
+    changed += [f"body {row[1]} of part {row[0]} (added or removed)" for row in extra]
+    if not changed:
+        return None
+    more = len(changed) - 1
+    return changed[0] + (f" and {more} more" if more else "")
 
 
 def recompute(design):
@@ -475,6 +496,45 @@ def restore_marker(design, marker, count):
             "Drag the marker back to where it was, or close the design without saving.")
 
 
+RECOMPUTED = "Fusion recomputed"
+
+LINKED_MODIFIED = ("Fusion marks linked designs that the export read as modified, because it rolled their timelines "
+                   "back and forward. Close them without saving.")
+
+LINKED_QUESTION = ("Open linked designs to read their editable steps?\n\n"
+                   "Fusion may recompute the linked designs in memory, and this design with them. After the export, "
+                   "close them all without saving.\n\n"
+                   "Choose No to export without opening them.")
+
+
+def has_linked(design):
+    """Whether any part of the design comes from another design."""
+    from .common import items
+    root = getattr(design, "rootComponent", None)
+    return any(getattr(occurrence, "isReferencedComponent", False)
+               for occurrence in items(getattr(root, "allOccurrences", None)))
+
+
+def _changed_by_linked(design, named, marker, count, places, poses):
+    """The warning when reading the linked designs left the assembly different, else None."""
+    from .common import timeline_of
+    try:
+        what = [changed_bodies(named, design_bodies(design))]
+        timeline = timeline_of(design)
+        if (timeline.markerPosition, timeline.count) != (marker, count):
+            what.append("the timeline")
+        moved = sorted(set(displaced(places) + posed_off(poses)))
+        if moved:
+            what.append("the position of " + ", ".join(moved))
+        what = "; ".join(filter(None, what))
+    except Exception as exc:
+        what = f"it can't be checked: {exc}"
+    if not what:
+        return None
+    return (f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before "
+            "that. Close this design without saving.")
+
+
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
             "rolled its timeline back and forward, so you can close it without saving.")
 class ExportStopped(Exception):
@@ -495,11 +555,16 @@ UNRESTORED = "The export moved these joints or components and could not put them
 UNRESTORED_MARKER = "The export moved the timeline marker and could not put it back."
 
 
-def extract_preserving_design(app, design, extractor=None):
-    """ROG and the UI share this guard; errors and cancellation also run it."""
+def extract_preserving_design(app, design, extractor=None, open_linked=False):
+    """ROG and the UI share this guard; errors and cancellation also run it.
+
+    `open_linked` then opens linked designs for their steps, after the assembly has been read and
+    found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
+    """
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
+    later = []
     from .common import timeline_of
     timeline = timeline_of(design)
     marker, count = timeline.markerPosition, timeline.count
@@ -513,7 +578,7 @@ def extract_preserving_design(app, design, extractor=None):
         # export rolls it. Without this the guard called an unchanged design changed.
         recompute(design)
         before = (marker,) + design_state(design)[1:]
-        model = extractor(app, design)
+        model = extractor(app, design, later=later) if open_linked else extractor(app, design)
     except BaseException as exc:
         error = exc
     finally:
@@ -574,9 +639,18 @@ def extract_preserving_design(app, design, extractor=None):
             # The user must learn what stayed moved, not only why the export failed.
             raise ExportStopped(error, stuck) from error
         raise error.with_traceback(error.__traceback__)
+    recomputed = None
+    if later:
+        # Everything of the assembly is in the model by now, and it was found unchanged.
+        named = design_bodies(design)
+        for finish in later:
+            finish(model)
+        recomputed = _changed_by_linked(design, named, marker, count, places, poses)
+        if recomputed:
+            model["warnings"].append(recomputed)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
-    elif was_modified is False and _modified(app) and isinstance(model, dict):
+    elif not recomputed and was_modified is False and _modified(app) and isinstance(model, dict):
         model.setdefault("warnings", []).append(MODIFIED)
     return model
 
