@@ -7,6 +7,7 @@ All notable changes to this project are listed here.
 - Drill each hole in its own part of an assembly. Parts are built at the same place before they are moved, and a hole in a later part could go into an earlier one, without a warning. The export now names the hole's body. When that body isn't known, for example in a part with several bodies, the finished parts wait out of the way while this one is built. The same goes for fillets and chamfers, which could stop the whole design.
 - Check before each release that exported designs rebuild in SolidCraft. The new check counts the steps that were rebuilt, left out with a reason, or lost, and fails when a step is lost or a body differs from Fusion.
 - Finish the export of large assemblies. It could stop at the end with "Export changed the design" when Fusion measured the area of some bodies very slightly differently after the timeline moved.
+- Rebuild 32 real exports in SolidCraft for every change, up from 6. They cover many more kinds of steps, and the check fails when a step comes back as stored geometry.
 - Compare the bodies of a part with Fusion's in any order. `validate` reported a difference when SolidCraft had made the same bodies in another order.
 - Build designs with several extrudes from model faces. Our helper sketches all had the same name, and SolidCraft stopped the whole design at the second one.
 - Keep the finished shape of a part that is hidden, has other parts below it, or has a closed inner void. It came over empty.
