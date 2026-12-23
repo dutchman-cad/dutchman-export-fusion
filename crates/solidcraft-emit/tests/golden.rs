@@ -1795,6 +1795,36 @@ fn modeled_hole_thread_is_refused() {
 }
 
 #[test]
+fn a_hole_keeps_its_cosmetic_thread_or_says_that_it_does_not() {
+    let model = |standard: &str| {
+        json!({"schema":"dutchman-export.model/1", "timeline":[{
+            "kind":"hole", "name":"Tap1", "positions":[[0,0,0],[9,0,0]], "direction":[0,0,-1],
+            "diameter_mm":5.035, "thread":{"modeled":false, "standard":standard, "designation":"M6x1",
+            "class":"6H", "right_handed":false}
+        }]})
+    };
+    let emitted = emit(&model("ISO Metric profile")).unwrap();
+    let holes = commands_named(&emitted.script, "solid.hole");
+    assert_eq!(holes.len(), 2);
+    for hole in holes {
+        assert_eq!(hole["diameter"], 5.035);
+        assert_eq!(hole["thread"], "M6x1");
+        assert_eq!(hole["thread_class"], "6H");
+        assert_eq!(hole["hand"], "left");
+    }
+    let emitted = emit(&model("Metric Forming Screw Threads")).unwrap();
+    let holes = commands_named(&emitted.script, "solid.hole");
+    assert!(holes.iter().all(|hole| hole.get("thread").is_none()));
+    let notes: Vec<_> = emitted
+        .warnings
+        .iter()
+        .filter(|w| w.contains("isn't carried over"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", emitted.warnings);
+    assert!(notes[0].starts_with("Info: Tap1: "));
+}
+
+#[test]
 fn twisted_sweep_matches_golden() {
     check("sweep_twist");
 }

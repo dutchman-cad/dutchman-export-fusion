@@ -251,7 +251,9 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
 def _run(args, runner, cwd=None):
     """Run a helper. `cwd` is the script's folder for SolidCraft, which reads a
     script's stored-geometry STEP files relative to its working folder."""
-    kwargs = {"capture_output": True, "text": True}
+    # Both programs write UTF-8. Windows would read it in its own code page, which has no letter for
+    # some of the bytes in "Á", "Í", or a closing curly quote.
+    kwargs = {"capture_output": True, "encoding": "utf-8", "errors": "replace"}
     if cwd:
         kwargs["cwd"] = cwd
     if os.name == "nt":
@@ -600,6 +602,7 @@ class ExportStopped(Exception):
     """The export left the timeline marker, parts, or joints somewhere it couldn't put back."""
 
     def __init__(self, cause, moved, marker_note=None):
+        self.cause = cause
         self.moved = moved
         self.marker_note = marker_note
         lines = [f"The export stopped: {cause}"]
@@ -672,9 +675,11 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     # Positions in the timeline count the steps of open groups only, so the groups are open for the
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
-    stuck, elsewhere = [], []
+    stuck, elsewhere, failed = [], [], None
     try:
         model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+    except Exception as exc:
+        failed = exc
     finally:
         stuck = collapse_groups(opened)
         if opened:
@@ -682,7 +687,18 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
             elsewhere = put_back(*stands)
         stray.forget()
         opened = timeline = stands = None
-        let_go(sys.exc_info()[1])
+        let_go(failed or sys.exc_info()[1])
+    if failed is not None:
+        try:
+            if not elsewhere:
+                raise failed
+            # No model comes back to hold these names, so the error has to say them.
+            known = isinstance(failed, ExportStopped)
+            raise ExportStopped(failed.cause if known else failed,
+                                sorted({*elsewhere, *(failed.moved if known else ())}),
+                                failed.marker_note if known else None) from failed
+        finally:
+            failed = None  # an error that its own function still holds is freed too late (see let_go)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(
             f"Info: the export opened these timeline groups and couldn't close them again: {', '.join(stuck)}")

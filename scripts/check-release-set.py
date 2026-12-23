@@ -34,12 +34,12 @@ STEP_PEOPLE = re.compile(r"/\* (author|organization) \*/ \((?!''\))")
 MODEL = {"schema", "source", "units", "parameters", "timeline", "bodies", "warnings", "assembly"}
 SOURCE = {"app", "app_version", "document"}
 PARAMETER = {"name", "kind", "expression", "unit", "quantity", "value"}
-BODY = {"name", "visible", "volume_mm3", "area_mm2", "center_of_mass_mm"}
+BODY = {"name", "visible", "volume_mm3", "area_mm2", "center_of_mass_mm", "bounds_mm", "color"}
 ASSEMBLY = {"documents", "occurrences", "refusals", "joints"}
 OCCURRENCE = {"name", "suppressed", "visible", "grounded", "matrix_mm", "document", "children"}
 STEP = {
     # any step
-    "id", "name", "kind", "suppressed", "operation", "body_name", "targets", "bodies", "features", "faces", "edges",
+    "id", "name", "kind", "suppressed", "visible", "operation", "body_name", "targets", "bodies", "features", "faces", "edges",
     # sketches and planes
     "plane", "origin", "x_dir", "y_dir", "normal", "standard", "offset_mm", "lines", "arcs", "circles", "points",
     "constraints", "dimensions", "start", "end", "construction", "center", "radius_mm", "sweep_deg", "position",
@@ -49,7 +49,8 @@ STEP = {
     "angle_deg", "angle2_deg", "symmetric", "path", "curve", "orientation", "twist_deg",
     # holes, fillets, and chamfers
     "hole_type", "positions", "diameter_mm", "tip_angle_deg", "counterbore_diameter_mm", "counterbore_depth_mm",
-    "countersink_diameter_mm", "countersink_angle_deg", "edge_sets", "fillet_type", "radius2_mm", "tangent_chain",
+    "countersink_diameter_mm", "countersink_angle_deg", "thread", "modeled", "designation", "class", "right_handed",
+    "edge_sets", "fillet_type", "radius2_mm", "tangent_chain",
     "reference_flip",
     # combine, delete face, move, and patterns
     "target", "tools", "keep_tools", "heal", "matrix", "parameters", "join", "dir1", "dir2", "count1", "count2",

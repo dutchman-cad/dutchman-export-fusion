@@ -1894,12 +1894,39 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+/// The parameters for a hole's cosmetic thread, or None for a standard whose sizes SolidCraft may
+/// not know by Fusion's name for them. SolidCraft then only lists the thread; the hole keeps the
+/// diameter it is given.
+fn cosmetic_thread(thread: &Value) -> Option<Map<String, Value>> {
+    let standard = str_of(thread, "standard")?;
+    if !["ISO Metric profile", "ANSI Unified Screw Threads"].contains(&standard) {
+        return None;
+    }
+    let mut p = Map::new();
+    p.insert("thread".into(), json!(str_of(thread, "designation")?));
+    if let Some(class) = str_of(thread, "class").filter(|class| !class.is_empty()) {
+        p.insert("thread_class".into(), json!(class));
+    }
+    if thread.get("right_handed").and_then(Value::as_bool) == Some(false) {
+        p.insert("hand".into(), json!("left"));
+    }
+    Some(p)
+}
+
+fn emit_hole(item: &Value, out: &mut Vec<Value>, warnings: &mut Vec<String>) -> Result<(), String> {
     let name = need_str(item, "name", "hole")?;
     let what = format!("hole {name}");
+    let mut tapped = Map::new();
     if let Some(thread) = item.get("thread") {
         if thread.get("modeled").and_then(Value::as_bool) != Some(false) {
             return Err(format!("{what}: modeled or unknown tapped thread geometry"));
+        }
+        match cosmetic_thread(thread) {
+            Some(params) => tapped = params,
+            None => warnings.push(format!(
+                "Info: {name}: its cosmetic thread {} isn't carried over; the hole has the diameter Fusion cut",
+                str_of(thread, "designation").unwrap_or("")
+            )),
         }
     }
     let positions = arr_of(item, "positions");
@@ -1967,6 +1994,7 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             format!("{name}_{}", i + 1)
         };
         p.insert("name".into(), json!(hole_name));
+        p.extend(tapped.clone());
         out.push(cmd("solid.hole", Value::Object(p)));
     }
     Ok(())
@@ -4082,7 +4110,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "loft" | "rib" | "web" => emit_loft_wall(item, &sketches, &mut commands)?,
                 "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
-                "hole" => emit_hole(item, &mut commands)?,
+                "hole" => emit_hole(item, &mut commands, &mut warnings)?,
                 // Sketches carry evaluated frames; no standalone plane command is needed.
                 "construction_plane" => {
                     need_val(item, "plane", "construction plane")?;

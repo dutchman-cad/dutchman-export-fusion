@@ -126,7 +126,9 @@
         "diameter": 5,
         "type": "simple",
         "name": "Hole1",
-        "depth": 6
+        "depth": 6,
+        "thread": "M6x1",
+        "thread_class": "6H"
       }
     }
   ]

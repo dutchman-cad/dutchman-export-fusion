@@ -374,6 +374,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                  "changes no shape; skipped")
                         n -= 1
                         continue
+                    # What follows reads the bodies as they were before the step.
+                    if not _roll(tl, tobj, True, marker):
+                        raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                   "this feature")
+                    rolled_after, entity = False, native(tobj.entity)
                 changed, operand = None, entry.pop("_operand", None)
                 if "_face_move" in entry:
                     state = entry.pop("_face_move")

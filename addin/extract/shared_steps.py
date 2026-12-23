@@ -1,11 +1,12 @@
 """Finds the steps that change bodies of more than one component.
 
 A step stands in one component's timeline, and its `bodies` list only that component's bodies, even
-when it also rounded or cut another component's. Only the bodies show it, so those of every
+when it also rounded, cut, or moved another component's. Only the bodies show it, so those of every
 component are compared just before and just after each step, in one pass forward over the
 timeline. Each part whose body a step changed gets the step too.
 """
 
+import math
 from types import SimpleNamespace
 
 from . import places, stray
@@ -17,11 +18,34 @@ _NO_SHAPE = {"Sketch", "ConstructionPlane", "ConstructionAxis", "ConstructionPoi
              "UserCoordinateSystem"}
 _SAME = 1e-7  # how much a volume or area may differ, as a share, and still be unchanged
 
+_MOVED = 1e-5  # cm that a center of mass may differ and still be in place; Fusion's vary by less than 1e-6
+_TURNED = 1e-4  # the same for the corners of a box, which are less exact on curved bodies
+_SHARE = 1e-6  # and what both may differ at least, as a share of the box's diagonal
+
 _IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
+def _numbers(point):
+    return tuple(float(value) for value in (point.x, point.y, point.z))
+
+
+def _place(body):
+    """(center of mass, box corners) of a body in its component's own space, so a moved occurrence
+    doesn't change them. Each is None when Fusion doesn't give it."""
+    center = box = None
+    try:
+        center = _numbers(body.physicalProperties.centerOfMass)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
+    try:
+        box = _numbers(body.boundingBox.minPoint) + _numbers(body.boundingBox.maxPoint)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
+    return center, box
+
+
 def _signature(body):
-    """(volume, area, faces) of a body."""
+    """(volume, area, faces, center of mass, box corners) of a body."""
     volume, area = getattr(body, "volume", None), getattr(body, "area", None)
     if volume is None or area is None:
         properties = body.physicalProperties
@@ -30,7 +54,7 @@ def _signature(body):
     count = getattr(faces, "count", None)
     if not isinstance(count, int) and faces is not None:
         count = len(faces)
-    return float(volume), float(area), count
+    return float(volume), float(area), count, *_place(body)
 
 
 def _mark(body):
@@ -57,13 +81,30 @@ def _read(component, known):
             found.setdefault(name, []).append(signature)
     except (AttributeError, RuntimeError, TypeError, ValueError):
         return None
-    return {name: sorted(rows, key=lambda row: row[:2]) for name, rows in found.items()}, marked
+    return found, marked
+
+
+def _in_place(x, y):
+    """Whether two signatures state the same place, as far as both state one."""
+    size = max((math.dist(box[:3], box[3:]) for box in (x[4], y[4]) if box), default=0)
+    return all(max(abs(p - q) for p, q in zip(x[at], y[at])) <= max(least, _SHARE * size)
+               for at, least in ((3, _MOVED), (4, _TURNED)) if x[at] and y[at])
+
+
+def _unchanged(x, y):
+    return (x[2] == y[2] and all(abs(p - q) <= _SAME * max(abs(p), abs(q)) for p, q in zip(x[:2], y[:2]))
+            and _in_place(x, y))
 
 
 def _alike(a, b):
-    return len(a) == len(b) and all(
-        x[2] == y[2] and all(abs(p - q) <= _SAME * max(abs(p), abs(q)) for p, q in zip(x[:2], y[:2]))
-        for x, y in zip(a, b))
+    """Whether two lists of bodies with one name hold the same bodies, in any order."""
+    left = list(b)
+    for x in a:
+        match = next((index for index, y in enumerate(left) if _unchanged(x, y)), None)
+        if match is None:
+            return False
+        del left[match]
+    return not left
 
 
 def _changed(before, after):

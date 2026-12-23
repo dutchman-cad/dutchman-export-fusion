@@ -5163,6 +5163,29 @@ def test_a_failed_fillet_or_chamfer_on_smooth_edges_is_skipped(kind, health, sec
     assert any('changes no shape' in warning for warning in ctx.warnings) != kept
 
 
+@pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
+def test_the_bodies_before_a_step_on_smooth_edges_are_read_before_it(kind, monkeypatch):
+    from extract import start_shape
+    from extract.common import Context
+    from extract.model import extract_timeline
+
+    up = lambda: obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda point: (True, fakes.pt(0, 0, 1))))
+    edge = obj('BRepEdge', pointOnEdge=fakes.pt(2, 1.5, 1), faces=[up(), up()])
+    edge_set = 'ConstantRadiusFilletEdgeSet' if kind == 'fillet' else 'EqualDistanceChamferEdgeSet'
+    size = {'radius' if kind == 'fillet' else 'distance': fakes.param(0.1)}
+    feature = obj('FilletFeature' if kind == 'fillet' else 'ChamferFeature',
+                  edgeSets=[obj(edge_set, edges=[edge], isTangentChain=False, **size)])
+    design = fakes.fake_design([NS(entity=feature, name='Step1', isSuppressed=False, healthState=0)])
+    seen, prepare = [], start_shape.StartShapes.prepare
+
+    def noted(self, *args, **kwargs):
+        seen.append(design.timeline.markerPosition)
+        return prepare(self, *args, **kwargs)
+    monkeypatch.setattr(start_shape.StartShapes, 'prepare', noted)
+    extract_timeline(design, Context())
+    assert seen == [0]
+
+
 def mirror_design(kinds, later=(), made=('Body1 (1)',), **attrs):
     """The 40 x 30 x 10 mm box, a cut, and a mirror across the plane x = 50 mm.
 
