@@ -320,8 +320,14 @@ def extract_joint(joint, as_built=False, top=False, notes=None):
 
 def finish(row):
     """Check a joint's position, and write it the way SolidCraft expects."""
+    sideways = row.pop('_sideways', None)
     if not row['as_built']:
-        return seat(row)
+        try:
+            return seat(row)
+        except ValueError as exc:
+            if sideways:
+                raise ValueError(f"{exc}; the joint sets {', '.join(sideways)}, which the model can't state") from None
+            raise
     values = row.pop('values', [])
     motion = row.pop('_motion', None)
     if any(abs(v) > 1e-9 for v in values):
@@ -428,6 +434,12 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
             if not math.isfinite(value):
                 raise ValueError(f'nonfinite {source}')
             row[target] = value
+        # Newer joints can also be moved and tilted across their axis.
+        sideways = [label for member, label in (('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y'),
+                                                ('angleX', 'an angle about X'), ('angleY', 'an angle about Y'))
+                    if abs(_param(getattr(joint, member, None), 1)) > 1e-9]
+        if sideways:
+            row['_sideways'] = sideways
     if kind == 2:
         direction = getattr(motion, 'slideDirection', None)
         if direction is None:

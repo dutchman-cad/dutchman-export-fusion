@@ -2533,3 +2533,21 @@ def test_another_as_built_joint_without_geometry_is_refused():
     design.rootComponent.asBuiltJoints[0].geometry = None
     joints, notes = exported(design)
     assert joints == [] and 'joint API member geometry is unavailable' in notes[0]
+
+
+@pytest.mark.parametrize('member, words', [('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y')])
+def test_a_joint_moved_across_its_axis_says_so(member, words):
+    design = top_joint(turn(bounds()), moved=(.3, 0, 0))
+    joint = design.rootComponent.joints[0]
+    setattr(joint, member, NS(value=.3))
+    joints, notes = exported(design)
+    assert joints == []
+    assert f'joint position does not match where the parts stand; the joint sets {words}' in notes[0]
+
+
+def test_a_rigid_joint_with_a_tilt_still_holds_parts_that_meet():
+    design = top_joint(NS(jointType=0))
+    design.rootComponent.joints[0].angleX = NS(value=.4)
+    joints, notes = exported(design)
+    assert notes == [] and [joint['type'] for joint in joints] == ['rigid']
+    assert not [key for key in joints[0] if key.startswith('_')]
