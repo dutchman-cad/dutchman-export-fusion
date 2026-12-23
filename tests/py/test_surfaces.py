@@ -519,3 +519,10 @@ def test_a_step_on_a_body_nobody_named_is_refused():
     entry = run(part, feature)["timeline"][0]
     assert entry["kind"] == "unsupported"
     assert "no earlier step of this part makes" in entry["reason"]
+
+
+# ---- coil
+
+def test_a_coil_without_settings_says_why():
+    model = run(Part([], []), obj("CoilFeature"))
+    assert any("gives none of a coil's settings" in note for note in model["warnings"])

@@ -3540,12 +3540,15 @@ def settle_thread(feature, entry):
 def extract_coil(feature, tid, name, suppressed, ctx):
     # Native CoilFeature is not exposed in several Fusion API versions. Do not
     # derive its placement from a result bounding box.
+    if not any(hasattr(feature, key) for key in ('taperAngle', 'section', 'diameter', 'pitch', 'axis')):
+        raise Unsupported(f"CoilFeature {name}: Fusion's API gives none of a coil's settings: no taperAngle, "
+                          "diameter, pitch, section, or place")
     taper = param_value(_required(feature, 'taperAngle'))
     if taper != 0:
         raise Unsupported(f'CoilFeature {name}: taperAngle unsupported by solid.coil')
     section = str(_required(feature, 'section'))
     position = str(_required(feature, 'sectionPosition'))
-    if section not in ('circular', 'square', 'triangle'):
+    if section not in ('circular', 'square'):
         raise Unsupported(f'CoilFeature {name}: section {section}')
     if position not in ('inside', 'center', 'outside'):
         raise Unsupported(f'CoilFeature {name}: sectionPosition {position}')
@@ -3553,6 +3556,8 @@ def extract_coil(feature, tid, name, suppressed, ctx):
     axis = getattr(axis, 'geometry', axis)
     if not hasattr(axis, 'origin') or not hasattr(axis, 'direction'):
         raise Unsupported(f'CoilFeature {name}: axis origin/direction unavailable')
+    if _required(feature, 'isDirectionFlipped'):
+        raise Unsupported(f"CoilFeature {name}: a flipped direction, which SolidCraft's coil doesn't take")
     # Not worked out from the bodies: that needs the exact volume of the coil.
     _required(feature, 'operation')
     p = dict(diameter=units.cm_to_mm(param_value(_required(feature, 'diameter'))),

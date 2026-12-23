@@ -10,6 +10,7 @@ All notable changes to this project are listed here.
 - Export stitches as editable steps, including those that close into a new solid.
 - Export trims as editable steps, when a plane, a flat face, or a straight sketch line cuts one surface body, or a sketch circle cuts a flat one.
 - Export natural extensions of straight edges of flat surfaces, and of the round ends of cylinders, as editable steps. Other extensions are refused by name.
+- Say in the warning that a coil can't be exported because Fusion's API gives none of its settings.
 - Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
 - Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain.
 - Join a mirrored body to its source when the design does. The join was lost without a note, so the part was rebuilt as two halves. A mirror whose join can't be read is now refused by name.
