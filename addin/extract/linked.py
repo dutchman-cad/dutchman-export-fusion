@@ -17,7 +17,8 @@ class Unusable(Exception):
 class References:
     """The document references seen on the assembly's occurrences."""
 
-    def __init__(self):
+    def __init__(self, assembly=None):
+        self.assembly = assembly  # its document lists the references of every depth
         self.by_file, self.by_component, self.errors = {}, {}, {}
 
     def note(self, occurrence, component):
@@ -35,10 +36,34 @@ class References:
         key = component_key(component)
         kind, value = key[0]
         reference = (self.by_file.get(value) if kind == 'file' else None) or self.by_component.get(key)
+        if reference is None and kind == 'file':
+            # Fusion gives no reference on an occurrence inside another linked design.
+            reference = self._listed(component, key, value)
         if reference is None:
             why = self.errors.get(key)
             raise Unusable("Fusion gives no reference to the linked design" + (f": {why}" if why else ""))
         return reference
+
+    def _listed(self, component, key, file_id):
+        try:
+            every = items(self.assembly.allDocumentReferences)
+        except Exception as exc:
+            self.errors[key] = str(exc)
+            return None
+        found = {}  # version -> reference
+        for reference in every:
+            try:
+                if str(reference.dataFile.id) == file_id:
+                    found[int(reference.version)] = reference
+            except Exception as exc:
+                self.errors[key] = str(exc)
+        if len(found) > 1:
+            try:
+                return found[int(component.parentDesign.parentDocument.dataFile.versionNumber)]
+            except Exception:
+                raise Unusable("the assembly uses more than one version of it, and Fusion doesn't say "
+                               "which one this part comes from") from None
+        return next(iter(found.values()), None)
 
 
 def shape(component):
@@ -255,9 +280,16 @@ def read_linked(app, rows, reader, warnings):
 
     `reader(design)` returns a function that reads one component's part, and what collecting the
     design's timeline said. Returns the results by document key, and what was said for each design
-    of which every part was read. The assembly is the active document again afterwards.
+    of which every part was read. A design that can't be used is named in one
+    warning. The assembly is the active document again afterwards.
     """
     results, said, designs = {}, [], {}
+    closed = {}  # (design name, why) -> its rows
+
+    def unusable(row, name, why):
+        closed.setdefault((name, str(why)), []).append(row)
+        results[row['did']] = ('closed', None)
+
     for row in rows:
         try:
             if 'why' in row:
@@ -268,10 +300,8 @@ def read_linked(app, rows, reader, warnings):
                 raise Unusable(f"Fusion can't say which design and version it is: {exc}") from None
             designs.setdefault(key, []).append(row)
         except Unusable as why:
-            results[row['did']] = ('kept', str(why))
-    if not designs:
-        return results, said
-    assembly = app.activeDocument
+            unusable(row, row['design'], why)
+    assembly = app.activeDocument if designs else None
     for (file_id, _), wanted in designs.items():
         try:
             model = _read_design(app, wanted[0]['reference'], wanted, reader, warnings)
@@ -279,11 +309,16 @@ def read_linked(app, rows, reader, warnings):
             if model['said'] and all(model['results'][row['did']][0] == 'part' for row in wanted):
                 said.append((file_id, model['said']))
         except Unusable as why:
-            results.update({row['did']: ('kept', str(why)) for row in wanted})
+            for row in wanted:
+                unusable(row, wanted[0]['design'], why)
         finally:
             if app.activeDocument != assembly and not _activate(app, assembly):
                 note = ("The export could not make the assembly the active document again; "
                         "switch back to it in Fusion")
                 if note not in warnings:
                     warnings.append(note)
+    for (name, why), parts in closed.items():
+        info = '' if any(row['warning'] for row in parts) else 'Info: '
+        warnings.append(f"{info}The linked design {name} could not be used: {why}. These parts keep "
+                        f"what the assembly shows: {', '.join(row['name'] for row in parts)}")
     return results, said

@@ -160,7 +160,7 @@ def extract_assembly(app, design, later=None):
     external_designs = {}
     unreadable = set()
     said_by_file = {}  # linked design's file id -> what collecting its timeline said
-    references = References()
+    references = References(app.activeDocument)
     reopen = []  # linked parts that can't be read from here: their own designs are opened for them
 
     def source_design(component):
@@ -216,6 +216,10 @@ def extract_assembly(app, design, later=None):
     def linked_row(did, component, warning):
         """Everything about a linked part that must be read while the assembly is open."""
         row = dict(did=did, name=str(component.name), warning=warning)
+        try:
+            row['design'] = str(component.parentDesign.parentDocument.name)
+        except Exception:
+            row['design'] = row['name']
         part = documents[did]
         steps = part['timeline']
         if 'stored' in part:
@@ -731,7 +735,8 @@ def extract_assembly(app, design, later=None):
         tl = timeline_of(source)
         marker = tl.markerPosition
         linked_owned, linked_given, said = {}, {}, ([], [], [])
-        collect([tl.item(i) for i in range(marker)], source.rootComponent, linked_owned, *said, linked_given)
+        entries_read = [tl.item(i) for i in range(marker)]
+        collect(entries_read, source.rootComponent, linked_owned, *said, linked_given)
 
         def read(component):
             entries = linked_owned.get(component_key(component), [])
@@ -752,6 +757,10 @@ def extract_assembly(app, design, later=None):
                 if row['stored'] and not all(item.get('kind') in STORED_ONLY for item in value['timeline']):
                     value['stored'] = row['stored']
                 documents[row['did']] = value
+                continue
+            if outcome == 'closed':
+                if row['warning']:
+                    said_now.append(row['warning'])
                 continue
             why = f"the linked design could not be used: {value}" if value else None
             if row['warning']:

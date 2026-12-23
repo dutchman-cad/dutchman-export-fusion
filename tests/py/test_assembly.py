@@ -2165,6 +2165,7 @@ def openable(monkeypatch, version=3, latest=None, **design):
     written = record_steps(monkeypatch)
     host, leaf, linked = linked_fixture()
     host.exportManager = 'host manager'
+    linked.parentDocument.name = 'linked'
     leaf.id, leaf.bRepBodies = 'block-id', [stored_body()]
     linked.timeline.entries[1].entity = UnreadableProfile(linked.timeline.entries[1].entity)
     for placed in host.rootComponent.occurrences:
@@ -2189,9 +2190,20 @@ FALLBACK = ('Block is linked from another design and its features could not all 
             'as stored geometry; the linked design could not be used: ')
 
 
+def unusable(reason, *parts, design='linked'):
+    return (f'The linked design {design} could not be used: {reason}. These parts keep what the assembly '
+            f"shows: {', '.join(parts or ('Block',))}")
+
+
 def assert_stored(model, reason):
     assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
     assert model['warnings'] == [FALLBACK + reason]
+
+
+def assert_unusable(model, reason):
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
+    assert model['warnings'] == [unusable(reason),
+                                 FALLBACK[:FALLBACK.index('; the linked design')]]
 
 
 def test_a_linked_part_gets_its_steps_from_its_own_design(monkeypatch):
@@ -2228,7 +2240,7 @@ def test_another_version_than_the_assembly_uses_keeps_the_stored_shape(monkeypat
     for placed in host.rootComponent.occurrences:
         placed.documentReference = NS(version=2, dataFile=fakes.DataFile('linked', 5))
     model = open_and_extract(app, host)
-    assert_stored(model, 'the assembly uses version 2, and Fusion only offers version 5')
+    assert_unusable(model, 'the assembly uses version 2, and Fusion only offers version 5')
     assert app.log == []
 
 
@@ -2241,7 +2253,7 @@ def test_a_document_of_another_version_than_asked_for_is_closed_unread(monkeypat
         document.dataFile = fakes.DataFile('linked', 4)
         return document
     app.documents.open = newer
-    assert_stored(open_and_extract(app, host), 'Fusion opened something else than version 3 of it')
+    assert_unusable(open_and_extract(app, host), 'Fusion opened something else than version 3 of it')
     assert app.log[-1] == ('close', 'Block v3') and app.activeDocument.name == 'Assembly'
 
 
@@ -2268,7 +2280,7 @@ def test_a_linked_design_that_cannot_be_opened_keeps_the_stored_shape(monkeypatc
     app, host, *_ = openable(monkeypatch)
     app.documents.cloud.clear()
     model = open_and_extract(app, host)
-    assert_stored(model, "Fusion couldn't open it: 3 : the file can't be downloaded")
+    assert_unusable(model, "Fusion couldn't open it: 3 : the file can't be downloaded")
     assert app.activeDocument.name == 'Assembly'
 
 
@@ -2470,7 +2482,8 @@ def test_only_the_parts_of_a_recomputed_linked_design_keep_their_stored_shape(mo
     assert len(said) == 1
     assert said[0].startswith('Fusion recomputed the linked design Deep v7 while it was read: body Body1')
     assert 'It was closed without saving.' in said[0]
-    assert any('Fusion recomputed it while it was read' in w and w.startswith('Deep ') for w in model['warnings'])
+    assert any(w.startswith('The linked design Untitled could not be used: Fusion recomputed it while it was read')
+               and w.endswith('shows: Deep') for w in model['warnings'])
     assert app.activeDocument.name == 'Assembly' and app.documents.count == 1
 
 
@@ -2495,3 +2508,74 @@ def test_a_recomputed_design_that_stays_open_says_to_close_it(monkeypatch):
     assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
     assert any(w.startswith(RECOMPUTED) and w.endswith('Close it without saving.') for w in model['warnings'])
     assert LINKED_MODIFIED not in model['warnings'] and not users.closed
+
+
+class Nested:
+    """An occurrence inside a linked design, as Fusion gives it in an assembly."""
+
+    def __init__(self, placed):
+        vars(self).update(vars(placed))
+        vars(self).pop('documentReference', None)
+
+    @property
+    def documentReference(self):
+        raise RuntimeError('3 : Cannot get allDocumentReferences of a non-top-level document.')
+
+
+def listed(app, file_id, *versions):
+    """What the assembly's document lists among its references of every depth."""
+    found = [NS(version=version, dataFile=fakes.DataFile(file_id, version)) for version in versions]
+    app.activeDocument.allDocumentReferences = getattr(app.activeDocument, 'allDocumentReferences', []) + found
+
+
+def test_a_design_reached_only_through_another_linked_design_is_opened(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    leaf.occurrences = [Nested(leaf.occurrences[0])]
+    listed(app, 'deep', 7)
+    model = open_and_extract(app, host)
+    parts = {d['source']['document']: [s['kind'] for s in d['timeline']]
+             for d in model['assembly']['documents'].values()}
+    assert parts == {'Block': ['sketch', 'extrude'], 'Deep': ['sketch', 'extrude']}
+    assert ('open', 'deep', 7, False) in app.log and model['warnings'] == []
+
+
+def test_of_two_listed_versions_the_one_the_component_comes_from_is_opened(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    leaf.occurrences = [Nested(leaf.occurrences[0])]
+    child.parentDesign.parentDocument.dataFile.versionNumber = 7
+    listed(app, 'deep', 6, 7)
+    open_and_extract(app, host)
+    assert ('open', 'deep', 7, False) in app.log
+
+
+def test_one_warning_names_a_design_that_cannot_be_used_and_all_its_parts(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    other = NS(name='Cap', entityToken='cap', id='cap-id', occurrences=[], bRepBodies=[stored_body()],
+               parentDesign=leaf.parentDesign)
+    host.rootComponent.occurrences.append(occurrence('Cap:1', other))
+    reference_to(host.rootComponent.occurrences[-1], 'linked', 3)
+    app.documents.cloud.clear()
+    model = open_and_extract(app, host)
+    said = [w for w in model['warnings'] if 'could not be used' in w]
+    assert said == [unusable("Fusion couldn't open it: 3 : the file can't be downloaded",
+                                            'Block', 'Cap')]
+
+
+def test_steps_after_a_step_that_cannot_be_exported_stay_in_an_opened_design(monkeypatch):
+    from test_start_shape import REASON, Design, grow, odd, own_box
+    app, host, leaf, own, _ = openable(monkeypatch)
+    monkeypatch.undo()  # the design below writes real stand-in STEP files
+    sketch, extrude = own_box('Body1')
+    step = lambda entry: (entry[0], entry[1], 'Block', {('Block', key[1]): v for key, v in entry[3].items()})
+    opened = Design(['Block'], [step(sketch), step(extrude), step(odd(Body1=3)(None)),
+                                step(grow(4, 'Offset2')(lambda name='Body1': lambda: opened.body('Block', name)))])
+    block = opened.parts['Block']
+    block.id = 'block-id'
+    opened.allComponents = [opened.root, block]
+    app.documents.cloud[('linked', 3)] = ('Block v3', opened)
+    fakes.rolls_only_when_active(opened, app)
+    leaf.bRepBodies = opened.at_marker('Block')
+    part = linked_part(open_and_extract(app, host))
+    assert [(s['kind'], s['name']) for s in part['timeline']] == [('base_step', 'Odd1 start'),
+                                                                 ('offset_faces', 'Offset2')]
+    assert any(REASON in note and 'stays editable' in note for note in part['warnings'])
