@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a design in which a placement has lost its component. Fusion then refuses the list of all placements, and nothing of the design was exported. The other parts are exported now, and the lost placement is named.
 - Export a chamfer with a mitered corner where its edges meet. It was refused, although SolidCraft makes the same shape. Where three or more edges meet at a default corner, Fusion cuts a small flat that SolidCraft leaves out, and the report now names it.
 - Use the colors on screen also when Fusion takes minutes to write their file, as for a large assembly of linked designs. The finished file was thrown away after three minutes, so most parts got the gray of their material.
 - Name the right difference when bodies of several parts differ from Fusion. A body could be compared with the one of another part, so the note gave a size that was far off. When Fusion itself gives no volume for a body, the note now says that instead of a percentage.
