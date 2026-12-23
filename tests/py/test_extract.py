@@ -5065,3 +5065,118 @@ def test_linked_mirror_of_bodies_and_features_is_refused():
     design, _ = mirror_design(['body', 'feature'], isCombine=False)
     model = _extract_part(fakes.fake_app(), design, read_only=True)
     assert any("a linked design's timeline isn't rolled" in w for w in model['warnings'])
+
+
+ELL = ((0, 0), (2, 0), (2, 1), (1, 1), (1, 3), (0, 3))  # area 4 cm2, centroid (0.75, 1.25)
+RING = ((2.5, 1), (3.5, 1), (3.5, 2), (2.5, 2))  # with a square counter: area 0.75 cm2
+COUNTER = ((2.75, 1.25), (3.25, 1.25), (3.25, 1.75), (2.75, 1.75))
+
+
+def _text_face(z, area, centroid, *loops):
+    def middle(a, b):
+        return NS(pointOnEdge=pt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, z))
+
+    return obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt(*loops[0][0], z),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))),
+               area=area, centroid=pt(*centroid, z),
+               vertices=[NS(geometry=pt(*p, z)) for loop in loops for p in loop],
+               edges=[middle(a, b) for loop in loops for a, b in zip(loop, loop[1:] + loop[:1])])
+
+
+def _text_emboss(depth=.1, faces=None, volume=None, normal=(0, 0, 1), **change):
+    # A 12 cm3 box from z = 0 to 1 cm, with the text "LO" raised from or sunk into its top.
+    sketch = fakes.box_sketch('emboss')
+    curves = fakes.outline(*ELL) + fakes.outline(*RING) + fakes.outline(*COUNTER)
+    text = fakes.sketch_text(sketch, 'LO', curves)
+    top = obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt(2, 1.5, 1),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
+    top.body = NS(name='Body1', volume=12.0)
+    if faces is None:
+        faces = [_text_face(1 + depth, 4.0, (.75, 1.25), ELL), _text_face(1 + depth, .75, (3, 1.5), RING, COUNTER)]
+    feature = obj('EmbossFeature', profiles=[text], inputFaces=[top], depth=fakes.param(depth),
+                  horizontalDistance=fakes.param(0), verticalDistance=fakes.param(0),
+                  rotationAngle=fakes.param(0), faces=faces,
+                  bodies=[NS(name='Body1', volume=12.0 + 4.75 * depth if volume is None else volume)])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'Emboss1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model, model['timeline'][-1]
+
+
+@pytest.mark.parametrize('depth, mode', [(.1, 'emboss'), (-.1, 'deboss')])
+def test_emboss_of_a_sketch_text_stays_a_step(depth, mode):
+    model, entry = _text_emboss(depth)
+    assert entry['kind'] == 'emboss', entry.get('reason')
+    outlines = model['timeline'][-2]
+    assert outlines['name'] == 'Emboss1 text outlines "LO"'
+    assert entry['parameters'] == {
+        'sketch': outlines['id'], 'face': [20, 15, 10], 'targets': ['Body1'], 'depth': 1, 'mode': mode,
+        'profiles': [
+            {'loops': [{'outer': True, 'curves': ['x1', 'x2', 'x3', 'x4', 'x5', 'x6']}]},
+            {'loops': [{'outer': True, 'curves': ['x7', 'x8', 'x9', 'x10']},
+                       {'outer': False, 'curves': ['x11', 'x12', 'x13', 'x14']}]}]}
+    assert [(c['start'], c['end']) for c in outlines['lines'][:2]] == [([0, 0], [20, 0]), ([20, 0], [20, 10])]
+    assert model['warnings'][-1] == ('Info: Emboss1: text "LO" is exported as its outline curves; it keeps '
+                                     "its shape but can't be edited as text")
+
+
+# The L turned half around about its centroid has the same area and centroid.
+TURNED = tuple((1.5 - x, 2.5 - y) for x, y in ELL)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'faces': [_text_face(1.1, 4.0, (.75, 1.25), TURNED), _text_face(1.1, .75, (3, 1.5), RING, COUNTER)]},
+     'leaves the outline'),
+    ({'faces': [_text_face(1.1, 4.75, (21 / 19, 49 / 38), ELL)]},
+     'it made 1 faces at its depth for 2 outline regions'),
+    ({'faces': [_text_face(1.1, 3.0, (.75, 1.25), ELL), _text_face(1.1, 1.75, (12 / 7, 19 / 14), RING)]},
+     'has the area and place of no outline region'),
+    ({'faces': []}, 'area of its profiles'),
+    ({'volume': 13.0}, 'volume'),
+    ({'normal': (0, 1, 0)}, 'not parallel'),
+])
+def test_emboss_of_a_text_that_is_not_proven_is_refused(change, reason):
+    model, entry = _text_emboss(**change)
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'].startswith('EmbossFeature Emboss1: ')
+    assert reason in entry['reason']
+    assert not any('is exported as its outline' in note for note in model['warnings'])
+
+
+def test_emboss_of_a_text_on_a_curved_face_is_refused():
+    round_face = obj('BRepFace', geometry=obj('Cylinder'))
+    _, entry = _text_emboss(inputFaces=[round_face])
+    assert entry['reason'].startswith('EmbossFeature Emboss1: curved surface wrapping alignment unverified')
+
+
+def test_outline_areas_and_centroids_are_exact():
+    from extract.text import outline_regions
+    # A half disk, a cap below a parabola, a quarter disk with a rational spline, and a circle.
+    sketch = dict(
+        lines=[dict(id='a', start=[0, 10], end=[0, -10]), dict(id='b', start=[20, 0], end=[0, 0]),
+               dict(id='c', start=[0, 0], end=[10, 0]), dict(id='d', start=[0, 10], end=[0, 0])],
+        arcs=[dict(id='e', center=[0, 0], start=[0, -10], end=[0, 10], sweep_deg=180, radius_mm=10)],
+        circles=[dict(id='f', center=[5, 7], radius_mm=3)],
+        splines=[dict(id='s1', degree=2, knots=[0, 0, 0, 1, 1, 1], points=[[0, 0], [10, 20], [20, 0]]),
+                 dict(id='s2', degree=2, knots=[0, 0, 0, 1, 1, 1], points=[[10, 0], [10, 10], [0, 10]],
+                      weights=[1, math.sqrt(.5), 1])])
+    regions = outline_regions(sketch, [{'loops': [{'outer': True, 'curves': ids}]} for ids in
+                                       (['e', 'a'], ['s1', 'b'], ['c', 's2', 'd'], ['f'])])
+    third = 40 / (3 * math.pi)
+    expected = [(50 * math.pi, (third, 0)), (400 / 3, (10, 4)), (25 * math.pi, (third, third)), (9 * math.pi, (5, 7))]
+    for region, (area, centroid) in zip(regions, expected):
+        assert region['area'] == pytest.approx(area, rel=1e-12)
+        assert region['centroid'] == pytest.approx(centroid, abs=1e-10)
+
+
+@pytest.mark.parametrize('curve, on, off', [
+    (('arcs', dict(center=[0, 0], start=[10, 0], end=[0, 10], sweep_deg=90, radius_mm=10)), [6, 8], [-6, 8]),
+    (('circles', dict(center=[0, 0], radius_mm=10)), [-6, -8], [6, 8.01]),
+    (('splines', dict(degree=2, knots=[0, 0, 0, 1, 1, 1], points=[[0, 0], [10, 20], [20, 0]])), [5, 7.5], [5, 7.51]),
+])
+def test_points_on_an_outline_curve(curve, on, off):
+    from extract.text import _on_curve
+    assert _on_curve(on, *curve)
+    assert not _on_curve(off, *curve)

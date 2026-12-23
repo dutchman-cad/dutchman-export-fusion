@@ -436,7 +436,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_fill" in entry:
                     features.settle_boundary_fill(finished("the body it makes"), entry)
                 if "_emboss" in entry:
-                    features.settle_emboss(finished("where the emboss landed"), entry)
+                    for note in features.settle_emboss(finished("where the emboss landed"), entry):
+                        ctx.warn(note)
                 if "_shell" in entry:
                     features.settle_shell(finished("the box of the shelled body"), entry)
                 if "_split_face" in entry:

@@ -4199,7 +4199,17 @@ def extract_coil(feature, tid, name, suppressed, ctx):
 
 def extract_emboss(feature, tid, name, suppressed, ctx):
     """An emboss or deboss on one flat face. settle_emboss proves where it landed from the result."""
-    sketch, refs = _profile_refs(_required(feature, 'profiles'), ctx)
+    profiles = items(_required(feature, 'profiles'))
+    outlines, texts = None, []
+    if any(type_name(p) == 'SketchText' for p in profiles):
+        from .text import outline_regions, text_profiles
+        try:
+            outlines, refs, texts = text_profiles(profiles, tid, name, ctx, _profile_refs)
+        except Unsupported as why:
+            raise Unsupported(f'EmbossFeature {name}: {why}') from None
+        sketch = outlines['id']
+    else:
+        sketch, refs = _profile_refs(profiles, ctx)
     # `faces` would be the faces the emboss made; `inputFaces` are the ones it wraps onto.
     faces = items(_required(feature, 'inputFaces'))
     if len(faces) != 1:
@@ -4222,15 +4232,26 @@ def extract_emboss(feature, tid, name, suppressed, ctx):
         raise Unsupported(f'EmbossFeature {name}: face normal unavailable')
     normal = geometry.normalize(units.vector3(normal))
     area, moment = 0.0, [0.0, 0.0, 0.0]
-    for profile in items(feature.profiles):
+    for profile in profiles:
         origin, x, y, plane_normal = _profile_frame(profile)
         if abs(abs(geometry.dot(geometry.normalize(units.vector3(plane_normal)), normal)) - 1) > 1e-9:
             raise Unsupported(f'EmbossFeature {name}: its sketch is not parallel to the face')
+        if outlines:
+            continue  # a text has no area properties: its outline curves give them
         props = profile.areaProperties()
         at = [o + u * props.centroid.x + v * props.centroid.y for o, u, v in
               zip(units.vector3(origin), units.vector3(x), units.vector3(y))]
         area += float(props.area)
         moment = [m + float(props.area) * c for m, c in zip(moment, at)]
+    regions = []
+    if outlines:
+        # Texts and profiles share one sketch, so every profile has the same frame.
+        origin, x, y = (units.vector3(v) for v in _profile_frame(profiles[0])[:3])
+        for region in outline_regions(outlines, refs):
+            at = [o + (u * region['centroid'][0] + v * region['centroid'][1]) / 10 for o, u, v in zip(origin, x, y)]
+            regions.append(dict(region, at=at, frame=(origin, x, y)))
+            area += region['area'] / 100
+            moment = [m + region['area'] / 100 * c for m, c in zip(moment, at)]
     body = face.body
     # Fusion's depth is positive out of the body and negative into it.
     entry = _native_item(tid, name, suppressed, 'emboss', dict(
@@ -4238,16 +4259,21 @@ def extract_emboss(feature, tid, name, suppressed, ctx):
         depth=units.cm_to_mm(abs(depth)), mode='emboss' if depth > 0 else 'deboss'))
     entry['_emboss'] = dict(body=str(body.name), volume=float(body.volume), depth=depth, normal=normal,
                             offset=geometry.dot(normal, units.vector3(face.pointOnFace)), area=area,
-                            centroid=[m / area for m in moment])
+                            centroid=[m / area for m in moment], regions=regions,
+                            notes=[f"Info: {name}: text {words} is exported as its outline curves; it keeps "
+                                   "its shape but can't be edited as text" for words in texts])
+    if outlines:
+        entry['_path_sketches'] = [outlines]
     return entry
 
 
 def settle_emboss(feature, entry):
     """The face raised or sunk by the depth has the profiles' area and lies straight over or under
-    them, and the body's volume changes by that much."""
+    them, and the body's volume changes by that much. A text is also checked region by region and
+    edge by edge. Returns the notes to give once all of that holds."""
     name, check = entry['name'], entry.pop('_emboss')
     normal, depth, area = check['normal'], check['depth'], check['area']
-    total, moment = 0.0, [0.0, 0.0, 0.0]
+    total, moment, raised = 0.0, [0.0, 0.0, 0.0], []
     for face in items(_required(feature, 'faces')):
         if type_name(face.geometry) != 'Plane':
             continue
@@ -4255,6 +4281,7 @@ def settle_emboss(feature, entry):
         height = geometry.dot(normal, units.vector3(face.pointOnFace)) - check['offset']
         if ok and geometry.close(geometry.normalize(units.vector3(out)), normal, 1e-7) \
                 and abs(height - depth) <= 1e-5:
+            raised.append(face)
             total += float(face.area)
             moment = [m + float(face.area) * c for m, c in zip(moment, units.vector3(face.centroid))]
     if abs(total - area) > 1e-4 * area:
@@ -4264,10 +4291,14 @@ def settle_emboss(feature, entry):
     along = geometry.dot(apart, normal)
     if not geometry.close([a - along * n for a, n in zip(apart, normal)], [0, 0, 0], 1e-4):
         raise Unsupported(f'EmbossFeature {name}: it does not lie straight over its profiles')
+    if check['regions']:
+        from .text import check_text_faces
+        check_text_faces(raised, check['regions'], *check['regions'][0]['frame'], normal, name)
     made = [body for body in items(_required(feature, 'bodies')) if str(body.name) == check['body']]
     change = area * depth
     if len(made) != 1 or abs(float(made[0].volume) - check['volume'] - change) > 1e-3 * abs(change):
         raise Unsupported(f'EmbossFeature {name}: the volume does not change by its profiles times its depth')
+    return check['notes']
 
 
 def _planar_face(face, name):

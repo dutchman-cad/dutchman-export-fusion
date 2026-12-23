@@ -6,6 +6,7 @@ All notable changes to this project are listed here.
 
 - Export the color and transparency that an assembly gives a part linked from another design, such as a printed part that the assembly paints green. Until now only the linked design's own look was read, so such a part arrived in its material's gray.
 - Hide the sketches that Fusion hides, in every placement of a part. Until now SolidCraft showed every sketch that no extrude, revolve, or similar step uses, so hidden outlines floated beside the model.
+- Export an Emboss or Deboss of a sketch text on a flat face as an editable step. The letters keep their shape as outline curves, but they can't be edited as text, and the faces and volume in Fusion have to agree with the outlines, or the step is refused. It was refused before.
 - Export a Move Face step or another plain feature of Fusion when its faces show one offset, one straight move, or one turned flat face. Until now such a step left every step before it as stored shape. The volume, box, and unchanged faces of the body have to agree, and a step they don't prove is refused with what didn't match.
 - Keep a press or pull that took tangent faces along when the faces of the body before and after it show which ones moved. Points on the faces did not always show it, and then every step before it stayed as stored shape.
 - Give a face offset to the one component whose bodies it changes, also when its faces are gone at the end of the timeline. An offset that changes several components is still refused, and the warning says why.
