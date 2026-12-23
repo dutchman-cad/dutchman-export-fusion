@@ -264,7 +264,7 @@ def extract_assembly(app, design, later=None):
 
     def color_stored(part, component):
         """A part without body rows still has its stored shapes shown as Fusion shows them."""
-        if part['bodies']:
+        if any(row.get('kind') != 'mesh' for row in part['bodies']):
             return
         shapes = [shape for item in [part.get('stored'), *part['timeline']]
                   if item and item.get('kind') == 'base_step' for shape in item.get('step_bodies', [])]
@@ -366,7 +366,8 @@ def extract_assembly(app, design, later=None):
                 history, outcome = [stored], 'kept as stored geometry'
             except Exception as stored_error:
                 history, outcome = [], f'left native: {stored_error}'
-            documents[did] = dict(schema=MODEL_SCHEMA, source={}, units='mm',
+            documents[did] = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version)),
+                units='mm',
                 parameters=[], timeline=history, bodies=[],
                 warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
         part = documents[did]
@@ -413,8 +414,19 @@ def extract_assembly(app, design, later=None):
                 part['source']['linked'] = True
                 if key in unreadable or any(item.get('kind') == 'unsupported' and not item.get('suppressed')
                                             for item in steps):
-                    part.update(timeline=[], bodies=[], warnings=[])
-                    lost = f"{component.name} is linked from another design and one of its features could not be read; it is left empty"
+                    # Its steps go, and it gets the shape that the assembly shows. Meshes are
+                    # finished shapes already, and stay.
+                    part.update(timeline=[item for item in steps if item.get('kind') == 'base_mesh'],
+                                bodies=[row for row in part['bodies'] if row.get('kind') == 'mesh'], warnings=[])
+                    outcome = 'it is left empty'
+                    if items(getattr(component, 'bRepBodies', None)):
+                        try:
+                            part['timeline'].insert(0, finished_shape(component, design))
+                            del part['source']['linked']
+                            outcome = 'its shape is kept as stored geometry'
+                        except Exception as exc:
+                            part['warnings'].append(f'Info: {component.name}: no stored shape to fall back on: {exc}')
+                    lost = f"{component.name} is linked from another design and one of its features could not be read; {outcome}"
                     again = True
                 else:
                     # The converter also keeps the finished shape of a linked part that has a warning

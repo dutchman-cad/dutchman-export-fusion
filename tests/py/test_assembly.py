@@ -2112,6 +2112,37 @@ def test_linked_part_with_an_unreadable_feature_keeps_its_shape(monkeypatch):
     assert written == [('host manager', 'Block')]
 
 
+def test_a_linked_part_left_without_steps_gets_its_finished_shape_and_look(monkeypatch):
+    """The design's timeline can't be read, and a mesh beside the solid left no step to store it."""
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    leaf.bRepBodies = [stored_body()]
+    overridden_in_assembly(host, leaf)
+    # See-through, as Fusion shows it where the assembly places it.
+    leaf.bRepBodies[0].createForAssemblyContext = lambda _: NS(appearance=None, faces=[], visibleOpacity=0.5)
+    mesh = dict(kind='base_mesh', name='Scan', id='mesh0', body_name='Scan', visible=True, suppressed=False,
+                obj_text='v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n')
+    monkeypatch.setattr(features, 'extract_meshes', lambda *_: [dict(mesh)])
+
+    class Unloaded:
+        @property
+        def count(self):
+            raise RuntimeError('not loaded')
+
+    linked.timeline = Unloaded()
+    model = extract_design(fakes.fake_app(), host)
+    validate(model)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step', 'base_mesh']
+    shape = part['timeline'][0]['step_bodies'][0]
+    assert (shape['name'], shape['color'], shape['opacity']) == ('Body1', [0, 200, 0], 0.5)
+    assert 'linked' not in part['source']
+    assert model['warnings'] == ['Block is linked from another design and one of its features could not be read; '
+                                 'its shape is kept as stored geometry']
+    assert written == [('host manager', 'Block')]
+
+
 def test_part_with_steps_also_carries_its_stored_shape(monkeypatch):
     written = record_steps(monkeypatch)
     host, leaf, linked = linked_fixture()
@@ -3207,7 +3238,9 @@ def test_a_part_that_cannot_be_read_keeps_the_color_of_its_stored_shape(monkeypa
         raise RuntimeError('broken')
 
     monkeypatch.setattr(model_module, '_extract_part', fail)
-    part = linked_part(extract_design(fakes.fake_app(), design))
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part = linked_part(model)
     assert part['bodies'] == []
     assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]
 
