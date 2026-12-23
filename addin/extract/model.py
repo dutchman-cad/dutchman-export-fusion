@@ -4,12 +4,13 @@ import os
 import re
 
 from . import face_moves, features, primitive_operation, surfaces
+from . import places
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
 from .parameters import extract_parameters
 from .sketch import extract_sketch, mark_hidden_sketches
-from .start_shape import SKIP, StartShapes
+from .start_shape import SKIP, StartShapes, _named_sketches
 
 MODEL_SCHEMA = "dutchman-export.model/1"
 
@@ -246,6 +247,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
 
         share = None if suppressed else starts.shared.get(id(tobj))
         ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = None
+        ctx.checked_sketches = set()
 
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
@@ -319,6 +321,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         entity = native(tobj.entity)
                 try:
                     entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                    if not suppressed:
+                        features.check_copied_sketches(entity, _named_sketches(entry), ctx, suppressed)
                     if not suppressed:  # again below, for names that only the result shows
                         features.check_mirror_links(entry, ctx)
                 except features.NothingHere:
@@ -697,6 +701,14 @@ def extract_design(app, design, open_linked=False, later=None):
     recompute them in memory. A caller that checks the assembly first gives a list as `later` instead,
     and calls what is put there with the model.
     """
+    before = places.begin()
+    try:
+        return _extract_design(app, design, open_linked, later)
+    finally:
+        places.end(before)
+
+
+def _extract_design(app, design, open_linked, later):
     from .common import items
     root = getattr(design, "rootComponent", None)
     if root is None and hasattr(design, "rootComponent"):

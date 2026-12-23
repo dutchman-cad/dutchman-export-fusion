@@ -8,7 +8,7 @@ timeline. Each part whose body a step changed gets the step too.
 
 from types import SimpleNamespace
 
-from . import stray
+from . import places, stray
 from .common import component_key, items, native, type_name
 
 # Items that make and change no shape of a body that is already there.
@@ -73,20 +73,22 @@ def _changed(before, after):
 def _same_space(design):
     """A test for whether two components' own coordinates are the same place in the design: each
     stands there once, or is the root, and both at the same transform. The places are those at the
-    timeline's position."""
-    from .assembly import matrix_mm
+    timeline's position, and only the two components' occurrences are read."""
     root = component_key(design.rootComponent)
-    places = {root: [_IDENTITY]}
-    try:
-        for occurrence in items(getattr(design.rootComponent, "allOccurrences", None)
-                                or getattr(design.rootComponent, "occurrences", None)):
-            places.setdefault(component_key(occurrence.component), []).append(matrix_mm(occurrence.transform2))
-    except (AttributeError, RuntimeError, TypeError, ValueError):
-        places = {root: [_IDENTITY]}
+
+    def stands(component):
+        if component_key(component) == root:
+            return [_IDENTITY]
+        return [matrix for _path, matrix in places.placed(design.rootComponent, component)]
 
     def same(one, other):
-        a, b = places.get(one, []), places.get(other, [])
-        return one == other or (len(a) == len(b) == 1 and all(abs(x - y) <= 1e-9 for x, y in zip(a[0], b[0])))
+        if component_key(one) == component_key(other):
+            return True
+        try:
+            a, b = stands(one), stands(other)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+        return len(a) == len(b) == 1 and all(abs(x - y) <= 1e-9 for x, y in zip(a[0], b[0]))
     return same
 
 
@@ -141,6 +143,7 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
     shared = {}
 
     names_of, gained, blind = {}, set(), set()  # of the last comparison, but for the names
+    seen = {}  # component key -> component, as last listed
 
     def compare():
         changes, unsure = {}, set()
@@ -148,6 +151,7 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
         blind.clear()
         for key, component in components().items():
             names_of[key] = str(getattr(component, "name", "unnamed"))
+            seen[key] = component
             read = _read(component, marks.get(key, {}))
             if read is None:
                 blind.add(key)
@@ -197,7 +201,7 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
                                    gained={names_of[key] for key in gained if key not in changes},
                                    blind={names_of[key] for key in blind},
                                    names={key: names_of[key] for key in changes},
-                                   same_space={key for key in others if same_space and same_space(here, key)},
+                                   same_space={key for key in others if same_space and same_space(owner, seen[key])},
                                    strayed={key for key in others
                                             if stray.apart(design.rootComponent, here, key)})
             shared[id(entry)] = info

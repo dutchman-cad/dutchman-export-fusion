@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import geometry, stray, units
+from . import geometry, places, stray, units
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
 
@@ -202,7 +202,7 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
                           "doesn't say which component this is in")
     if there is None or here is None or there is here or component_key(there) == component_key(here):
         return None
-    from .assembly import compose, matrix_mm, reflected
+    from .assembly import compose, reflected
     from .joints import inverse, occurrence_path
     lead += ": it is in another component (" + str(getattr(there, "name", "unnamed")) + ")"
 
@@ -214,19 +214,18 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
         if component_key(there)[0] != component_key(here)[0]:
             refuse("the two components belong to different designs")
         root = here.parentDesign.rootComponent
-        occurrences = items(root.allOccurrences)
         picked = getattr(raw, "assemblyContext", None)
 
         def placement(component, context):
             if component_key(component) == component_key(root):
                 return _IDENTITY
-            found = [o for o in occurrences if component_key(o.component) == component_key(component)]
+            found = places.placed(root, component)
             if context is not None:
-                found = [o for o in found if occurrence_path(o) == occurrence_path(context)]
+                found = [row for row in found if row[0] == occurrence_path(context)]
             if len(found) != 1:
                 refuse(f"component {getattr(component, 'name', 'unnamed')} has {len(found)} matching "
                        "occurrences, so no single placement is proven")
-            matrix = matrix_mm(found[0].transform2)
+            matrix = found[0][1]
             if reflected(matrix):
                 refuse(f"component {getattr(component, 'name', 'unnamed')} is placed as a mirror image")
             return matrix
@@ -244,6 +243,97 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
     if all(abs(a - b) <= 1e-9 for a, b in zip(relative, _IDENTITY)):
         return None
     return relative, str(getattr(there, "name", "unnamed"))
+
+
+def _raw(collection):
+    """items() as Fusion hands them over: a proxy still says through which occurrence it was picked."""
+    if collection is None:
+        return []
+    try:
+        return list(collection)
+    except TypeError:
+        if hasattr(collection, "item") and hasattr(collection, "count"):
+            return [collection.item(i) for i in range(collection.count)]
+        return [collection]
+
+
+def _reference(raw, feature, ctx, what, suppressed=False):
+    """How to carry what a step names into the frame of the part the step is written in: a placement
+    in mm to apply to the entity's own coordinates, or None when they are that part's already.
+    Raises Unsupported when the entity is elsewhere and the places at the step don't prove how.
+
+    `raw` is the entity as the definition gives it, and the marker is just before the feature.
+    """
+    if raw is None:
+        return None
+    try:
+        proxy = getattr(raw, "assemblyContext", None) is not None
+    except RuntimeError:
+        proxy = False
+    if proxy and _owner_component(native(raw)) is None and _owner_component(feature) is not None:
+        raise Unsupported(f"{what}: it is picked in an occurrence, and Fusion doesn't say which component it is in")
+    carried = _from_other_component(raw, getattr(ctx, "home", None) or feature,
+                                    not getattr(ctx, "read_only", False), what)
+    if carried is None:
+        return None
+    if suppressed:
+        raise Unsupported(f"{what}: it is in another component ({carried[1]}) and the step is suppressed, "
+                          "so the placements at this step can't be read")
+    return carried[0]
+
+
+def _xyz_there(relative, point):
+    """A point in cm moved by a placement in mm, as Fusion states a point."""
+    x, y, z = (v / units.CM_TO_MM for v in _carried_point(relative, [units.cm_to_mm(v)
+                                                                    for v in units.vector3(point)]))
+    return SimpleNamespace(x=x, y=y, z=z)
+
+
+def _way_there(relative, vector):
+    from .joints import turned
+    x, y, z = turned(relative, units.vector3(vector))
+    return SimpleNamespace(x=x, y=y, z=z)
+
+
+def _plane_there(relative, plane):
+    """A plane's geometry where it lies in the part; `plane` itself when `relative` is None, or when
+    it has no origin and normal to move."""
+    if relative is None or getattr(plane, "origin", None) is None or getattr(plane, "normal", None) is None:
+        return plane
+    return SimpleNamespace(objectType=getattr(plane, "objectType", type_name(plane)),
+                           origin=_xyz_there(relative, plane.origin), normal=_way_there(relative, plane.normal))
+
+
+def check_copied_sketches(feature, named, ctx, suppressed):
+    """Refuse a step that uses a sketch row copied for an earlier step, when the sketch doesn't stand
+    in this part as it did there. The steps that copy a sketch check their own; `ctx.checked_sketches`
+    holds those."""
+    for sid in sorted(named - ctx.checked_sketches):
+        source = ctx.copied_sources.get(sid)
+        if source is None:
+            continue
+        name = ctx.sketch_entries.get(sid, {}).get("name", sid)
+        now = _reference(source, feature, ctx, f"sketch {name}", suppressed)
+        before = ctx.copied_sketches.get(sid)
+        if any(abs(a - b) > 1e-9 for a, b in zip(before or _IDENTITY, now or _IDENTITY)):
+            raise Unsupported(f"sketch {name}: it is in another component "
+                              f"({getattr(source.parentComponent, 'name', 'unnamed')}) and doesn't stand "
+                              "where it did for the earlier step that uses it")
+
+
+def _copy_source(raw):
+    """What _reference needs to find a copied sketch's place again, without keeping Fusion's object."""
+    owner = _owner_component(native(raw))
+    if owner is None:
+        return None
+    chain, context = None, getattr(raw, "assemblyContext", None)
+    names = []
+    while context is not None:
+        names.append(str(context.name))
+        context = getattr(context, "assemblyContext", None)
+    for name in reversed(names):
+        chain = SimpleNamespace(name=name, assemblyContext=chain)
+    return SimpleNamespace(parentComponent=owner, assemblyContext=chain)
 
 
 def _carried_point(relative, point):
@@ -289,6 +379,7 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
     found = ctx.resolve(ctx.sketch_ids, sketch)
     if found is not None and found not in ctx.copied_sketches:
         return None
+    ctx.checked_sketches.add(found or sid)
     carried = _from_other_component(raw, getattr(ctx, "home", None) or feature, not read_only, what)
     relative, component = carried if carried else (None, None)
     if relative and suppressed:
@@ -303,6 +394,10 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
                               "did for the earlier step that uses it")
         return None
     row = _copy_sketch(sketch, sid, ctx, relative)
+    if _owner_component(native(raw)) is not None:
+        source = _copy_source(raw)
+        if component_key(source.parentComponent) != component_key(getattr(feature, "parentComponent", None)):
+            ctx.copied_sources[sid] = source
     if relative:
         _carried_note(ctx, step, f"sketch {row['name']}", component)
     return row
@@ -476,7 +571,7 @@ def _carried_distance(profile, plane, relative, not_parallel):
     return distance
 
 
-def _revolve_target_move(definition, feature, ctx):
+def _revolve_target_move(definition, feature, ctx, strict):
     """How to move a revolve's target into the feature's component, where a carried sketch is."""
     try:
         raw = getattr(definition, "entity", None)
@@ -486,9 +581,11 @@ def _revolve_target_move(definition, feature, ctx):
         return None  # the target reader says so
     if raw is None:
         return None
-    carried = _from_other_component(raw, feature, not getattr(ctx, "read_only", False),
-                                    "revolve target", strict=True)
-    return carried[0] if carried else None
+    if strict:  # the profile was moved over, so a target that doesn't say where it is can't stay
+        carried = _from_other_component(raw, feature, not getattr(ctx, "read_only", False),
+                                        "revolve target", strict=True)
+        return carried[0] if carried else None
+    return _reference(raw, feature, ctx, "revolve target")
 
 
 def _revolve_target_point(definition, relative=None):
@@ -1294,27 +1391,44 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
     axis = native(feature.axis)
     axis_model = None
     moved = _moved_by(sketch_id, ctx)
-    if type_name(axis) == "SketchLine":
+    # A sketch line of another component has no row in this part: it is drawn in the profile's
+    # sketch from where it stands, like a model edge.
+    elsewhere = None
+    if not moved and type_name(axis) == "SketchLine" and ctx.resolve(ctx.entity_ids, axis) is None:
+        elsewhere = _reference(feature.axis, feature, ctx, "revolve axis", suppressed)
+    if type_name(axis) == "SketchLine" and elsewhere is None:
         if moved and ctx.resolve(ctx.sketch_ids, getattr(axis, "parentSketch", None)) != sketch_id:
             owner = getattr(_owner_component(axis), "name", "unnamed")
             raise Unsupported(f"the revolve axis is a line of another sketch, in component {owner}, and the "
                               "profile's sketch is carried over from another component")
+        axis_sketch = ctx.resolve(ctx.sketch_ids, getattr(axis, "parentSketch", None))
+        if axis_sketch not in (None, sketch_id):
+            check_copied_sketches(feature, {axis_sketch}, ctx, suppressed)
         axis_id = ctx.entity_ids.get(token(axis))
         if axis_id is None:
             raise Unsupported("the revolve axis is not in an earlier sketch")
         axis_model = {"type": "sketch_line", "entity": axis_id}
     else:
-        line = getattr(axis, "geometry", None)
-        if type_name(line) not in ("Line3D", "InfiniteLine3D"):
-            raise Unsupported("revolve axis is not an evaluated linear axis or edge")
-        point = units.point3_mm(line.origin)
-        direction = geometry.normalize(units.vector3(line.direction))
-        if moved:
+        if elsewhere is not None:
+            line = axis.worldGeometry  # in the space of the sketch's component
+            point = units.point3_mm(line.startPoint)
+            direction = geometry.normalize(_sub(units.point3_mm(line.endPoint), point))
+        else:
+            line = getattr(axis, "geometry", None)
+            if type_name(line) not in ("Line3D", "InfiniteLine3D"):
+                raise Unsupported("revolve axis is not an evaluated linear axis or edge")
+            point = units.point3_mm(line.origin)
+            direction = geometry.normalize(units.vector3(line.direction))
+        relative = elsewhere
+        if relative is None and moved:
             carried = _from_other_component(feature.axis, feature, not getattr(ctx, "read_only", False),
                                             "revolve axis", strict=True)
-            if carried:
-                from .joints import turned
-                point, direction = _carried_point(carried[0], point), turned(carried[0], direction)
+            relative = carried[0] if carried else None
+        elif relative is None:
+            relative = _reference(feature.axis, feature, ctx, "revolve axis", suppressed)
+        if relative:
+            from .joints import turned
+            point, direction = _carried_point(relative, point), turned(relative, direction)
         sketch = ctx.sketch_entries[sketch_id]
         plane = sketch["plane"]
         x, y = plane["x_dir"], plane["y_dir"]
@@ -1331,7 +1445,7 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
-        relative = _revolve_target_move(definition, feature, ctx) if moved else None
+        relative = _revolve_target_move(definition, feature, ctx, bool(moved))
         angle = _revolve_plane_angle(definition, ctx.sketch_entries[sketch_id], refs, axis_model, relative)
         extent = ({"angle_deg": angle} if angle is not None else
                   {"to_point_mm": _revolve_target_point(definition, relative), "angle_deg": 360})
@@ -2068,19 +2182,23 @@ def _named_edge(definition):
     return edges[0] if len(edges) == 1 else None
 
 
-def _check_hole_at_center(definition, position, direction, refuse):
+def _check_hole_at_center(definition, position, direction, refuse, feature, ctx):
     """Fusion's evaluated position of a hole placed at center must be on the axis of the circular
     edge that its definition names."""
     edge = _named_edge(definition)
     if edge is None:
         refuse("its definition doesn't name one edge")
-    circle = getattr(edge, "geometry", None)
+    relative = _reference(edge, feature, ctx, "the circular edge of the hole")
+    circle = getattr(native(edge), "geometry", None)
     if type_name(circle) not in ("Circle3D", "Arc3D"):
         refuse(f"the edge it names is {type_name(circle) or 'of an unreadable shape'}, not circular")
-    normal = geometry.normalize(units.vector3(circle.normal))
+    normal, center = circle.normal, circle.center
+    if relative:
+        normal, center = _way_there(relative, normal), _xyz_there(relative, center)
+    normal = geometry.normalize(units.vector3(normal))
     if abs(geometry.dot(normal, direction)) < 1 - 1e-9:
         refuse("the hole doesn't run along the axis of the circular edge it names")
-    offset = _sub(position, units.point3_mm(circle.center))
+    offset = _sub(position, units.point3_mm(center))
     across = _sub(offset, [geometry.dot(offset, direction) * v for v in direction])
     if math.hypot(*across) > 1e-3:
         refuse("the hole's position isn't at the center of the circular edge it names")
@@ -2110,19 +2228,25 @@ def extract_hole(feature, tid, name, suppressed, ctx):
                 raise Unsupported(f"HoleFeature {name}: placement {placement}: {why}")
             if suppressed or getattr(ctx, "read_only", False):
                 refuse("its edge can only be read just before the step, and the timeline isn't there")
-            _check_hole_at_center(pos_def, positions[0], direction, refuse)
-    sketch_points = items(getattr(pos_def, "sketchPoints", None))
+            _check_hole_at_center(pos_def, positions[0], direction, refuse, feature, ctx)
+    sketch_points = _raw(getattr(pos_def, "sketchPoints", None))
     if placement == "SketchPointHolePositionDefinition":
         point = getattr(pos_def, "sketchPoint", None)
         if point is None:
             raise Unsupported(f"HoleFeature {name}: {placement} has no sketchPoint")
         sketch_points = [point]
-    for sp in sketch_points:
-        positions.append(units.point3_mm(sp.worldGeometry))
+    for raw in sketch_points:
+        sp = native(raw)
+        relative = _reference(raw, feature, ctx, "hole position", suppressed)
+        position = units.point3_mm(sp.worldGeometry)
+        positions.append(_carried_point(relative, position) if relative else position)
         if direction is None:
             _o, _x, _y, z_axis = sp.parentSketch.transform.getAsCoordinateSystem()
             # The sketch normal points out of the face the hole starts on.
             direction = geometry.negate(geometry.normalize(units.vector3(z_axis)))
+            if relative:
+                from .joints import turned
+                direction = turned(relative, direction)
     if not positions:
         raise Unsupported("a hole with no position")
     evaluated_direction = getattr(feature, "direction", None)
@@ -2141,7 +2265,9 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     elif kind in ("ThroughAllExtentDefinition", "AllHoleExtentDefinition", "AllExtentDefinition"):
         extents = [({"type": "through_all"}, positions)]
     elif kind in ("ToEntityExtentDefinition", "ToEntityHoleExtentDefinition", "OneSideToExtentDefinition"):
-        plane = getattr(native(getattr(extent_def, "toEntity", None) or getattr(extent_def, "entity", None)), "geometry", None)
+        picked = getattr(extent_def, "toEntity", None) or getattr(extent_def, "entity", None)
+        plane = getattr(native(picked), "geometry", None)
+        plane = _plane_there(_reference(picked, feature, ctx, "to-entity hole target", suppressed), plane)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("to-entity hole target has no evaluated plane")
         normal = geometry.normalize(units.vector3(plane.normal))
@@ -2459,9 +2585,11 @@ def _check_one_side(body, plane):
 
 
 def extract_mirror(feature, tid, name, suppressed, ctx):
-    plane = getattr(native(getattr(feature, "mirrorPlane", None)), "geometry", None)
+    picked = getattr(feature, "mirrorPlane", None)
+    plane = getattr(native(picked), "geometry", None)
     if plane is None or not hasattr(plane, "normal"):
         raise Unsupported("mirror plane has no evaluated planar geometry")
+    plane = _plane_there(_reference(picked, feature, ctx, "mirror plane", suppressed), plane)
     entities = items(feature.inputEntities)
     if not entities:
         raise Unsupported("mirror has no readable selections")
@@ -2682,6 +2810,17 @@ def _name_mirror_copies(feature, entry, before):
         entry["body_names"] = names
 
 
+# What a move definition can name, to move along, about, from, or to.
+_MOVE_REFERENCES = ("linearEntity", "axisEntity", "originPoint", "targetPoint")
+
+
+def _has_occurrences(feature):
+    try:
+        return bool(items(feature.parentComponent.parentDesign.rootComponent.allOccurrences))
+    except (AttributeError, RuntimeError):
+        return False
+
+
 def extract_move(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isCopy", False)):
         raise Unsupported("Move/Copy with Create Copy on: not supported yet")
@@ -2691,6 +2830,18 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("Move/Copy: only bodies with a name, or faces, can be moved")
     definition = getattr(feature, "definition", None)
+    for key in _MOVE_REFERENCES:
+        try:
+            picked = getattr(definition, key, None)
+        except RuntimeError:
+            if not _has_occurrences(feature):
+                continue  # everything it can name is in the one component
+            raise Unsupported(f"Move/Copy: Fusion doesn't give what its {key} is") from None
+        if _reference(picked, feature, ctx, f"move {key}", suppressed):
+            # The matrix is Fusion's own, and which component's frame it states then isn't measured.
+            owner = getattr(_owner_component(native(picked)), "name", "unnamed")
+            raise Unsupported(f"Move/Copy: its {key} is in another component ({owner}) that stands elsewhere, "
+                              "and it isn't known in which frame Fusion states the move")
     transform = getattr(definition, "transform", None)
     if transform is None:
         transform = getattr(feature, "transform", None)
@@ -2878,6 +3029,12 @@ def extract_split_face(feature, tid, name, suppressed, ctx):
     if len(bodies) != 1:
         raise Unsupported(f'SplitFaceFeature {name}: faces of several bodies')
     origin, normal = plane
+    relative = _reference(_raw(selected)[0], feature, ctx, "split face tool", suppressed)
+    if relative:
+        from .joints import turned
+        origin = [v / units.CM_TO_MM for v in _carried_point(relative, [units.cm_to_mm(v) for v in origin])]
+        normal = turned(relative, normal)
+        plane = origin, normal
     before = [_flat_piece(face, name) for face in faces]
     if not all(all(_sides(piece, origin, normal)) for piece in before):
         raise Unsupported(f'SplitFaceFeature {name}: the plane does not cross every face it splits')
@@ -2953,6 +3110,10 @@ def extract_split(feature, tid, name, suppressed, ctx):
     cut = _split_tool(feature, tool)
     if cut is None:
         origin, normal = _split_plane(tool)
+        relative = _reference(feature.splittingTool, feature, ctx, "split body tool", suppressed)
+        if relative:
+            from .joints import turned
+            origin, normal = _carried_point(relative, origin), turned(relative, normal)
         fields, tool_body = {"plane": {"origin": origin, "normal": [-v for v in normal]}}, None
     else:
         fields, tool_body = cut
@@ -3949,14 +4110,22 @@ def _pattern_axis(entity, circular=False):
     return direction, origin, stated
 
 
-def _read_pattern_axis(feature, key, circular=False):
-    """What _pattern_axis gives, and None; or None, and why the line can't be read."""
+def _read_pattern_axis(feature, key, ctx, suppressed, circular=False):
+    """What _pattern_axis gives, moved into the pattern's part, and None; or None, and why the line
+    can't be read."""
     try:
-        return _pattern_axis(getattr(feature, key, None), circular), None
+        picked = getattr(feature, key, None)
+        direction, origin, stated = _pattern_axis(picked, circular)
     except _NoPatternLine as why:
         return None, str(why)
     except RuntimeError as exc:
         return None, f"Fusion couldn't read the pattern's {key}: {exc}"
+    relative = _reference(picked, feature, ctx, f"pattern {key}", suppressed)
+    if relative:
+        from .joints import turned
+        direction = turned(relative, direction)
+        origin = None if origin is None else _xyz_there(relative, origin)
+    return (direction, origin, stated), None
 
 
 def _pattern_shift(vector):
@@ -4313,7 +4482,7 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
         both_ways = count > 1 and bool(getattr(feature, 'isSymmetricInDirection' + suffix, False))
         if both_ways and other > 1:
             raise Unsupported(label + ': with a second direction, its two halves would repeat instances')
-        axis, why = _read_pattern_axis(feature, f'direction{suffix}Entity')
+        axis, why = _read_pattern_axis(feature, f'direction{suffix}Entity', ctx, suppressed)
         if axis is None and count == 1 and other > 1:
             continue  # a direction with one instance does nothing, so direction two is the only one
         direction, _, known = axis or (None, None, True)
@@ -4440,7 +4609,7 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     if of_components and skips:
         raise Unsupported("circular pattern of components: suppressed elements, and SolidCraft can't skip "
                           "copies of components")
-    line, why = _read_pattern_axis(feature, 'axis', circular=True)
+    line, why = _read_pattern_axis(feature, 'axis', ctx, suppressed, circular=True)
     angle = param_value(feature.totalAngle)
     if not math.isfinite(angle) or angle == 0 or abs(angle) > 2 * math.pi + 1e-9:
         raise Unsupported('circular pattern total angle must be nonzero and at most one turn')
@@ -4520,6 +4689,10 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     # with the path. On a straight line none of that needs interpreting: only instances that are
     # moved along the line by this step, without turning, are a rectangular pattern.
     direction = [v / length * (-1 if distance < 0 else 1) for v in delta]
+    relative = _reference(getattr(pe, 'entity', None), feature, ctx, 'pattern path', suppressed)
+    if relative:
+        from .joints import turned
+        direction = turned(relative, direction)
     _, ways = _pattern_ways(1, count, abs(distance), mode, False)
     candidates = [(owns, [_pattern_shift(v) for v in offsets])
                   for owns, offsets in ways(direction)]
@@ -5171,10 +5344,14 @@ def extract_coil(feature, tid, name, suppressed, ctx):
         raise Unsupported(f'CoilFeature {name}: section {section}')
     if position not in ('inside', 'center', 'outside'):
         raise Unsupported(f'CoilFeature {name}: sectionPosition {position}')
-    axis = _required(feature, 'axis')
-    axis = getattr(axis, 'geometry', axis)
+    picked = _required(feature, 'axis')
+    axis = getattr(native(picked), 'geometry', native(picked))
     if not hasattr(axis, 'origin') or not hasattr(axis, 'direction'):
         raise Unsupported(f'CoilFeature {name}: axis origin/direction unavailable')
+    relative = _reference(picked, feature, ctx, 'coil axis', suppressed)
+    if relative:
+        axis = SimpleNamespace(origin=_xyz_there(relative, axis.origin),
+                               direction=_way_there(relative, axis.direction))
     if _required(feature, 'isDirectionFlipped'):
         raise Unsupported(f"CoilFeature {name}: a flipped direction, which SolidCraft's coil doesn't take")
     # Not worked out from the bodies: that needs the exact volume of the coil.
@@ -5316,9 +5493,11 @@ def extract_draft(feature, tid, name, suppressed, ctx):
         raise Unsupported(f'DraftFeature {name}: parting-line draft')
     if suppressed:
         raise Unsupported(f'DraftFeature {name}: a suppressed draft has no faces that show which way it leans')
-    g = getattr(_required(feature, 'plane'), 'geometry', None)
+    picked = _required(feature, 'plane')
+    g = getattr(native(picked), 'geometry', None)
     if type_name(g) != 'Plane':
         raise Unsupported(f'DraftFeature {name}: neutral plane geometry unavailable')
+    g = _plane_there(_reference(picked, feature, ctx, 'draft neutral plane'), g)
     definition = _required(feature, 'draftDefinition')
     keys = {'AngleExtentDefinition': ('angle',),
             'TwoSidesAngleExtentDefinition': ('angleOne', 'angleTwo')}.get(type_name(definition))
@@ -5402,10 +5581,14 @@ def extract_scale(feature, tid, name, suppressed, ctx):
     names = [str(body.name) for body in bodies]
     if len(set(names)) != len(names):
         raise Unsupported(f'ScaleFeature {name}: two of its bodies have the same name')
-    point = _required(feature, 'point')
+    picked = _required(feature, 'point')
+    point = native(picked)
     at = getattr(point, 'worldGeometry' if type_name(point) == 'SketchPoint' else 'geometry', None)
     if not all(hasattr(at, key) for key in ('x', 'y', 'z')):
         raise Unsupported(f'ScaleFeature {name}: the point it scales about is unavailable')
+    relative = _reference(picked, feature, ctx, 'the point it scales about')
+    if relative:
+        at = _xyz_there(relative, at)
     keys = ('scaleFactor',) * 3 if _required(feature, 'isUniform') else ('xScale', 'yScale', 'zScale')
     factors = [float(param_value(_required(feature, key))) for key in keys]
     if not all(math.isfinite(factor) and factor > 0 for factor in factors):
@@ -5445,13 +5628,17 @@ def extract_boundary_fill(feature, tid, name, suppressed, ctx):
     if int(_required(feature, 'operation')) != 3:
         raise Unsupported(f'BoundaryFillFeature {name}: only a fill that makes a new body is supported')
     bodies, planes = [], []
-    for tool in items(_required(feature, 'tools')):
+    for picked in _raw(_required(feature, 'tools')):
+        tool = native(picked)
         if type_name(tool) == 'BRepBody':
             if str(tool.name) not in ctx.named_bodies:
                 raise Unsupported(f'BoundaryFillFeature {name}: no exported step names its tool body {tool.name}')
             bodies.append(str(tool.name))
             continue
         plane = getattr(tool, 'geometry', None)
+        if type_name(plane) == 'Plane':
+            plane = _plane_there(_reference(picked, feature, ctx, f'BoundaryFillFeature {name}: a tool plane'),
+                                 plane)
         normal = geometry.normalize(units.vector3(plane.normal)) if type_name(plane) == 'Plane' else [0, 0, 0]
         axis = next((i for i in range(3) if abs(normal[i]) > 1 - 1e-9), None)
         if axis is None:
@@ -5802,6 +5989,8 @@ def carried_base_sketch(feature, sid, ctx, read_only):
     raw = profiles if type_name(profiles) == 'Profile' else profile
     carried = _from_other_component(raw, feature, not read_only, "base flange profile")
     row = _copy_sketch(sketch, sid, ctx, carried[0] if carried else None)
+    ctx.checked_sketches.add(sid)
+    ctx.copied_sources[sid] = _copy_source(raw)
     ctx.warn(f"Info: {feature.name}: its sketch {row['name']} stands in component {there.name}; "
              "it is exported here with the step")
     return row

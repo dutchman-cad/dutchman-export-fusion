@@ -96,6 +96,13 @@ that step, so a captured position, a joint, or a move later in the timeline does
 a component was moved, or a joint turned, without a captured position, that isn't known, and the
 step is refused by name. Capture or revert the position, and export again.
 
+The same holds for an axis, direction, plane, or point that a step names in another component.
+Examples are the axis of a revolve, the direction of a pattern, the plane of a mirror, and the
+sketch point of a hole. It's moved into the step's part. A move along or about one that stands elsewhere is refused,
+and so is a loft, rib, or web on a sketch of another component that no earlier step brought over. A
+linked design that's only read in place is never rolled, so there a reference to another component
+is refused.
+
 ## Linked designs
 
 A linked part is read at the end of its own design's timeline. When that isn't enough for a step,

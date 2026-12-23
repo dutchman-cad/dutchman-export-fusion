@@ -11,7 +11,7 @@ they are just after it, and only the steps after it are exported, on top of thos
 
 from types import SimpleNamespace
 
-from . import features, stray
+from . import features, places, stray
 from .common import component_key, items, native, token, type_name
 from .joints import occurrence_path
 from .surfaces import ON_BODIES
@@ -273,7 +273,7 @@ class StartShapes:
             root = self.component.parentDesign.rootComponent
             if key == component_key(root):
                 return None
-            placed = [o for o in items(root.allOccurrences) if component_key(o.component) == key]
+            placed = places.placed(root, self.component)
             if len(placed) == 1:
                 return None
             contexts = {}

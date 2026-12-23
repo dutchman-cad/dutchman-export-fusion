@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 from . import geometry, units
 from .common import items, native, param_value, token, type_name
-from .features import Unsupported, _box, _operation, _required, _split_tool_plane
+from .features import (Unsupported, _box, _carried_point, _operation, _reference, _required,
+                       _split_tool_plane)
 
 NEAR = 1e-4  # cm: two places that count as one
 AREA = 1e-4  # relative
@@ -456,7 +457,8 @@ def extract_trim(feature, tid, name, suppressed, ctx):
     flat = all(type_name(face.geometry) == "Plane" for face in faces)
     keep = [units.point3_mm(items(cell.cellBody.faces)[0].pointOnFace) for cell in kept]
     entry = dict(id=tid, name=name, kind="surface_trim", suppressed=suppressed, body=str(body.name))
-    tool = native(_required(feature, "trimTool"))
+    picked = _required(feature, "trimTool")
+    tool = native(picked)
     if type_name(tool) == "BRepBody" and len(items(tool.faces)) == 1:
         tool = items(tool.faces)[0]
     if type_name(tool) == "SketchCircle":
@@ -467,6 +469,12 @@ def extract_trim(feature, tid, name, suppressed, ctx):
         if plane is None:
             _refuse(kind, name, f"it trims with a {type_name(tool) or 'tool'} that is neither a plane, a flat "
                                 "face, a straight sketch line, nor a sketch circle")
+        relative = _reference(picked, feature, ctx, "trim tool")
+        if relative:
+            from .joints import turned
+            origin, normal = plane
+            origin = [v / units.CM_TO_MM for v in _carried_point(relative, [units.cm_to_mm(v) for v in origin])]
+            plane = origin, turned(relative, normal)
         if type_name(tool) != "ConstructionPlane" and not flat:
             # SolidCraft cuts with the whole plane. Only flat pieces show at their edges where it goes.
             _refuse(kind, name, "it trims a curved surface with a tool that ends, and SolidCraft would cut on")

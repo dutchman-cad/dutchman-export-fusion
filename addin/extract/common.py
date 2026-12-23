@@ -170,6 +170,10 @@ class Context:
         # timeline id of a sketch row added for a step that uses it -> the 3x4 placement in mm it
         # was moved by into that step's component, or None
         self.copied_sketches = {}
+        # the same id -> where to read the sketch's place again, for a later step that uses the row
+        self.copied_sources = {}
+        # the ids whose place the step being read has checked itself
+        self.checked_sketches = set()
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}
