@@ -4,6 +4,13 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a revolve of a flat model face as an editable step. The face's outline becomes a sketch of its own, as for an extrude.
+- Start an extrude of a face of another component where that face stands at the step. It could come out in the wrong place when the two components stood apart.
+- Draw a revolve axis that is a line of another sketch in the profile's sketch, or refuse the step when the line isn't in that plane. It could be taken for a line of the profile's own sketch. A loft connector on a curve that isn't in its section's sketch is refused.
+- Let the edges of a flat profile face lie as far from its plane as Fusion's own accuracy allows. The step was refused.
+- Export a hole placed by distances from edges when its plane, edges, and distances agree with where Fusion puts it.
+- Skip a user coordinate system with a note. Its part was kept as finished shape.
+- Read what a mirror in an assembly repeats just before the step, where Fusion states it. The mirror was left out.
 - Refuse a step that has lost one of its sketch profiles in Fusion, instead of exporting it with the profiles that are left. A hole could go missing without a warning. An extrude with straight sides is recognized in every language, other steps only when Fusion is set to English.
 - Give parts of linked assemblies the color that Fusion shows when several appearances of a design share one internal ID, as the colors of an imported STEP file do. Such a part could get the color of any of them, another one at each export. The colors now come from a 3MF file that Fusion writes into a temporary folder. A body that can't be found in it with certainty gets its material's color, and a note names it.
 - Export a part where it stands on screen when its move was never captured and the timeline has closed groups. The part arrived in its old place, and could be left there in the open design too, without a warning.
