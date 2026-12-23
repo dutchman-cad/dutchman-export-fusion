@@ -966,6 +966,10 @@
           "$ref": "#/$defs/point2",
           "description": "Interior point for an exact region pick, checked against the trimmed boundary."
         },
+        "pick_point": {
+          "$ref": "#/$defs/point2",
+          "description": "Point inside the material of a region whose outer curves another region of the sketch has too. It is picked by this point instead of its loops."
+        },
         "loops": {
           "type": "array",
           "minItems": 1,

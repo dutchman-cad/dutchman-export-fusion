@@ -610,6 +610,99 @@ def _line_under(piece, sketch, eid, ctx):
     return found.pop() if len(found) == 1 else eid
 
 
+def _curve_id(piece, sketch, ctx):
+    """The exported id of the sketch curve a piece of a profile lies on, or None."""
+    eid = ctx.resolve(ctx.entity_ids, piece.sketchEntity)
+    if eid is None:
+        eid = ctx.entity_ids.get(token(getattr(piece.sketchEntity, "nativeObject", None)))
+    return None if eid is None else _line_under(piece, sketch, eid, ctx)
+
+
+def _pick_shared_outlines(profiles, refs, sketch, ctx):
+    """State `pick_point` for each region whose outer curves another region of its sketch has too.
+
+    Curves can't tell such regions apart, so SolidCraft has to pick them by a point inside.
+    """
+    try:
+        outlines = [frozenset(_curve_id(piece, sketch, ctx) for loop in items(region.profileLoops)
+                              if loop.isOuter for piece in items(loop.profileCurves))
+                    for region in items(sketch.profiles)]
+    except Exception:  # The regions of a sketch can't always be listed; the loops stay as they are.
+        return
+    for profile, ref in zip(profiles, refs):
+        outer = frozenset(cid for loop in ref["loops"] if loop["outer"] for cid in loop["curves"])
+        if outlines.count(outer) < 2:
+            continue
+        point = ref.get("point")
+        if point is None:
+            try:
+                inside = _interior_point(profile)
+            except Exception:  # Curve evaluators are optional, as for the centroid above.
+                continue
+            point = inside and [units.cm_to_mm(value) for value in inside]
+        if point:
+            ref["pick_point"] = point
+
+
+def _interior_point(profile):
+    """A point well inside the material of a region, in sketch centimeters, or None.
+
+    Horizontal lines cross the sampled outer and inner loops, and the middle of the stretch of
+    material that is farthest from every boundary is taken. It must be farther from them than
+    the sampling can be wrong, so that it can't lie in a neighboring region or a hole.
+    """
+    margin, joined = 1e-3, 1e-5  # cm
+    segments, joints = [], []
+    for loop in items(profile.profileLoops):
+        ends = []
+        for curve in items(loop.profileCurves):
+            evaluator = curve.geometry.evaluator
+            ok, low, high = evaluator.getParameterExtents()
+            if not ok:
+                return None
+            ok, points = evaluator.getStrokes(low, high, margin / 10)
+            if not ok or len(points) < 2:
+                return None
+            points = [(p.x, p.y) for p in points]
+            segments.extend(zip(points, points[1:]))
+            ends += [points[0], points[-1]]
+        # Every end has to meet another one, or the loop is open and inside means nothing.
+        for i, (x, y) in enumerate(ends):
+            if not any(i != j and math.hypot(x - u, y - v) <= joined for j, (u, v) in enumerate(ends)):
+                return None
+        joints += ends
+    if not segments:
+        return None
+
+    def clearance(x, y):
+        nearest = math.inf
+        for (ax, ay), (bx, by) in segments:
+            dx, dy = bx - ax, by - ay
+            length2 = dx * dx + dy * dy
+            t = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / length2)) if length2 else 0
+            nearest = min(nearest, math.hypot(x - ax - t * dx, y - ay - t * dy))
+        return nearest
+
+    heights = [p[1] for segment in segments for p in segment]
+    bottom, top = min(heights), max(heights)
+    best, found = margin, None
+    for step in range(1, 32):
+        y = bottom + (top - bottom) * step / 32
+        if any(abs(y - v) <= 2 * joined for _u, v in joints):
+            continue
+        crossings = sorted((bx - ax) * (y - ay) / (by - ay) + ax
+                           for (ax, ay), (bx, by) in segments if (ay > y) != (by > y))
+        if len(crossings) % 2:
+            continue
+        for left, right in zip(crossings[::2], crossings[1::2]):
+            x = (left + right) / 2
+            if (right - left) / 2 > best:
+                room = clearance(x, y)
+                if room > best:
+                    best, found = room, [x, y]
+    return found
+
+
 def _profile_refs(profile_or_collection, ctx):
     """Return (sketch timeline id, [profile refs]) for one or more profiles."""
     profiles = items(profile_or_collection)
@@ -633,9 +726,7 @@ def _profile_refs(profile_or_collection, ctx):
         for loop in items(prof.profileLoops):
             curves = []
             for pc in items(loop.profileCurves):
-                eid = ctx.resolve(ctx.entity_ids, pc.sketchEntity)
-                if eid is None:
-                    eid = ctx.entity_ids.get(token(getattr(pc.sketchEntity, "nativeObject", None)))
+                eid = _curve_id(pc, parent, ctx)
                 if eid is None:
                     curve = pc.sketchEntity
                     kind = type_name(curve) or "Unknown"
@@ -644,7 +735,7 @@ def _profile_refs(profile_or_collection, ctx):
                     raise Unsupported(
                         f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available"
                         + (f"; {why}" if why else ""))
-                curves.append(_line_under(pc, parent, eid, ctx))
+                curves.append(eid)
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
         ref = {"loops": loops}
         # A centroid is an exact region pick only when it is inside that profile.
@@ -661,6 +752,7 @@ def _profile_refs(profile_or_collection, ctx):
                 # while Fusion cannot evaluate a rolled-back profile.
                 pass
         refs.append(ref)
+    _pick_shared_outlines(profiles, refs, getattr(profiles[0], "parentSketch", None), ctx)
     return sketch_id, refs
 
 

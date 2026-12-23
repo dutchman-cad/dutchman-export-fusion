@@ -5580,3 +5580,93 @@ def test_a_surface_extrude_of_a_carried_sketch_is_measured_where_it_is():
     origin, normal = row["_surface"]["frame"]
     assert row["kind"] == "surface_extrude"
     assert origin == pytest.approx([0, 0, 20]) and normal == pytest.approx([0, 0, 1])
+
+
+def _stroked(entity, points):
+    """A piece of a profile on `entity`, with the strokes that Fusion's evaluator would give."""
+    evaluator = NS(getParameterExtents=lambda: (True, 0.0, 1.0),
+                   getStrokes=lambda low, high, tolerance: (True, [pt(x, y) for x, y in points]))
+    return NS(sketchEntity=entity, geometry=NS(evaluator=evaluator))
+
+
+def _round(cx, cy, radius, start=0.0, sweep=2 * math.pi):
+    return [(cx + radius * math.cos(start + sweep * i / 90), cy + radius * math.sin(start + sweep * i / 90))
+            for i in range(91)]
+
+
+def _sketch_circle(x, y, radius, token):
+    return obj("SketchCircle", token=token, centerSketchPoint=fakes.sketch_point(x, y, token + "c"),
+               radius=radius, isConstruction=False)
+
+
+def _crossed_circle(holes):
+    """A circle of radius 2 that a line crosses, with a round hole on each side named in `holes`.
+    Returns the design of a new-body extrude of both halves."""
+    circle = _sketch_circle(0, 0, 2, "crossed")
+    line = fakes.sketch_line((0, -2.5), (0, 2.5), "crossing")
+    rounds = {side: _sketch_circle(side, 0, 0.3, f"hole{side}") for side in holes}
+    sketch = fakes.fake_sketch("halves", lines=[line], circles=[circle, *rounds.values()])
+    profiles = []
+    for side in (-1, 1):
+        ends = [(0, -2 * side), (0, 2 * side)]
+        outer = [_stroked(circle, _round(0, 0, 2, -side * math.pi / 2, math.pi)), _stroked(line, ends[::-1])]
+        loops = [NS(isOuter=True, profileCurves=outer)]
+        if side in rounds:
+            loops.append(NS(isOuter=False, profileCurves=[_stroked(rounds[side], _round(side, 0, 0.3))]))
+        profiles.append(obj("Profile", parentSketch=sketch, profileLoops=loops))
+    sketch.profiles = profiles
+    extrude = obj("ExtrudeFeature", profile=profiles, operation=3, hasTwoExtents=False,
+                  extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1.0)),
+                  taperAngle=fakes.param(0.0), bodies=[])
+    return fakes.fake_design([fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Halves")])
+
+
+@pytest.mark.parametrize("holes", [(-1, 1), (-1,)])
+def test_regions_with_the_same_outer_curves_are_picked_by_a_point_in_their_material(holes):
+    model = extract_design(fakes.fake_app(), _crossed_circle(holes))
+    validate(model)
+    step = model["timeline"][-1]
+    assert step["kind"] == "extrude", step
+    for side, profile in zip((-1, 1), step["profiles"]):
+        x, y = (value / 10 for value in profile["pick_point"])
+        assert x * side > 0.01 and math.hypot(x, y) < 1.99
+        if side in holes:
+            assert math.hypot(x - side, y) > 0.31
+            assert "point" not in profile
+        else:
+            assert profile["pick_point"] == profile.get("point", profile["pick_point"])
+
+
+def test_a_region_alone_with_its_outer_curves_states_no_pick_point():
+    design = _crossed_circle((-1, 1))
+    sketch = design.timeline.item(0).entity
+    sketch.profiles = sketch.profiles[:1]
+    design.timeline.item(1).entity.profile = sketch.profiles
+    step = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert all("pick_point" not in profile for profile in step["profiles"])
+
+
+def _region(*loops):
+    """A profile whose loops are closed chains of straight pieces through the given corners."""
+    return NS(profileLoops=[
+        NS(isOuter=n == 0, profileCurves=[_stroked(None, [a, b]) for a, b in zip(corners, corners[1:] + corners[:1])])
+        for n, corners in enumerate(loops)])
+
+
+def test_the_interior_point_of_a_c_shape_lies_in_its_material():
+    shape = _region([(0, 0), (4, 0), (4, 1), (1, 1), (1, 3), (4, 3), (4, 4), (0, 4)])
+    x, y = features._interior_point(shape)
+    assert 0.001 < x < 3.999 and 0.001 < y < 3.999
+    assert x < 0.999 or y < 0.999 or y > 3.001
+
+
+@pytest.mark.parametrize("shape", [
+    # A wall thinner than the sampling can be trusted on.
+    _region([(0, 0), (1, 0), (1, 1), (0, 1)],
+            [(0.0005, 0.0005), (0.9995, 0.0005), (0.9995, 0.9995), (0.0005, 0.9995)]),
+    # An outline that doesn't close.
+    NS(profileLoops=[NS(isOuter=True, profileCurves=[_stroked(None, [(0, 0), (1, 0)]),
+                                                     _stroked(None, [(1, 0), (1, 1)])])]),
+])
+def test_no_interior_point_is_given_where_it_would_be_doubtful(shape):
+    assert features._interior_point(shape) is None

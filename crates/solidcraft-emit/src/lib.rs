@@ -607,11 +607,16 @@ fn profiles_param(item: &Value) -> Option<Value> {
     if profiles.is_empty() {
         return None;
     }
-    // SolidCraft takes one profile form per command: points only when every profile has an
-    // interior point, else every profile by its loops.
+    // Points are used when every profile has an interior point, else every profile goes by its
+    // loops, except one whose outer curves another region of its sketch has too: the exporter
+    // states `pick_point` for it, and SolidCraft takes points and curves in one list.
     let points = uses_points(item);
     let mut out = Vec::new();
     for prof in profiles {
+        if let Some(point) = prof.get("pick_point") {
+            out.push(json!({"point": point}));
+            continue;
+        }
         if let (true, Some(point)) = (points, prof.get("point")) {
             out.push(json!({"point": point}));
             continue;
@@ -654,6 +659,14 @@ fn validate_region_selection(item: &Value) -> Result<(), String> {
         return Err("profile_region_selection_mismatch: source regions cannot become fewer or larger loop selections".into());
     }
     Ok(())
+}
+
+/// Whether any profile is written as a point, which must then take exactly its region.
+fn picks_points(item: &Value) -> bool {
+    uses_points(item)
+        || arr_of(item, "profiles")
+            .iter()
+            .any(|p| p.get("pick_point").is_some())
 }
 
 /// Whether every profile of the feature is picked by an interior point.
@@ -1144,7 +1157,7 @@ fn emit_extrude(
     }
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if uses_points(item) {
+        if picks_points(item) {
             p.insert("exact_regions".into(), json!(true));
         }
     }
@@ -1193,7 +1206,7 @@ fn emit_revolve(
     p.insert("operation".into(), json!(operation_of(item)));
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if uses_points(item) {
+        if picks_points(item) {
             p.insert("exact_regions".into(), json!(true));
         }
     }
@@ -1527,7 +1540,7 @@ fn emit_sweep(
     }
     if let Some(profiles) = profiles_param(item) {
         params["profiles"] = profiles;
-        if uses_points(item) {
+        if picks_points(item) {
             params["exact_regions"] = json!(true);
         }
     }
@@ -3761,7 +3774,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         if arr_of(&view, "profiles")
                             .iter()
                             .any(|profile| profile.get("loops").is_some())
-                            && !uses_points(&view)
+                            && (!uses_points(&view) || picks_points(&view))
                         {
                             validate_region_selection(&view)?;
                             if let Some(profiles) = profiles_param(&view) {
@@ -5066,6 +5079,28 @@ mod profile_compatibility_tests {
         assert_eq!(
             out[0]["params"]["profiles"],
             json!([{"point":[1,1]},{"point":[3,1]}])
+        );
+    }
+
+    #[test]
+    fn a_crossed_circle_with_holes_is_picked_by_points_beside_curve_picks() {
+        let region = |hole: &str, x: f64| {
+            json!({"pick_point":[x, 8.0], "loops":[{"outer":true,"curves":["c7","l6"]},
+                {"outer":false,"curves":[hole]}]})
+        };
+        let item = json!({"name":"Halves", "sketch":"s", "operation":"new",
+            "extent":{"type":"distance", "distance_mm":10},
+            "profiles":[region("c1", -4.0), region("c2", 4.0),
+                {"loops":[{"outer":true,"curves":["c8"]}]}]});
+        let mut sketches = HashMap::new();
+        sketches.insert("s".into(), "Sketch2".into());
+        let mut out = Vec::new();
+        validate_region_selection(&item).unwrap();
+        emit_extrude(&item, &sketches, &mut out, &mut Vec::new()).unwrap();
+        assert_eq!(out[0]["params"]["exact_regions"], json!(true));
+        assert_eq!(
+            out[0]["params"]["profiles"],
+            json!([{"point":[-4.0, 8.0]}, {"point":[4.0, 8.0]}, {"curves":["c8"]}])
         );
     }
 

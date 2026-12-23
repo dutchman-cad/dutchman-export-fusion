@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Pick a sketch region by a point inside it when another region of the sketch has the same outer curves, also when the region has holes, such as the two halves of a circle that a line crosses, each with a hole. SolidCraft stopped at such a step because the curves didn't say which region was meant.
 - Move the sketch of an extrude, revolve, or sweep into the step's component when it stands in another component that is placed differently, along with the model axis, path edge, and target that the step reads. Such a step was built in the wrong place. Where the placements don't prove where it lies, the part is kept as finished shape with a note that names the other component.
 - Export parts where they stand on screen, also when a move was never captured in the timeline and
   the export has to roll it to sort the steps.
