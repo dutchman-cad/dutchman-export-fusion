@@ -1202,11 +1202,17 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         "diameter_mm": units.cm_to_mm(param_value(feature.holeDiameter)),
         "extent": extents[0][0],
     }
-    info = getattr(feature, "tapInfo", None)
-    if info is not None:
+    # HoleTapTypes: 0 simple, 1 clearance, 2 tapped, 3 taper tapped.
+    tap_type = getattr(feature, "holeTapType", None)
+    tapped = None
+    if tap_type == 3:
+        raise Unsupported(f"HoleFeature {name}: taper tapped hole")
+    if tap_type == 2:
         modeled = getattr(feature, "isModeled", None)
         if modeled is not False:
             raise Unsupported(f"HoleFeature {name}: modeled or unknown tapped thread geometry")
+        info = _required(feature, "tappedHoleInfo")
+        tapped = {"minor": getattr(info, "minorDiameter", None)}
         item["thread"] = {
             "modeled": False,
             "standard": str(_required(info, "threadType")),
@@ -1231,11 +1237,35 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     elif hole_type == "countersink":
         item["countersink_diameter_mm"] = units.cm_to_mm(param_value(feature.countersinkDiameter))
         item["countersink_angle_deg"] = units.rad_to_deg(param_value(feature.countersinkAngle))
-    if len(extents) == 1:
-        return item
-    return _split_steps(item, [(f"d{i}", {"extent": depth, "positions": group})
-                               for i, (depth, group) in enumerate(extents, 1)], ctx,
-                        plural=[i for i, (_depth, group) in enumerate(extents, 1) if len(group) > 1])
+    if len(extents) > 1:
+        item = _split_steps(item, [(f"d{i}", {"extent": depth, "positions": group})
+                                   for i, (depth, group) in enumerate(extents, 1)], ctx,
+                            plural=[i for i, (_depth, group) in enumerate(extents, 1) if len(group) > 1])
+    if tapped is not None and not suppressed:
+        # Fusion ignores holeDiameter under a thread; the timeline reader takes this out again
+        # and reads the diameter it cut.
+        item["_tapped"] = tapped
+    return item
+
+
+def settle_tapped_hole(feature, entry, state, read_only):
+    """Give a cosmetic tapped hole the diameter of its cut cylinder. `feature` is read with the
+    marker just after it, except in a linked design, where later steps may have changed the face."""
+    unread = f"HoleFeature {entry['name']}: the diameter Fusion cut for this tapped hole can't be read"
+    try:
+        radii = [float(f.geometry.radius) for f in items(feature.sideFaces) if type_name(f.geometry) == "Cylinder"]
+    except (AttributeError, RuntimeError, TypeError):
+        raise Unsupported(unread) from None
+    if "counterbore_diameter_mm" in entry:
+        counterbore = entry["counterbore_diameter_mm"] / 20
+        radii = [r for r in radii if abs(r - counterbore) > 1e-6]
+    if not radii or not 0 < min(radii) <= max(radii) <= min(radii) + 1e-6:
+        raise Unsupported(unread)
+    if read_only and (state["minor"] is None or abs(2 * radii[0] - state["minor"]) > 1e-6):
+        raise Unsupported(unread + ": a linked design's timeline isn't rolled, and its face isn't "
+                          "at the thread's minor diameter")
+    for step in [entry, *entry.get("_more_steps", [])]:
+        step["diameter_mm"] = units.cm_to_mm(2 * radii[0])
 
 
 def extract_plane(feature, tid, name, suppressed, ctx):
@@ -1408,11 +1438,49 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
         selection = "features"
     else:
         raise Unsupported("mirror requires all bodies or all features")
-    return {"id": tid, "name": name, "kind": "mirror", "suppressed": suppressed,
-            selection: (_seed_names(entities, ctx) if selection == "features"
-                        else [str(e.name) for e in entities]),
-            "plane": {"origin": units.point3_mm(plane.origin),
-                      "normal": geometry.normalize(units.vector3(plane.normal))}}
+    entry = {"id": tid, "name": name, "kind": "mirror", "suppressed": suppressed,
+             selection: (_seed_names(entities, ctx) if selection == "features"
+                         else [str(e.name) for e in entities]),
+             "plane": {"origin": units.point3_mm(plane.origin),
+                       "normal": geometry.normalize(units.vector3(plane.normal))}}
+    if selection == "bodies":
+        # The timeline reader takes this out again and settles whether the copies were joined.
+        entry["_mirrored"] = _part_body_names(feature, entry["bodies"])
+    return entry
+
+
+def _part_body_names(feature, sources):
+    """The names of all bodies of the feature's component, or None when they can't be read or
+    don't hold the source bodies."""
+    try:
+        names = [str(b.name) for b in items(feature.parentComponent.bRepBodies)]
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+    return names if all(source in names for source in sources) else None
+
+
+def settle_mirror(feature, entry, before, read_only):
+    """Say whether each mirrored body was joined to its source. `feature` is read with the marker
+    just after it, and `before` holds the body names from just before. A linked design's timeline
+    isn't rolled, so there only the feature's own setting can say."""
+    flag = getattr(feature, "isCombine", None)
+    flag = flag if isinstance(flag, bool) else None
+    after = None if read_only or before is None else _part_body_names(feature, entry["bodies"])
+    if after is None:
+        combine = flag
+    else:
+        added = len(after) - len(before)
+        if added == len(entry["bodies"]):
+            combine = False  # also copies that were to be joined but don't touch their sources
+        elif added == 0 and flag is not False:
+            combine = True
+        else:
+            raise Unsupported(f"the mirror added {added} bodies for {len(entry['bodies'])} mirrored, "
+                              "so which copies it joined isn't known")
+    if combine is None:
+        raise Unsupported("it can't be read whether the mirrored copies are joined to their bodies")
+    if combine:
+        entry["combine"] = True
 
 
 def extract_move(feature, tid, name, suppressed, ctx):
@@ -2397,8 +2465,82 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         raise Unsupported("OffsetFaces selected input faces have no evaluated points before the feature") from None
     if any(not math.isfinite(v) for p in points for v in p):
         raise Unsupported("OffsetFaces selected input face points are non-finite")
-    return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
-            "distance_mm": units.cm_to_mm(distance), "faces": points}
+    entry = {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
+             "distance_mm": units.cm_to_mm(distance), "faces": points}
+    tangent = _tangent_faces(faces) if distance and not suppressed else []
+    if tangent:
+        # Fusion lists only the picked faces but can move their tangent neighbors with them. The
+        # timeline reader takes this out again and compares the body after the step.
+        try:
+            rows = [(str(f.body.name), _xyz(f.pointOnFace), _outward(f, f.pointOnFace)) for f in faces + tangent]
+        except (AttributeError, RuntimeError):
+            raise Unsupported(_NO_TANGENT) from None
+        entry["_tangent"] = {"distance": distance, "picked": len(faces), "rows": rows}
+    return entry
+
+
+_NO_TANGENT = "it can't be read which faces tangent to the selected ones it moved"
+
+
+def _xyz(point):
+    return (float(point.x), float(point.y), float(point.z))
+
+
+def _outward(face, point):
+    ok, normal = face.evaluator.getNormalAtPoint(point)
+    if not ok:
+        raise Unsupported(_NO_TANGENT)
+    return _xyz(normal)
+
+
+def _tangent_faces(picked):
+    """The faces joined to `picked` through tangent edges, directly or through one another."""
+    seen, queue = list(picked), list(picked)
+    try:
+        while queue:
+            face = queue.pop()
+            for edge in items(getattr(face, "edges", None)):
+                for other in items(edge.faces):
+                    if any(_same_entity(other, known) for known in seen):
+                        continue
+                    here, there = (_outward(f, edge.pointOnEdge) for f in (face, other))
+                    if geometry.dot(here, there) > 1 - 1e-6:
+                        seen.append(other)
+                        queue.append(other)
+    except (AttributeError, RuntimeError):
+        raise Unsupported(_NO_TANGENT) from None
+    return seen[len(picked):]
+
+
+def settle_offset_faces(feature, entry, state, read_only):
+    """Add the tangent neighbors that the step moved to its faces. `feature` is read with the
+    marker just after it. A face moved when its point, pushed out by the distance, is on the body
+    and the point itself no longer is; it stayed when that is the other way around."""
+    if read_only:
+        raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
+    try:
+        import adsk.core
+        import adsk.fusion
+        on_boundary = adsk.fusion.PointContainment.PointOnPointContainment
+        bodies = {str(b.name): b for b in items(feature.parentComponent.bRepBodies)}
+
+        def on(name, point):
+            return bodies[name].pointContainment(adsk.core.Point3D.create(*point)) == on_boundary
+
+        moved = []
+        for index, (name, point, normal) in enumerate(state["rows"]):
+            pushed = tuple(p + state["distance"] * n for p, n in zip(point, normal))
+            was, now = on(name, point), on(name, pushed)
+            if now and not was:
+                if index >= state["picked"]:
+                    moved.append([units.cm_to_mm(v) for v in point])
+            elif index < state["picked"] or not was or now:
+                raise Unsupported(_NO_TANGENT)
+    except Unsupported:
+        raise
+    except Exception:
+        raise Unsupported(_NO_TANGENT) from None
+    entry["faces"] += moved
 
 
 def _required(feature, key):

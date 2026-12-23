@@ -481,13 +481,60 @@ def test_start_offset():
 @pytest.mark.parametrize('entity_kind,selection', [('ExtrudeFeature', 'features'), ('BRepBody', 'bodies')])
 def test_planar_feature_mirror_and_split(entity_kind, selection):
     plane = NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))
-    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj(entity_kind, name='Extrude1')])
+    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj(entity_kind, name='Extrude1')],
+                 isCombine=False)
     split = obj('SplitBodyFeature', splittingTool=plane, splitBody=NS(name='Body1'))
     design, _ = box_design([fakes.timeline_object(mirror, 'Mirror'), fakes.timeline_object(split, 'Split')])
     entries = extract_design(fakes.fake_app(), design)['timeline']
     assert entries[-2][selection] == ['Extrude1']
     assert entries[-1]['kind'] == 'split'
     validate(extract_design(fakes.fake_app(), design))
+
+
+def _mirrored_body(added=0, flag=None, sources=("Body1",), read_only_component=True):
+    """A body mirror whose component holds `added` more bodies once the marker is past it."""
+    class Component:
+        @property
+        def bRepBodies(self):
+            past = design.timeline.markerPosition > 2
+            return [NS(name=n) for n in (*sources, *(f"copy{i}" for i in range(added if past else 0)))]
+
+    plane = NS(geometry=NS(origin=pt(4, 0, 0), normal=pt(1, 0, 0)))
+    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj('BRepBody', name=n) for n in sources])
+    if read_only_component:
+        mirror.parentComponent = Component()
+    if flag is not None:
+        mirror.isCombine = flag
+    design, _ = box_design([fakes.timeline_object(mirror, 'Mirror1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model
+
+
+@pytest.mark.parametrize('added,flag,combine', [(0, None, True), (0, True, True), (1, False, None),
+                                                (1, None, None), (1, True, None)])
+def test_body_mirror_says_whether_the_copy_was_joined(added, flag, combine):
+    step = _mirrored_body(added, flag)['timeline'][-1]
+    assert step['kind'] == 'mirror'
+    assert step['bodies'] == ['Body1']
+    assert step.get('combine') == combine
+    assert '_mirrored' not in step
+
+
+@pytest.mark.parametrize('flag,combine', [(True, True), (False, None)])
+def test_body_mirror_without_readable_bodies_takes_the_feature_setting(flag, combine):
+    assert _mirrored_body(flag=flag, read_only_component=False)['timeline'][-1].get('combine') == combine
+
+
+@pytest.mark.parametrize('kwargs,reason', [
+    (dict(read_only_component=False), "can't be read whether the mirrored copies are joined"),
+    (dict(added=1, sources=("Body1", "Body2")), 'added 1 bodies for 2 mirrored'),
+    (dict(added=0, flag=False), 'added 0 bodies for 1 mirrored'),
+])
+def test_body_mirror_with_an_unproven_join_is_refused(kwargs, reason):
+    model = _mirrored_body(**kwargs)
+    assert any(reason in warning for warning in model['warnings']), model['warnings']
+    assert not any(step['kind'] == 'mirror' for step in model['timeline'])
 
 
 def test_new_body_name_is_read_after_the_feature():
@@ -1112,6 +1159,79 @@ def test_offset_faces_reader(distance):
     model = extract_design(fakes.fake_app(), design)
     assert model['timeline'][-1]['distance_mm'] == distance * 10
     assert model['timeline'][-1]['faces'] == [[20,15,10]]
+    validate(model)
+
+
+def _pressed_fillet(monkeypatch, on_after):
+    """Offset Faces that picks a fillet face with a tangent face on each side and a sharp one.
+    `on_after` lists the points on the body after the step."""
+    import sys
+    import types
+    core, fusion = types.ModuleType('adsk.core'), types.ModuleType('adsk.fusion')
+    core.Point3D = NS(create=lambda x, y, z: (round(x, 6), round(y, 6), round(z, 6)))
+    fusion.PointContainment = NS(PointOnPointContainment=1)
+    adsk = types.ModuleType('adsk')
+    adsk.core, adsk.fusion = core, fusion
+    for name, module in (('adsk', adsk), ('adsk.core', core), ('adsk.fusion', fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    def face(point, normal):
+        return obj('BRepFace', pointOnFace=pt(*point), body=NS(name='Body1'), edges=[],
+                   evaluator=NS(getNormalAtPoint=lambda at: (True, pt(*normal(at)))))
+
+    lower, upper = pt(0, 0, .7), pt(0, .3, 1)
+    fillet = face((0, .1, .9), lambda at: (0, -1, 0) if at is lower else (0, 0, 1) if at is upper else (0, -.6, .8))
+    front = face((0, 0, .5), lambda at: (0, -1, 0))
+    top = face((0, 1, 1), lambda at: (0, 0, 1))
+    end = face((4, 1, .5), lambda at: (1, 0, 0))
+    for other, at in ((front, lower), (top, upper), (end, pt(4, .1, .9))):
+        edge = NS(pointOnEdge=at, faces=[fillet, other])
+        fillet.edges.append(edge)
+        other.edges.append(edge)
+    feature = obj('OffsetFacesFeature', distance=fakes.param(.1), inputFaces=[fillet])
+    body = NS(name='Body1', pointContainment=lambda at: 1 if at in on_after else 0)
+    feature.parentComponent = NS(bRepBodies=[body])
+    design, _ = box_design([fakes.timeline_object(feature, 'Offset')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['timeline'][-1]
+
+
+_PUSHED_FILLET, _PUSHED_FRONT, _PUSHED_TOP = (0, .04, .98), (0, -.1, .5), (0, 1, 1.1)
+
+
+@pytest.mark.parametrize('on_after,faces', [
+    ([_PUSHED_FILLET, _PUSHED_FRONT, _PUSHED_TOP], [[0, 1, 9], [0, 10, 10], [0, 0, 5]]),
+    ([_PUSHED_FILLET, (0, 0, .5), (0, 1, 1)], [[0, 1, 9]]),
+])
+def test_offset_faces_takes_the_tangent_faces_that_moved(monkeypatch, on_after, faces):
+    entry = _pressed_fillet(monkeypatch, on_after)
+    assert entry['kind'] == 'offset_faces'
+    assert entry['distance_mm'] == 1
+    assert sorted(entry['faces']) == sorted(faces)
+    assert '_tangent' not in entry
+
+
+@pytest.mark.parametrize('on_after', [[_PUSHED_FILLET, _PUSHED_FRONT], [_PUSHED_FRONT, _PUSHED_TOP]])
+def test_offset_faces_with_unproven_tangent_faces_is_refused(monkeypatch, on_after):
+    entry = _pressed_fillet(monkeypatch, on_after)
+    assert entry['kind'] == 'unsupported'
+    assert 'which faces tangent to the selected ones it moved' in entry['reason']
+
+
+def test_tapped_hole_in_the_timeline_reads_its_cut_face():
+    feature = obj('HoleFeature', name='Tap', holeType=0, holeTapType=2, isModeled=False,
+                  tappedHoleInfo=NS(threadType='ISO Metric profile', threadDesignation='M10x1.5',
+                                    threadClass='6H', isRightHanded=True, minorDiameter=.8526),
+                  holePositionDefinition=obj('PointHolePositionDefinition'), position=pt(1, 1, 1),
+                  direction=pt(0, 0, -1), holeDiameter=fakes.param(.85), tipAngle=None,
+                  extentDefinition=obj('AllHoleExtentDefinition'),
+                  sideFaces=[obj('BRepFace', geometry=obj('Cylinder', radius=.4263))])
+    design, _ = box_design([fakes.timeline_object(feature, 'Tap')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['diameter_mm'] == pytest.approx(8.526, abs=1e-9)
+    assert '_tapped' not in entry
     validate(model)
 
 

@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 import math
 import pytest
 import fakes
-from extract.features import extract_hole, Unsupported
+from extract.features import extract_hole, settle_tapped_hole, Unsupported
 from extract.common import Context
 
 
@@ -37,19 +37,48 @@ def test_unknown_placement_refuses_by_name():
         extract(hole('FutureHolePositionDefinition'))
 
 
-def test_cosmetic_tapped_hole():
-    info = NS(threadType='ISO Metric profile', threadDesignation='M6x1',
-              threadClass='6H', isRightHanded=True)
-    item = extract(hole(tapInfo=info, isModeled=False))
-    assert item['thread']['designation'] == 'M6x1'
+def tapped(radii, read_only=False, minor=.8526, **kw):
+    """A tapped M10x1.5 hole whose side faces have `radii` (cm), extracted and settled."""
+    info = NS(threadType='ISO Metric profile', threadDesignation='M10x1.5',
+              threadClass='6H', isRightHanded=True, minorDiameter=minor)
+    feature = hole(holeTapType=2, tappedHoleInfo=info, isModeled=False,
+                   sideFaces=[NS(geometry=obj('Cylinder', radius=r)) for r in radii], **kw)
+    feature.holeDiameter = fakes.param(.85)
+    item = extract(feature)
+    settle_tapped_hole(feature, item, item.pop('_tapped'), read_only)
+    return item
+
+
+@pytest.mark.parametrize('read_only', [False, True])
+def test_cosmetic_tapped_hole_takes_the_diameter_it_cut(read_only):
+    item = tapped([.4263], read_only)
+    assert item['thread']['designation'] == 'M10x1.5'
     assert item['thread']['modeled'] is False
-    assert item['diameter_mm'] == 5
+    assert item['diameter_mm'] == pytest.approx(8.526, abs=1e-9)
+
+
+def test_tapped_counterbore_leaves_out_the_counterbore_face():
+    item = tapped([.7, .4263], holeType=1, counterboreDiameter=fakes.param(1.4), counterboreDepth=fakes.param(.2))
+    assert item['diameter_mm'] == pytest.approx(8.526, abs=1e-9)
+
+
+@pytest.mark.parametrize('kwargs', [dict(radii=[]), dict(radii=[.425, .4263]),
+                                    dict(radii=[.425], read_only=True),
+                                    dict(radii=[.4263], read_only=True, minor=None)])
+def test_tapped_hole_with_unproven_diameter_refused(kwargs):
+    with pytest.raises(Unsupported, match='Tap1: the diameter Fusion cut'):
+        tapped(**kwargs)
 
 
 @pytest.mark.parametrize('modeled', [True, None])
 def test_modeled_tapped_hole_refused(modeled):
     with pytest.raises(Unsupported, match='Tap1: modeled or unknown tapped thread'):
-        extract(hole(tapInfo=NS(), isModeled=modeled))
+        extract(hole(holeTapType=2, isModeled=modeled))
+
+
+def test_taper_tapped_hole_refused():
+    with pytest.raises(Unsupported, match='Tap1: taper tapped hole'):
+        extract(hole(holeTapType=3))
 
 
 def test_oblique_to_object_refused():
