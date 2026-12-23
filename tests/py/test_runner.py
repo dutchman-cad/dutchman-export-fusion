@@ -1,5 +1,7 @@
 import pytest
 import json
+import subprocess
+import sys
 from types import SimpleNamespace as NS
 
 from extract import runner
@@ -33,6 +35,21 @@ def test_one_complete_run_makes_and_checks_the_script(tmp_path):
     assert calls[1][:2] == ["/bin/dxf", "complete"]
     assert calls[1][-2:] == ["--solidcraft-cli", "/bin/scc"]
     assert len(calls) == 2
+
+
+def test_names_outside_of_the_windows_code_page_come_through(tmp_path):
+    said = "warning: \u00c1rbol/\u00cdndice 2\u201d skipped"
+
+    def windows_run(args, **kwargs):
+        # A program that writes UTF-8, read as Windows reads it when nobody names the encoding.
+        kwargs.setdefault("encoding", "cp1252")
+        program = "import sys; sys.stderr.buffer.write(bytes.fromhex(sys.argv[1]))"
+        return subprocess.run([sys.executable, "-c", program, said.encode("utf-8").hex()], **kwargs)
+
+    result = runner.export_files({}, str(tmp_path / "part.solidcraft.json"), runner=windows_run, environ={},
+                                 which={"dutchman-export-fusion": "/bin/dxf"}.get)
+    assert result["emitted"] is True
+    assert result["messages"][0] == said
 
 
 def test_without_solidcraft_the_report_says_once_that_the_steps_were_not_checked(tmp_path):

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export designs on Windows whose names have letters such as Á or Í, or a closing curly quote. The add-in read the program's messages in the Windows code page, and the export could stop with a decoding error.
 - Export a part where it stands on screen when its move was never captured and the timeline has closed groups. The part arrived in its old place, and could be left there in the open design too, without a warning.
 - Keep sketches hidden in an assembly that also has a hidden part. The add-in showed all of them in the saved design, as lines that Fusion doesn't show.
 - Move an axis, direction, plane, or point that a step names in another component into the step's part, such as the axis of a revolve or circular pattern, a mirror plane, or the sketch point of a hole. It was read in its own component, so the step was built in the wrong place. A move along or about such a reference is refused by name.

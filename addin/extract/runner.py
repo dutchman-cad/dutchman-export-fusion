@@ -224,7 +224,9 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
 def _run(args, runner, cwd=None):
     """Run a helper. `cwd` is the script's folder for SolidCraft, which reads a
     script's stored-geometry STEP files relative to its working folder."""
-    kwargs = {"capture_output": True, "text": True}
+    # Both programs write UTF-8. Windows would read it in its own code page, which has no letter for
+    # some of the bytes in "Á", "Í", or a closing curly quote.
+    kwargs = {"capture_output": True, "encoding": "utf-8", "errors": "replace"}
     if cwd:
         kwargs["cwd"] = cwd
     if os.name == "nt":
