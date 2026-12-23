@@ -69,9 +69,16 @@ def _fraction(value):
     return float(value)
 
 
+def _look_key(appearance):
+    """What tells an appearance from the others of a design. The ID alone doesn't: the appearances
+    copied from one of the library's keep its ID and get names of their own."""
+    names = _get(appearance, "id"), _get(appearance, "name")
+    return names if any(names) else None
+
+
 def _appearance_opacity(appearance, known):
     """The opacity that the material of `appearance` gives, 1 when it states none."""
-    key = _get(appearance, "id") or _get(appearance, "name")
+    key = _look_key(appearance)
     if key in known:
         return known[key]
     transparency, clear = None, False
@@ -113,7 +120,7 @@ def _is_color(entry):
 
 def _appearance_color(appearance, known):
     """The base color of `appearance` as (red, green, blue), None when it can't be told."""
-    key = _get(appearance, "id") or _get(appearance, "name")
+    key = _look_key(appearance)
     if key in known:
         return known[key]
     entries = _list(_get(appearance, "appearanceProperties"))
