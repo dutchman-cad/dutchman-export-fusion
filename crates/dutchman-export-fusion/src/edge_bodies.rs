@@ -3,8 +3,12 @@
 //! Every part is built where it was designed and moved afterwards, so two parts can stand
 //! at the same place while they are built. A picked edge point then lies on edges of both,
 //! and SolidCraft asks for the body. For a hole it doesn't ask: it drills the first body.
+//! Where the body has no single known name, the finished parts wait far away instead.
 
 use serde_json::{json, Value};
+
+/// Where finished parts wait, in millimeters along X, while a later part is built.
+const AWAY: f64 = 1_000_000.0;
 
 /// Name the body in the fillets, chamfers, and holes of each part that has a single body
 /// with a known name. A feature that can make a second body, or rename one, ends that for
@@ -14,16 +18,16 @@ use serde_json::{json, Value};
 /// can split a part, and the old name then stands for one half. A hole in the other half
 /// would silently be left out.
 ///
-/// Returns a warning for each hole whose body isn't known, unless it is in the first part
-/// that has one: nothing else stands there yet.
-pub fn name(commands: &mut [Value], single: &[String]) -> Vec<String> {
+/// Where a body isn't known and an earlier part could stand at the same place, the earlier
+/// parts are built out of the way. They get their places when the last part is finished.
+pub fn name(commands: &mut Vec<Value>, single: &[String]) {
     // `None` until the first component: a single part's script creates none.
     let mut part: Option<Part> = None;
-    let mut warnings = Vec::new();
-    // Whether an earlier part has a body that a hole could drill by mistake.
+    // Whether an earlier part has a body that a feature could pick by mistake.
     let mut others = false;
     let mut bodies = false;
-    for command in commands {
+    let mut last_unknown = None;
+    for (index, command) in commands.iter_mut().enumerate() {
         let kind = command["command"].as_str().unwrap_or("").to_string();
         if kind == "component.create" {
             let component = command["params"]["name"].as_str();
@@ -34,16 +38,42 @@ pub fn name(commands: &mut [Value], single: &[String]) -> Vec<String> {
             others = bodies;
         } else if let Some(part) = &mut part {
             part.read(&kind, command);
-            if kind == "solid.hole" && others && command["params"].get("targets").is_none() {
-                let name = command["params"]["name"].as_str().unwrap_or("?");
-                warnings.push(format!(
-                    "hole {name}: its body has no single known name, so SolidCraft can drill another part that stands at the same place; check this hole"
-                ));
+            let body = match kind.as_str() {
+                "solid.hole" => "targets",
+                "solid.fillet" | "solid.chamfer" => "body",
+                _ => "",
+            };
+            if others && !body.is_empty() && command["params"].get(body).is_none() {
+                last_unknown = Some(index);
             }
         }
         bodies |= makes_a_body(&kind);
     }
-    warnings
+    if let Some(index) = last_unknown {
+        build_apart(commands, index);
+    }
+}
+
+/// Keep every part placed before `last` far away until all parts are built.
+///
+/// The places are set right after the assembly becomes active: joints need them, and the
+/// positions of the commands before that, which the add-in uses to hide parts, stay the same.
+fn build_apart(commands: &mut Vec<Value>, last: usize) {
+    let active = commands.iter().enumerate().position(|(index, command)| {
+        index > last
+            && command["command"] == "component.activate"
+            && command["params"]["component"] == "root"
+    });
+    let Some(active) = active else { return };
+    let mut places = Vec::new();
+    for command in &mut commands[..last] {
+        if command["command"] == "occurrence.move" {
+            places.push(command.clone());
+            command["params"]["to_matrix"] =
+                json!([1.0, 0.0, 0.0, AWAY, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        }
+    }
+    commands.splice(active + 1..active + 1, places);
 }
 
 /// Whether a command can put a body into the design.
@@ -173,7 +203,7 @@ mod tests {
         let script = vec![extrude(Some("Body1")), fillet()];
         assert_eq!(fillet_bodies(script), [Value::Null]);
         let mut script = vec![extrude(Some("Body1")), hole()];
-        assert!(name(&mut script, &both()).is_empty());
+        name(&mut script, &both());
         assert_eq!(script[1], hole());
     }
 
@@ -194,7 +224,7 @@ mod tests {
             extrude(Some("Body1 (second)")),
             hole(),
         ];
-        assert!(name(&mut script, &both()).is_empty());
+        name(&mut script, &both());
         assert_eq!(script[4]["params"]["targets"], json!(["Body1 (second)"]));
         // SolidCraft accepts `body` here and drills the wrong part all the same.
         assert!(script[4]["params"].get("body").is_none());
@@ -213,28 +243,70 @@ mod tests {
             slot,
             hole(),
         ];
-        let warnings = name(&mut script, &["first".into()]);
-        assert_eq!(warnings.len(), 1);
+        name(&mut script, &["first".into()]);
         assert_eq!(script[5], hole());
         // The same cut without a split: the part still ends with one body.
-        assert!(name(&mut script, &both()).is_empty());
+        name(&mut script, &both());
         assert_eq!(script[5]["params"]["targets"], json!(["Body1 (second)"]));
     }
 
+    fn place(occurrence: &str, x: f64) -> Value {
+        json!({"command": "occurrence.move", "params": {
+            "occurrence": occurrence, "move_grounded": true,
+            "to_matrix": [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]}})
+    }
+
+    fn assembly(feature: Value) -> Vec<Value> {
+        vec![
+            create("first"),
+            extrude(Some("Body1 (first)")),
+            place("first:1", 5.0),
+            create("second"),
+            extrude(Some("Body1 (second)")),
+            extrude(Some("Body2 (second)")),
+            feature,
+            place("second:1", 80.0),
+            json!({"command": "component.activate", "params": {"component": "root"}}),
+            json!({"command": "joint.create", "params": {}}),
+        ]
+    }
+
     #[test]
-    fn a_hole_that_could_drill_another_part_is_named() {
-        let part = |name| vec![create(name), extrude(Some("Body1")), extrude(Some("Body2"))];
+    fn a_feature_on_an_unknown_body_is_built_away_from_other_parts() {
+        for feature in [hole(), fillet()] {
+            let before = assembly(feature);
+            let mut script = before.clone();
+            name(&mut script, &both());
+            // The first part waits far away, and gets its place before the joint.
+            assert_eq!(script[2], place("first:1", AWAY));
+            assert_eq!(script[9], place("first:1", 5.0));
+            script.remove(9);
+            script[2] = before[2].clone();
+            assert_eq!(script, before);
+        }
+    }
+
+    #[test]
+    fn parts_stay_in_place_when_every_body_is_known() {
+        let mut script = assembly(hole());
+        script.remove(5);
+        let places = |script: &[Value]| -> Vec<Value> {
+            let moves = script.iter().filter(|c| c["command"] == "occurrence.move");
+            moves.cloned().collect()
+        };
+        let before = places(&script);
+        name(&mut script, &both());
+        assert_eq!(places(&script), before);
         // Nothing else stands there while the first part is built.
-        let mut script = part("first");
-        script.push(hole());
-        assert!(name(&mut script, &both()).is_empty());
-        script.extend(part("second"));
-        script.push(hole());
-        let warnings = name(&mut script, &both());
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].starts_with("hole Hole1: "), "{warnings:?}");
-        assert!(script
-            .iter()
-            .all(|command| command["params"].get("targets").is_none()));
+        let mut script = vec![
+            create("first"),
+            extrude(Some("Body1")),
+            extrude(Some("Body2")),
+            hole(),
+            place("first:1", 5.0),
+        ];
+        let before = script.clone();
+        name(&mut script, &[]);
+        assert_eq!(script, before);
     }
 }
