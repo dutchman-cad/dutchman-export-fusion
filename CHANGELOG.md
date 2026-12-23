@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export an Offset Face step when a rounding between the pushed flat face and a slanted flat face that stays slides along the slanted one. The rounding moves further than the pushed face, and the step was refused.
 - Read the bodies before a fillet or chamfer on smooth edges from before that step. A stored start shape could already hold the step.
 - Name the parts and joints that an export left in another place when it also stopped with an error. They were only named when the export went through.
 - Store a body where a Move step of another component, or of the whole design, moved it to. The step was left out with a note that it does nothing, and the body arrived in its old place.

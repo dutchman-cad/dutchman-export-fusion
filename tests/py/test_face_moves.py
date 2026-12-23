@@ -348,3 +348,66 @@ def post(drop=0.0):
 
 def test_a_lowered_post_top_and_chamfer_are_refused_because_neither_offset_can_go_first():
     assert 'different distances and meet or pass each other' in refusal(post(), post(drop=.4))
+
+
+def slanted(depth=3.0, degrees=60, radius=1.0, east=0.0, slip=0.0):
+    """A 1 cm high block whose side from (4, 0) leans at `degrees` to its face y = depth, with the
+    corner between the two rounded. `east` pushes the leaning side out, and `slip` puts the
+    round's axis that far along x from where it belongs."""
+    angle = math.radians(degrees)
+    sine, cosine = math.sin(angle), math.cos(angle)
+    level = 4 * sine + east
+    foot = level / sine
+    cy = depth - radius
+    cx = (level - radius + cosine * cy) / sine
+    ex, ey = cx + radius * sine, cy - radius * cosine  # where the round meets the leaning side
+    corner = foot + depth / math.tan(angle)
+    cap = (foot + corner) / 2 * depth - radius * radius * (1 / math.tan(angle / 2) - (math.pi - angle) / 2)
+    turn = (math.pi - angle) / 2
+    nx, ny = math.sin(turn), math.cos(turn)
+    low, high = (0, 0, 0), (max(foot, cx + radius), depth, 1)
+    side = math.hypot(ex - foot, ey)
+    faces = [plane(0, 2, 0, -1, low, high, cap), plane(1, 2, 1, 1, low, high, cap),
+             plane(2, 1, 0, -1, low, (foot, depth, 1), foot), plane(3, 0, 0, -1, low, high, depth),
+             plane(4, 1, depth, 1, low, (cx, depth, 1), cx),
+             face(5, 'Cylinder', (cx + radius * nx, cy + radius * ny, .5), (nx, ny, 0), radius * 2 * turn,
+                  (cx, min(cy, ey), 0), (cx + radius, depth, 1),
+                  dict(origin=(cx + slip, cy, 0), axis=(0, 0, 1), radius=radius)),
+             face(6, 'Plane', ((foot + ex) / 2, ey / 2, .5), (sine, -cosine, 0), side,
+                  (min(foot, ex), 0, 0), (max(foot, ex), ey, 1), dict(origin=(foot, 0, 0), normal=(sine, -cosine, 0)))]
+    pairs = [(end, one) for end in (0, 1) for one in (2, 3, 4, 5, 6)]
+    return body(faces, pairs + [(2, 3), (3, 4), (4, 5), (5, 6), (6, 2)], cap)
+
+
+@pytest.mark.parametrize('degrees', [30, 60, 120])
+def test_a_round_that_slides_along_a_slanted_neighbor_travels_with_the_pushed_face(degrees):
+    before, after = slanted(degrees=degrees), slanted(depth=3.5, degrees=degrees)
+    way = [getattr(after.faces[5].geometry.origin, k) - getattr(before.faces[5].geometry.origin, k) for k in 'xy']
+    assert math.hypot(*way) == pytest.approx(.5 / math.sin(math.radians(degrees)))
+    middle = [pytest.approx(before.faces[4].pointOnFace.x * 10), 30, 5]
+    entry = pressed(before, after)
+    assert (entry['kind'], entry['distance_mm'], entry['faces']) == ('offset_faces', 5, [middle])
+    row, = moved(before, after)
+    assert (row['kind'], row['distance_mm'], row['faces']) == ('offset_faces', pytest.approx(5), [middle])
+
+
+@pytest.mark.parametrize('after,reason', [
+    # 0.001 mm away from where the two planes put the round.
+    (slanted(depth=3.5, slip=1e-4), 'moved another way than the pushed flat face beside it'),
+    # The leaning side was pushed as well, by the same distance and by another one.
+    (slanted(depth=3.5, east=.5), 'moved another way than the pushed flat face beside it'),
+    (slanted(depth=3.5, east=.2), 'a Plane face was offset by 2 mm'),
+    (slanted(depth=3.5, radius=1.2), 'neither an offset nor a straight move'),
+])
+def test_a_round_beside_a_slanted_neighbor_that_is_not_where_it_belongs_is_refused(after, reason):
+    entry = pressed(slanted(), after)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_a_round_that_slides_along_a_slanted_neighbor_still_needs_the_volume_to_agree():
+    after = slanted(depth=3.5)
+    after.volume += 5
+    entry = pressed(slanted(), after)
+    assert entry['kind'] == 'unsupported'
+    assert 'the volume of Body1 changes by' in entry['reason']
