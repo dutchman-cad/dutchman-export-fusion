@@ -3942,14 +3942,49 @@ def copied_chamfer():
                                                edges=[copied_edge("Body2")])])
 
 
-def copied_offset():
+def copied_offset(*bodies):
     return obj("OffsetFacesFeature", distance=fakes.param(0.2),
-               faces=[obj("BRepFace", pointOnFace=pt(2, 1.5, 1), body=NS(name="Body2"))])
+               faces=[obj("BRepFace", pointOnFace=pt(2, 1.5, 1), body=NS(name=name),
+                          evaluator=NS(getNormalAtPoint=lambda at: (True, pt(0, 0, 1)))) for name in bodies])
+
+
+def offset_after_a_copy(monkeypatch, picked, moved):
+    """The top of `picked` is offset by 2 mm, and afterwards the top of `moved` stands 2 mm higher."""
+    import sys
+    import types
+    core, fusion = types.ModuleType("adsk.core"), types.ModuleType("adsk.fusion")
+    core.Point3D = NS(create=lambda x, y, z: round(z, 6))
+    fusion.PointContainment = NS(PointOnPointContainment=1)
+    adsk = types.ModuleType("adsk")
+    adsk.core, adsk.fusion = core, fusion
+    for name, module in (("adsk", adsk), ("adsk.core", core), ("adsk.fusion", fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    def tops(name):
+        return {"pointContainment": lambda z: 1 if z == (1.2 if name == moved else 1.0) else 0}
+    design = copied_body_design([copied_offset(picked)], tops("Body1"), tops("Body2"))
+    return extract_design(fakes.fake_app(), design)
+
+
+@pytest.mark.parametrize("body", ["Body1", "Body2"])
+def test_offset_face_after_a_copied_body_names_the_body_of_its_face(monkeypatch, body):
+    model = offset_after_a_copy(monkeypatch, body, body)
+    step = model["timeline"][-1]
+    assert (step["kind"], step.get("body"), step["faces"]) == ("offset_faces", body, [[20, 15, 10]])
+    assert model["warnings"] == []
+    validate(model)
+
+
+def test_offset_face_after_a_copied_body_is_refused_when_the_other_body_moved(monkeypatch):
+    model = offset_after_a_copy(monkeypatch, "Body2", "Body1")
+    assert not any(step["kind"] == "offset_faces" for step in model["timeline"])
+    assert any(w.startswith("Later1: ") and "it can't be read which faces" in w for w in model["warnings"])
 
 
 @pytest.mark.parametrize("step, reason", [
     (copied_chamfer, "which body this chamfer step picks"),
-    (copied_offset, "which body this offset_faces step picks"),
+    (lambda: copied_offset("Other"), "picks must be on one body"),
+    (lambda: copied_offset("Body1", "Body2"), "picks must be on one body"),
     (lambda: copied_fillet("Body1", "Body2"), "picks must be on one body"),
     (lambda: copied_fillet("Other"), "picks must be on one body"),
     (lambda: copied_cut([]), "must be stated by name"),

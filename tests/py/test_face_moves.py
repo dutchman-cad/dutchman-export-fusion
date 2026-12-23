@@ -197,8 +197,8 @@ def test_a_box_that_grows_more_than_the_move_is_refused():
     assert 'the box of Body1 changes by more than the move' in refusal(block(), after)
 
 
-def pressed(before, after, picked=4):
-    step = obj('OffsetFacesFeature', distance=fakes.param(.5), inputFaces=[before.faces[picked]])
+def pressed(before, after, picked=4, distance=.5):
+    step = obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[before.faces[picked]])
     for each in before.faces:
         each.body = before
     before.pointContainment = after.pointContainment = lambda at: 0
@@ -348,3 +348,117 @@ def post(drop=0.0):
 
 def test_a_lowered_post_top_and_chamfer_are_refused_because_neither_offset_can_go_first():
     assert 'different distances and meet or pass each other' in refusal(post(), post(drop=.4))
+
+
+def chamfered(chamfer=.2):
+    """The 4 x 3 x 1 block with the edge between its top and the face x = 4 chamfered."""
+    made = block()
+    slant = math.sqrt(.5)
+    made.faces[1] = plane(1, 2, 1, 1, (0, 0, 0), (4 - chamfer, 3, 0), (4 - chamfer) * 3)
+    made.faces[5] = plane(5, 0, 4, 1, (0, 0, 0), (4, 3, 1 - chamfer), 3 * (1 - chamfer))
+    middle = (4 - chamfer / 2, 1.5, 1 - chamfer / 2)
+    made.faces.append(face(6, 'Plane', middle, (slant, 0, slant), 3 * chamfer / slant,
+                           (4 - chamfer, 0, 1 - chamfer), (4, 3, 1), dict(origin=middle, normal=(slant, 0, slant))))
+    for each in made.faces:
+        each.edges = []
+    pairs = [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 6), (6, 5), (6, 2), (6, 3),
+             (2, 4), (2, 5), (3, 4), (3, 5)]
+    return body(made.faces, pairs, 12 - 1.5 * chamfer * chamfer)
+
+
+def test_a_chamfer_that_the_push_swallows_leaves_the_offset_of_the_selected_face():
+    entry = pressed(chamfered(), block(z1=.5), picked=1, distance=-.5)
+    assert (entry['kind'], entry['distance_mm'], entry['faces']) == ('offset_faces', -5, [[19, 15, 10]])
+
+
+def steps(pushed=False):
+    """A block with a high half (x < 2, 20 mm) and two lower quarters, 10 and 5 mm high. `pushed`
+    has the 10 mm one raised level with the high half, so that both tops are one face."""
+    low, high = (0, 0, 0), (4, 3, 2)
+    faces = [plane(0, 2, 0, -1, low, high, 12),
+             plane(1, 2, 2, 1, low, high if pushed else (2, 3, 2), 9 if pushed else 6),
+             plane(2, 2, 1, 1, (2, 0, 0), (4, 1.5, 0), 3),
+             plane(3, 2, .5, 1, (2, 1.5, 0), high, 3),
+             plane(4, 1, 0, -1, low, high, 8 if pushed else 6), plane(5, 1, 3, 1, low, high, 5),
+             plane(6, 0, 0, -1, low, high, 6),
+             plane(7, 0, 4, 1, low, high if pushed else (4, 3, 1), 3.75 if pushed else 2.25),
+             plane(8, 0, 2, 1, (2, 1.5, .5) if pushed else (2, 0, .5), high, 2.25 if pushed else 3.75),
+             plane(9, 1, 1.5, 1, (2, 0, .5), (4, 3, 2 if pushed else 1), 3 if pushed else 1)]
+    pairs = [(0, 4), (0, 5), (0, 6), (0, 7), (1, 4), (1, 5), (1, 6), (1, 8), (3, 5), (3, 7), (3, 8), (3, 9),
+             (4, 6), (5, 6), (4, 7), (5, 7), (5, 8), (7, 9), (8, 9)]
+    pairs += [(1, 7), (1, 9)] if pushed else [(2, 4), (2, 7), (2, 8), (2, 9), (4, 8)]
+    made = body(faces, pairs, 19.5 if pushed else 16.5)
+    if pushed:
+        del made.faces[2]
+    return made
+
+
+def test_a_selected_face_that_merges_with_a_coplanar_neighbor_keeps_its_offset():
+    entry = pressed(steps(), steps(pushed=True), picked=2, distance=1)
+    assert (entry['kind'], entry['distance_mm'], entry['faces']) == ('offset_faces', 10, [[30, 7.5, 10]])
+
+
+def with_faces(made, **changes):
+    """`made` with values set on its faces, given as f<number>={name: value}."""
+    for each in made.faces:
+        for key, value in changes.get(f'f{each.tempId}', {}).items():
+            setattr(each, key, value)
+    return made
+
+
+def shelf():
+    """A block with a high half and a low half, 10 mm lower."""
+    faces = [plane(0, 2, 0, -1, (0, 0, 0), (4, 3, 0), 12), plane(1, 2, 2, 1, (0, 0, 0), (2, 3, 0), 6),
+             plane(2, 1, 0, -1, (0, 0, 0), (4, 0, 2), 6), plane(3, 1, 3, 1, (0, 0, 0), (4, 0, 2), 6),
+             plane(4, 0, 0, -1, (0, 0, 0), (0, 3, 2), 6), plane(5, 0, 4, 1, (0, 0, 0), (0, 3, 1), 3),
+             plane(6, 2, 1, 1, (2, 0, 0), (4, 3, 0), 6), plane(7, 0, 2, 1, (0, 0, 1), (0, 3, 2), 3)]
+    pairs = [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 7), (6, 7), (6, 2), (6, 3), (6, 5),
+             (7, 2), (7, 3), (2, 4), (2, 5), (3, 4), (3, 5)]
+    return body(faces, pairs, 18)
+
+
+def test_two_gone_faces_are_refused_and_named_by_kind():
+    # Raised level with the high half, the shelf merges with it and the wall between them is gone too.
+    entry = pressed(shelf(), block(z1=2), picked=6, distance=1)
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'].endswith('Body1 has 8 faces before it and 6 after it, so faces appeared or vanished, '
+                                    'and only one gone face can be explained; without a match: 2 Plane')
+
+
+@pytest.mark.parametrize('before,after,picked,distance,reason', [
+    # The top went down by another distance than the step states.
+    (chamfered(), block(z1=.6), 1, -.5, 'without a match: 2 Plane'),
+    # The side x = 0, away from the push, went out as well, by its own distance.
+    (chamfered(), block(x0=-.2, z1=.5), 1, -.5, 'without a match: 2 Plane'),
+    # The chamfer is gone and nothing moved.
+    (chamfered(), block(), 4, .5, 'without a match: 2 Plane'),
+    # The bottom moved, and the chamfer isn't beside it.
+    (chamfered(), with_faces(block(), f0=plane(0, 2, -.5, -1, (0, 0, 0), (4, 3, 0), 12).__dict__ | {'edges': []}),
+     0, .5, "a Plane face that isn't beside a moved face is gone"),
+    # The volume, or a face away from the push, disagrees.
+    (chamfered(), block(z1=.5, volume=7), 1, -.5, 'the volume of Body1 changes'),
+    (chamfered(), with_faces(block(z1=.5), f0=dict(area=11)), 1, -.5, 'away from the moved faces changed'),
+    (steps(), with_faces(steps(pushed=True), f1=dict(area=6)), 2, 1, "a selected Plane face is gone, and it didn't merge"),
+    (steps(), apart(steps(pushed=True), 0, 5), 2, 1, "a selected Plane face is gone, and it didn't merge"),
+])
+def test_a_gone_face_beside_anything_unexplained_is_refused(before, after, picked, distance, reason):
+    entry = pressed(before, after, picked=picked, distance=distance)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_a_hole_that_reaches_its_counterbore_merges_with_the_cylinder_on_the_same_axis():
+    from extract import face_moves
+
+    def stub(kind, area, beside, **shape):
+        return NS(kind=kind, area=area, beside=set(beside), centroid=[0, 0, 0], point=[0, 0, 0],
+                  box=[[-1, -1, 0], [1, 1, 1]], normal=[1, 0, 0], **shape)
+
+    def bore(radius, area, beside):
+        return stub('Cylinder', area, beside, origin=[0, 0, 0], axis=[0, 0, 1], radius=radius, sense=-1.0)
+    end = dict(level=0)
+    was = NS(faces=[bore(.4, 1, [1]), bore(.5, 2, [0, 2]), stub('Plane', 5, [1], **end)])
+    now = NS(faces=[bore(.5, 3.25, [1]), stub('Plane', 5, [0], **end)])
+    found, gone, merged = face_moves._match_one_gone(was, now, 'Body1', -.1, {0})
+    assert (found, gone) == ({1: 0, 2: 1}, 0)
+    assert merged.motion == ('offset', pytest.approx(-.1)) and merged.b.area == 1.25

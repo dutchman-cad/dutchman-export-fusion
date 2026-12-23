@@ -4983,6 +4983,14 @@ def settle_copied_bodies(feature, entry, ctx):
     if kind == "draft":
         parameters["body"] = _one_picked_body(items(getattr(feature, "inputFaces", None)), ctx)
         return
+    owner = getattr(feature, "resolvedFeature", None) or feature
+    if kind == "offset_faces" and type_name(owner) == "OffsetFacesFeature":
+        faces = _offset_picks(owner)
+        entry["body"] = _one_picked_body(faces, ctx)
+        if "_tangent" not in entry:
+            # That body, and not its copy, has to show the move just after the step.
+            entry["_tangent"] = _tangent_state(faces, [], False, entry["distance_mm"] / units.cm_to_mm(1), ctx)
+        return
     raise Unsupported(f"after a copied body, the model can't state which body this {kind} step picks: "
                       "the copy and its source have the same faces in the same places")
 
@@ -5040,8 +5048,8 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
             "faces": points, "heal": heal}
 
 
-def extract_offset_faces(feature, tid, name, suppressed, ctx):
-    import math
+def _offset_picks(feature):
+    """The faces an Offset Face selects, in the part's own space."""
     faces = []
     for key in ("inputFaces", "inputEntities", "entities", "faces"):
         try:
@@ -5052,7 +5060,12 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
             break
     if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
         raise Unsupported("Offset Face: Fusion doesn't give the picked faces")
-    faces = [native(face) for face in faces]  # a part is written in its own space
+    return [native(face) for face in faces]  # a part is written in its own space
+
+
+def extract_offset_faces(feature, tid, name, suppressed, ctx):
+    import math
+    faces = _offset_picks(feature)
     distance = param_value(getattr(feature, "distance", None))
     if distance is None or not math.isfinite(distance):
         raise Unsupported("OffsetFaces signed distance is unavailable or non-finite")

@@ -21,10 +21,11 @@ works on. After a copied body, a step is exported only when the model states its
 
 - Extrudes, sweeps, lofts, and thickens that make a new body or name the bodies they work on.
 - Fillets and drafts whose picks are all on one body, which is then written with them.
+- Offset faces whose picks are all on one body, when that body shows the move just after the step.
 - Combine, move, remove, and split, and mirrors and patterns of bodies.
 
-Chamfers, holes, shells, offset faces, cosmetic threads, and deleted faces are refused by name, because the
-model has no field for their body. So are revolved joins, cuts, and intersects, and extrudes that end on a
+Chamfers, holes, shells, cosmetic threads, and deleted faces are refused by name, because the model doesn't
+state their body. So are revolved joins, cuts, and intersects, and extrudes that end on a
 face. When the copy and its source are in the same component and only one body is left in it, a point is
 enough again.
 
