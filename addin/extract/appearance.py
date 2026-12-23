@@ -10,6 +10,7 @@ Occurrences, and Proxies")."""
 
 from collections import Counter
 
+from . import units
 from .common import items
 
 # A clear plastic or glass material states how it tints light, not how much of it passes.
@@ -27,6 +28,11 @@ _FACES_READ = 60
 _ODD_FACES = 10
 _PLACEMENTS_READ = 8
 _NESTING_READ = 20
+# AppearanceSourceTypes of a face whose appearance is set on the face itself: the face's own, or an
+# override on it. The other sources are the body, the occurrence, and the material.
+_SET_ON_FACE = (3, 4)
+# The faces of one body that are listed with a color of their own. A scan can have many more.
+MAX_FACE_COLORS = 2000
 
 
 def _get(entity, name):
@@ -195,7 +201,8 @@ def _shown_color(body, view, occurrence, component, faces, known):
 
 
 def colored_faces(body):
-    """Whether some faces of the body have an appearance of their own. The model has one color for a body."""
+    """Whether some faces of the body have another appearance than others, which is all that can be
+    said when Fusion doesn't tell where a face's appearance comes from."""
     first = None
     for face in _list(_get(body, "faces")):
         name = _look_name(_get(face, "appearance"))
@@ -237,6 +244,115 @@ def _placed(body, component, placements=None):
         return []
 
 
+def _shown_opacity(view, look, component, opacities):
+    value = _appearance_opacity(look, opacities) * _display_opacity(view, component)
+    return 1.0 if value > 0.999 else round(max(value, MIN_OPACITY), 3)
+
+
+def _display_view(body, views, component):
+    """The placement to read the opacity of the whole body from, which holds for its faces too.
+    Placements that differ in it can't all be followed, so then it is the body itself."""
+    display = {_display_opacity(view, component) for view, _ in views}
+    return views[0][0] if len(display) == 1 else body
+
+
+def _look_of_every_face(body):
+    """The appearance that is set on every face of the body, when it is one and the same, else
+    None. Fusion shows the whole body in it, whatever the body has underneath."""
+    first = None
+    for face in _as_placed(_get(body, "faces")):
+        if _get(face, "appearanceSourceType") not in _SET_ON_FACE:
+            return None
+        look = _get(face, "appearance")
+        if look is None or (first is not None and _look_name(look) != _look_name(first)):
+            return None
+        first = look
+    return first
+
+
+def _face_point(face):
+    """A point in mm that the face's own evaluator puts on the face, else None."""
+    try:
+        point = face.pointOnFace
+        evaluator = face.evaluator
+        found, at = evaluator.getParameterAtPoint(point)
+        if found is True and evaluator.isParameterOnFace(at) is True:
+            return units.point3_mm(point)
+    except Exception:
+        pass
+    return None
+
+
+def face_looks(body, component, color, opacity, opacities, colors, placements=None):
+    """The faces of `body` that look other than the body, which Fusion shows with `color` and
+    `opacity`: a list with one entry for each look, with a point on each of its faces.
+
+    Only an appearance that is set on a face counts. A face without one shows what the body has
+    underneath, and is listed only when nearly all other faces gave the body their own color.
+
+    Returns the list, how many faces lose their color for each reason, how many were over the
+    limit, and whether Fusion left unsaid for some face where its appearance comes from."""
+    faces = _as_placed(_get(body, "faces"))
+    own, others, unsaid = [], [], False
+    for face in faces:
+        source = _get(face, "appearanceSourceType")
+        if not isinstance(source, int):
+            unsaid = True
+        elif source in _SET_ON_FACE:
+            own.append(face)
+        else:
+            others.append(face)
+    lost, looks = Counter(), {}
+    # A body whose faces all look alike has one color, which is the body's.
+    if not own or not colored_faces(body):
+        return [], lost, 0, unsaid
+    stated = (None if color is None else tuple(color)), opacity
+    plain = _look_name(_get(body, "appearance"))
+    views = _placed(body, component, placements)
+    seen = _display_view(body, views, component)
+    alike = 0
+    for face in own:
+        look = _get(face, "appearance")
+        shown = None if look is None else _appearance_color(look, colors)
+        if shown is None:
+            if look is not None and _look_name(look) != plain:
+                lost["their color can't be told"] += 1
+            continue
+        key = shown, _shown_opacity(seen, look, component, opacities)
+        if key == stated:
+            alike += 1
+        else:
+            looks.setdefault(key, []).append(face)
+    if others and alike >= len(faces) - len(faces) // _ODD_FACES:
+        view, occurrence = views[0] if views else (body, None)
+        shown = _shown_color(body, view, occurrence, component, (None, False), colors)
+        key = shown, _shown_opacity(view, _get(view, "appearance"), component, opacities)
+        if shown is None:
+            lost["their color can't be told"] += len(others)
+        elif key != stated:
+            looks.setdefault(key, []).extend(others)
+    entries, listed, over = [], 0, 0
+    # The looks with the fewest faces come first, so that the limit drops as few looks as it can.
+    for (shown, see), group in sorted(looks.items(), key=lambda item: len(item[1])):
+        points = []
+        for face in group:
+            if listed >= MAX_FACE_COLORS:
+                over += 1
+                continue
+            point = _face_point(face)
+            if point is None:
+                lost["no point could be checked to lie on the face"] += 1
+                continue
+            points.append(point)
+            listed += 1
+        if points:
+            entry = {"color": list(shown), "points_mm": points}
+            if see < 1:
+                entry["opacity"] = see
+            entries.append(entry)
+    return entries, lost, over, unsaid
+
+
 def body_look(body, component, opacities, colors, placements=None):
     """The opacity from 0 to 1 that Fusion shows `body` with, its color as (red, green, blue) or
     None, and whether placements show different colors. `opacities` and `colors` cache each
@@ -248,9 +364,14 @@ def body_look(body, component, opacities, colors, placements=None):
     def shown(view, occurrence):
         faces = _faces_look(view, known)
         look = faces[0] if faces[0] is not None else _get(view, "appearance")
-        value = _appearance_opacity(look, opacities) * _display_opacity(view, component)
-        opacity = 1.0 if value > 0.999 else round(max(value, MIN_OPACITY), 3)
+        opacity = _shown_opacity(view, look, component, opacities)
         return opacity, _shown_color(body, view, occurrence, component, faces, colors)
+
+    every = _look_of_every_face(body)
+    if every is not None:
+        # An appearance on a face wins over those of the placements, so they all look alike.
+        seen = _display_view(body, _placed(body, component, placements), component)
+        return _shown_opacity(seen, every, component, opacities), _appearance_color(every, colors), False
 
     views = [shown(view, occurrence) for view, occurrence in _placed(body, component, placements)]
     alike = {opacity for opacity, _ in views}

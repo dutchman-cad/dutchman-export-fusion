@@ -2549,7 +2549,9 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                             }
                         };
                         let bodies: Vec<String> = mirror.iter().map(qualified).collect();
+                        let face_colors = mirrored_face_colors(&mut commands, &bodies);
                         commands.extend(mirror_commands(&bodies));
+                        commands.extend(face_colors);
                         let features = if self.shown.contains(key) || emitted.all_bodies_named {
                             Vec::new()
                         } else {
@@ -4039,6 +4041,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     }
     let all_bodies_named = named.len() == solids.len();
     paint_bodies(model, &mut sidecars, &named_bodies, &mut commands);
+    paint_faces(model, &sidecars, &named_bodies, &mut commands, &mut infos);
 
     let emitted = Emitted {
         script: json!({ "commands": commands }),
@@ -4132,6 +4135,93 @@ fn paint_bodies(
         }
         commands.push(cmd("appearance.assign", params));
     }
+}
+
+/// Color the faces that look other than their body, each picked by a point on it. A face's
+/// appearance wins over its body's, in an imported shape too, so this follows the body's color.
+fn paint_faces(
+    model: &Value,
+    sidecars: &[Sidecar],
+    named_bodies: &HashSet<String>,
+    commands: &mut Vec<Value>,
+    infos: &mut Vec<String>,
+) {
+    for body in arr_of(model, "bodies") {
+        let entries = arr_of(body, "face_colors");
+        let Some(name) = str_of(body, "name") else {
+            continue;
+        };
+        if entries.is_empty() || str_of(body, "kind") == Some("mesh") {
+            continue;
+        }
+        let target = match sidecars.iter().find(|sidecar| sidecar.body_name == name) {
+            Some(sidecar) => match sidecar.pieces.as_slice() {
+                [piece] => Ok(piece.as_str()),
+                _ => Err("it comes over as several bodies"),
+            },
+            None if named_bodies.contains(name) => Ok(name),
+            None => Err("the script has no name for it"),
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(why) => {
+                infos.push(format!(
+                    "{name}: the colors of single faces are not exported: {why}"
+                ));
+                continue;
+            }
+        };
+        for entry in entries {
+            let points: Vec<&Value> = arr_of(entry, "points_mm")
+                .iter()
+                .filter(|point| is_triple(point))
+                .collect();
+            let Some(color) = shown_color(entry).filter(|_| !points.is_empty()) else {
+                infos.push(format!(
+                    "{name}: a color of single faces has no usable color or point and is not exported"
+                ));
+                continue;
+            };
+            let mut params = json!({"body": target, "faces": points, "color": color});
+            if let Some(opacity) = entry["opacity"]
+                .as_f64()
+                .filter(|opacity| (0.0..1.0).contains(opacity))
+            {
+                params["opacity"] = json!(opacity);
+            }
+            commands.push(cmd("appearance.assign", params));
+        }
+    }
+}
+
+/// Take the face colors of `bodies` out of `commands`, with their points mirrored as
+/// [`mirror_commands`] mirrors the bodies. They belong after it: before it the points don't lie
+/// on the faces.
+fn mirrored_face_colors(commands: &mut Vec<Value>, bodies: &[String]) -> Vec<Value> {
+    let (mut moved, kept): (Vec<Value>, Vec<Value>) =
+        std::mem::take(commands).into_iter().partition(|command| {
+            command["command"] == "appearance.assign"
+                && command["params"]["faces"].is_array()
+                && bodies
+                    .iter()
+                    .any(|body| command["params"]["body"].as_str() == Some(body.as_str()))
+        });
+    *commands = kept;
+    for command in &mut moved {
+        let points = command
+            .pointer_mut("/params/faces")
+            .and_then(Value::as_array_mut);
+        for x in points
+            .into_iter()
+            .flatten()
+            .filter_map(|point| point.get_mut(0))
+        {
+            if let Some(value) = x.as_f64() {
+                *x = json!(-value);
+            }
+        }
+    }
+    moved
 }
 
 /// The color that the design shows a body with, when it states one.
@@ -4885,6 +4975,115 @@ mod refusal_tests {
                 json!({"bodies":["Body1 (Door)"],"color":[40,80,120],"opacity":0.3}),
                 json!({"bodies":["Body1 (Door (mirrored))"],"color":[40,80,120],"opacity":0.3}),
             ]
+        );
+    }
+
+    fn face_colored(mut part: Value) -> Value {
+        part["bodies"][0]["face_colors"] = json!([
+            {"color":[250,250,250],"points_mm":[[5.0,6.0,7.0],[8.0,9.0,10.0]]},
+            {"color":[200,0,0],"opacity":0.3,"points_mm":[[1.0,2.0,3.0]]}
+        ]);
+        part
+    }
+
+    fn face_commands() -> [Value; 2] {
+        [
+            json!({"body":"Body1","faces":[[5.0,6.0,7.0],[8.0,9.0,10.0]],"color":[250,250,250]}),
+            json!({"body":"Body1","faces":[[1.0,2.0,3.0]],"color":[200,0,0],"opacity":0.3}),
+        ]
+    }
+
+    #[test]
+    fn face_colors_follow_the_color_of_the_body() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let [white, red] = face_commands();
+        let part = face_colored(painted_part(None));
+        let rebuilt = emit(&part).unwrap();
+        assert!(rebuilt.stored.is_empty());
+        assert_eq!(
+            appearances(arr_of(&rebuilt.script, "commands")),
+            [
+                json!({"bodies":["Body1"],"color":[40,80,120]}),
+                white.clone(),
+                red.clone()
+            ]
+        );
+        // The STEP text of a stored shape already has the color of the body.
+        let stored = emit_with(&part, &forced).unwrap();
+        assert_eq!(
+            appearances(arr_of(&stored.script, "commands")),
+            [white, red]
+        );
+    }
+
+    #[test]
+    fn a_model_without_face_colors_is_written_as_before() {
+        let part = painted_part(Some(0.3));
+        let plain = emit(&part).unwrap();
+        assert_eq!(
+            appearances(arr_of(&plain.script, "commands")),
+            [json!({"bodies":["Body1"],"color":[40,80,120],"opacity":0.3})]
+        );
+        let mut empty = part.clone();
+        empty["bodies"][0]["face_colors"] = json!([]);
+        let empty = emit(&empty).unwrap();
+        assert_eq!(empty.script, plain.script);
+        assert_eq!(empty.infos, plain.infos);
+        // Face colors only add their own commands.
+        let colored = emit(&face_colored(part)).unwrap();
+        let others: Vec<&Value> = arr_of(&colored.script, "commands")
+            .iter()
+            .filter(|command| {
+                command["command"] != "appearance.assign"
+                    || command["params"].get("faces").is_none()
+            })
+            .collect();
+        assert_eq!(
+            others,
+            arr_of(&plain.script, "commands").iter().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn face_colors_of_a_body_without_a_name_are_noted() {
+        let mut part = face_colored(painted_part(None));
+        part["bodies"][0]["name"] = json!("Elsewhere");
+        let emitted = emit(&part).unwrap();
+        assert!(appearances(arr_of(&emitted.script, "commands"))
+            .iter()
+            .all(|params| params.get("faces").is_none()));
+        assert!(emitted.infos.contains(
+            &"Elsewhere: the colors of single faces are not exported: the script has no name for it"
+                .to_string()
+        ));
+    }
+
+    #[test]
+    fn face_colors_of_a_mirrored_part_are_mirrored_with_it() {
+        let place = json!({"name":"Door:1","document":"c1","suppressed":false,"grounded":false,"visible":true,"matrix_mm":[-1,0,0,0,0,1,0,0,0,0,1,0]});
+        let mut part = face_colored(painted_part(None));
+        part["source"]["document"] = json!("Door");
+        let model = json!({"schema": MODEL_SCHEMA, "bodies":[], "timeline":[], "assembly":{
+            "documents":{"c1": part}, "occurrences":[place], "refusals":[]}});
+        let script = emit(&model).unwrap().script;
+        let commands = arr_of(&script, "commands");
+        let mirror = commands
+            .iter()
+            .position(|command| command["command"] == "solid.mirror")
+            .unwrap();
+        let faces: Vec<(usize, &Value)> = commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| {
+                command["params"].get("faces").is_some()
+                    && command["command"] == "appearance.assign"
+            })
+            .collect();
+        assert_eq!(faces.len(), 2);
+        assert!(faces.iter().all(|(at, _)| *at > mirror));
+        assert_eq!(
+            faces[1].1["params"],
+            json!({"body":"Body1 (Door (mirrored))","faces":[[-1.0,2.0,3.0]],"color":[200,0,0],"opacity":0.3})
         );
     }
 

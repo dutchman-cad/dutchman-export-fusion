@@ -389,6 +389,40 @@
           "maxItems": 3,
           "description": "The sRGB color the application shows the body with. Left out when it can't be told."
         },
+        "face_colors": {
+          "type": "array",
+          "description": "The faces that look other than the body, one entry for each look. Left out when there are none.",
+          "items": {
+            "type": "object",
+            "required": ["color", "points_mm"],
+            "additionalProperties": false,
+            "properties": {
+              "color": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Left out when the faces are opaque."
+              },
+              "points_mm": {
+                "type": "array",
+                "minItems": 1,
+                "description": "A point on each face, in the body's own space.",
+                "items": {
+                  "type": "array",
+                  "items": {"type": "number"},
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              }
+            }
+          }
+        },
         "volume_mm3": {
           "type": "number"
         },

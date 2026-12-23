@@ -4,7 +4,7 @@ area."""
 from types import SimpleNamespace
 
 from . import units
-from .appearance import body_look, colored_faces
+from .appearance import MAX_FACE_COLORS, body_look, colored_faces, face_looks
 from .common import component_key, items
 
 
@@ -47,15 +47,34 @@ def uneven_note(component_name, bodies):
             "colors. A part has one color, so the most frequent one is used.")
 
 
+def _face_colors(body, component, color, opacity, opacities, colors, placements):
+    """The `face_colors` of a body row, and what to say about the colors that are lost."""
+    name = getattr(body, "name", "body")
+    try:
+        entries, lost, over, unsaid = face_looks(body, component, color, opacity, opacities, colors, placements)
+    except Exception as exc:
+        return [], [f"Info: {name}: the colors of single faces are not exported: {exc}"]
+    notes = [f"Info: {name}: the colors of {count} {'face' if count == 1 else 'faces'} with an appearance "
+             f"of their own are not exported: {reason}" for reason, count in lost.items()]
+    if over:
+        notes.append(f"Info: {name}: only {MAX_FACE_COLORS:,} faces get a color of their own; "
+                     f"{over:,} more get the body's color")
+    if unsaid and colored_faces(body):
+        notes.append(f"Info: {name}: some of its faces have an appearance of their own; "
+                     "a body rebuilt from its steps gets one color")
+    return entries, notes
+
+
 def placed_looks(component, placements):
-    """Each solid body's (opacity, color) as the exported assembly shows it, by name, and the names
-    of the bodies whose placed copies show different colors."""
+    """Each solid body's (opacity, color, face colors) as the exported assembly shows it, by name,
+    and the names of the bodies whose placed copies show different colors."""
     looks, uneven, opacities, colors = {}, [], {}, {}
     for body in items(getattr(component, "bRepBodies", None)):
         try:
             if getattr(body, "isSolid", True):
                 opacity, color, differs = body_look(body, component, opacities, colors, placements)
-                looks[str(body.name)] = opacity, color
+                faces, _ = _face_colors(body, component, color, opacity, opacities, colors, placements)
+                looks[str(body.name)] = opacity, color, faces
                 if differs:
                     uneven.append(str(body.name))
         except Exception:
@@ -68,7 +87,13 @@ def apply_looks(rows, looks):
     for row in rows:
         if row.get("kind") == "mesh" or row.get("name") not in looks:
             continue
-        opacity, color = looks[row["name"]]
+        opacity, color, faces = looks[row["name"]]
+        # Which faces differ depends on the body's look. A stored shape's faces aren't listed.
+        before = row.get("opacity", 1), tuple(row.get("color") or ())
+        if "step_text" not in row and before != (opacity, tuple(color or before[1])):
+            row.pop("face_colors", None)
+            if faces:
+                row["face_colors"] = faces
         row.pop("opacity", None)
         if opacity < 1:
             row["opacity"] = opacity
@@ -110,10 +135,12 @@ def extract_bodies(design, ctx):
                 bounds = _bounds(body)
                 if bounds:
                     row["bounds_mm"] = bounds
+                faces, notes = _face_colors(body, comp, color, opacity, opacities, colors, here)
+                if faces:
+                    row["face_colors"] = faces
                 out.append(row)
-                if colored_faces(body):
-                    ctx.warn(f"Info: {body.name}: some of its faces have an appearance of their own; "
-                             "a body rebuilt from its steps gets one color")
+                for note in notes:
+                    ctx.warn(note)
             except Exception as exc:
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
         if uneven:

@@ -4829,6 +4829,21 @@ def test_nearly_all_faces_give_the_body_its_color(green, black, color):
         assert _color(_steel_body(faces=faces)) == color
 
 
+def test_a_face_without_its_own_look_shows_the_body_as_a_placement_has_it():
+    at = pt(1, 2, 3)
+    evaluator = NS(getParameterAtPoint=lambda point: (True, point), isParameterOnFace=lambda _: True)
+    plain = [NS(appearance=_STEEL, appearanceSourceType=1, pointOnFace=at, evaluator=evaluator)]
+    faces = [NS(appearance=_GREEN, appearanceSourceType=4) for _ in range(9)] + plain
+    body = _steel_body(faces=faces)
+    body.createForAssemblyContext = lambda occurrence: NS(appearance=_BLACK, faces=faces)
+    component = fakes.obj("Component", name="Door", bRepBodies=[body])
+    component.parentDesign = NS(rootComponent=NS(allOccurrencesByComponent=lambda _: [NS(appearance=None)]),
+                                activeOccurrence=None)
+    row = extract_bodies(fakes.obj("Design", allComponents=[component]), Context())[0]
+    assert row["color"] == [0, 200, 0]
+    assert row["face_colors"] == [{"color": [10, 10, 10], "points_mm": [[10, 20, 30]]}]
+
+
 class _Face:
     reads = 0
 
