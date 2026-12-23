@@ -81,6 +81,9 @@ All notable changes to this project are listed here.
 - Open linked designs that sit inside other linked designs too, so their parts keep editable steps. Fusion gives no reference to them on the occurrence, so they all stayed stored shapes. A design that still can't be used is named in one warning that gives the reason. It also lists the parts.
 - Keep the editable steps of a body that a linked design moved into a component under the one that made it. The steps were dropped, and the body stayed a stored shape. This needs the design opened, and the moved body to be exactly what those steps made.
 - Keep the steps that work on a moved body, such as cuts, fillets, and face offsets. They were refused as working on a body of another component, and the whole part became a stored shape.
+- Keep the editable steps of a body that was moved into a component under the one that made it in the same design, not only in a linked one.
+- Keep the steps when several components share the bodies that the component above them made. Each gets the steps and removes the bodies that aren't its own.
+- Keep the steps of a moved body when its component has been moved or turned since. Its placement carries the body with it.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
 - Give a body that is rebuilt from its steps the color it has in the design. It came over in SolidCraft's blue-gray.
