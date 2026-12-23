@@ -4,6 +4,7 @@
 
 mod edge_bodies;
 mod install;
+mod surfaces;
 mod validate;
 
 use clap::{Parser, Subcommand};
@@ -54,6 +55,9 @@ enum Cmd {
         /// comma in it has to be given as its key.
         #[arg(long, value_name = "PART", value_delimiter = ',')]
         stored: Vec<String>,
+        /// Leave out stored surface bodies that this solidcraft-cli can't read.
+        #[arg(long)]
+        solidcraft_cli: Option<PathBuf>,
     },
     /// Emit, validate, and switch wrong parts to their stored shape until every body
     /// matches or nothing changes.
@@ -99,8 +103,16 @@ fn read_json(path: &Path) -> Result<Value, String> {
 // Sidecars belong to the output, never to a temporary extraction directory.
 // Numeric names avoid treating Fusion feature/body names as filesystem paths.
 
-fn run_emit(model_path: &Path, output: &Path, stored: &[String]) -> Result<(), String> {
+fn run_emit(
+    model_path: &Path,
+    output: &Path,
+    stored: &[String],
+    cli: Option<&Path>,
+) -> Result<(), String> {
     let mut model = read_json(model_path)?;
+    if cli.is_some() {
+        surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
+    }
     let mut forced = BTreeMap::new();
     for selector in stored {
         forced.insert(
@@ -190,6 +202,7 @@ const ROUNDS: usize = 3;
 /// part came to. True when every body matches.
 fn run_complete(model_path: &Path, output: &Path, cli: Option<&Path>) -> Result<bool, String> {
     let mut model = read_json(model_path)?;
+    surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
     let mut forced: BTreeMap<String, String> = BTreeMap::new();
     let mut written: Vec<PathBuf> = Vec::new();
     let mut rounds = 0;
@@ -426,8 +439,9 @@ fn run() -> Result<ExitCode, String> {
             model,
             output,
             stored,
+            solidcraft_cli,
         } => {
-            run_emit(&model, &output, &stored)?;
+            run_emit(&model, &output, &stored, solidcraft_cli.as_deref())?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Complete {

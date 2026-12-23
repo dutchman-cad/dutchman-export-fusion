@@ -2730,7 +2730,8 @@ def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch)
     ctx.step_directory = str(tmp_path)
     result = extract_base(NS(bodies=bodies, parentComponent=component), 't1', 'Stored', False, ctx)
     assert [entry['name'] for entry in result['step_bodies']] == exported == ['First', 'Second']
-    assert len(deleted) == 2
+    # Two for each body: one for its shape and one for its color.
+    assert len(deleted) == 4
     assert list(tmp_path.iterdir()) == []
 
 
@@ -2775,7 +2776,8 @@ def test_a_stored_body_is_exported_alone(tmp_path, monkeypatch, hidden, below, e
     ctx.step_directory = str(tmp_path)
     result = extract_base(NS(bodies=[body], parentComponent=component), 't1', 'Stored', False, ctx)
     assert seen == exports
-    assert len(deleted) == exports.count('copy')
+    # Each copy is made twice: once for its shape and once for its color.
+    assert len(deleted) == 2 * exports.count('copy')
     assert result['step_bodies'] == [dict(name='Cover', step_text="#1=MANIFOLD_SOLID_BREP('Cover',#2);")]
 
 

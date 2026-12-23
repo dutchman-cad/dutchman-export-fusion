@@ -344,7 +344,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
     }
 }
 
-fn find_cli(explicit: Option<&Path>) -> String {
+pub fn find_cli(explicit: Option<&Path>) -> String {
     if let Some(p) = explicit {
         return p.display().to_string();
     }
