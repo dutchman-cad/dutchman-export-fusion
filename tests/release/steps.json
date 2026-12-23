@@ -14,6 +14,7 @@
   "extrude-two-sides": 1,
   "fillet-variable": 2,
   "hole-counterbore-slanted": 2,
+  "hole-tapped": 2,
   "hole-three-points": 2,
   "holes-drilled-first": 3,
   "holes-pattern-fillet": 5,
