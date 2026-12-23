@@ -245,7 +245,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             return entity
 
         share = None if suppressed else starts.shared.get(id(tobj))
-        ctx.own_part = ctx.cut_bodies = ctx.offset_part = None
+        ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = None
 
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
@@ -280,6 +280,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 n -= 1
                 continue
             elif ftype in _FEATURES:
+                ctx.home = starts.borrowed(share, entity, ftype)
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
                     for raw, parent in surfaces.profile_sketches(getattr(entity, "profile", None)):
                         snapshot = features.input_sketch(entity, raw, parent, tid + "_profile", name,
@@ -307,7 +308,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                 ctx.sketch_entries[snapshot["id"]] = snapshot
                 ctx.named_bodies = starts.named_bodies(timeline)
                 if share is not None:
-                    ctx.own_part = starts.check_shared(share, tobj, ftype)
+                    ctx.own_part = starts.check_shared(share, tobj, ftype, ctx.home is not None)
                     ctx.cut_bodies = starts.changed_bodies() or None
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component

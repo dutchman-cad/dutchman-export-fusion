@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from . import features
 from .common import component_key, items, native, token, type_name
+from .joints import occurrence_path
 from .surfaces import ON_BODIES
 
 # Returned for a step that only moves or removes bodies of other components.
@@ -245,7 +246,52 @@ class StartShapes:
             return ""
         return f" (the step stands in component {share.where})"
 
-    def check_shared(self, share, tobj, ftype):
+    def borrowed(self, share, entity, ftype):
+        """What a step of another component is read against when the two components don't stand at
+        the same place: this part's component, and the occurrence the step reaches it through. None
+        when the step isn't such a one. Only an extrude that changes no other component's body can
+        be moved over; its sketch and targets are then stated in this part's own frame."""
+        if (share is None or ftype != "ExtrudeFeature" or self.read_only or self.component is None
+                or self.above is not None or self.key == share.owner or self.key in share.same_space
+                or share.unsure or set(share.changed) != {self.key}):
+            return None
+        mine = ", ".join(sorted(share.changed[self.key]))
+        lead = f"it stands in component {share.where} and changes {mine} of this part"
+        if share.gained:
+            raise features.Unsupported(f"{lead}, and it also makes a body in component "
+                                       f"{', '.join(sorted(share.gained))}")
+        if share.blind:
+            raise features.Unsupported(f"{lead}, and the bodies of component {', '.join(sorted(share.blind))} "
+                                       "can't be read, so it isn't known that it changes no other")
+        return SimpleNamespace(parentComponent=self.component, home_at=self._reached(entity, lead))
+
+    def _reached(self, entity, lead):
+        """The occurrence of this part's component that the step works through, when the component is
+        placed several times, else None."""
+        key = component_key(self.component)
+        try:
+            root = self.component.parentDesign.rootComponent
+            if key == component_key(root):
+                return None
+            placed = [o for o in items(root.allOccurrences) if component_key(o.component) == key]
+            if len(placed) == 1:
+                return None
+            contexts = {}
+            for body in items(getattr(entity, "participantBodies", None)):
+                if component_key(body.parentComponent) != key:
+                    continue
+                context = getattr(body, "assemblyContext", None)
+                contexts[None if context is None else occurrence_path(context)] = context
+        except (AttributeError, RuntimeError, ValueError):
+            raise features.Unsupported(f"{lead}, and the occurrences of this component can't be read") from None
+        if len(contexts) != 1 or None in contexts:
+            where = (f"reaches it through {len(contexts)} of its occurrences" if len(contexts) > 1
+                     else "Fusion doesn't say through which occurrence the step reaches it")
+            raise features.Unsupported(f"{lead}; the component is placed {len(placed)} times and "
+                                       + ("the step " if len(contexts) > 1 else "") + where)
+        return next(iter(contexts.values()))
+
+    def check_shared(self, share, tobj, ftype, moved=False):
         """Refuse a step that changes several parts' bodies when this part's share of it can't be
         taken out. Returns this part's key, for readers that pick this part's selections."""
         self.share_names = share.changed.get(self.key, set())
@@ -261,9 +307,11 @@ class StartShapes:
                                            "components can't be split between their parts")
             if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_CUTS:
                 raise features.Unsupported(f"{lead}, and this kind of step can't be split")
-            if ftype in _SHARED_CUTS and self.key not in share.same_space:
+            if ftype in _SHARED_CUTS and self.key not in share.same_space and not moved:
+                others = sorted(name for key, name in share.names.items() if key != self.key)
+                also = f"; it changes bodies of {', '.join(others)} too" if others and mine else ""
                 raise features.Unsupported(f"{lead}, and the two components don't stand at the same "
-                                           "place, so its sketch can't be carried over")
+                                           f"place, so its sketch can't be carried over{also}")
         return self.key if ftype in _SHARED_EDGES else None
 
     def changed_bodies(self):

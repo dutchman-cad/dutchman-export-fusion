@@ -87,7 +87,12 @@ The part is kept as its finished shape, with the reason, when:
 - The body is a surface, or its STEP file doesn't hold exactly one solid.
 - Two bodies have the same name, and only one of them comes from a step of the part.
 - The step works on a body of another component. A move or removal of only such
-  bodies is skipped instead, and a cut keeps the bodies of this part.
+  bodies is skipped instead, and a cut keeps the bodies of this part. A step of
+  another component that changes this part's bodies is exported here. That
+  includes an extrude from a component that stands elsewhere, when it changes no
+  other component's bodies: its sketch and target are moved into the part's own
+  frame by the placements at that step. A part placed several times is exported
+  once, and Fusion has to say through which placement the extrude reaches it.
 
 A linked design's timeline is never rolled, so there the part is refused.
 
