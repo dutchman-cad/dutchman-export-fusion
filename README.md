@@ -282,6 +282,13 @@ features.
 Single hems on full straight edges export to `sheet.hem`. Closed, open, rolled, teardrop,
 double, and partial hems retain named refusals. See [the hem derivation](docs/fusion-hem.md).
 
+A split by a sketch arc cuts along the arc's whole cylinder, as Fusion does. SolidCraft
+gets a surface from the arc, splits the body with that face, and removes the surface. It
+is exported when the two pieces prove that cut: one stands wholly inside the cylinder, and
+one wholly outside. Pieces with faces other than flat faces and round faces along the
+cylinder are refused by name. The script needs SolidCraft 0.62 or newer: 0.61 ignores
+which piece keeps the body's name.
+
 Split-face features currently stop with a named refusal identifying the splitting
 tool's Fusion type. Exact tool projection, extension, and target-face selection
 are not supported yet; the exporter does not approximate the split.

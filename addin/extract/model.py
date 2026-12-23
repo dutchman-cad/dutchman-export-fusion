@@ -442,6 +442,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.settle_shell(finished("the box of the shelled body"), entry)
                 if "_split_face" in entry:
                     features.settle_split_face(finished("the pieces it made"), entry)
+                if "_cylinder" in entry:
+                    features.settle_split_arc(finished("the pieces it made"), entry)
                 if "_scale" in entry:
                     features.settle_scale(finished("the bodies it scaled"), entry)
                 if "_draft" in entry:
