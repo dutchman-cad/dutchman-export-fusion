@@ -2357,8 +2357,9 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                             json!({"items": bodies, "visible": false}),
                         );
                         if known {
-                            // A copy's bodies are named after its id, which its command returns.
+                            // Which name a copy's body has is known once every part is.
                             hide["placement"] = json!(placement);
+                            hide["occurrence"] = json!(occurrence);
                         }
                         self.body_hides.push(hide);
                     }
@@ -2573,6 +2574,36 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
             builder
                 .warnings
                 .push(format!("Info: joint {}: {reason}; skipped", joint["name"]));
+        }
+    }
+    // SolidCraft names a copy's body after the body and the placement. When a part's name holds a
+    // slash, or another body has that name, it uses the placement's id, which the copy returns.
+    let bodies: HashSet<&String> = builder
+        .parts
+        .values()
+        .flat_map(|part| &part.named)
+        .collect();
+    let marked = |name: &str| name.contains("@occ[");
+    let by_id = builder
+        .definitions
+        .values()
+        .any(|part| part.contains('/') || marked(part.as_str()))
+        || bodies.iter().any(|body| marked(body.as_str()));
+    for hide in &mut builder.body_hides {
+        let Some(fields) = hide.as_object_mut() else {
+            continue;
+        };
+        let Some(occurrence) = fields.remove("occurrence") else {
+            continue;
+        };
+        let names: Vec<String> = arr_of(&fields["params"], "items")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|body| format!("{body} ({})", occurrence.as_str().unwrap_or("")))
+            .collect();
+        if !by_id && !names.iter().any(|name| bodies.contains(name)) {
+            fields["params"]["items"] = json!(names);
+            fields.remove("placement");
         }
     }
     let mut script = json!({"commands":builder.commands});

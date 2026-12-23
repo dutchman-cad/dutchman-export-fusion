@@ -2394,11 +2394,20 @@ fn placement_visibility_records_build_results_for_top_level_and_nested_parts() {
     model["assembly"]["occurrences"][1]["visible"] = json!(true);
     model["assembly"]["documents"]["block"]["bodies"][0]["visible"] = json!(false);
     let emitted = emit(&model).unwrap();
-    // Its body is hidden by the names the script gave it, and a copy's body by its placement.
+    // A copy's body is hidden by the name SolidCraft shows, so one build is enough.
+    assert!(emitted.script.get("occurrence_visibility").is_none());
+    let hides = visibility_commands(&emitted.script);
+    assert!(hides.iter().any(|hide| hide["params"]["items"][0]
+        .as_str()
+        .is_some_and(|name| name.ends_with(" (box:2)"))));
+
+    // With a slash in a part's name, SolidCraft names the bodies of copies after their placement.
+    model["assembly"]["documents"]["block"]["source"]["document"] = json!("1/4 box");
+    let emitted = emit(&model).unwrap();
     let visibility = &emitted.script["occurrence_visibility"];
     assert!(visibility["placements"].as_array().unwrap().is_empty());
     let hides = visibility["body_hides"].as_array().unwrap();
-    assert!(hides[0].get("placement").is_none());
+    assert!(hides.len() > 1 && hides[0].get("placement").is_none());
     for hide in &hides[1..] {
         let index = hide["placement"].as_u64().unwrap() as usize;
         assert_eq!(
@@ -2406,6 +2415,7 @@ fn placement_visibility_records_build_results_for_top_level_and_nested_parts() {
             "occurrence.copy"
         );
         assert_eq!(hide["params"]["items"], hides[0]["params"]["items"]);
+        assert!(hide.get("occurrence").is_none());
     }
     assert!(!visibility_commands(&emitted.script).is_empty());
 }
