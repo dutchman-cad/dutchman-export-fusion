@@ -525,9 +525,11 @@ def _seen(changed):
     return ", ".join(rows[:8]) + more
 
 
-def offset_faces(before, after, distance, picked):
+def offset_faces(before, after, distance, picked, made=None):
     """(body name, point) of each face that an offset by `distance` cm moved, the `picked` ones first.
-    `picked` holds (body name, face key) of the faces Fusion lists."""
+    `picked` holds (body name, face key) of the faces Fusion lists as picked. `made`, when given,
+    holds the same of the faces it lists for the result, as they are after the step; every face
+    that moved has to be one of them."""
     changed, matched = _changes(before, after)
     found, why = _offset_fit(changed, distance)
     if not found or abs(found[0] - distance) > 1e-5:
@@ -542,6 +544,14 @@ def offset_faces(before, after, distance, picked):
             raise Unsupported(f"a face it selects didn't move by its distance: {_seen(changed)}")
         chosen.append((name, index))
     _prove(before, after, changed, matched)
+    if made is not None:
+        unread = [name for name, _ in made if name not in after]
+        if unread:
+            raise Unsupported(f"Fusion lists a face of {unread[0]} for the step, which isn't a solid body, so "
+                              "it isn't compared")
+        listed = {(name, after[name].keys.get(key)) for name, key in made}
+        if any((name, matched[name][index]) not in listed for name, index in faces):
+            raise Unsupported(f"a face that moved isn't among the faces Fusion lists for the step: {_seen(changed)}")
     others = [where for where in faces if where not in chosen]
     return [(where[0], _mm(faces[where].a.point)) for where in chosen + others]
 
@@ -575,7 +585,7 @@ def extract_face_move(feature, tid, name, suppressed, ctx):
             "_face_move": (component, before)}
 
 
-def settle_face_move(entry, state):
+def settle_face_move(entry, state, feature=None):
     """Make `entry` the move that the step made, read with the marker just after it. Returns the
     names of the bodies it moved faces of."""
     component, before = state
@@ -593,12 +603,18 @@ def settle_face_move(entry, state):
         raise
     except Unsupported as why:
         raise Unsupported(f"{_PLAIN}it isn't a face move that can be worked out: {why}") from why
+    return fill_steps(entry, rows, len(before) > 1)
+
+
+def fill_steps(entry, rows, several):
+    """Make `entry` the steps of `rows`, which are (fields, body name). `several` says that the part
+    has more than one body, so each step names its own. Returns the bodies they move faces of."""
     steps = []
     for number, (row, body) in enumerate(rows, start=1):
         step = {"id": entry["id"] if number == 1 else f"{entry['id']}_{number}",
                 "name": entry["name"] if number == 1 else f"{entry['name']}_{number}",
                 "suppressed": False, **row}
-        if len(before) > 1:
+        if several:
             step["body"] = body
         steps.append(step)
     entry.clear()
