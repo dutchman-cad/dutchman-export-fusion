@@ -5295,7 +5295,7 @@ def _timeline_of(design):
     return extract_design(fakes.fake_app(), design)
 
 
-def _refusal(model):
+def _refused_step(model):
     """What the warnings say about steps that are kept as finished shape."""
     refused = [w for w in model["warnings"] if " skipped: " in w]
     assert len(refused) == 1, model["warnings"]
@@ -5360,7 +5360,7 @@ def test_a_step_sketch_without_a_proven_place_is_refused(change, why):
             _Occurrence(design, "Sketches:1", other, _moved_by(z=3), 1)]
     model = _timeline_of(design)
     assert not any(entry["kind"] in ("sketch", "extrude") for entry in model["timeline"])
-    assert re.search(why, _refusal(model)), _refusal(model)
+    assert re.search(why, _refused_step(model)), _refused_step(model)
 
 
 def test_a_step_sketch_of_another_component_in_a_linked_design_is_refused():
@@ -5421,14 +5421,14 @@ def test_a_carried_sketch_refuses_a_target_it_cannot_place(monkeypatch, target, 
     entity = (obj("BRepBody", name="Stop", parentComponent=other) if target == "body"
               else obj("ConstructionPlane", geometry=NS(origin=pt(0, 0, 5), normal=pt(0, 0, 1))))
     feature.extentDefinition = obj("ToEntityExtentDefinition", entity=entity, offset=fakes.param(0.0))
-    reason = _refusal(_timeline_of(design))
+    reason = _refused_step(_timeline_of(design))
     assert re.search(why, reason), reason
 
 
 def test_a_text_of_a_moved_component_is_refused():
     design, feature, sketch, _components = _sketch_beside(sketch_rows=_moved_by(z=2))
     feature.profile = obj("SketchText", parentSketch=sketch)
-    assert "a sketch text in another component (Sketches)" in _refusal(_timeline_of(design))
+    assert "a sketch text in another component (Sketches)" in _refused_step(_timeline_of(design))
 
 
 def _second_step(design, feature, sketch_rows):
@@ -5466,7 +5466,7 @@ def test_a_later_step_uses_the_carried_sketch_only_where_it_was(later, kinds):
         assert [row["kind"] for row in model["timeline"]] == kinds
         assert model["timeline"][2]["extent"]["distance_mm"] == pytest.approx(30)
     else:
-        reason = _refusal(model)
+        reason = _refused_step(model)
         assert reason.startswith("Step2: ") and "doesn't stand where it did for the earlier step" in reason
 
 
@@ -5507,7 +5507,7 @@ def test_a_revolve_of_a_carried_sketch_refuses_an_axis_line_of_another_sketch():
     design, feature, *_ = _revolve_beside()
     feature.axis = fakes.sketch_line((0, 0), (1, 0), "elsewhere")
     feature.axis.parentSketch = NS(parentComponent=NS(name="Axes"))
-    assert "a line of another sketch, in component Axes" in _refusal(_timeline_of(design))
+    assert "a line of another sketch, in component Axes" in _refused_step(_timeline_of(design))
 
 
 def test_a_revolve_of_a_carried_sketch_ends_at_a_vertex_of_another_component():
