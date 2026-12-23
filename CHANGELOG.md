@@ -44,6 +44,7 @@ All notable changes to this project are listed here.
 - Name the right sketch lines for a profile whose sides lie on one straight line. Fusion names the first of those lines for all of them, and SolidCraft then refused the extrude.
 - Keep stored bodies with very small faces, such as a rounding of 0.01 mm. Fusion states an accuracy of 0.01 mm in every file, which made SolidCraft drop those faces. The body then had no volume. The exporter now states 0.001 mm.
 - Say what is wrong when a feature lost its sketch profile, face, or body in Fusion itself. The step comes over as a finished shape. The note now gives Fusion's own warning. With it you can repair the feature and export again.
+- Notice a part that is turned about its own center. The check compared volume, area, and center of mass, which such a turn doesn't change; it now also compares where each body reaches.
 - Hide each copy of a part by the name SolidCraft gives its body. A wrong name left every hidden part of the design visible.
 - Name hidden bodies of repeated parts the way SolidCraft does. A wrong name stopped the build. A large assembly with hidden parts also builds in seconds now, not minutes, and a part that can't be hidden is shown instead of losing the design.
 - Keep every body of a large assembly. A part whose steps are refused or left incomplete now comes over as its stored shape, with one warning, and the new `complete` command also switches the parts that `validate` finds wrong. `emit --stored` does it for parts you name.

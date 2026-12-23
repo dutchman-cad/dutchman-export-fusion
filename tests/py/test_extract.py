@@ -69,6 +69,14 @@ def test_parameters_and_bodies_are_in_millimeters():
     assert math.isclose(body["volume_mm3"], 12000.0)
     assert math.isclose(body["area_mm2"], 3800.0)
     assert body["center_of_mass_mm"] == [20.0, 15.0, 5.0]
+    assert "bounds_mm" not in body
+
+
+def test_a_body_records_where_it_reaches():
+    design, _ = box_design()
+    design.allComponents[0].bRepBodies[0].boundingBox = NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1))
+    body = extract_design(fakes.fake_app(), design)["bodies"][0]
+    assert body["bounds_mm"] == [[0.0, 0.0, 0.0], [40.0, 30.0, 10.0]]
 
 
 def _look(name, **values):

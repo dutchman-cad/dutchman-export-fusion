@@ -9,6 +9,11 @@ use std::process::Command;
 /// Relative tolerance for volume, area and center of mass.
 pub const TOLERANCE: f64 = 1e-4;
 
+/// How far a body may reach out of its box in Fusion: a part of its size, or this many mm.
+/// The two programs measure the box of a curved body a little differently.
+const BOX_TOLERANCE: f64 = 1e-3;
+const BOX_TOLERANCE_MM: f64 = 0.1;
+
 pub struct Report {
     pub ok: bool,
     pub json: Value,
@@ -66,6 +71,27 @@ fn compose(a: &[f64; 12], b: &[f64; 12]) -> [f64; 12] {
     m
 }
 
+/// A box as `[min, max]`.
+fn bounds(v: Option<&Value>) -> Option<[[f64; 3]; 2]> {
+    let corners = v?.as_array()?;
+    Some([vec3(corners.first())?, vec3(corners.get(1))?])
+}
+
+/// The box around a box after placing it. It holds the body, and at right angles fits it.
+fn placed_bounds(own: [[f64; 3]; 2], world: &[f64; 12]) -> [[f64; 3]; 2] {
+    let mut placed = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for corner in 0..8 {
+        let p: Vec<f64> = (0..3).map(|k| own[(corner >> k) & 1][k]).collect();
+        for k in 0..3 {
+            let r = 4 * k;
+            let at = world[r] * p[0] + world[r + 1] * p[1] + world[r + 2] * p[2] + world[r + 3];
+            placed[0][k] = placed[0][k].min(at);
+            placed[1][k] = placed[1][k].max(at);
+        }
+    }
+    placed
+}
+
 /// Add the bodies of every placed part, each at its place in the assembly.
 fn placed_bodies(
     occurrences: &[Value],
@@ -93,6 +119,9 @@ fn placed_bodies(
                         world[r] * c[0] + world[r + 1] * c[1] + world[r + 2] * c[2] + world[r + 3]
                     };
                     body["center_of_mass_mm"] = json!([at(0), at(4), at(8)]);
+                }
+                if let Some(own) = bounds(body.get("bounds_mm")) {
+                    body["bounds_mm"] = json!(placed_bounds(own, &world));
                 }
                 out.push(body);
             }
@@ -319,7 +348,26 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             body_ok = false;
             problems.push(format!("body {name}: center of mass missing"));
         }
-        if !body_ok {
+        let mass_ok = body_ok;
+        // A part turned about its own center keeps all the numbers above, but not its box.
+        let built = bounds(Some(&json!([
+            a.pointer("/bbox/min"),
+            a.pointer("/bbox/max")
+        ])));
+        if let (Some(place), Some(built)) = (bounds(e.get("bounds_mm")), built) {
+            let outside = (0..3)
+                .map(|k| (place[0][k] - built[0][k]).max(built[1][k] - place[1][k]))
+                .fold(0.0, f64::max);
+            let fits = outside <= (bbox_diagonal(a) * BOX_TOLERANCE).max(BOX_TOLERANCE_MM);
+            if !fits {
+                problems.push(format!(
+                    "body {name}: reaches {outside:.2} mm out of its place in Fusion"
+                ));
+            }
+            body_ok &= fits;
+            entry["bounds_mm"] = json!({"expected": place, "actual": built, "outside_mm": outside});
+        }
+        if !mass_ok {
             problems.push(format!("body {name}: mass properties differ from Fusion (tolerance {TOLERANCE}); see body comparison"));
         }
         if let (false, Some(part)) = (body_ok, part) {
@@ -619,6 +667,31 @@ mod tests {
             {"command": "solid.mirror", "params": {}},
         ]});
         assert_eq!(part_of_step(&model, &script, 2), Some("c1"));
+    }
+
+    #[test]
+    fn a_part_turned_about_its_own_center_is_noticed() {
+        // A quarter turn about Z through (20, 15): the center stays, the 40 x 30 box doesn't.
+        let mut model = assembly(json!([0, -1, 0, -65, 1, 0, 0, -5, 0, 0, 1, 0]));
+        model["assembly"]["documents"]["c1"]["bodies"][0]["bounds_mm"] =
+            json!([[0.0, 0.0, 0.0], [40.0, 30.0, 10.0]]);
+        let body = |min: [f64; 3], max: [f64; 3]| {
+            let center: Vec<f64> = (0..3).map(|k| (min[k] + max[k]) / 2.0).collect();
+            json!({"volume_mm3": 12000.0, "area_mm2": 3800.0, "center_of_mass": center,
+                "bbox": {"min": min, "max": max}})
+        };
+        let first = body([0.0, 0.0, 0.0], [40.0, 30.0, 10.0]);
+        let turned = json!({"bodies": [first, body([5.0, -5.0, 0.0], [35.0, 35.0, 10.0])]});
+        let report = compare(&model, &turned);
+        assert!(report.ok, "{}", report.json);
+        let unturned = json!({"bodies": [first, body([0.0, 0.0, 0.0], [40.0, 30.0, 10.0])]});
+        let report = compare(&model, &unturned);
+        assert_eq!(report.json["bodies"][0]["ok"], json!(true));
+        assert_eq!(report.json["bodies"][1]["ok"], json!(false));
+        assert_eq!(
+            report.json["bodies"][1]["bounds_mm"]["outside_mm"],
+            json!(5.0)
+        );
     }
 
     #[test]
