@@ -10,6 +10,7 @@ All notable changes to this project are listed here.
 - Fix Split Body by a flat face that isn't extended, which was written as a whole plane, and export a split whose pieces can't be told apart by their boxes, such as one along a slanted plane.
 - Export Split Body when its tool is a round face, a surface body, or an extended straight sketch line, and a split of two or more solid bodies at once, which becomes one split for each. A solid body as the tool stays refused.
 - Keep an extrude editable when it stands in one component and cuts or joins a body of a component that's moved or turned, or placed several times. It's exported with that part, with its sketch moved into the part's own frame. The part was kept as finished shape.
+- Give each body its own color when several appearances of a design were copied from the same one in Fusion's library. All of them got the color of the first one that was read, so most of an assembly could arrive in one color.
 - Keep the colors of single faces, such as the white glass of a display on a dark body. A note said that they were lost, and now only names the ones that are. A body with one appearance set on every face gets that color.
 - Remove the copy of a face that a Thicken is built from. It stayed in the design as an extra surface.
 - Compare surface bodies with Fusion, by their count, area, and box. The model now lists them, and a part of surfaces alone has a finished shape to fall back on. A design of surfaces alone was reported as not checked, and a wrong surface beside solids wasn't noticed.

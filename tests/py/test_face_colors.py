@@ -222,3 +222,13 @@ def test_all_faces_but_one_in_the_look_of_the_material_are_listed():
     assert row["color"] == [200, 0, 0]
     [entry] = row["face_colors"]
     assert entry["color"] == [40, 40, 40] and len(entry["points_mm"]) == 9
+
+
+def test_copies_of_one_library_appearance_keep_their_own_colors():
+    # Fusion keeps the ID of a library appearance in every copy of it.
+    copies = [paint("Paint (1)", (255, 128, 64)), paint("Paint (2)", (48, 59, 150), transparency=0.7)]
+    for look in copies:
+        look.id = "Prism-001"
+    colors, opacities = {}, {}
+    assert [appearance._appearance_color(look, colors) for look in copies] == [(255, 128, 64), (48, 59, 150)]
+    assert [appearance._appearance_opacity(look, opacities) for look in copies] == [1.0, pytest.approx(0.3)]
