@@ -55,6 +55,24 @@ def listed(collection):
     return [collection.item(i) for i in range(collection.count)]
 
 
+def from_panel(collection, unread, where):
+    """The files or folders of a folder in the data panel. Fusion fills these lists while they are read, and can fail
+    at one of them: it is asked again, and then named in `unread` instead of ending the job."""
+    found = []
+    for i in range(collection.count):
+        for wait in (0, 1, 3):
+            time.sleep(wait)
+            adsk.doEvents()
+            try:
+                found.append(collection.item(i))
+                break
+            except RuntimeError as e:
+                why = _said(e)
+        else:
+            unread.append("number %d in the folder %s: %s" % (i + 1, where, why))
+    return found
+
+
 @contextlib.contextmanager
 def exporter(folder):
     """The installed exporter, loaded from its folder for this job only.
@@ -328,16 +346,18 @@ def _file(runner, given):
     return key, "%d-%d" % (state.st_mtime, state.st_size), os.path.splitext(os.path.basename(path))[0], open_it
 
 
-def _from_project(runner, name):
+def _from_project(runner, name, unread=None):
+    unread = [] if unread is None else unread
     projects = [p for p in listed(runner.app.data.dataProjects) if p.name == name]
     if len(projects) != 1:
         raise Refused("%d projects have this name" % len(projects))
 
     def of(folder):
-        for each in listed(folder.dataFiles):
+        where = folder.name
+        for each in from_panel(folder.dataFiles, unread, where):
             if (each.fileExtension or "").lower() == "f3d":
                 yield each
-        for below in listed(folder.dataFolders):
+        for below in from_panel(folder.dataFolders, unread, where):
             yield from of(below)
 
     for each in of(projects[0].rootFolder):
@@ -467,11 +487,15 @@ def _export(runner, job, answer):
     for name in ("exported", "skipped", "failed"):
         answer.setdefault(name, 0)
     active = runner.app.activeDocument
+    unread = []
     found = {"folder": lambda: _from_folder(runner, job["folder"]),
-             "project": lambda: _from_project(runner, job["project"]),
+             "project": lambda: _from_project(runner, job["project"], unread),
              "open": lambda: _open_now(runner)}[ways[0]]()
+    found = list(found)
+    if unread:  # designs that Fusion's data panel didn't give
+        answer["unread"] = unread
     with exporter(runner.exporter) as tools:
-        for key, version, name, open_it in list(found):
+        for key, version, name, open_it in found:
             if answer["exported"] + answer["failed"] >= count:
                 break
             if key in done:

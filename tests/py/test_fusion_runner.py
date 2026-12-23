@@ -127,6 +127,27 @@ def test_an_export_answers_for_each_design_and_leaves_out_what_is_there(fusion):
     assert fusion.ask("e4", action="export", folder="sub", again=True)["exported"] == 1
 
 
+def test_a_file_that_the_data_panel_does_not_give_is_named(fusion, monkeypatch):
+    monkeypatch.setattr(fusion.module.time, "sleep", lambda seconds: None)
+
+    class Panel(Items):
+        late = 1
+
+        def item(self, i):
+            if self[i] is None or (self[i].name == "late" and self.late):
+                self.late = self.late and self[i] is None
+                raise RuntimeError("2 : InternalValidationError : item")
+            return self[i]
+    files = [types.SimpleNamespace(id=name, name=name, versionNumber=1, fileExtension="f3d") for name in ("a", "late", "b")]
+    top = Data("top", folders=[Data("sub")])
+    top.dataFolders[0].dataFiles = Panel([files[0], None, files[1], files[2]])
+    fusion.app.data = types.SimpleNamespace(dataProjects=Items([types.SimpleNamespace(name="P", rootFolder=top)]))
+    fusion.app.documents.open = lambda each: fusion.app.importManager.importToNewDocument(each.name)
+    got = fusion.ask("e", action="export", project="P")
+    assert (got["state"], got["exported"]) == ("done", 3)
+    assert got["unread"] == ["number 2 in the folder sub: 2 : InternalValidationError : item"]
+
+
 def test_a_count_limit_ends_the_job(fusion):
     for name in "abc":
         (fusion.source / (name + ".f3d")).write_text("x")
