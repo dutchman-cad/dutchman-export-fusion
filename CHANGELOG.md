@@ -9,6 +9,7 @@ All notable changes to this project are listed here.
 - Keep the color of a body when its shape is exported as stored geometry.
 - Leave out a surface body that SolidCraft can't read, by name. One of them stopped the whole design.
 - Hide a part where the assembly hides it, also when its own design shows it.
+- Hide each copy of a part by the name SolidCraft gives its body. A wrong name left every hidden part of the design visible.
 - Name hidden bodies of repeated parts the way SolidCraft does. A wrong name stopped the build. A large assembly with hidden parts also builds in seconds now, not minutes, and a part that can't be hidden is shown instead of losing the design.
 - Keep every body of a large assembly. A part whose steps are refused or left incomplete now comes over as its stored shape, with one warning, and the new `complete` command also switches the parts that `validate` finds wrong. `emit --stored` does it for parts you name.
 - Export patterns whose direction or axis can't be read, and symmetric patterns with an even count, when every instance proves where they run. Patterns that stay out now say what is missing.
