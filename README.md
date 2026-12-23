@@ -147,6 +147,7 @@ Read from the timeline, in order:
   Distance-based two-sided extrudes preserve each side's taper,
   including an explicitly zero second taper. Independent tapers on two through-all sides
   are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
+  Sketch text exports as its outline curves.
 - **Revolve**: profile, a sketch line as the axis, angle.
 - **Fillet**: constant radius, or a variable radius along one open edge, edges referenced by a point on
   each edge. Several constant sets stay one step. When a set has a variable radius, each set becomes a
@@ -161,7 +162,7 @@ Read from the timeline, in order:
   equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
   degrees) are refused by name. So is a selection without edges, or one that holds something else;
   the reason names what it holds.
-- **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
+- **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points, a point, an edge, or the center of a circular edge. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
   Holes that reach a planar target at different depths become one step per depth (shallowest first). A pattern
   or mirror repeats every step; one is refused when a step it repeats has several holes. These are refused by name:
   an offset from the target, a target that isn't a plane square to the hole, a hole that doesn't start before its
@@ -227,8 +228,15 @@ Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
 arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
 control-point splines, ellipses, elliptical arcs, and conics export through exact
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, unsupported
-rational degrees, construction splines, and text receive named profile refusals.
+rational degrees, and construction splines receive named profile refusals.
 See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, and validation limits.
+
+An extrude of sketch text exports the outlines Fusion made for its letters, with their holes, in a
+sketch of their own. The shape doesn't depend on the fonts of the computer that opens it, but the
+text can't be edited as text; the sketch's name keeps the words, and the export report says so.
+Several texts, and texts beside a sketch profile, work in one extrude. These are refused by name:
+outlines that touch, cross, or aren't closed, a text that lies on the material of another text or
+profile of the same extrude, a thin extrude of a text, and text in any feature other than an extrude.
 
 ## Fusion threads
 

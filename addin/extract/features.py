@@ -46,6 +46,10 @@ def _target_point(definition):
 def _profile_samples(profile):
     """Points strictly inside the profile, in its own axes: the centroid, then a grid, nearest first."""
     from types import SimpleNamespace
+    if type_name(profile) == "SketchText":
+        from .text import interior_points
+        yield from interior_points(profile)
+        return
     center = profile.areaProperties().centroid
     if type_name(profile) == "BRepFace":
         origin, x, y, _normal = _profile_frame(profile)
@@ -693,6 +697,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
         thin = {"thickness_mm": thickness, "side": "center"}
     face_sketch = None
+    texts = []
     profiles = items(feature.profile)
     if any(type_name(p) == "BRepFace" for p in profiles):
         if any(type_name(p) != "BRepFace" for p in profiles):
@@ -735,6 +740,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 loop["curves"] = [aliases.get(c, c) for c in loop["curves"]]
         sketch_id = face_sketch["id"]
         ctx.warn("Extrude profile captured from a model face")
+    elif any(type_name(p) == "SketchText" for p in profiles):
+        if thin:
+            raise Unsupported("thin extrude of a sketch text: where its walls lie is unverified")
+        from .text import text_profiles
+        face_sketch, refs, texts = text_profiles(profiles, tid, name, ctx, _profile_refs)
+        sketch_id = face_sketch["id"]
     else:
         sketch_id, refs = _profile_refs(profiles, ctx)
     operation = _operation(feature, ctx, name)
@@ -888,6 +899,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             "SolidCraft 0.61 (through_all2 does not support taper2)"
         )
 
+    for words in texts:
+        ctx.warn(f"Info: {name}: text {words} is exported as its outline curves; it keeps its shape "
+                 "but can't be edited as text")
     return {
         "id": tid, "name": name, "kind": "extrude", "suppressed": suppressed,
         "sketch": sketch_id, "profiles": refs, "operation": operation,
@@ -1238,6 +1252,40 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     }
 
 
+def _named_edge(definition):
+    """The one edge a position definition names, or None. Fusion's proxies list their properties,
+    so the edge is found by what it is."""
+    edges = []
+    for key in dir(definition):
+        if key.startswith("_"):
+            continue
+        try:
+            value = getattr(definition, key)
+        except (AttributeError, RuntimeError, TypeError):
+            continue
+        if type_name(value) == "BRepEdge" and not any(_same_entity(value, edge) for edge in edges):
+            edges.append(value)
+    return edges[0] if len(edges) == 1 else None
+
+
+def _check_hole_at_center(definition, position, direction, refuse):
+    """Fusion's evaluated position of a hole placed at center must be on the axis of the circular
+    edge that its definition names."""
+    edge = _named_edge(definition)
+    if edge is None:
+        refuse("its definition doesn't name one edge")
+    circle = getattr(edge, "geometry", None)
+    if type_name(circle) not in ("Circle3D", "Arc3D"):
+        refuse(f"the edge it names is {type_name(circle) or 'of an unreadable shape'}, not circular")
+    normal = geometry.normalize(units.vector3(circle.normal))
+    if abs(geometry.dot(normal, direction)) < 1 - 1e-9:
+        refuse("the hole doesn't run along the axis of the circular edge it names")
+    offset = _sub(position, units.point3_mm(circle.center))
+    across = _sub(offset, [geometry.dot(offset, direction) * v for v in direction])
+    if math.hypot(*across) > 1e-3:
+        refuse("the hole's position isn't at the center of the circular edge it names")
+
+
 def extract_hole(feature, tid, name, suppressed, ctx):
     hole_type = _HOLE_TYPES.get(int(feature.holeType))
     if hole_type is None:
@@ -1246,7 +1294,8 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     placement = type_name(pos_def)
     sketch_placements = ("SketchPointHolePositionDefinition", "SketchPointsHolePositionDefinition")
     if placement not in (*sketch_placements, "PointHolePositionDefinition",
-                         "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition"):
+                         "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition",
+                         "AtCenterHolePositionDefinition"):
         raise Unsupported(f"HoleFeature {name}: placement {placement}")
     positions, direction = [], None
     if placement not in sketch_placements:
@@ -1256,6 +1305,12 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             raise Unsupported(f"HoleFeature {name}: {placement} has no evaluated position/direction")
         positions = [units.point3_mm(center)]
         direction = geometry.normalize(units.vector3(vector))
+        if placement == "AtCenterHolePositionDefinition":
+            def refuse(why):
+                raise Unsupported(f"HoleFeature {name}: placement {placement}: {why}")
+            if suppressed or getattr(ctx, "read_only", False):
+                refuse("its edge can only be read just before the step, and the timeline isn't there")
+            _check_hole_at_center(pos_def, positions[0], direction, refuse)
     sketch_points = items(getattr(pos_def, "sketchPoints", None))
     if placement == "SketchPointHolePositionDefinition":
         point = getattr(pos_def, "sketchPoint", None)
@@ -1858,20 +1913,95 @@ def _chamfer_face_edges(edge_set, selections):
     return edges
 
 
-def extract_chamfer(feature, tid, name, suppressed, ctx):
-    sets = items(getattr(feature, "edgeSets", None))
-    if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
-        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
-    edge_set = sets[0]
+def _box_gap(a, b):
+    """A lower bound, in cm, of the distance between two edges: the distance between their boxes."""
+    low_a, high_a = units.vector3(a.minPoint), units.vector3(a.maxPoint)
+    low_b, high_b = units.vector3(b.minPoint), units.vector3(b.maxPoint)
+    return math.hypot(*(max(low_b[i] - high_a[i], low_a[i] - high_b[i], 0.0) for i in range(3)))
+
+
+def _chamfer_edge(edge):
+    """An edge's ends and box. A chamfer of distance d changes nothing farther than d from its edge
+    only when the edge is a full circle, or a straight line that ends square on flat faces."""
+    vertices = [edge.startVertex, edge.endVertex]
+    ends = [units.vector3(v.geometry) for v in vertices]
+    curve = type_name(edge.geometry)
+    if geometry.close(ends[0], ends[1], 1e-7):
+        if curve != "Circle3D":
+            raise Unsupported(f"a closed {curve} edge")
+    elif curve != "Line3D":
+        raise Unsupported(f"an open {curve} edge")
+    else:
+        along = geometry.normalize([b - a for a, b in zip(*ends)])
+        sides = items(edge.faces)
+        for vertex in vertices:
+            for face in items(vertex.faces):
+                if any(_same_entity(face, side) for side in sides):
+                    continue
+                if type_name(face.geometry) != "Plane" or abs(geometry.dot(
+                        geometry.normalize(units.vector3(face.geometry.normal)), along)) < 1 - 1e-9:
+                    raise Unsupported("an edge that doesn't end square on a flat face")
+    return ends, edge.boundingBox
+
+
+def _split_chamfer_sets(feature, sets, entry, ctx):
+    """Several equal-distance sets as one step each. Fusion makes them together, so this needs
+    proof from the edges that no chamfer changes an edge of another set."""
+    steps, made = [], []
+    for number, edge_set in enumerate(sets, 1):
+        label = f"chamfer set {number}"
+        distance = param_value(getattr(edge_set, "distance", None))
+        if distance is None or not distance > 0:
+            raise Unsupported(f"{label}: chamfer distance must be positive")
+        edges = _chamfer_set_edges(edge_set, label)
+        chain = _fillet_set_edges(edge_set, feature, label)
+        if len(chain) != len(edges):
+            raise Unsupported(f"{label}: its tangent chain has edges that the set doesn't list, "
+                              "so the sets can't be made one by one")
+        try:
+            shapes = [_chamfer_edge(edge) for edge in edges]
+        except (AttributeError, RuntimeError, TypeError) as exc:
+            raise Unsupported(f"{label}: its edges can't be read, so the sets can't be made one by one") from exc
+        except Unsupported as why:
+            raise Unsupported(f"{label} has {why}, so it isn't proven that it leaves the other sets' "
+                              "edges unchanged") from None
+        for other, (width, known) in enumerate(made, 1):
+            for ends, box in shapes:
+                for others, their_box in known:
+                    if any(geometry.close(a, b, 1e-6) for a in ends for b in others):
+                        raise Unsupported(f"chamfer edge sets {other} and {number} share a vertex; "
+                                          "their corner depends on both being made together")
+                    if not _box_gap(box, their_box) > width + distance + 1e-6:
+                        raise Unsupported(f"chamfer edge sets {other} and {number} are too close together "
+                                          "to prove that neither changes an edge of the other")
+        made.append((distance, shapes))
+        steps.append((f"s{number}", {"distance_mm": units.cm_to_mm(distance),
+                                     "edges": [units.point3_mm(e.pointOnEdge) for e in edges]}))
+    return _split_steps(entry, steps, ctx)
+
+
+def _chamfer_set_edges(edge_set, label):
     edges = items(getattr(edge_set, "edges", None))
     if not edges:
-        raise Unsupported("chamfer requires explicit edge selections; Fusion gave none")
+        raise Unsupported(f"{label} requires explicit edge selections; Fusion gave none")
     edges = _chamfer_face_edges(edge_set, edges)
     if not edges:
-        raise Unsupported("chamfer requires explicit edge selections; its faces have no edge to cut")
+        raise Unsupported(f"{label} requires explicit edge selections; its faces have no edge to cut")
     others = sorted({type_name(e) or "unknown" for e in edges if type_name(e) != "BRepEdge"})
     if others:
-        raise Unsupported("chamfer requires explicit edge selections; it also selects " + ", ".join(others))
+        raise Unsupported(f"{label} requires explicit edge selections; it also selects " + ", ".join(others))
+    return edges
+
+
+def extract_chamfer(feature, tid, name, suppressed, ctx):
+    sets = items(getattr(feature, "edgeSets", None))
+    if len(sets) > 1 and all(type_name(es) == "EqualDistanceChamferEdgeSet" for es in sets):
+        return _split_chamfer_sets(feature, sets,
+                                   {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)
+    if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
+        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one edge set, or several equal-distance sets; asymmetric reference-face ordering is unsupported")
+    edge_set = sets[0]
+    edges = _chamfer_set_edges(edge_set, "chamfer")
     options = {}
     kind = type_name(edge_set)
     if kind != "EqualDistanceChamferEdgeSet":
@@ -2233,7 +2363,8 @@ def settle_pattern(feature, entry, check):
         shown = False
     if shown:
         candidates = check['measure'](placed) if 'measure' in check else check['candidates']
-        fits = [c for c in candidates if _same_placements(placed, c[1])]
+        times = sorted({1, check.get('repeats', 1)})
+        fits = [c for c in candidates if any(_same_placements(placed, c[1] * n) for n in times)]
     if fits is None and check['needs_proof'] and check.get('seed'):
         try:
             found = [face for e in elements for face in _pattern_faces(e.faces)]
@@ -2268,6 +2399,8 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
         raise Unsupported('rectangular pattern unknown distance mode')
     counts = [_pattern_count(getattr(feature, 'quantity' + suffix, 1)) for suffix in ('One', 'Two')]
     stated, symmetric, unread = True, '', []
+    # How often Fusion's instances repeat each place: more than once after a direction of no length.
+    repeats = 1
     # Per direction: its unit vector, or None when only the instances can show it, the lengths its
     # step can have in cm, and a function that gives the ways to run along a vector. A way is the
     # parameters of each pattern it takes, and its offsets in cm.
@@ -2288,6 +2421,11 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
             raise Unsupported('rectangular pattern missing distance ' + suffix)
         if not math.isfinite(distance):
             raise Unsupported('rectangular pattern non-finite distance ' + suffix)
+        if axis is None and suffix == 'Two' and distance == 0 and _adds_nothing_twice(feature, seeds):
+            # Its instances lie on those of direction One, and a second join or cut in one place
+            # changes nothing.
+            repeats = count
+            continue
         if axis is None:
             if count == 1:
                 raise Unsupported(f'direction {suffix}: {why}, and the pattern has only one instance to show it')
@@ -2318,9 +2456,22 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
         entry['_pattern'] = _measured_check(
             params, candidates, '; '.join(unread),
             "the pattern's instances don't show it, because they aren't moved in straight, even rows by its distance")
+        entry['_pattern']['repeats'] = repeats
         return entry
     check = _pattern_check(feature, params, candidates(), stated, symmetric=symmetric, of_faces=bool(seeds))
+    check['repeats'] = repeats
+    if repeats > 1:
+        check['misfit'] = ("the pattern's instances don't show that direction Two, of distance zero, adds "
+                           "nothing to direction One")
     return {**entry, 'parameters': check['candidates'][0][0][0], '_pattern': check}
+
+
+def _adds_nothing_twice(feature, seeds):
+    """Whether a second instance in the same place changes nothing: every repeated feature only
+    joins or cuts."""
+    entities = list(seeds) or items(getattr(feature, 'inputEntities', None))
+    return all(type_name(e) == 'HoleFeature' or type_name(e).endswith('Feature')
+               and getattr(e, 'operation', None) in (0, 1) for e in entities)
 
 
 def _pattern_ways(index, count, distance, distance_type, symmetric):
@@ -2543,10 +2694,51 @@ def extract_copy_body(feature, tid, name, suppressed, ctx):
                           "may have changed since the step")
     sources = items(getattr(feature, "sourceBody", None))
     copies = items(getattr(feature, "bodies", None))
-    if len(sources) != 1 or len(copies) != 1:
-        raise Unsupported(f"one source body and one new body are required, but Fusion gives "
+    if len(sources) != len(copies) or not sources:
+        raise Unsupported(f"one new body for each source body is required, but Fusion gives "
                           f"{len(sources)} and {len(copies)}")
-    source, copied = sources[0], copies[0]
+    if len(sources) == 1:
+        return _copy_one(feature, sources[0], copies[0], tid, name, suppressed, ctx)
+    steps = [(f"s{n}", _copy_one(feature, source, copied, tid, f"{name}_s{n}", suppressed, ctx))
+             for n, (source, copied) in enumerate(_pair_copies(sources, copies), 1)]
+    fields = [(suffix, {key: value for key, value in step.items() if key not in ("id", "name")})
+              for suffix, step in steps]
+    return _split_steps({"id": tid, "name": name}, fields, ctx)
+
+
+def _copy_shape(body):
+    """What must agree between a body and its copy in place: faces, volume, area, center of mass,
+    and box."""
+    from .bodies import _properties
+    try:
+        properties, box = _properties(body), body.boundingBox
+        return (len(items(body.faces)), float(properties.volume), float(properties.area),
+                [*units.point3_mm(properties.centerOfMass), *units.point3_mm(box.minPoint),
+                 *units.point3_mm(box.maxPoint)])
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        raise Unsupported("the geometry of a source or new body can't be read, "
+                          "so they can't be paired") from exc
+
+
+def _pair_copies(sources, copies):
+    """Each source with its copy, when the geometry allows only one pairing."""
+    shapes = [_copy_shape(body) for body in sources]
+    pairs, taken = [], set()
+    for copied in copies:
+        faces, volume, area, places = _copy_shape(copied)
+        fits = [i for i, (f, v, a, at) in enumerate(shapes)
+                if f == faces and math.isclose(v, volume, rel_tol=1e-6) and math.isclose(a, area, rel_tol=1e-6)
+                and all(abs(x - y) <= 1e-3 for x, y in zip(at, places))]
+        if len(fits) != 1 or fits[0] in taken:
+            raise Unsupported(f"geometry doesn't tell which source body {getattr(copied, 'name', '')} copies"
+                              if fits else
+                              f"no source body has the geometry of {getattr(copied, 'name', '')}")
+        taken.add(fits[0])
+        pairs.append((sources[fits[0]], copied))
+    return pairs
+
+
+def _copy_one(feature, source, copied, tid, name, suppressed, ctx):
     if any(type_name(b) != "BRepBody" or getattr(b, "isSolid", None) is not True for b in (source, copied)):
         raise Unsupported("only solid bodies are supported")
     if not getattr(source, "name", None) or not getattr(copied, "name", None):

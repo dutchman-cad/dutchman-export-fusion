@@ -4154,3 +4154,106 @@ def test_chamfer_of_a_face_exports_the_edges_it_had():
 def test_unproven_face_chamfer_is_refused(changes, reason):
     reasons = [row.get("reason", "") for row in _face_chamfer(**changes)["timeline"]]
     assert any(reason in text for text in reasons), reasons
+
+
+def _chamfer_box_edge(start, end, end_normal=None):
+    """A straight edge of a block, in cm, with a flat face square to it at each end."""
+    along = [b - a for a, b in zip(start, end)]
+    length = math.sqrt(sum(v * v for v in along))
+    normal = end_normal or [v / length for v in along]
+    sides = [obj('BRepFace', token=f'side{start}{end}{i}') for i in range(2)]
+
+    def vertex(at):
+        cap = obj('BRepFace', token=f'cap{at}{normal}', geometry=obj('Plane', normal=fakes.pt(*normal)))
+        return NS(geometry=fakes.pt(*at), faces=sides + [cap])
+    return obj('BRepEdge', startVertex=vertex(start), endVertex=vertex(end), faces=sides,
+               geometry=obj('Line3D'), tangentiallyConnectedEdges=[],
+               pointOnEdge=fakes.pt(*[(a + b) / 2 for a, b in zip(start, end)]),
+               boundingBox=NS(minPoint=fakes.pt(*map(min, start, end)), maxPoint=fakes.pt(*map(max, start, end))))
+
+
+def _two_set_chamfer(second, first_distance=.2, second_distance=.3):
+    first = _chamfer_box_edge((0, 0, 1), (4, 0, 1))
+    sets = [obj('EqualDistanceChamferEdgeSet', edges=[edge], distance=fakes.param(value))
+            for edge, value in ((first, first_distance), (second, second_distance))]
+    return obj('ChamferFeature', edgeSets=sets)
+
+
+def test_chamfer_sets_that_leave_each_other_alone_become_one_step_each():
+    feature = _two_set_chamfer(_chamfer_box_edge((0, 3, 1), (4, 3, 1)))
+    model = extract_design(fakes.fake_app(), fakes.fake_design([fakes.timeline_object(feature, 'Chamfer1')]))
+    first, second = model['timeline']
+    assert (first['name'], first['distance_mm'], first['edges']) == ('Chamfer1_s1', 2, [[20, 0, 10]])
+    assert (second['name'], second['distance_mm'], second['edges']) == ('Chamfer1_s2', 3, [[20, 30, 10]])
+    assert first['id'] != second['id'] and first['kind'] == second['kind'] == 'chamfer'
+
+
+@pytest.mark.parametrize('second,reason', [
+    (_chamfer_box_edge((4, 0, 1), (4, 3, 1)), 'share a vertex'),
+    # 4 mm apart, and the two chamfers are 2 and 3 mm wide.
+    (_chamfer_box_edge((0, .4, 1), (4, .4, 1)), 'too close together'),
+    (_chamfer_box_edge((0, 3, 1), (4, 3, 1), end_normal=(.6, .8, 0)), "doesn't end square"),
+])
+def test_chamfer_sets_that_may_change_each_other_stay_out(second, reason):
+    model = extract_design(fakes.fake_app(), fakes.fake_design(
+        [fakes.timeline_object(_two_set_chamfer(second), 'Chamfer1')]))
+    [entry] = model['timeline']
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+def _two_body_paste(second_copy_x=8.0, second_source_x=8.0, second_copy_volume=6.0):
+    """Two bodies made by the extrude, both pasted in place in one step."""
+    design, _ = box_design()
+    component = design.allComponents[0]
+
+    def body(name, x, volume=12.0):
+        return obj("BRepBody", name=name, isSolid=True, faces=[NS()] * 6, parentComponent=component,
+                   physicalProperties=NS(volume=volume, area=38.0, centerOfMass=pt(x, 1.5, 0.5)),
+                   boundingBox=NS(minPoint=pt(x - 2, 0, 0), maxPoint=pt(x + 2, 3, 1)))
+    sources = [body("Body1", 2.0), body("Body2", second_source_x, 6.0)]
+    # Listed the other way around: only their geometry pairs them.
+    copies = [body("Body4", second_copy_x, second_copy_volume), body("Body3", 2.0)]
+    made = [(2, sources[0]), (2, sources[1]), (3, copies[1]), (3, copies[0])]
+
+    class Present:
+        def __iter__(self):
+            return iter([b for step, b in made if design.timeline.markerPosition >= step])
+
+        def __getitem__(self, index):
+            return made[index][1]
+    component.bRepBodies = Present()
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    entries[1].entity.bodies = sources
+    feature = type("Copy", (), {
+        "objectType": "adsk::fusion::CopyPasteBody", "parentComponent": component, "sourceBody": sources,
+        "bodies": property(lambda self: copies if design.timeline.markerPosition >= 3 else [])})()
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(feature, "Paste1")])
+    return design
+
+
+def test_a_paste_of_two_bodies_is_one_copy_step_for_each(monkeypatch):
+    # The fake extrude states one body; say it makes both.
+    monkeypatch.setattr(features, "named_bodies", lambda timeline: {"Body1", "Body2"})
+    model = extract_design(fakes.fake_app(), _two_body_paste())
+    steps = model["timeline"][2:]
+    assert [(s["name"], s["parameters"]["name"], s["parameters"]["bodies"], s["parameters"]["body_name"])
+            for s in steps] == [("Paste1_s1", "Paste1_s1", ["Body2"], "Body4"),
+                                ("Paste1_s2", "Paste1_s2", ["Body1"], "Body3")]
+    assert steps[0]["id"] != steps[1]["id"] and not any("_copies" in s for s in steps)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"second_copy_volume": 7.0}, "no source body has the geometry of Body4"),
+    ({"second_copy_x": 8.1}, "no source body has the geometry of Body4"),
+    # Both sources are the same shape in the same place.
+    ({"second_source_x": 2.0, "second_copy_x": 2.0, "second_copy_volume": 12.0}, None),
+])
+def test_a_paste_that_geometry_cannot_pair_stays_out(monkeypatch, changes, reason):
+    monkeypatch.setattr(features, "named_bodies", lambda timeline: {"Body1", "Body2"})
+    design = _two_body_paste(**changes)
+    if reason is None:
+        first, second = design.timeline.item(1).entity.bodies
+        second.physicalProperties = first.physicalProperties
+        reason = "geometry doesn't tell which source body"
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][-1]["kind"] == "unsupported" and reason in model["timeline"][-1]["reason"]

@@ -252,3 +252,41 @@ def test_repeating_a_split_hole_with_several_holes_in_a_step_refuses_by_name(mak
 def test_holes_that_stay_refused(kw, message):
     with pytest.raises(Unsupported, match=message):
         extract(hole(**kw))
+
+
+def point(x, y, z):
+    return NS(x=x, y=y, z=z)
+
+
+def at_center(edge_geometry, position=(1, 1, 1), edges=1):
+    """A hole placed at center: the circle is below the face the hole starts on."""
+    named = {f'named{i}': fakes.obj('BRepEdge', geometry=edge_geometry) for i in range(edges)}
+    definition = obj('AtCenterHolePositionDefinition', planarEntity=obj('BRepFace'), **named)
+    return obj('HoleFeature', holeType=0, holePositionDefinition=definition, position=point(*position),
+               direction=point(0, 0, -1), holeDiameter=fakes.param(0.4),
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)))
+
+
+def circle(center=(1, 1, 0.5), normal=(0, 0, 1), kind='Circle3D'):
+    return obj(kind, center=point(*center), normal=point(*normal))
+
+
+@pytest.mark.parametrize('kind', ['Circle3D', 'Arc3D'])
+def test_a_hole_at_center_takes_the_center_of_the_edge_it_names(kind):
+    feature = at_center(circle(kind=kind))
+    entry = extract_hole(feature, 'h1', 'Hole1', False, Context())
+    assert (entry['positions'], entry['direction']) == ([[10, 10, 10]], [0, 0, -1])
+
+
+@pytest.mark.parametrize('feature, suppressed, reason', [
+    (at_center(circle(), position=(1.1, 1, 1)), False, "isn't at the center"),
+    (at_center(circle(normal=(0, 1, 0))), False, "doesn't run along the axis"),
+    (at_center(circle(kind='Ellipse3D')), False, 'is Ellipse3D, not circular'),
+    (at_center(circle(), edges=0), False, "doesn't name one edge"),
+    (at_center(circle(), edges=2), False, "doesn't name one edge"),
+    (at_center(circle()), True, 'just before the step'),
+])
+def test_a_hole_at_center_that_is_not_proven_stays_out(feature, suppressed, reason):
+    with pytest.raises(Unsupported) as refused:
+        extract_hole(feature, 'h1', 'Hole1', suppressed, Context())
+    assert 'AtCenterHolePositionDefinition' in str(refused.value) and reason in str(refused.value)
