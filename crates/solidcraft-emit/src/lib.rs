@@ -3771,11 +3771,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         p.insert("sketch".into(), json!(sketch));
                         // Loop picks, as a sketch text has, are written as an extrude writes them.
                         let view = Value::Object(p.clone());
-                        if arr_of(&view, "profiles")
-                            .iter()
-                            .any(|profile| profile.get("loops").is_some())
-                            && (!uses_points(&view) || picks_points(&view))
-                        {
+                        let profiles = arr_of(&view, "profiles");
+                        let has = |key: &str| profiles.iter().any(|p| p.get(key).is_some());
+                        if has("pick_point") || (has("loops") && !uses_points(&view)) {
                             validate_region_selection(&view)?;
                             if let Some(profiles) = profiles_param(&view) {
                                 p.insert("profiles".into(), profiles);
@@ -5120,8 +5118,24 @@ mod profile_compatibility_tests {
             .unwrap();
         assert_eq!(
             emboss["params"]["profiles"],
-            json!([{"curves":["l1","l2","l3","l4"]}, {"loops":[outer, hole]}])
+            json!([{"curves":["l1","l2","l3","l4"]}, {"loops":[outer.clone(), hole.clone()]}])
         );
+        // A region that shares its outer curves goes by its point.
+        let mut profiles = |picks: Value| {
+            model["timeline"][2]["parameters"]["profiles"] = picks;
+            let script = emit(&model).unwrap().script;
+            let commands = script["commands"].as_array().unwrap();
+            let emboss = commands.iter().find(|c| c["command"] == "solid.emboss");
+            emboss.unwrap()["params"]["profiles"].clone()
+        };
+        let loops = json!([outer, hole]);
+        assert_eq!(
+            profiles(json!([{"loops": loops, "pick_point": [1.0, 2.0]}])),
+            json!([{"point": [1.0, 2.0]}])
+        );
+        // Picks that already have points stay as they are.
+        let picked = json!([{"loops": loops, "point": [1.0, 2.0]}]);
+        assert_eq!(profiles(picked.clone()), picked);
     }
 
     #[test]
