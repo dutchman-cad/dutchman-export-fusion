@@ -1,4 +1,6 @@
 import json
+import types
+import sys
 import math
 import os
 import re
@@ -1024,11 +1026,20 @@ def test_emboss_that_is_not_proven_is_refused(change, reason):
     assert reason in entry['reason']
 
 
-def _fill(volume=6.0, inside=0, **change):
+def _fill(monkeypatch, volume=6.0, inside=0, center=(1, 1.5, .5), **change):
+    # `inside` is what Fusion says about the middle of the cell's box; other points are outside.
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+
+    def containment(point):
+        return inside if (point.x, point.y, point.z) == (1, 1.5, .5) else 2
     # The left half of the 4 x 3 x 1 cm box, cut off by a plane at x = 2 cm.
     half = NS(minPoint=pt(0, 0, 0), maxPoint=pt(2, 3, 1))
-    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half, pointContainment=lambda point: inside,
-                                           physicalProperties=NS(centerOfMass=pt(1, 1.5, .5))))
+    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half, pointContainment=containment,
+                                           physicalProperties=NS(centerOfMass=pt(*center))))
     feature = obj('BoundaryFillFeature', operation=3, isRemoveTools=False,
                   tools=[obj('BRepBody', name='Body1'),
                          obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))],
@@ -1042,8 +1053,9 @@ def _fill(volume=6.0, inside=0, **change):
     return model, model['timeline'][-1]
 
 
-def test_boundary_fill_of_a_body_and_a_plane():
-    model, entry = _fill()
+@pytest.mark.parametrize('center', [(1, 1.5, .5), (0, 0, 0)], ids=['center', 'center not inside'])
+def test_boundary_fill_of_a_body_and_a_plane(monkeypatch, center):
+    model, entry = _fill(monkeypatch, center=center)
     assert entry['kind'] == 'boundary_fill', entry.get('reason')
     assert entry['body_name'] == 'Body2'
     assert entry['parameters'] == {'tools': ['Body1'], 'planes': [{'base': 'YZ', 'offset_mm': 20}],
@@ -1054,12 +1066,12 @@ def test_boundary_fill_of_a_body_and_a_plane():
 
 @pytest.mark.parametrize('change, reason', [
     ({'volume': 5.0}, 'not its selected cells'),
-    ({'inside': 2}, 'not inside'),
+    ({'inside': 2}, 'no point is proven inside a selected cell (in cm: center of mass [1.0, 1.5, 0.5] has containment 2'),
     ({'operation': 0}, 'new body'),
     ({'tools': [obj('BRepBody', name='Elsewhere')]}, 'no exported step names'),
 ])
-def test_boundary_fill_that_is_not_proven_is_refused(change, reason):
-    _, entry = _fill(**change)
+def test_boundary_fill_that_is_not_proven_is_refused(monkeypatch, change, reason):
+    _, entry = _fill(monkeypatch, **change)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
 

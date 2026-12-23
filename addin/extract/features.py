@@ -3800,13 +3800,10 @@ def extract_boundary_fill(feature, tid, name, suppressed, ctx):
         if not cell.isSelected:
             continue
         solid = cell.cellBody
-        point = solid.physicalProperties.centerOfMass
-        # adsk.fusion.PointContainment: 0 is inside.
-        if int(solid.pointContainment(point)) != 0:
-            raise Unsupported(f'BoundaryFillFeature {name}: the center of a selected cell is not inside it')
-        points.append(units.point3_mm(point))
+        box = _box(solid, f'BoundaryFillFeature {name}')
+        points.append(units.point3_mm(_point_in_cell(solid, box, name)))
         volume += float(solid.volume)
-        boxes.append(_box(solid, f'BoundaryFillFeature {name}'))
+        boxes.append(box)
     if not points:
         raise Unsupported(f'BoundaryFillFeature {name}: no selected cells')
     entry = _native_item(tid, name, suppressed, 'boundary_fill', dict(
@@ -3814,6 +3811,25 @@ def extract_boundary_fill(feature, tid, name, suppressed, ctx):
     entry['_fill'] = dict(volume=volume, box=[[pick(box[side][axis] for box in boxes) for axis in range(3)]
                                               for side, pick in enumerate((min, max))])
     return entry
+
+
+def _point_in_cell(solid, box, name):
+    """A point that Fusion says is inside the cell: its center of mass, or else the middle of its
+    box. SolidCraft picks the cell by this point."""
+    # adsk.fusion.PointContainment: 0 is inside.
+    center = solid.physicalProperties.centerOfMass
+    first = int(solid.pointContainment(center))
+    if first == 0:
+        return center
+    import adsk.core
+    middle = adsk.core.Point3D.create(*[(low + high) / 2 for low, high in zip(*box)])
+    second = int(solid.pointContainment(middle))
+    if second == 0:
+        return middle
+    shown = lambda values: [round(v, 4) for v in values]
+    raise Unsupported(f'BoundaryFillFeature {name}: no point is proven inside a selected cell (in cm: center of mass '
+                      f'{shown(units.vector3(center))} has containment {first}, the middle of the box '
+                      f'{shown(units.vector3(middle))} has {second}, box {shown(box[0])} to {shown(box[1])})')
 
 
 def settle_boundary_fill(feature, entry):
