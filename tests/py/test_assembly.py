@@ -3342,6 +3342,19 @@ def test_one_part_in_two_colors_keeps_one_and_says_so(looks, color):
     assert len(notes) == 1 and notes[0].startswith('Info: Block: ') and 'Body1' in notes[0]
 
 
+def test_a_part_placed_twice_lists_its_painted_face_once():
+    design, leaf = assembly_design()
+    body = leaf.bRepBodies[0]
+    evaluator = NS(getParameterAtPoint=lambda point: (True, point), isParameterOnFace=lambda _: True)
+    body.appearance = shade(*BLUE)
+    body.faces = [NS(appearance=shade(*RED), appearanceSourceType=4, pointOnFace=NS(x=1, y=2, z=3),
+                     evaluator=evaluator)]
+    body.faces += [NS(appearance=body.appearance, appearanceSourceType=1) for _ in range(2)]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert linked_part(model)['bodies'][0]['face_colors'] == [{'color': RED, 'points_mm': [[10, 20, 30]]}]
+
+
 def two_colors(host, leaf):
     host.rootComponent.allOccurrences = host.rootComponent.occurrences
     for placed, color in zip(host.rootComponent.occurrences, (RED, BLUE)):
