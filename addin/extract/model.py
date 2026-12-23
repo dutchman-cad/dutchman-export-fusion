@@ -4,7 +4,7 @@ import os
 import re
 
 from . import face_moves, features, primitive_operation, surfaces
-from . import places
+from . import places, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -146,7 +146,7 @@ def _roll_after(timeline, obj, marker, what):
 def _face_seeds(timeline, obj, marker, pattern, earlier, read_only):
     """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
     The marker is just before the pattern, and is there again afterward."""
-    faces = features.selected_pattern_faces(pattern)
+    faces = features.selected_pattern_faces(features.Reads(pattern))
     if not faces:
         return ()
     if read_only:
@@ -243,7 +243,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 _roll_after(tl, tobj, marker, what)
                 rolled_after = True
                 entity = native(tobj.entity)
-            return entity
+            return features.Reads(entity)
 
         share = None if suppressed else starts.shared.get(id(tobj))
         ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = None
@@ -283,22 +283,30 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 continue
             elif ftype in _FEATURES:
                 ctx.home = starts.borrowed(share, entity, ftype)
+                lost = None  # why an extrude has no profile, when its faces may stand in for it
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
-                    for raw, parent in surfaces.profile_sketches(getattr(entity, "profile", None)):
+                    try:
+                        picked = getattr(features.Reads(entity), "profile", None)
+                    except features.Unread as why:
+                        if ftype != "ExtrudeFeature" or suppressed:
+                            raise
+                        # Only its text: an exception holds on to the Fusion objects it passed.
+                        lost, picked = str(why), None
+                    for raw, parent in surfaces.profile_sketches(picked):
                         snapshot = features.input_sketch(entity, raw, parent, tid + "_profile", name,
                                                          "profile sketch", ctx, read_only, suppressed)
                         if snapshot:
                             timeline.append(snapshot)
                             ctx.sketch_entries[snapshot["id"]] = snapshot
                 if ftype == "FlangeFeature" and not suppressed:
-                    carried = features.carried_base_sketch(entity, tid + "_profile", ctx, read_only)
+                    carried = features.carried_base_sketch(features.Reads(entity), tid + "_profile", ctx, read_only)
                     if carried:
                         timeline.append(carried)
                         ctx.sketch_entries[carried["id"]] = carried
                 if ftype == "SweepFeature" and not suppressed:
                     # A path sketch may not have its own earlier timeline entry.
                     from .common import items
-                    for index, path_entry in enumerate(items(entity.path)):
+                    for index, path_entry in enumerate(items(features.Reads(entity).path)):
                         curve = getattr(path_entry, "entity", None)
                         parent = getattr(curve, "parentSketch", None)
                         if parent is not None:
@@ -320,7 +328,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if options["seeds"]:
                         entity = native(tobj.entity)
                 try:
-                    entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                    entry = (unread.start_extrude(features.Reads(entity), tid, name, lost, ctx, share is not None)
+                             if lost else
+                             _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
                     if not suppressed:
                         features.check_copied_sketches(entity, _named_sketches(entry), ctx, suppressed)
                     if not suppressed:  # again below, for names that only the result shows
@@ -353,6 +363,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     state = entry.pop("_face_move")
                     finished("which faces it moved")
                     changed = face_moves.settle_face_move(entry, state)
+                    if not _roll(tl, tobj, True, marker):
+                        raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                   "this feature")
+                    rolled_after, entity = False, native(tobj.entity)
+                if "_lost_profile" in entry:
+                    changed = unread.settle_extrude(finished("the faces it left"), entry, lost)
+                    ctx.warn(f"Info: {name}: {lost}; its sketch is taken from the faces it left, which agree "
+                             "with the volume and the center of its body")
                     if not _roll(tl, tobj, True, marker):
                         raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
                                                    "this feature")
@@ -448,6 +466,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 moved = entry.pop("_moved_faces", None)
                 if moved:
                     features.check_moved_faces(finished("where it moved the faces"), moved)
+                if "_lost_move" in entry:
+                    unread.settle_move(finished("where it moved the bodies"), entry, entry.pop("_lost_move"))
                 if "_surface" in entry:
                     surfaces.settle(finished("the surface it leaves"), entry)
                 if "_fill" in entry:
@@ -542,14 +562,18 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             entry = _unsupported(tid, name, suppressed, ftype)
             # Most refusals already start with "<type> <name>: "; never repeat it.
             reason, lead = str(why), f"{ftype} {name}: "
-            if isinstance(why, features.LostInput) and not read_only and _roll(tl, tobj, False, marker):
+            if (isinstance(why, features.LostInput) and not read_only and not suppressed
+                    and _roll(tl, tobj, False, marker)):
                 # Fusion states a feature's health where it is computed, not before it.
                 problem = _fusion_problem(tobj)
                 if problem:
                     reason += f"; {problem}. Repair it in Fusion and export again to keep this step"
             entry["reason"] = (reason if reason.startswith(lead) else lead + reason) + starts.standing(share)
             refuse(tobj, entry)
-            ctx.warn(f"{name}: {ftype} skipped: {reason}")
+            if suppressed and isinstance(why, features.Unread):
+                ctx.warn(f"Info: {name}: {reason}; the step is suppressed, so no shape is missing")
+            else:
+                ctx.warn(f"{name}: {ftype} skipped: {reason}")
         except Exception as exc:  # one bad feature must not lose the rest
             entry = _unsupported(tid, name, suppressed, ftype)
             problem = _fusion_problem(tobj)

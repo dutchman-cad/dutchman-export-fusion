@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep an extrude editable when Fusion no longer gives its profile, such as when the face it was drawn on is gone. Its sketch is taken from the faces it left, when the volume that the body gained or lost and its new center agree. A move that lost what it refers to is kept when the faces of its bodies stand where it puts them. For any other step, the note now names the property that Fusion doesn't give, and a suppressed step no longer counts as a loss.
 - Read the bodies before a fillet or chamfer on smooth edges from before that step. A stored start shape could already hold the step.
 - Name the parts and joints that an export left in another place when it also stopped with an error. They were only named when the export went through.
 - Store a body where a Move step of another component, or of the whole design, moved it to. The step was left out with a note that it does nothing, and the body arrived in its old place.

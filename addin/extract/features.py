@@ -44,6 +44,34 @@ class LostInput(Unsupported):
     """A selection that is empty where it should be readable. Fusion may say what became of it."""
 
 
+class Unread(LostInput, RuntimeError):
+    """A property that Fusion refuses to give. Still a RuntimeError, like Fusion's own, for the
+    readers that can do without it."""
+
+
+def _read(owner, key):
+    """`owner.key`, or Unread with the name of the property when Fusion refuses it."""
+    try:
+        return getattr(owner, key)
+    except Unread:
+        raise
+    except RuntimeError as exc:
+        raise Unread(f"Fusion doesn't give its {key} ({exc})") from exc
+
+
+class Reads:
+    """A feature whose refused properties are named. Only for reading it."""
+
+    def __init__(self, feature):
+        self.__dict__["_feature"] = feature
+
+    def __getattr__(self, key):
+        return _read(self._feature, key)
+
+    def __setattr__(self, key, value):
+        raise TypeError("a feature is only read")
+
+
 # adsk.fusion.FeatureOperations
 _OPERATIONS = {0: "join", 1: "cut", 2: "intersect", 3: "new", 4: "new"}
 # adsk.fusion.HoleTypes
@@ -1350,8 +1378,19 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         **({"thin": thin} if thin else {}),
         **({"_ends_on_model": _plain_frame(profiles[0])} if ends_on_model else {}),
         "body_name": None,  # the timeline reader fills it in once the feature has made its body
-        "targets": [] if read_only else [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
+        "targets": [] if read_only else _participants(feature, operation),
     }
+
+
+def _participants(feature, operation):
+    """The names of the bodies an extrude joins, cuts, or intersects. A new body needs none, so there
+    it doesn't matter when Fusion refuses them."""
+    try:
+        return [str(b.name) for b in items(getattr(feature, "participantBodies", None))]
+    except RuntimeError:
+        if operation == "new":
+            return []
+        raise
 
 
 def _plain_frame(profile):
@@ -2854,8 +2893,17 @@ def extract_move(feature, tid, name, suppressed, ctx):
         return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("Move/Copy: only bodies with a name, or faces, can be moved")
-    definition = getattr(feature, "definition", None)
-    for key in _MOVE_REFERENCES:
+    definition = lost = None
+    try:
+        definition = getattr(feature, "definition", None)
+    except RuntimeError as exc:
+        if suppressed:
+            raise
+        lost = str(exc) if isinstance(exc, Unread) else f"Fusion doesn't give its definition ({exc})"
+        if getattr(ctx, "read_only", False):
+            raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
+                            "put its bodies can't be checked") from exc
+    for key in _MOVE_REFERENCES if lost is None else ():
         try:
             picked = getattr(definition, key, None)
         except RuntimeError:
@@ -2871,6 +2919,8 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if transform is None:
         transform = getattr(feature, "transform", None)
     if transform is None:
+        if lost:
+            raise LostInput(f"{lost}, nor how far the bodies moved")
         raise Unsupported("Move/Copy: Fusion doesn't give how far the bodies moved")
     import math
     matrix = [[float(transform.getCell(r, c)) for c in range(4)] for r in range(4)]
@@ -2888,8 +2938,12 @@ def extract_move(feature, tid, name, suppressed, ctx):
         raise Unsupported("move transform contains a reflection")
     for row in matrix[:3]:
         row[3] = units.cm_to_mm(row[3])
-    return {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
-            "bodies": [str(e.name) for e in entities], "matrix": matrix}
+    entry = {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
+             "bodies": [str(e.name) for e in entities], "matrix": matrix}
+    if lost:
+        from .unread import body_faces
+        entry["_lost_move"] = lost, body_faces(entities, lost)
+    return entry
 
 
 def _face_translation(definition):
@@ -5196,7 +5250,10 @@ def _settle_by_points(component, entry, state):
 
 
 def _required(feature, key):
-    value = getattr(feature, key, None)
+    try:
+        value = _read(feature, key)
+    except AttributeError:
+        value = None
     if value is None:
         raise Unsupported(f'{type_name(feature)} {getattr(feature, "name", "")}: missing {key}')
     return value
