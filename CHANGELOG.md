@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export an equal-distance chamfer that selects a face, as a chamfer of the edges that face has just before the step.
 - Export Move Face as a face offset when flat faces move straight along their normals and the faces beside them only get longer or shorter. Other face moves are refused with the reason.
 - Say in the warning why a Delete Face step's faces couldn't be read.
 - Carry a flat face, construction plane, or vertex of another component into the extruded component's space for an extrude that starts or ends there. Its place was read as if both components stood at the same spot. The step is now refused, with the reason, when a placement is not certain.

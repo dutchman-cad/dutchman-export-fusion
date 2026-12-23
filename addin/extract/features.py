@@ -1748,6 +1748,48 @@ def extract_shell(feature, tid, name, suppressed, ctx):
             "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
 
 
+def _chamfer_face_edges(edge_set, selections):
+    """The edges a chamfer's selections stand for. Fusion chamfers all edges of a selected face;
+    the marker is just before the chamfer, where that face still has the edges it had."""
+    faces = [e for e in selections if type_name(e) == "BRepFace"]
+    if not faces:
+        return selections
+    if any(type_name(e) not in ("BRepEdge", "BRepFace") for e in selections):
+        return [e for e in selections if type_name(e) != "BRepFace"]  # the caller names what else there is
+    if type_name(edge_set) != "EqualDistanceChamferEdgeSet":
+        raise Unsupported("chamfer selects a face with unequal sizes, and which side gets the first one isn't proven")
+    edges = []
+
+    def add(edge):
+        if not any(_same_entity(edge, known) for known in edges):
+            edges.append(edge)
+    for selection in selections:
+        if type_name(selection) != "BRepFace":
+            add(selection)
+            continue
+        for edge in items(selection.edges):
+            beside = items(edge.faces)
+            if len(beside) == 2 and _same_entity(*beside):
+                continue  # the seam of a closed face, with nothing to cut
+            if len(beside) != 2:
+                raise Unsupported("chamfer selects a face with an edge that isn't between two faces")
+            normals = []
+            for face in beside:
+                ok, normal = face.evaluator.getNormalAtPoint(edge.pointOnEdge)
+                if not ok:
+                    raise Unsupported("chamfer selects a face, and the faces beside one of its edges can't be read")
+                normals.append(geometry.normalize(units.vector3(normal)))
+            if geometry.dot(*normals) > 1 - 1e-9:
+                raise Unsupported("chamfer selects a face with a smooth edge, which can't be chamfered")
+            add(edge)
+    if getattr(edge_set, "isTangentChain", None) is not False:
+        for edge in edges:
+            for other in items(edge.tangentiallyConnectedEdges):
+                if not any(_same_entity(other, known) for known in edges):
+                    raise Unsupported("chamfer selects a face, and its tangent chain runs past that face's edges")
+    return edges
+
+
 def extract_chamfer(feature, tid, name, suppressed, ctx):
     sets = items(getattr(feature, "edgeSets", None))
     if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
@@ -1756,6 +1798,9 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
     edges = items(getattr(edge_set, "edges", None))
     if not edges:
         raise Unsupported("chamfer requires explicit edge selections; Fusion gave none")
+    edges = _chamfer_face_edges(edge_set, edges)
+    if not edges:
+        raise Unsupported("chamfer requires explicit edge selections; its faces have no edge to cut")
     others = sorted({type_name(e) or "unknown" for e in edges if type_name(e) != "BRepEdge"})
     if others:
         raise Unsupported("chamfer requires explicit edge selections; it also selects " + ", ".join(others))

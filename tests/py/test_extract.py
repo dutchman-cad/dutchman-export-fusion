@@ -3954,3 +3954,57 @@ def test_unproven_move_face_is_refused(definition, changes, reason):
     entry = extract_design(fakes.fake_app(), _moved_face(definition, **changes))["timeline"]
     reasons = [row.get("reason", "") for row in entry]
     assert any(reason in text for text in reasons), reasons
+
+
+def _face_chamfer(set_kind="EqualDistanceChamferEdgeSet", smooth=False, chain=False, extra=()):
+    """The box, then a chamfer that selects its top face. The face's edges raise after the step."""
+    design = None
+
+    def side(normal):
+        return obj("BRepFace", evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
+
+    top = side((0, 0, 1))
+
+    def edge(x, normal):
+        return obj("BRepEdge", pointOnEdge=pt(x, 0, 1), faces=[top, side(normal)],
+                   tangentiallyConnectedEdges=[])
+
+    around = [edge(1, (0, 0, 1) if smooth else (0, -1, 0)), edge(2, (1, 0, 0))]
+    if chain:
+        around[0].tangentiallyConnectedEdges = [edge(3, (0, 1, 0))]
+    seam = obj("BRepEdge", pointOnEdge=pt(9, 9, 9), faces=[top, top])
+
+    class Face:
+        objectType = "adsk::fusion::BRepFace"
+        entityToken = "top-face"
+
+        @property
+        def edges(self):
+            assert design.timeline.markerPosition == 2
+            return around + [seam]
+
+    edge_set = obj(set_kind, edges=[Face(), *extra], distance=fakes.param(0.1),
+                   distanceOne=fakes.param(0.1), distanceTwo=fakes.param(0.2))
+    feature = obj("ChamferFeature", edgeSets=[edge_set])
+    design, _ = box_design([fakes.timeline_object(feature, "Chamfer1")])
+    return extract_design(fakes.fake_app(), design)
+
+
+def test_chamfer_of_a_face_exports_the_edges_it_had():
+    model = _face_chamfer()
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "chamfer"
+    assert entry["distance_mm"] == 1.0
+    assert entry["edges"] == [[10, 0, 10], [20, 0, 10]]
+    validate(model)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    (dict(set_kind="TwoDistancesChamferEdgeSet"), "which side gets the first one isn't proven"),
+    (dict(smooth=True), "a smooth edge"),
+    (dict(chain=True), "tangent chain runs past that face's edges"),
+    (dict(extra=[obj("ExtrudeFeature")]), "it also selects ExtrudeFeature"),
+])
+def test_unproven_face_chamfer_is_refused(changes, reason):
+    reasons = [row.get("reason", "") for row in _face_chamfer(**changes)["timeline"]]
+    assert any(reason in text for text in reasons), reasons
