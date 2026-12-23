@@ -5169,7 +5169,7 @@ def settle_copied_bodies(feature, entry, ctx):
     kind = entry.get("kind")
     if not ctx.body_copies or entry.get("suppressed") or kind == "unsupported" or kind in _BODIES_STATED:
         return
-    if kind in ("offset_faces", "move_face") and entry.get("body"):
+    if kind in ("offset_faces", "move_face") and (entry.get("body") or entry.get("_owners")):
         return
     if ctx.body_copies == "same component":
         try:
@@ -5256,8 +5256,140 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
             "faces": points, "heal": heal}
 
 
+_CLEAR = 1e-3  # cm that a picked point keeps from the edges of its face
+
+
+def _clearance(point, edges):
+    """How far a point is from the nearest of the edges, each given as a chain of points, in cm."""
+    nearest = math.inf
+    for chain in edges:
+        for a, b in zip(chain, chain[1:]):
+            way, out = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, point)]
+            size = geometry.dot(way, way)
+            share = max(0.0, min(1.0, geometry.dot(out, way) / size)) if size else 0.0
+            nearest = min(nearest, math.dist(out, [share * v for v in way]))
+    return nearest
+
+
+def inner_point(face):
+    """A point (cm) inside a face, away from its edges and out of its holes: the one Fusion gives when
+    it is such a point, otherwise the clearest of a grid over the face. The timeline has to be where
+    the face is wanted. A face that doesn't let itself be measured keeps Fusion's point."""
+    given = face.pointOnFace
+    try:
+        evaluator, edges = face.evaluator, []
+        for edge in items(face.edges):
+            ok, low, high = edge.evaluator.getParameterExtents()
+            ok, chain = edge.evaluator.getStrokes(low, high, _CLEAR / 10) if ok else (False, [])
+            if not ok:
+                return given
+            edges.append([_xyz(p) for p in chain])
+
+        def inside(point):
+            ok, at = evaluator.getParameterAtPoint(point)
+            return ok and evaluator.isParameterOnFace(at) and _clearance(_xyz(point), edges)
+        if inside(given) >= _CLEAR:
+            return given
+        import adsk.core
+        span = evaluator.parametricRange()
+        low, high = span.minPoint, span.maxPoint
+        for steps in (4, 9, 25):
+            best = (0, None)
+            for i in range(steps):
+                for j in range(steps):
+                    at = adsk.core.Point2D.create(low.x + (high.x - low.x) * (i + .5) / steps,
+                                                  low.y + (high.y - low.y) * (j + .5) / steps)
+                    if not evaluator.isParameterOnFace(at):
+                        continue
+                    ok, point = evaluator.getPointAtParameter(at)
+                    room = _clearance(_xyz(point), edges) if ok else 0
+                    if room > best[0]:
+                        best = (room, point)
+            if best[0] >= _CLEAR:
+                return best[1]
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+        return given
+    raise Unsupported("a face it picks is so narrow that no point is clearly inside it")
+
+
+def on_body(body, point):
+    """Whether a point (cm) is on the surface of a body now, or None when Fusion doesn't say."""
+    try:
+        import adsk.core
+        import adsk.fusion
+        found = body.pointContainment(adsk.core.Point3D.create(*point))
+        return found == adsk.fusion.PointContainment.PointOnPointContainment
+    except (AttributeError, ImportError, RuntimeError, TypeError):
+        return None
+
+
+def part_bodies(feature, ctx):
+    """The bodies of the part that a step is written for, at the timeline's position."""
+    component = getattr(getattr(ctx, "starts", None), "component", None) or getattr(feature, "parentComponent", None)
+    try:
+        return items(component.bRepBodies)
+    except (AttributeError, RuntimeError):
+        return []
+
+
+def _bodies_picked(faces, feature, ctx):
+    """The name of the body of each picked face, or None when that isn't known or can't matter,
+    because the part has one body."""
+    if len(part_bodies(feature, ctx)) < 2:
+        return None
+    try:
+        owners = [str(face.body.name) for face in faces]
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+    return owners if all(owners) else None
+
+
+def check_face_bodies(entry, known, ctx, bodies):
+    """Keep the body names that SolidCraft knows on the steps that pick faces by a point. Where it
+    doesn't know the name, the point has to say which body is meant, so it can't be on another one of
+    `bodies` too, which are those just before the step."""
+    for step in [entry, *entry.get("_more_steps", [])]:
+        points = step["faces"] if "faces" in step else [step["face"]]
+        owners = step.get("_owners") or [step.get("body")] * len(points)
+        for owner, point in zip(owners, points):
+            if owner is None or owner in known:
+                continue
+            if ctx.body_copies:
+                raise Unsupported("after a copied body, no exported step names the body it moves faces of")
+            at = [v / units.CM_TO_MM for v in point]
+            others = [str(body.name) for body in bodies if str(body.name) != owner and on_body(body, at)]
+            if others:
+                raise Unsupported(f"the face it picks on {owner} also touches {', '.join(others)}, and no exported "
+                                  f"step names {owner}, so SolidCraft can't tell which of them is meant")
+        if step.get("body") and step["body"] not in known:
+            del step["body"]
+
+
+def _state_owners(entry, owners):
+    """Note the bodies of the picked faces: on the step when it is one body, else for one step each."""
+    if owners and len(set(owners)) == 1:
+        entry["body"] = owners[0]
+    elif owners:
+        entry["_owners"] = owners
+
+
+def split_by_body(entry, known, ctx):
+    """An offset of faces on several bodies as one step for each body: SolidCraft's works on one."""
+    owners = entry.pop("_owners", None)
+    if owners is None:
+        return entry
+    groups = {}
+    for owner, point in zip(owners, entry["faces"]):
+        groups.setdefault(owner, []).append(point)
+    return _split_steps(entry, [(f"b{n}", {"faces": points, **({"body": owner} if owner in known else {})})
+                                for n, (owner, points) in enumerate(groups.items(), 1)], ctx)
+
+
 def extract_offset_faces(feature, tid, name, suppressed, ctx):
     import math
+    if getattr(ctx, "read_only", False):
+        raise Unsupported("a linked design's timeline isn't rolled, so the faces can't be read where they "
+                          "were before it moved them")
     faces = []
     for key in ("inputFaces", "inputEntities", "entities", "faces"):
         try:
@@ -5273,13 +5405,17 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
     if distance is None or not math.isfinite(distance):
         raise Unsupported("OffsetFaces signed distance is unavailable or non-finite")
     try:
-        points = [units.point3_mm(f.pointOnFace) for f in faces]
+        spots = [inner_point(f) for f in faces]
+        points = [units.point3_mm(spot) for spot in spots]
     except RuntimeError:
         raise Unsupported("OffsetFaces selected input faces have no evaluated points before the feature") from None
     if any(not math.isfinite(v) for p in points for v in p):
         raise Unsupported("OffsetFaces selected input face points are non-finite")
+    if not suppressed and any(on_body(getattr(f, "body", None), _xyz(spot)) is False for f, spot in zip(faces, spots)):
+        raise Unsupported("a face it picks isn't on its body just before it")
     entry = {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
              "distance_mm": units.cm_to_mm(distance), "faces": points}
+    _state_owners(entry, _bodies_picked(faces, feature, ctx))
     unread = False
     try:
         tangent = _tangent_faces(faces) if distance and not suppressed else []
@@ -5303,7 +5439,8 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
     blind = ""
     try:
         if not unread:
-            rows = [(str(f.body.name), _xyz(f.pointOnFace), _offset_normal(f, f.pointOnFace)) for f in faces + tangent]
+            rows = [(str(f.body.name), _xyz(p), _offset_normal(f, p))
+                    for f, p in ((f, inner_point(f)) for f in faces + tangent)]
             # The way a picked flat face goes. A rounded corner beside it can travel along unchanged.
             flat = [normal for face, (_, _, normal) in zip(faces, rows)
                     if type_name(getattr(face, "geometry", None)) == "Plane"]
@@ -5371,9 +5508,13 @@ def settle_offset_faces(feature, entry, state, read_only):
     try:
         after = face_moves.shapes_of(body for body in items(component.bRepBodies)
                                      if str(body.name) in state["before"])
-        entry["faces"] = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
         raise Unsupported(f"{_NO_TANGENT}: {why}") from None
+    # The picked ones come first, and their points are known to be well inside them.
+    entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
+    if "_owners" in entry:
+        entry["_owners"] = [name for name, _ in found]
 
 
 def _settle_by_points(component, entry, state):
@@ -5399,7 +5540,7 @@ def _settle_by_points(component, entry, state):
             was, now = on(name, point), on(name, pushed)
             if now and not was:
                 if index >= state["picked"]:
-                    moved.append([units.cm_to_mm(v) for v in point])
+                    moved.append((name, [units.cm_to_mm(v) for v in point]))
             elif index >= state["picked"] and not was and any(on(name, along(way)) for way in state["flat"]):
                 continue
             elif index < state["picked"] or not was or now:
@@ -5408,7 +5549,9 @@ def _settle_by_points(component, entry, state):
         raise
     except Exception:
         raise Unsupported(_NO_TANGENT) from None
-    entry["faces"] += moved
+    entry["faces"] += [point for _, point in moved]
+    if "_owners" in entry:
+        entry["_owners"] += [name for name, _ in moved]
 
 
 def _required(feature, key):
@@ -5519,9 +5662,11 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     if getattr(ctx, 'read_only', False):
         raise Unsupported(f'ThreadFeature {name}: a linked design can only be read at its end, where '
                           'the cylinder already has its new size')
-    return dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
-                faces=[pick['point'] for pick in picks], distance_mm=None,
-                _thread=[_thread_cylinder(face, name) for face in faces])
+    entry = dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
+                 faces=[units.point3_mm(inner_point(face)) for face in faces], distance_mm=None,
+                 _thread=[_thread_cylinder(face, name) for face in faces])
+    _state_owners(entry, _bodies_picked(faces, feature, ctx))
+    return entry
 
 
 def _thread_cylinder(face, name):
@@ -5545,13 +5690,14 @@ def settle_thread(feature, entry):
     classes is needed, so this holds for every standard. Returns the rows it takes, one per amount;
     none when every cylinder already had the size of its thread."""
     name, before = entry['name'], entry.pop('_thread')
+    owners = entry.pop('_owners', None) or [entry.get('body')] * len(before)
     # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`,
     # in the same order.
     faces = items(getattr(feature, 'faces', None))
     if len(faces) != len(before) or any(type_name(face.geometry) != 'Cylinder' for face in faces):
         raise Unsupported(f"ThreadFeature {name}: Fusion doesn't give the cylinders it resized")
     amounts = {}
-    for point, old, face in zip(entry['faces'], before, faces):
+    for point, old, face, owner in zip(entry['faces'], before, faces, owners):
         new = _thread_cylinder(face, name)
         apart = [b - a for a, b in zip(old[2], new[2])]
         along = geometry.dot(apart, old[3])
@@ -5561,11 +5707,12 @@ def settle_thread(feature, entry):
         # A face moves outward from the material: a shaft grows, a hole gets smaller.
         amount = old[0] - new[0] if old[1] else new[0] - old[0]
         if abs(amount) > 1e-6:
-            amounts.setdefault(round(amount, 7), []).append((point, amount))
+            amounts.setdefault((round(amount, 7), owner), []).append((point, amount))
     rows = []
-    for moved in amounts.values():
+    for (_, owner), moved in amounts.items():
         number = len(rows) + 1
         rows.append({**entry, 'faces': [point for point, _ in moved], 'distance_mm': moved[0][1],
+                     **({'body': owner} if owner else {}),
                      **({'id': f"{entry['id']}_{number}", 'name': f'{name} ({number})'} if rows else {})})
     return rows
 

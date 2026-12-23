@@ -388,6 +388,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
+                    face_moves.inner_points(entry, features.items(state[0].bRepBodies))
                 if share is not None and ctx.cut_bodies and ("_derived" in entry or starts.takes_cut(entry)):
                     changed = [str(body.name) for body in ctx.cut_bodies]
                     if "targets" in entry:
@@ -402,14 +403,6 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     entity = native(tobj.entity)
                 if "_derived" not in entry:
                     features.settle_copied_bodies(entity, entry, ctx)
-                if entry["kind"] in ("offset_faces", "move_face"):
-                    for step in [entry, *entry.get("_more_steps", [])]:
-                        # A body that no step names is found by the picked point alone.
-                        if step.get("body") and step["body"] not in starts.named_bodies(timeline):
-                            if ctx.body_copies:
-                                raise features.Unsupported("after a copied body, no exported step names the "
-                                                           "body it moves faces of")
-                            del step["body"]
                 if "_pattern" in entry and not suppressed and not read_only:
                     features.note_pattern_bodies(entity, entry, entry["_pattern"])
                 for snapshot in entry.pop("_path_sketches", []):
@@ -433,6 +426,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     copied = step.pop("_copies", None)
                     if copied and copied not in starts.named_bodies(timeline + ([start] if start else [])):
                         raise features.Unsupported(f"no exported step names its source body {copied}")
+                if entry["kind"] in ("offset_faces", "move_face"):
+                    features.check_face_bodies(entry, starts.named_bodies(timeline + ([start] if start else [])), ctx,
+                                               [] if read_only or suppressed or rolled_after
+                                               else features.part_bodies(entity, ctx))
                 starts.check_bodies(entry, start, timeline)
                 if entry["kind"] in surfaces.ON_BODIES or "_split" in entry:
                     starts.check_named(entry, start, timeline)
@@ -473,6 +470,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_tangent" in entry:
                     tangent = entry.pop("_tangent")
                     features.settle_offset_faces(finished("which faces it moved"), entry, tangent, read_only)
+                if "_owners" in entry:
+                    entry = features.split_by_body(entry, starts.named_bodies(timeline), ctx)
                 if "_tapped" in entry:
                     tapped = entry.pop("_tapped")
                     features.settle_tapped_hole(finished("the diameter it cut"), entry, tapped, read_only)
@@ -519,6 +518,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                  "changes no shape; skipped")
                         n -= 1
                         continue
+                    known = starts.named_bodies(timeline)
+                    for row in rows:
+                        if row.get("body") and row["body"] not in known:
+                            del row["body"]
                     entry, *others = rows
                     timeline.append(entry)
                     timeline.extend(others)

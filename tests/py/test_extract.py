@@ -4119,7 +4119,6 @@ def copied_offset():
 
 @pytest.mark.parametrize("step, reason", [
     (copied_chamfer, "which body this chamfer step picks"),
-    (copied_offset, "which body this offset_faces step picks"),
     (lambda: copied_fillet("Body1", "Body2"), "picks must be on one body"),
     (lambda: copied_fillet("Other"), "picks must be on one body"),
     (lambda: copied_cut([]), "must be stated by name"),
@@ -4129,6 +4128,17 @@ def test_steps_that_cannot_name_the_copied_body_are_refused(step, reason):
     refusals = [w for w in model["warnings"] if w.startswith("Later1: ")]
     assert len(refusals) == 1 and reason in refusals[0]
     assert not any(w.startswith("CopyPasteBody1: ") for w in model["warnings"])
+
+
+def test_an_offset_after_a_copied_body_names_its_body():
+    step = extract_design(fakes.fake_app(), copied_body_design([copied_offset()]))["timeline"][-1]
+    assert (step["kind"], step["body"]) == ("offset_faces", "Body2")
+
+
+def test_an_offset_in_a_linked_design_is_refused_as_its_faces_have_moved():
+    from extract.features import extract_offset_faces, Unsupported
+    with pytest.raises(Unsupported, match="where they were before it moved them"):
+        extract_offset_faces(copied_offset(), "t1", "Offset1", False, NS(read_only=True))
 
 
 def test_a_point_is_enough_once_only_one_body_is_left():

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from . import geometry, units
 from .common import items, token, type_name
-from .features import NothingHere, Unsupported
+from .features import NothingHere, Unsupported, inner_point
 
 _LENGTH = 1e-6   # cm
 _TURN = 1e-9
@@ -526,7 +526,7 @@ def _seen(changed):
 
 
 def offset_faces(before, after, distance, picked):
-    """The points of the faces that an offset by `distance` cm moved, the `picked` ones first.
+    """(body name, point) of each face that an offset by `distance` cm moved, the `picked` ones first.
     `picked` holds (body name, face key) of the faces Fusion lists."""
     changed, matched = _changes(before, after)
     found, why = _offset_fit(changed, distance)
@@ -543,7 +543,20 @@ def offset_faces(before, after, distance, picked):
         chosen.append((name, index))
     _prove(before, after, changed, matched)
     others = [where for where in faces if where not in chosen]
-    return [_mm(faces[where].a.point) for where in chosen + others]
+    return [(where[0], _mm(faces[where].a.point)) for where in chosen + others]
+
+
+def inner_points(entry, bodies):
+    """Move the picked points of a face move well inside their faces, with the marker just before it."""
+    faces = [face for body in bodies for face in items(body.faces)]
+    for step in [entry, *entry.get("_more_steps", [])]:
+        def inside(point):
+            here = [face for face in faces if math.dist(_mm(_xyz(face.pointOnFace)), point) < 1e-6]
+            return _mm(_xyz(inner_point(here[0]))) if here else point
+        if "face" in step:
+            step["face"] = inside(step["face"])
+        else:
+            step["faces"] = [inside(point) for point in step["faces"]]
 
 
 def extract_face_move(feature, tid, name, suppressed, ctx):

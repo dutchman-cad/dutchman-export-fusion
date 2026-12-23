@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Pick a face by a point that is well inside it. A point could be on an edge or in a hole before. The point is taken as the face is just before the step. A press or pull in a linked design is refused with the reason, because its faces can only be read after they moved.
+- Name the body of the faces that a press or pull, an offset, a face move, or a thread works on, and export one step for each body. SolidCraft refused such a step when another body touched the face, or when the faces were on two bodies. Where the body has no name to give, the step is refused with the reason.
 - Pick a sketch region by a point inside it when another curve cuts one of its splines or ellipses into pieces, or list that curve once. SolidCraft refused the step when it counted the pieces in another way than Fusion.
 - Keep the other components of a design without a timeline (direct modeling) when the finished shape of one can't be read. One such component could stop the export.
 - Keep a tapped hole editable in a linked design when its faces show the diameter of its thread. Such a hole was always refused there.

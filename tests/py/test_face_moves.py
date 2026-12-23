@@ -1,12 +1,14 @@
 """Steps that move faces, worked out from the bodies just before and just after them."""
 
 import math
+import sys
 
 import pytest
 
 import fakes
 from fakes import NS, obj, pt
 from extract import extract_design
+from extract.features import Unsupported, inner_point
 from test_extract import box_design, validate
 
 
@@ -348,3 +350,105 @@ def post(drop=0.0):
 
 def test_a_lowered_post_top_and_chamfer_are_refused_because_neither_offset_can_go_first():
     assert 'different distances and meet or pass each other' in refusal(post(), post(drop=.4))
+
+
+@pytest.fixture
+def fusion(monkeypatch):
+    """Fusion's own modules, as far as a point is looked up on a body."""
+    core = NS(Point3D=NS(create=pt), Point2D=NS(create=lambda x, y: NS(x=x, y=y)))
+    api = NS(PointContainment=NS(PointOnPointContainment=1))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=api))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', api)
+
+
+def named(name, *size, **options):
+    """A block whose faces know their body, and which knows whether a point is on it."""
+    made = block(*size, **options)
+    made.name = name
+    low, high = made.boundingBox.minPoint, made.boundingBox.maxPoint
+
+    def place(p):
+        gaps = [v for k in 'xyz' for v in (getattr(p, k) - getattr(low, k), getattr(high, k) - getattr(p, k))]
+        return 2 if min(gaps) < -1e-9 else 1 if min(gaps) < 1e-9 else 0
+    made.pointContainment = place
+    for each in made.faces:
+        each.body = made
+    return made
+
+
+def pushed(before, after, *picks):
+    """An offset by 5 mm of the faces (body, number) in `picks`; the extrude named only Body1."""
+    return stepped(obj('OffsetFacesFeature', distance=fakes.param(.5),
+                       inputFaces=[before[i].faces[n] for i, n in picks]), before, after)['timeline'][2:]
+
+
+def touching():
+    return [named('Body1', 0, 4), named('Other', 4, 6)]  # both have a face at x = 4 cm
+
+
+def test_an_offset_names_its_body_where_another_body_touches_the_face(fusion):
+    row, = pushed(touching(), [named('Body1', 0, 4.5), named('Other', 4, 6)], (0, 5))
+    assert (row['kind'], row['faces'], row['body']) == ('offset_faces', [[40, 15, 5]], 'Body1')
+
+
+def test_an_offset_on_a_body_without_a_name_is_refused_only_where_another_one_touches_the_face(fusion):
+    row, = pushed(touching(), [named('Body1', 0, 4), named('Other', 3.5, 6)], (1, 4))
+    assert row['kind'] == 'unsupported' and 'the face it picks on Other also touches Body1' in row['reason']
+    row, = pushed(touching(), [named('Body1', 0, 4), named('Other', 4, 6.5)], (1, 5))
+    assert (row['kind'], row['faces'], 'body' in row) == ('offset_faces', [[60, 15, 5]], False)
+
+
+def test_an_offset_of_faces_on_two_bodies_is_one_step_for_each(fusion):
+    rows = pushed(touching(), [named('Body1', -.5, 4), named('Other', 4, 6.5)], (0, 4), (1, 5))
+    assert [(row['id'], row['name'], row['faces'], row.get('body')) for row in rows] == [
+        ('t3', 'Step1_b1', [[0, 15, 5]], 'Body1'), ('t3_b2', 'Step1_b2', [[60, 15, 5]], None)]
+    assert not any(key.startswith('_') for row in rows for key in row)
+
+
+def test_an_offset_whose_picked_face_is_not_there_before_it_is_refused(fusion):
+    # Fusion gave a face as it is after the step.
+    before, after = [named('Body1', 0, 4)], [named('Body1', 0, 4.5)]
+    after[0].faces[5].body = before[0]
+    row, = stepped(obj('OffsetFacesFeature', distance=fakes.param(.5), inputFaces=[after[0].faces[5]]),
+                   before, after)['timeline'][2:]
+    assert row['kind'] == 'unsupported' and "isn't on its body just before it" in row['reason']
+
+
+def test_a_moved_face_of_a_body_without_a_name_is_refused_where_another_body_touches_it(fusion):
+    row, = moved(touching(), [named('Body1', 0, 4), named('Other', 3.5, 6)])
+    assert row['kind'] == 'unsupported' and 'the face it picks on Other also touches Body1' in row['reason']
+    row, = moved(touching(), [named('Body1', 0, 4.5), named('Other', 4, 6)])
+    assert (row['kind'], row['body']) == ('offset_faces', 'Body1')
+
+
+def square(given, hole=None, side=4.0):
+    """A flat face from (0, 0) to (4, `side`) with an optional square hole (x0, y0, x1, y1)."""
+    def chain(x0, y0, x1, y1):
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        return [NS(evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                getStrokes=lambda low, high, tolerance, a=a, b=b: (True, [pt(*a), pt(*b)])))
+                for a, b in zip(corners, corners[1:] + corners[:1])]
+
+    def on(p):
+        return (0 <= p.x <= 4 and 0 <= p.y <= side
+                and not (hole and hole[0] < p.x < hole[2] and hole[1] < p.y < hole[3]))
+    return NS(pointOnFace=pt(*given), edges=chain(0, 0, 4, side) + (chain(*hole) if hole else []),
+              evaluator=NS(getParameterAtPoint=lambda p: (True, p), isParameterOnFace=on,
+                           getPointAtParameter=lambda p: (True, pt(p.x, p.y)),
+                           parametricRange=lambda: NS(minPoint=NS(x=0, y=0), maxPoint=NS(x=4, y=side))))
+
+
+@pytest.mark.parametrize('given, hole, kept', [
+    ((1, 1), None, True), ((4, 2), None, False), ((2, 2), (1, 1, 3, 3), False), ((1, 2), (1, 1, 3, 3), False)],
+    ids=['inside', 'on an edge', 'in a hole', 'on the edge of a hole'])
+def test_a_picked_point_is_inside_its_face(fusion, given, hole, kept):
+    found = inner_point(square(given, hole))
+    assert ((found.x, found.y) == given) == kept
+    assert .1 < found.x < 3.9 and .1 < found.y < 3.9
+    assert not hole or not (.9 < found.x < 3.1 and .9 < found.y < 3.1)
+
+
+def test_a_face_without_room_for_a_point_is_refused(fusion):
+    with pytest.raises(Unsupported, match='so narrow'):
+        inner_point(square((1, 0), side=1e-3))
