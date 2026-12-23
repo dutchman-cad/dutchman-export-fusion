@@ -128,7 +128,7 @@ fn run_emit(
 /// Write the script and the files it reads; gives the paths of those files.
 fn write_script(emitted: &mut Emitted, output: &Path) -> Result<Vec<PathBuf>, String> {
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
-        edge_bodies::name(commands);
+        edge_bodies::name(commands, &emitted.single_body_parts);
     }
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
     let stem = output
