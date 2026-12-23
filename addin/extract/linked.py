@@ -175,20 +175,22 @@ def _at(timeline, position, component, read, key):
     return read[key, position]
 
 
-def _below(component):
-    """The components of the same design that stand under the component."""
-    home, found, left = component_key(component)[0], {}, [component]
-    while left:
-        for occurrence in items(getattr(left.pop(), 'occurrences', None)):
-            try:
-                child = occurrence.component
-                key = component_key(child)
-            except (AttributeError, RuntimeError):
-                continue  # refused by name where the placement is read
-            if key[0] == home and key not in found:
-                found[key] = child
-                left.append(child)
+def _others(components, component):
+    """The other components of the component's design."""
+    own, found = component_key(component), {}
+    for other in items(components):
+        try:
+            key = component_key(other)
+        except (AttributeError, RuntimeError):
+            continue  # refused by name where it is placed
+        if key[0] == own[0] and key != own:
+            found[key] = other
     return found
+
+
+def _same_size(mine, other):
+    """Whether two bodies have the same volume and area, wherever they stand."""
+    return mine[0] > 0 and _same_bodies([(*mine[:2], (0, 0, 0))], [(*other[:2], (0, 0, 0))])
 
 
 def _consumed(steps):
@@ -206,50 +208,55 @@ def _consumed(steps):
     return names
 
 
-def moved_out(steps, component, owned, timeline=None, read=None):
-    """The names of the bodies that the component's steps make and that now stand in a component
-    under it. Fusion has no step for such a move, so the bodies are looked for.
+def moved_out(components, steps, component, owned, timeline=None, read=None):
+    """The bodies that the component's steps make and that now stand in another component of the
+    design, as (the names of those that are certain, the names of those that may be). Fusion has no
+    step for such a move, so the bodies are looked for.
 
-    A body is one of them when the component no longer has its name, and a component below holds it:
-    the same shape in the same place, or the same name, volume, and area. It is compared with what
-    stands below now and just before that component's own first step, which can change it. Without a
-    `timeline` nothing is rolled, and only the names tell.
+    A body may be one of them when the component no longer has its name. It is certain when another
+    component holds it: the same shape in the same place, or the same name, volume, and area. With
+    only the volume and area alike, it isn't. It is compared with what stands there now and just
+    before that component's own first step, which can change it. Without a `timeline` nothing is
+    rolled, and only the names tell.
     """
-    below = _below(component)
-    if not any(items(getattr(child, 'bRepBodies', None)) or owned.get(key) for key, child in below.items()):
-        return []
+    others = _others(components, component)
+    if not any(items(getattr(other, 'bRepBodies', None)) or owned.get(key) for key, other in others.items()):
+        return [], []
     kept = {str(body.name) for body in items(getattr(component, 'bRepBodies', None))}
     if timeline is None:
-        held = {str(body.name) for child in below.values() for body in items(getattr(child, 'bRepBodies', None))}
-        return sorted((named_bodies(steps) - kept - _consumed(steps)) & held)
+        held = {str(body.name) for other in others.values() for body in items(getattr(other, 'bRepBodies', None))}
+        return sorted((named_bodies(steps) - kept - _consumed(steps)) & held), []
     key = component_key(component)
     entries = owned.get(key, [])
     marker = timeline.markerPosition
     place = {id(timeline.item(i)): i for i in range(marker)}
     read = {} if read is None else read
-    found = set()
+    certain, alike = set(), set()
     try:
         held = []
-        for child_key, child in below.items():
-            first = next((place[id(entry)] for entry in owned.get(child_key, []) if id(entry) in place), None)
+        for other_key, other in others.items():
+            first = next((place[id(entry)] for entry in owned.get(other_key, []) if id(entry) in place), None)
             for position in (marker, first):
                 if position is None:
                     continue
                 try:
-                    held += _at(timeline, position, child, read, child_key)
-                except (AttributeError, RuntimeError):
-                    pass  # the component isn't there yet at that position
+                    held += _at(timeline, position, other, read, other_key)
+                except (AttributeError, RuntimeError, Unusable):
+                    pass  # not there yet at that position, or its bodies can't be measured
         if held:
             for entry in reversed(entries):
                 for body in _at(timeline, place[id(entry)] + 1, component, read, key):
-                    if body[0] not in kept and any(
-                            _same_body(body, other) or (other[0] == body[0] and _same_bodies(
-                                [(*body[1][:2], (0, 0, 0))], [(*other[1][:2], (0, 0, 0))]))
-                            for other in held):
-                        found.add(body[0])
+                    if body[0] in kept:
+                        continue
+                    sized = [there for there in held if _same_size(body[1], there[1])]
+                    if any(there[0] == body[0] for there in sized) or any(_same_body(body, there) for there in held):
+                        certain.add(body[0])
+                    elif sized:
+                        alike.add(body[0])
     finally:
         timeline.markerPosition = marker
-    return sorted(found - _consumed(steps))
+    consumed = _consumed(steps)
+    return sorted(certain - consumed), sorted(alike - certain - consumed)
 
 
 def made_above(design, timeline, owned, component, read=None):
@@ -446,7 +453,7 @@ def _read_parts(app, design, wanted, reader):
             if not same_shape(row['shape'], shape(matches[0])):
                 raise Unusable("its bodies differ from those of the linked component")
             part, above = read(matches[0])
-            if not part['timeline']:
+            if all(step.get('kind') == 'base_mesh' for step in part['timeline']):  # a mesh is no step
                 raise Unusable("no step of its timeline makes this part")
             results[did] = ('part', part)
             if above is not None:
