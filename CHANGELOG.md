@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Color each body as Fusion shows it. Parts that were black or green through an appearance on their component or occurrence arrived gray, the color of their material. Colors of single faces are kept.
 - Export a circular pattern when the faces of its instances prove it and their transforms don't. When neither does, the warning now shows where up to three instances were expected. It also shows where Fusion put them.
 - Export a boundary fill when a point of each cell is proven inside the body it makes. Asking Fusion about the cells themselves gave wrong answers. It could also end Fusion. When no point is proven, the warning gives the numbers.
 - Export a cosmetic tapped hole when Fusion doesn't say whether its thread is modeled and the hole's faces are all flat, round, or conical.
