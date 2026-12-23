@@ -13,7 +13,8 @@ from .common import component_key, items, native, type_name
 
 # Items that make and change no shape of a body that is already there.
 _NO_SHAPE = {"Sketch", "ConstructionPlane", "ConstructionAxis", "ConstructionPoint", "Occurrence",
-             "Joint", "AsBuiltJoint", "JointOrigin", "Snapshot", "RigidGroup", "MotionLink", "Canvas", "Decal"}
+             "Joint", "AsBuiltJoint", "JointOrigin", "Snapshot", "RigidGroup", "MotionLink", "Canvas", "Decal",
+             "UserCoordinateSystem"}
 _SAME = 1e-7  # how much a volume or area may differ, as a share, and still be unchanged
 
 _IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]

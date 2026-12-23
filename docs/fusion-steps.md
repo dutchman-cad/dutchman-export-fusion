@@ -94,7 +94,8 @@ position doesn't fit where its parts stand. [Details](fusion-assemblies.md#joint
 Each component is a part, and each placement of it shows that part where it stands. A part keeps
 its own steps. A mirrored placement gets a mirrored copy of the part. Patterns and mirrors of
 components come over as parts. You can't edit them as a pattern or mirror. Rigid groups and motion
-links don't come over, and a warning names each. A design without a timeline (direct modeling)
+links don't come over, and a warning names each. The same goes for a user coordinate system. What was
+built on it keeps its place. A design without a timeline (direct modeling)
 comes over as finished shape.
 
 A step can use a sketch, face, or body of another component. It's read with both where they stood at

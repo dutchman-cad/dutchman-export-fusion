@@ -1743,7 +1743,7 @@ def test_a_joint_that_names_no_placement_is_refused_for_two_placements(monkeypat
         'position in each is unknown')
 
 
-@pytest.mark.parametrize('kind', ['RigidGroup', 'MotionLink', 'Canvas', 'Decal'])
+@pytest.mark.parametrize('kind', ['RigidGroup', 'MotionLink', 'Canvas', 'Decal', 'UserCoordinateSystem'])
 @pytest.mark.parametrize('owner', ['leaf', 'root', None])
 def test_items_without_shape_keep_component_features(kind, owner):
     design, leaf = assembly_design()

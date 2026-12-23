@@ -102,6 +102,8 @@ NOT_CARRIED_OVER = {
                   "but nothing holds them together",
     "MotionLink": "the motion link isn't carried over; the joints it links move independently",
     "Canvas": "the canvas isn't carried over; its image is missing from the export",
+    "UserCoordinateSystem": "the coordinate system isn't carried over; sketches and steps that use it "
+                            "keep their places, but no longer follow it",
     "Decal": "the decal isn't carried over; the faces under it come out without its image",
 }
 

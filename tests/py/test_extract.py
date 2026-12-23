@@ -3877,7 +3877,7 @@ def test_remove_resolves_stated_inputs(selection, occurrence):
     validate(extract_design(fakes.fake_app(), design))
 
 
-NO_SHAPE_TYPES = ["RigidGroup", "MotionLink", "Canvas", "Decal"]
+NO_SHAPE_TYPES = ["RigidGroup", "MotionLink", "Canvas", "Decal", "UserCoordinateSystem"]
 
 
 @pytest.mark.parametrize("position", [0, 1, 2])
