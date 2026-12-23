@@ -261,3 +261,18 @@ def test_a_refused_press_or_pull_says_which_faces_differ(after, seen):
     entry = pressed(rounded(), after, picked=6)
     assert entry['kind'] == 'unsupported'
     assert seen in entry['reason']
+
+
+@pytest.mark.parametrize('after,first', [
+    (rounded(width=4.2, depth=3.2, radius=1.2), 'a Plane face was offset by 2 mm'),
+    (rounded(), 'no face differs'),
+])
+def test_a_refused_press_or_pull_names_the_first_face_that_does_not_fit(after, first):
+    entry = pressed(rounded(), after)
+    assert entry['kind'] == 'unsupported'
+    assert f'of 5 mm: {first} (in all: ' in entry['reason']
+
+
+def test_a_round_that_does_not_run_on_from_the_pushed_face_is_named():
+    entry = pressed(apart(rounded(), 4, 5), apart(rounded(depth=3.5), 4, 5))
+    assert "a Cylinder face moved 5 mm and doesn't run on from a pushed flat face" in entry['reason']
