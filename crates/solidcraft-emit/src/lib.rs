@@ -121,6 +121,39 @@ pub fn fine_accuracy(text: String) -> String {
     }
 }
 
+// One face moved straight, or turned about an axis, with the faces around it following.
+fn move_face(item: &Value, name: &str) -> Result<Value, String> {
+    let triple = |key: &str| -> Result<Option<Value>, String> {
+        let Some(value) = item.get(key) else {
+            return Ok(None);
+        };
+        let finite = |v: &Value| v.as_f64().is_some_and(|n| n.is_finite() && n.abs() < 1e9);
+        match value.as_array() {
+            Some(a) if a.len() == 3 && a.iter().all(finite) => Ok(Some(value.clone())),
+            _ => Err(format!("{name}: move_face: {key} must be three numbers")),
+        }
+    };
+    let face = triple("face")?.ok_or_else(|| format!("{name}: move_face: no face"))?;
+    let mut params = json!({"name": name, "face": face});
+    if let Some(body) = item.get("body").and_then(Value::as_str) {
+        params["body"] = body.into();
+    }
+    if item.get("angle_deg").is_some() {
+        params["angle"] = need_num(item, "angle_deg", "move_face")?.into();
+        for key in ["axis", "origin"] {
+            params[key] = triple(key)?.ok_or_else(|| format!("{name}: move_face: no {key}"))?;
+        }
+    }
+    match triple("translate")? {
+        Some(translate) => params["translate"] = translate,
+        None if params.get("angle").is_none() => {
+            return Err(format!("{name}: move_face: no move"));
+        }
+        None => {}
+    }
+    Ok(params)
+}
+
 // Only explicitly named shapes can be mapped without guessing the importer's
 // generated names. Wires, assemblies and shapes with another name refuse.
 fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
@@ -3350,9 +3383,14 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     {
                         return Err("offset_faces: explicit numeric face points required".into());
                     }
-                    commands.push(cmd("solid.offset_face", json!({"name": name,
-                        "faces": faces, "distance": need_num(item, "distance_mm", "offset_faces")?})));
+                    let mut params = json!({"name": name,
+                        "faces": faces, "distance": need_num(item, "distance_mm", "offset_faces")?});
+                    if let Some(body) = item.get("body").and_then(Value::as_str) {
+                        params["body"] = body.into();
+                    }
+                    commands.push(cmd("solid.offset_face", params));
                 }
+                "move_face" => commands.push(cmd("solid.transform_face", move_face(item, name)?)),
                 "chamfer" => emit_chamfer(item, &mut commands)?,
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
                 "rectangular_pattern" | "circular_pattern" => {
@@ -4722,6 +4760,40 @@ mod assembly_recovery_tests {
             .warnings
             .iter()
             .any(|s| s.contains("metadata")));
+    }
+}
+
+#[cfg(test)]
+mod move_face_tests {
+    use super::*;
+
+    fn params(row: Value) -> Value {
+        let model = json!({"schema": MODEL_SCHEMA, "timeline": [row]});
+        let output = emit(&model).unwrap();
+        arr_of(&output.script, "commands")
+            .iter()
+            .find(|c| c["command"] == "solid.transform_face")
+            .unwrap()["params"]
+            .clone()
+    }
+
+    #[test]
+    fn emits_a_moved_and_a_turned_face() {
+        assert_eq!(
+            params(
+                json!({"id":"t1", "name":"Move", "kind":"move_face", "body":"Body1",
+                "face":[20,15,10], "translate":[1,0,0]})
+            ),
+            json!({"name":"Move", "body":"Body1", "face":[20,15,10], "translate":[1,0,0]})
+        );
+        assert_eq!(
+            params(
+                json!({"id":"t1", "name":"Turn", "kind":"move_face", "face":[20,15,10],
+                "axis":[0,1,0], "origin":[0,0,10], "angle_deg":5.5})
+            ),
+            json!({"name":"Turn", "face":[20,15,10], "axis":[0,1,0], "origin":[0,0,10],
+                "angle":5.5})
+        );
     }
 }
 

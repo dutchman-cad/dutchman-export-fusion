@@ -1,0 +1,223 @@
+"""Steps that move faces, worked out from the bodies just before and just after them."""
+
+import math
+
+import pytest
+
+import fakes
+from fakes import NS, obj, pt
+from extract import extract_design
+from test_extract import box_design, validate
+
+
+def face(number, kind, point, normal, area, low, high, shape):
+    surface = {key: pt(*value) if isinstance(value, tuple) else value for key, value in shape.items()}
+    return obj('BRepFace', tempId=number, geometry=obj(kind, **surface), pointOnFace=pt(*point), area=area,
+               centroid=pt(*[(a + b) / 2 for a, b in zip(low, high)]),
+               boundingBox=NS(minPoint=pt(*low), maxPoint=pt(*high)), edges=[],
+               evaluator=NS(getNormalAtPoint=lambda at, n=normal: (True, pt(*n))))
+
+
+def body(faces, pairs, volume, name='Body1'):
+    for one, other in pairs:
+        edge = NS(faces=[faces[one], faces[other]])
+        faces[one].edges.append(edge)
+        faces[other].edges.append(edge)
+    low = [min(getattr(f.boundingBox.minPoint, k) for f in faces) for k in 'xyz']
+    high = [max(getattr(f.boundingBox.maxPoint, k) for f in faces) for k in 'xyz']
+    area = sum(f.area for f in faces)
+    return NS(name=name, isSolid=True, faces=faces, volume=volume, area=area,
+              boundingBox=NS(minPoint=pt(*low), maxPoint=pt(*high)),
+              physicalProperties=NS(volume=volume, area=area, centerOfMass=pt(0, 0, 0)))
+
+
+def plane(number, axis, level, way, low, high, area):
+    """A flat face square to an axis; `way` is +1 or -1, the side its outside is on."""
+    normal = [0, 0, 0]
+    normal[axis] = way
+    low, high = list(low), list(high)
+    low[axis] = high[axis] = level
+    point = [(a + b) / 2 for a, b in zip(low, high)]
+    return face(number, 'Plane', point, normal, area, low, high, dict(origin=tuple(point), normal=tuple(normal)))
+
+
+def block(x0=0.0, x1=4.0, y0=0.0, y1=3.0, z1=1.0, holes=(), volume=None):
+    """A block with round holes through it along z; `holes` are (x, y, radius)."""
+    dx, dy = x1 - x0, y1 - y0
+    cut = sum(math.pi * r * r for _, _, r in holes)
+    low, high = (x0, y0, 0), (x1, y1, z1)
+    faces = [plane(0, 2, 0, -1, low, high, dx * dy - cut), plane(1, 2, z1, 1, low, high, dx * dy - cut),
+             plane(2, 1, y0, -1, low, high, dx * z1), plane(3, 1, y1, 1, low, high, dx * z1),
+             plane(4, 0, x0, -1, low, high, dy * z1), plane(5, 0, x1, 1, low, high, dy * z1)]
+    pairs = [(end, side) for end in (0, 1) for side in (2, 3, 4, 5)] + [(2, 4), (2, 5), (3, 4), (3, 5)]
+    for number, (x, y, r) in enumerate(holes, start=6):
+        faces.append(face(number, 'Cylinder', (x + r, y, z1 / 2), (-1, 0, 0), 2 * math.pi * r * z1,
+                          (x - r, y - r, 0), (x + r, y + r, z1), dict(origin=(x, y, 0), axis=(0, 0, 1), radius=r)))
+        pairs += [(0, number), (1, number)]
+    return body(faces, pairs, (dx * dy - cut) * z1 if volume is None else volume)
+
+
+def rounded(width=4.0, depth=3.0, radius=1.0, height=1.0, east=None):
+    """A block with one corner along z rounded: between the face y = depth and the face x = width."""
+    end = (1 - math.pi / 4) * radius * radius
+    cap = width * depth - end
+    cx, cy = width - radius, depth - radius
+    low, high = (0, 0, 0), (width, depth, height)
+    slant = math.sqrt(.5)
+    faces = [plane(0, 2, 0, -1, low, high, cap), plane(1, 2, height, 1, low, high, cap),
+             plane(2, 1, 0, -1, low, high, width * height), plane(3, 0, 0, -1, low, high, depth * height),
+             plane(4, 1, depth, 1, low, (cx, depth, height), cx * height),
+             face(5, 'Cylinder', (cx + radius * slant, cy + radius * slant, height / 2), (slant, slant, 0),
+                  radius * math.pi / 2 * height, (cx, cy, 0), (width, depth, height),
+                  dict(origin=(cx, cy, 0), axis=(0, 0, 1), radius=radius)),
+             plane(6, 0, width, 1, low, (width, cy, height), cy * height)]
+    pairs = [(end_face, side) for end_face in (0, 1) for side in (2, 3, 4, 5, 6)]
+    pairs += [(2, 3), (3, 4), (4, 5), (5, 6), (6, 2)]
+    return body(faces, pairs, cap * height)
+
+
+def tilted(degrees):
+    """The 4 x 3 x 1 block with its top turned about the edge at x = 0."""
+    rise, angle = math.tan(math.radians(degrees)), math.radians(degrees)
+    made = block()
+    top = made.faces[1]
+    normal = (-math.sin(angle), 0, math.cos(angle))
+    top.geometry = obj('Plane', origin=pt(0, 0, 1), normal=pt(*normal))
+    top.pointOnFace = pt(2, 1.5, 1 + 2 * rise)
+    top.centroid = pt(2, 1.5, 1 + 2 * rise)
+    top.area = 12 / math.cos(angle)
+    top.boundingBox = NS(minPoint=pt(0, 0, 1), maxPoint=pt(4, 3, 1 + 4 * rise))
+    top.evaluator = NS(getNormalAtPoint=lambda at: (True, pt(*normal)))
+    made.volume = 12 + 24 * rise
+    made.boundingBox = NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1 + 4 * rise))
+    return made
+
+
+def stepped(step, before, after):
+    """The box design with `step` as its third item; the body is `before` it and `after` it."""
+    design, _ = box_design([fakes.timeline_object(step, 'Step1')])
+    design.timeline._items[1].entity.bodies = [NS(name='Body1')]
+
+    class Component:
+        @property
+        def bRepBodies(self):
+            marker = design.timeline.markerPosition  # the extrude at index 1 makes the body
+            return [] if marker < 2 else [after if marker > 2 else before]
+
+    design.allComponents = [Component()]
+    if step.objectType.endswith('::OffsetFacesFeature'):
+        step.parentComponent = design.allComponents[0]
+    model = extract_design(fakes.fake_app(), design)
+    assert design.timeline.markerPosition == 3
+    validate(model)
+    return model
+
+
+def moved(before, after):
+    return stepped(obj('Feature'), before, after)['timeline'][2:]
+
+
+def refusal(before, after):
+    rows = [row for row in moved(before, after) if row['kind'] == 'unsupported']
+    assert len(rows) == 1
+    return rows[0]['reason']
+
+
+def test_a_pushed_flat_face_is_an_offset():
+    rows = moved(block(), block(z1=1.5))
+    assert rows == [{'id': 't3', 'name': 'Step1', 'kind': 'offset_faces', 'suppressed': False,
+                     'distance_mm': 5.0, 'faces': [[20, 15, 10]]}]
+
+
+def test_a_round_beside_a_pushed_face_travels_along():
+    rows = moved(rounded(), rounded(depth=3.5))
+    assert [(row['kind'], row['distance_mm'], row['faces']) for row in rows] == [
+        ('offset_faces', 5.0, [[15, 30, 5]])]
+
+
+def test_a_hole_that_changes_size_is_an_offset():
+    rows = moved(block(holes=[(1, 1, .5)]), block(holes=[(1, 1, .7)]))
+    assert [(row['kind'], row['faces']) for row in rows] == [('offset_faces', [[15, 10, 5]])]
+    assert rows[0]['distance_mm'] == pytest.approx(-2)
+
+
+def test_a_hole_moved_sideways_is_a_moved_face():
+    rows = moved(block(holes=[(1, 1, .5)]), block(holes=[(1.5, 1, .5)]))
+    assert [row['kind'] for row in rows] == ['move_face']
+    assert rows[0]['face'] == [15, 10, 5]
+    assert rows[0]['translate'] == pytest.approx([5, 0, 0])
+    assert 'body' not in rows[0]
+
+
+def test_holes_moved_alike_are_moved_one_at_a_time():
+    rows = moved(block(holes=[(1, 1, .4), (3, 1, .4)]), block(holes=[(1, 1.5, .4), (3, 1.5, .4)]))
+    assert [(row['id'], row['name'], row['kind']) for row in rows] == [
+        ('t3', 'Step1', 'move_face'), ('t3_2', 'Step1_2', 'move_face')]
+    assert [row['translate'] for row in rows] == [pytest.approx([0, 5, 0])] * 2
+
+
+def test_a_turned_flat_face_states_its_axis_and_angle():
+    row, = moved(block(), tilted(5))
+    assert (row['kind'], row['face']) == ('move_face', [20, 15, 10])
+    assert row['axis'] == pytest.approx([0, -1, 0])
+    assert row['origin'] == pytest.approx([0, 15, 10])
+    assert row['angle_deg'] == pytest.approx(5)
+
+
+def test_two_different_moves_at_once_are_refused():
+    holed = block(holes=[(1, 1, .5)])
+    assert 'its faces moved in different ways' in refusal(holed, block(holes=[(1, 1, .7)], z1=1.5))
+    two = block(holes=[(1, 1, .4), (3, 1, .4)])
+    assert 'its faces moved in different ways' in refusal(two, block(holes=[(1, 1.5, .4), (3.5, 1, .4)]))
+
+
+def test_touching_faces_that_move_together_are_refused():
+    assert 'moves one face at a time' in refusal(block(), block(x0=.5, x1=4.5, y0=.2, y1=3.2))
+
+
+@pytest.mark.parametrize('after,reason', [
+    (block(z1=1.5, volume=17), 'the volume of Body1 changes by 5000.0000 mm3, and the move gives 6000.0000 mm3'),
+    (block(z1=1.5, holes=[(1, 1, .5)]), 'faces appeared or vanished'),
+    (block(), 'no face of this part differs after it'),
+])
+def test_a_move_that_is_not_proven_is_refused(after, reason):
+    assert reason in refusal(block(), after)
+
+
+def test_a_face_away_from_the_move_must_not_change():
+    after = block(z1=1.5)
+    after.faces[0].area = 11
+    assert 'away from the moved faces changed' in refusal(block(), after)
+
+
+def test_a_box_that_grows_more_than_the_move_is_refused():
+    after = block(z1=1.5)
+    after.boundingBox.maxPoint.x = 9
+    assert 'the box of Body1 changes by more than the move' in refusal(block(), after)
+
+
+def pressed(before, after, picked=4):
+    step = obj('OffsetFacesFeature', distance=fakes.param(.5), inputFaces=[before.faces[picked]])
+    for each in before.faces:
+        each.body = before
+    before.pointContainment = after.pointContainment = lambda at: 0
+    return stepped(step, before, after)['timeline'][-1]
+
+
+def test_tangent_faces_that_points_do_not_prove_are_found_from_the_faces():
+    # The picked face, its round, and the side beyond all go out by 5 mm.
+    entry = pressed(rounded(), rounded(width=4.5, depth=3.5, radius=1.5))
+    slant = math.sqrt(.5) * 10
+    assert (entry['kind'], entry['distance_mm']) == ('offset_faces', 5)
+    assert entry['faces'] == [[15, 30, 5], pytest.approx([30 + slant, 20 + slant, 5]), [40, 10, 5]]
+
+
+@pytest.mark.parametrize('after,reason', [
+    (rounded(depth=3.5, radius=1.5), 'a face on a Cylinder changed in a way that is neither an offset nor'),
+    (rounded(width=4.2, depth=3.2, radius=1.2), "aren't an offset by its distance"),
+])
+def test_tangent_faces_that_nothing_proves_are_refused_by_name(after, reason):
+    entry = pressed(rounded(), after)
+    assert entry['kind'] == 'unsupported'
+    assert 'which faces tangent to the selected ones it moved: ' in entry['reason']
+    assert reason in entry['reason']

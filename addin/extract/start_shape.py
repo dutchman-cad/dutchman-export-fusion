@@ -20,6 +20,8 @@ SKIP = object()
 
 # The steps that another component's part can get: each selects its own edges, or cuts its own bodies.
 _SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
+_SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it changes
+_SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
 _SHARED_CUTS = {"ExtrudeFeature", "RevolveFeature", "SweepFeature", "HoleFeature"}
 
 # Rows that neither use nor make a solid.
@@ -32,7 +34,7 @@ _ONLY_USE = {"move", "remove"}
 _FACES = ("inputFaces", "inputEntities", "entities", "faces", "inputCylindricalFaces", "threadedFaces")
 _PICKS = {
     "fillet": ("edgeSets",), "chamfer": ("edgeSets",), "shell": ("inputEntities",),
-    "offset_faces": _FACES, "delete_faces": ("deletedFaces", "faces", "inputFaces", "inputEntities"),
+    "offset_faces": _FACES, "move_face": _FACES, "delete_faces": ("deletedFaces", "faces", "inputFaces", "inputEntities"),
     "draft": ("inputFaces",), "scale": ("inputEntities",), "split_face": ("facesToSplit",), "emboss": ("inputFaces",), "sheet_hem": ("edges",),
     "mirror": ("inputEntities",), "rectangular_pattern": ("inputEntities",),
     "circular_pattern": ("inputEntities",), "move": ("inputEntities",),
@@ -240,7 +242,11 @@ class StartShapes:
             raise features.Unsupported(f"{lead}, and Fusion didn't show the bodies around each step, "
                                        "so it isn't known which step did it")
         if self.key != share.owner and self.given.get(id(tobj)) != self.key:
-            if ftype not in _SHARED_EDGES | _SHARED_CUTS:
+            alone = ftype in _SHARED_FACES and set(share.changed) == {self.key}
+            if ftype in _SHARED_FACES and not alone:
+                raise features.Unsupported(f"{lead}; one face offset that changes bodies of several "
+                                           "components can't be split between their parts")
+            if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_CUTS:
                 raise features.Unsupported(f"{lead}, and this kind of step can't be split")
             if ftype in _SHARED_CUTS and self.key not in share.same_space:
                 raise features.Unsupported(f"{lead}, and the two components don't stand at the same "
@@ -523,6 +529,15 @@ class StartShapes:
             edges = theirs and kind in ("fillet", "chamfer")
             cuts = self.takes_cut(entry)
             if not used or not (edges or cuts):
+                if kind == "offset_faces":
+                    owners = ", ".join(sorted({str(getattr(body.parentComponent, "name", "unnamed"))
+                                               for body in elsewhere}))
+                    why = ("one face offset that changes bodies of several components can't be split "
+                           "between their parts" if share is not None and len(share.changed) > 1 else
+                           "Fusion showed no body of that component change at this step, so it isn't known "
+                           "that the step can be given to that part")
+                    raise features.Unsupported(f"it works on a body of another component: {names}; it offsets "
+                                               f"faces of component {owners}, and {why}")
                 raise features.Unsupported("it works on a body of another component: " + names)
             # It works on each body on its own, so this part's bodies are the same without the others.
             if "targets" in entry:

@@ -989,3 +989,35 @@ def test_a_body_is_measured_again_only_when_its_change_mark_changes(marks, monke
     # Each body once when it appears and once when the step changes it; without marks, at every one
     # of the positions it stands at: three for Plate's and two for Arm's.
     assert len(measured) == (4 if marks else 5)
+
+
+def lost_offset(*parts):
+    """An offset, standing in Arm, whose faces are gone at the end of the timeline, so only the
+    bodies around it tell where it went."""
+    def make(body):
+        faces = lambda: [obj('BRepFace', body=body(part), pointOnFace=pt(1, 1, 1)) for part in parts]
+        return Late('OffsetFacesFeature', distance=fakes.param(.1), inputFaces=faces, faces=lambda: [])
+    return make
+
+
+def test_a_face_offset_goes_to_the_one_part_whose_body_it_changes():
+    design = two_parts(lost_offset('Plate'), arm_after=None)
+    plate_part = exported(design)
+    assert kinds(plate_part) == ['sketch', 'extrude', 'offset_faces']
+    assert plate_part['timeline'][2]['distance_mm'] == 1
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch', 'extrude']
+    assert any('the step is exported with that part' in note for note in arm['warnings'])
+
+
+def test_a_face_offset_that_shows_no_change_on_the_picked_body_says_why():
+    design = two_parts(lost_offset('Plate'), plate_after=None, arm_after=None)
+    assert any('it offsets faces of component Plate, and Fusion showed no body of that component change'
+               in note for note in exported(design, 'Arm')['warnings'])
+
+
+def test_one_face_offset_across_two_components_says_it_cannot_be_split():
+    design = two_parts(lost_offset('Plate', 'Arm'))
+    for document in ('Plate', 'Arm'):
+        notes = exported(design, document)['warnings']
+        assert any("can't be split between their parts" in note for note in notes), notes

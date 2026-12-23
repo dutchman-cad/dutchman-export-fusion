@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import features, primitive_operation, surfaces
+from . import face_moves, features, primitive_operation, surfaces
 from .bodies import extract_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      timeline_of, type_name)
@@ -39,6 +39,8 @@ _FEATURES = {
 _FEATURES["PathPatternFeature"] = features.extract_path_pattern
 
 _FEATURES["ThickenFeature"] = features.extract_thicken
+# Fusion gives Move Face and some other direct edits only as a plain Feature.
+_FEATURES["Feature"] = face_moves.extract_face_move
 _FEATURES["RuleFilletFeature"] = features.extract_rule_fillet
 
 
@@ -242,7 +244,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             return entity
 
         share = None if suppressed else starts.shared.get(id(tobj))
-        ctx.own_part = ctx.cut_bodies = None
+        ctx.own_part = ctx.cut_bodies = ctx.offset_part = None
 
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
@@ -299,6 +301,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if share is not None:
                     ctx.own_part = starts.check_shared(share, tobj, ftype)
                     ctx.cut_bodies = starts.changed_bodies() or None
+                    if ftype == "OffsetFacesFeature" and starts.key != share.owner:
+                        ctx.offset_part = starts.component
                 options = {}
                 if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
@@ -325,6 +329,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         n -= 1
                         continue
                 changed, operand = None, entry.pop("_operand", None)
+                if "_face_move" in entry:
+                    state = entry.pop("_face_move")
+                    finished("which faces it moved")
+                    changed = face_moves.settle_face_move(entry, state)
+                    if not _roll(tl, tobj, True, marker):
+                        raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                   "this feature")
+                    rolled_after, entity = False, native(tobj.entity)
                 if share is not None and ctx.cut_bodies and ("_derived" in entry or starts.takes_cut(entry)):
                     changed = [str(body.name) for body in ctx.cut_bodies]
                     if "targets" in entry:
@@ -339,6 +351,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     entity = native(tobj.entity)
                 if "_derived" not in entry:
                     features.settle_copied_bodies(entity, entry, ctx)
+                if entry["kind"] in ("offset_faces", "move_face"):
+                    for step in [entry, *entry.get("_more_steps", [])]:
+                        # A body that no step names is found by the picked point alone.
+                        if step.get("body") and step["body"] not in starts.named_bodies(timeline):
+                            if ctx.body_copies:
+                                raise features.Unsupported("after a copied body, no exported step names the "
+                                                           "body it moves faces of")
+                            del step["body"]
                 if "_pattern" in entry and not suppressed and not read_only:
                     features.note_pattern_bodies(entity, entry, entry["_pattern"])
                 for snapshot in entry.pop("_path_sketches", []):
