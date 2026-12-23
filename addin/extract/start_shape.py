@@ -61,10 +61,13 @@ def _bodies_of(pick):
     if kind.endswith("EdgeSet"):
         found = []
         for edge in _read(pick, "edges") or _read(pick, "entities") or [None]:
-            below = _bodies_of(edge)
-            if below is None:
-                return None
-            found += below
+            # A fillet can also round a whole feature, which is on the bodies of its faces.
+            faces = _read(edge, "faces") if type_name(edge).endswith("Feature") else None
+            for pick in faces or [edge]:
+                below = _bodies_of(pick)
+                if below is None:
+                    return None
+                found += below
         return found
     try:
         body = native(getattr(pick, "body", None))

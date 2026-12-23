@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export fillets that round picked faces or whole features. The part lost all its steps to one of them. The export now writes the edges themselves, and refuses the step by name unless the faces Fusion made show that exactly those edges were rounded.
 - Say what a body was split with when it isn't a plane or a flat face, such as a curved face, another body, or a sketch curve. The warning only showed a program error before.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
