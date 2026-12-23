@@ -866,6 +866,50 @@ def test_fusion_shell_matches_shared_model(inside, outside, direction):
     validate(model)
 
 
+def _emboss(depth=.1, centroid=(2, 1.5), volume=13.2, **change):
+    # The 12 cm3 box from z = 0 to 1 cm, with the whole 4 x 3 cm profile raised from its top.
+    def flat(z, **more):
+        face = obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt(2, 1.5, z),
+                   evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))), **more)
+        face.body = NS(name='Body1', volume=12.0)
+        return face
+
+    sketch = fakes.box_sketch('emboss')
+    profile = fakes.profile_for(sketch)
+    profile.areaProperties = lambda: NS(area=12.0, centroid=pt(2, 1.5))
+    feature = obj('EmbossFeature', profiles=[profile], inputFaces=[flat(1)], depth=fakes.param(depth),
+                  horizontalDistance=fakes.param(0), verticalDistance=fakes.param(0),
+                  rotationAngle=fakes.param(0), bodies=[NS(name='Body1', volume=volume)],
+                  faces=[flat(1 + depth, area=12.0, centroid=pt(*centroid, 1 + depth))])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'Emboss1')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+@pytest.mark.parametrize('depth, volume, mode', [(.1, 13.2, 'emboss'), (-.1, 10.8, 'deboss')])
+def test_emboss_on_one_flat_face(depth, volume, mode):
+    model, entry = _emboss(depth, volume=volume)
+    assert entry['kind'] == 'emboss', entry.get('reason')
+    assert entry['parameters']['mode'] == mode and entry['parameters']['depth'] == 1
+    assert '_emboss' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'centroid': (2.5, 1.5)}, 'straight over'),
+    ({'volume': 14.0}, 'volume'),
+    ({'faces': []}, 'area of its profiles'),
+    ({'inputFaces': [NS(), NS()]}, 'wraps onto 2 faces'),
+    ({'rotationAngle': fakes.param(.5)}, 'rotationAngle'),
+])
+def test_emboss_that_is_not_proven_is_refused(change, reason):
+    _, entry = _emboss(**change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
 def _two_sided_shell(inside, outside, after):
     # The 40 x 30 x 10 mm box, opened on its top.
     body = NS(name='Body1', boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))

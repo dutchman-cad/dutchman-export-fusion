@@ -2743,25 +2743,76 @@ def extract_coil(feature, tid, name, suppressed, ctx):
 
 
 def extract_emboss(feature, tid, name, suppressed, ctx):
+    """An emboss or deboss on one flat face. settle_emboss proves where it landed from the result."""
     sketch, refs = _profile_refs(_required(feature, 'profiles'), ctx)
-    faces = items(_required(feature, 'faces'))
+    # `faces` would be the faces the emboss made; `inputFaces` are the ones it wraps onto.
+    faces = items(_required(feature, 'inputFaces'))
     if len(faces) != 1:
-        raise Unsupported(f'EmbossFeature {name}: wrapping across multiple faces')
-    if type_name(faces[0].geometry) != 'Plane':
+        raise Unsupported(f'EmbossFeature {name}: it wraps onto {len(faces)} faces, and '
+                          "SolidCraft's emboss takes one")
+    face = faces[0]
+    if type_name(face.geometry) != 'Plane':
         raise Unsupported(f'EmbossFeature {name}: curved surface wrapping alignment unverified')
-    # Alignment/offset options must be read, not silently reset.
-    for key in ('tangentialChain',):
-        if _required(feature, key):
-            raise Unsupported(f'EmbossFeature {name}: {key}')
-    # Require evaluated sketch-local placement rather than infer it from faces.
-    p = dict(sketch=sketch, profiles=refs, face=units.point3_mm(faces[0].pointOnFace),
-             targets=[str(faces[0].body.name)],
-             depth=units.cm_to_mm(param_value(_required(feature, 'depth'))),
-             mode='deboss' if _required(feature, 'isDeboss') else 'emboss',
-             offset_x=units.cm_to_mm(param_value(_required(feature, 'offsetX'))),
-             offset_y=units.cm_to_mm(param_value(_required(feature, 'offsetY'))),
-             angle=units.rad_to_deg(param_value(_required(feature, 'angle'))))
-    return _native_item(tid, name, suppressed, 'emboss', p)
+    if suppressed:
+        raise Unsupported(f'EmbossFeature {name}: a suppressed emboss has no result to check')
+    for key in ('horizontalDistance', 'verticalDistance', 'rotationAngle'):
+        if abs(float(param_value(_required(feature, key)))) > 1e-9:
+            raise Unsupported(f'EmbossFeature {name}: {key} is set, and which way Fusion measures it '
+                              "isn't stated")
+    depth = float(param_value(_required(feature, 'depth')))
+    if not math.isfinite(depth) or not depth:
+        raise Unsupported(f'EmbossFeature {name}: depth must not be zero')
+    ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
+    if not ok:
+        raise Unsupported(f'EmbossFeature {name}: face normal unavailable')
+    normal = geometry.normalize(units.vector3(normal))
+    area, moment = 0.0, [0.0, 0.0, 0.0]
+    for profile in items(feature.profiles):
+        origin, x, y, plane_normal = _profile_frame(profile)
+        if abs(abs(geometry.dot(geometry.normalize(units.vector3(plane_normal)), normal)) - 1) > 1e-9:
+            raise Unsupported(f'EmbossFeature {name}: its sketch is not parallel to the face')
+        props = profile.areaProperties()
+        at = [o + u * props.centroid.x + v * props.centroid.y for o, u, v in
+              zip(units.vector3(origin), units.vector3(x), units.vector3(y))]
+        area += float(props.area)
+        moment = [m + float(props.area) * c for m, c in zip(moment, at)]
+    body = face.body
+    # Fusion's depth is positive out of the body and negative into it.
+    entry = _native_item(tid, name, suppressed, 'emboss', dict(
+        sketch=sketch, profiles=refs, face=units.point3_mm(face.pointOnFace), targets=[str(body.name)],
+        depth=units.cm_to_mm(abs(depth)), mode='emboss' if depth > 0 else 'deboss'))
+    entry['_emboss'] = dict(body=str(body.name), volume=float(body.volume), depth=depth, normal=normal,
+                            offset=geometry.dot(normal, units.vector3(face.pointOnFace)), area=area,
+                            centroid=[m / area for m in moment])
+    return entry
+
+
+def settle_emboss(feature, entry):
+    """The face raised or sunk by the depth has the profiles' area and lies straight over or under
+    them, and the body's volume changes by that much."""
+    name, check = entry['name'], entry.pop('_emboss')
+    normal, depth, area = check['normal'], check['depth'], check['area']
+    total, moment = 0.0, [0.0, 0.0, 0.0]
+    for face in items(_required(feature, 'faces')):
+        if type_name(face.geometry) != 'Plane':
+            continue
+        ok, out = face.evaluator.getNormalAtPoint(face.pointOnFace)
+        height = geometry.dot(normal, units.vector3(face.pointOnFace)) - check['offset']
+        if ok and geometry.close(geometry.normalize(units.vector3(out)), normal, 1e-7) \
+                and abs(height - depth) <= 1e-5:
+            total += float(face.area)
+            moment = [m + float(face.area) * c for m, c in zip(moment, units.vector3(face.centroid))]
+    if abs(total - area) > 1e-4 * area:
+        raise Unsupported(f'EmbossFeature {name}: the faces at its depth do not have the area of its profiles')
+    # Straight along the face's normal from the profiles: no shift, no turn about another point.
+    apart = [m / total - c for m, c in zip(moment, check['centroid'])]
+    along = geometry.dot(apart, normal)
+    if not geometry.close([a - along * n for a, n in zip(apart, normal)], [0, 0, 0], 1e-4):
+        raise Unsupported(f'EmbossFeature {name}: it does not lie straight over its profiles')
+    made = [body for body in items(_required(feature, 'bodies')) if str(body.name) == check['body']]
+    change = area * depth
+    if len(made) != 1 or abs(float(made[0].volume) - check['volume'] - change) > 1e-3 * abs(change):
+        raise Unsupported(f'EmbossFeature {name}: the volume does not change by its profiles times its depth')
 
 
 def _planar_face(face, name):
