@@ -35,7 +35,7 @@ report it, fix it, install the fixed version, and test again. I don't click thro
 First check what you can find out yourself: whether Fusion, SolidCraft, Python, git, and `gh` are installed, and whether
 `gh auth status` works. Then ask me everything in ONE message:
 
-1. Which designs may I use: a folder with `.f3d` files, or a project in Fusion?
+1. Which designs may I use: a folder with `.f3d` and `.f3z` files, or a project in Fusion?
 2. May I install what's missing? List it. A fix in Rust also needs [Rust](https://rustup.rs), and on Windows Microsoft's C++
    build tools, which are a large download. Ask for these now too, or stay with fixes in Python.
 3. May I close and start Fusion on my own? I never do that while a design has unsaved changes.
@@ -118,35 +118,17 @@ something these rules forbid.
 ## Round 2: the same gaps without the exporter
 
 Only when I ask for it. [Dutchman](https://github.com/dutchman-cad/dutchman/releases/latest) reads the saved Fusion file itself,
-without the add-in. The export from round 1 shows what the right answer is. The rules above hold here too.
+without the add-in. The export from round 1 shows what the right answer is. Follow
+[Dutchman's guide for this](https://github.com/dutchman-cad/dutchman/blob/main/docs/agents/fusion.md). The rules above hold there
+too, and these three things come on top:
 
-Ask me once more, in one message: may you install Dutchman, and may you open issues and pull requests in its repository, and
-in the one of [cadmpeg](https://github.com/cadmpeg/cadmpeg), which reads the file for it?
-
-1. Take a design that has a row in `NOTES.md`, and start with my own designs' stops. If my designs are in a Fusion project,
-   there is no `.f3d` of them here: use the made-up parts, which `build` saved as `made/NAME.f3d`.
-2. Convert it into the folder `direct`, and compare. Exit code 3 means that a design was written, but not all of it:
-
-   ```sh
-   dutchman convert "NAME.f3d" "direct/NAME.sc" --json > "direct/NAME.json"
-   check.py one "exports/NAME.model.json" "direct/NAME.sc" --report "direct/NAME.json"
-   ```
-
-   Windows finds `dutchman` in a new terminal after its installer. On a Mac with the app, it's
-   `/Applications/Dutchman Convert.app/Contents/Helpers/dutchman`.
-3. Take the one row that `check.py` shows: the first step that Dutchman couldn't rebuild, and its reason. Later ones usually
-   stop because of it. If the export has this step as an editable one, its values are the ones that should have been read. A
-   reason that names cadmpeg, or an unresolved or native reference, belongs to cadmpeg. Anything else is Dutchman's.
-4. Show the same stop with a made-up part, as in step 3 of round 1. Then open one
-   [Dutchman issue](https://github.com/dutchman-cad/dutchman/issues/new/choose) with the kind of feature, the reason, the
-   Dutchman version, the steps of the part, and a link to the issue from round 1. `check.py` can't look into a `.f3d`, so
-   attach one only after I said yes to that file. This is a complete report, and a good place to stop.
-5. To fix it, follow
-   [Want to go further?](https://github.com/dutchman-cad/dutchman/blob/main/docs/testing-your-library.md#want-to-go-further).
-   This needs Rust, and the first build takes a while. Say in the issue that you're working on it.
-
-No stop of my own left? These look like good first ones: a Move Face that turns and shifts in one step, and a loft with a flat
-face with a hole as one of its sections.
+- Ask me once more, in one message: may you install Dutchman, and may you open issues and pull requests in its repository, and
+  in the one of [cadmpeg](https://github.com/cadmpeg/cadmpeg), which reads the file for it?
+- If my designs are in a Fusion project, there are no files of them here: use the made-up parts, which `build` saved as
+  `made/NAME.f3d`.
+- `check.py one "exports/NAME.model.json" "direct/NAME.sc" --report "direct/NAME.json"` compares the result with the export, and
+  shows the first step that Dutchman couldn't rebuild with its reason. A reason can hold a name from my design, so copy it only
+  from the made-up part. `check.py` can't look into a `.f3d`: attach one only after I said yes to that file.
 
 ## The notes
 
