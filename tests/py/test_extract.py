@@ -5,6 +5,8 @@ import os
 import pytest
 
 from extract import extract_design, features
+from extract.bodies import extract_bodies
+from extract.common import Context
 from extract.model import MODEL_SCHEMA
 
 import fakes
@@ -66,6 +68,47 @@ def test_parameters_and_bodies_are_in_millimeters():
     assert math.isclose(body["volume_mm3"], 12000.0)
     assert math.isclose(body["area_mm2"], 3800.0)
     assert body["center_of_mass_mm"] == [20.0, 15.0, 5.0]
+
+
+def _look(name, **values):
+    from types import SimpleNamespace as NS
+    return NS(id=name, name=name,
+              appearanceProperties=[NS(id=key, value=value) for key, value in values.items()])
+
+
+def _opacity(**attrs):
+    body = fakes.fake_body("Panel", 1.0, 6.0, (0, 0, 0))
+    vars(body).update(attrs)
+    component = fakes.obj("Component", name="Door", bRepBodies=[body])
+    design = fakes.obj("Design", allComponents=[component])
+    return extract_bodies(design, Context())[0].get("opacity")
+
+
+def test_a_see_through_body_states_its_opacity():
+    from types import SimpleNamespace as NS
+    solid = _look("Steel", opaque_albedo=None)
+    acrylic = _look("Acrylic", transparent_color=None, transparent_distance=1.0)
+    assert _opacity(appearance=solid) is None
+    assert _opacity(appearance=acrylic) == 0.3
+    assert _opacity(appearance=_look("Tint", generic_transparency=0.6)) == 0.4
+    assert _opacity(appearance=_look("Window", glazing_transmittance_color=None)) == 0.3
+    assert _opacity(appearance=_look("Invisible", generic_transparency=1.0)) == 0.1
+    assert _opacity(appearance=solid, visibleOpacity=0.5) == 0.5
+    assert _opacity(appearance=solid, opacity=0.25) == 0.25
+    # Fusion draws the faces' appearance, whatever the body's says.
+    assert _opacity(appearance=solid, faces=[NS(appearance=acrylic)] * 2) == 0.3
+    assert _opacity(appearance=acrylic, faces=[NS(appearance=solid)] * 2) is None
+    assert _opacity(appearance=acrylic, faces=[NS(appearance=solid), NS(appearance=acrylic)]) == 0.3
+
+
+def test_an_opacity_that_cannot_be_read_counts_as_opaque():
+    class Unreadable:
+        @property
+        def appearanceProperties(self):
+            raise RuntimeError("no material")
+
+    assert _opacity(appearance=Unreadable(), visibleOpacity="?") is None
+    assert _opacity() is None
 
 
 def test_unsupported_feature_gets_an_entry_and_a_warning():

@@ -3469,6 +3469,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         ));
     }
     let all_bodies_named = named.len() == solids.len();
+    paint_bodies(model, &sidecars, &named_bodies, &mut commands);
 
     let emitted = Emitted {
         script: json!({ "commands": commands }),
@@ -3481,6 +3482,145 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         stored: Vec::new(),
     };
     Ok((emitted, first_skip.filter(|_| body_lost)))
+}
+
+/// The color of a body without any that has to be see-through.
+const PLAIN_COLOR: [u8; 3] = [160, 160, 160];
+
+/// Color and see-through bodies. A stored shape brings its color in its STEP text, but no
+/// transparency; a body rebuilt from steps brings neither, so it takes the color of its
+/// stored shape.
+fn paint_bodies(
+    model: &Value,
+    sidecars: &[Sidecar],
+    named_bodies: &HashSet<String>,
+    commands: &mut Vec<Value>,
+) {
+    let stored = arr_of(&model["stored"], "step_bodies");
+    let mut painted = HashSet::new();
+    for body in arr_of(model, "bodies") {
+        let Some(name) = str_of(body, "name") else {
+            continue;
+        };
+        if str_of(body, "kind") == Some("mesh") || !painted.insert(name) {
+            continue;
+        }
+        let opacity = body["opacity"]
+            .as_f64()
+            .filter(|opacity| (0.0..1.0).contains(opacity));
+        let imported = sidecars.iter().find(|sidecar| sidecar.body_name == name);
+        let (bodies, color) = if let Some(sidecar) = imported {
+            if opacity.is_none() {
+                continue;
+            }
+            (sidecar.pieces.clone(), step_color(&sidecar.text))
+        } else if named_bodies.contains(name) {
+            let color = stored
+                .iter()
+                .find(|shape| str_of(shape, "name") == Some(name))
+                .and_then(|shape| str_of(shape, "step_text"))
+                .and_then(step_color);
+            if color.is_none() && opacity.is_none() {
+                continue;
+            }
+            (vec![name.to_string()], color)
+        } else {
+            continue;
+        };
+        let mut params = json!({"bodies": bodies, "color": color.unwrap_or(PLAIN_COLOR)});
+        if let Some(opacity) = opacity {
+            params["opacity"] = json!(opacity);
+        }
+        commands.push(cmd("appearance.assign", params));
+    }
+}
+
+/// The one color that a STEP file gives its solids, or none when it states none or several.
+/// A color of some faces only is left out.
+fn step_color(text: &str) -> Option<[u8; 3]> {
+    // Records end at a semicolon outside quotes; quoted names are dropped on the way.
+    let mut records = HashMap::new();
+    let mut record = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            _ if quoted || c.is_whitespace() => {}
+            ';' => {
+                if let Some((number, body)) = record
+                    .strip_prefix('#')
+                    .and_then(|record| record.split_once('='))
+                {
+                    records.insert(number.to_string(), body.to_string());
+                }
+                record.clear();
+            }
+            _ => record.push(c),
+        }
+    }
+    let references = |record: &str| -> Vec<String> {
+        record
+            .split('#')
+            .skip(1)
+            .map(|part| part.chars().take_while(char::is_ascii_digit).collect())
+            .collect()
+    };
+    let mut solid_colors = BTreeSet::new();
+    let mut face_colors = BTreeSet::new();
+    let mut styled_faces = HashSet::new();
+    for record in records.values() {
+        if !record.starts_with("STYLED_ITEM(") {
+            continue;
+        }
+        let mut queue = references(record);
+        // The styled shape comes last, after the styles.
+        let Some(number) = queue.pop() else {
+            continue;
+        };
+        let item = records.get(&number).map_or("", String::as_str);
+        let colors =
+            if item.starts_with("MANIFOLD_SOLID_BREP(") || item.starts_with("BREP_WITH_VOIDS(") {
+                &mut solid_colors
+            } else if item.starts_with("ADVANCED_FACE(") {
+                styled_faces.insert(number);
+                &mut face_colors
+            } else {
+                continue;
+            };
+        let mut seen = HashSet::new();
+        while let Some(number) = queue.pop() {
+            let Some(inside) = records.get(&number) else {
+                continue;
+            };
+            if !seen.insert(number) {
+                continue;
+            }
+            if let Some(values) = inside.strip_prefix("COLOUR_RGB(") {
+                let channels: Vec<u8> = values
+                    .trim_end_matches(')')
+                    .split(',')
+                    .skip(1)
+                    .filter_map(|value| value.parse::<f64>().ok())
+                    .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
+                    .collect();
+                if let Ok(color) = <[u8; 3]>::try_from(channels) {
+                    colors.insert(color);
+                }
+            }
+            queue.extend(references(inside));
+        }
+    }
+    // Face by face, the color is the body's only when every face has it.
+    let faces = records
+        .values()
+        .filter(|record| record.starts_with("ADVANCED_FACE("))
+        .count();
+    let mut colors = if solid_colors.is_empty() && styled_faces.len() == faces {
+        face_colors
+    } else {
+        solid_colors
+    };
+    colors.pop_first().filter(|_| colors.is_empty())
 }
 
 /// Turn every number in `v` into a float, so `40` and `40.0` compare equal.
@@ -3701,6 +3841,104 @@ mod refusal_tests {
         assert_eq!(resolve_part(&model, "c1").unwrap(), "c1");
         assert_eq!(resolve_part(&model, "Block").unwrap(), "c1");
         assert!(resolve_part(&model, "Other").is_err());
+    }
+
+    /// A STEP file in the shape Fusion writes: one styled solid with a second style that no
+    /// styled item uses, and a color of one face.
+    fn styled_step(name: &str) -> String {
+        format!(
+            "#1=MANIFOLD_SOLID_BREP('{name}',#9);\n\
+             #2=STYLED_ITEM('',(#3),#1);\n\
+             #3=PRESENTATION_STYLE_ASSIGNMENT((#4));\n\
+             #4=SURFACE_STYLE_FILL_AREA(#5);\n\
+             #5=COLOUR_RGB('Opaque(40,80,120); #1',0.156862745098039,0.313725490196078,\n0.470588235294118);\n\
+             #6=COLOUR_RGB('Steel',0.5,0.5,0.5);\n\
+             #7=OVER_RIDING_STYLED_ITEM('',(#6),#8,#2);\n"
+        )
+    }
+
+    fn appearances(commands: &[Value]) -> Vec<Value> {
+        commands
+            .iter()
+            .filter(|command| command["command"] == "appearance.assign")
+            .map(|command| command["params"].clone())
+            .collect()
+    }
+
+    fn painted_part(opacity: Option<f64>) -> Value {
+        let mut part: Value =
+            serde_json::from_str(include_str!("../../../tests/models/box.json")).unwrap();
+        part["timeline"][1]["body_name"] = json!("Body1");
+        part["stored"] = stored_shape();
+        part["stored"]["step_bodies"] = json!([{"name":"Body1","step_text":styled_step("Body1")}]);
+        if let Some(opacity) = opacity {
+            part["bodies"][0]["opacity"] = json!(opacity);
+        }
+        part
+    }
+
+    #[test]
+    fn a_color_of_every_face_is_the_color_of_the_body() {
+        let text = "#1=ADVANCED_FACE('',(),#8,.T.);\n#2=STYLED_ITEM('',(#3),#1);\n\
+                    #3=COLOUR_RGB('a',1.,0.,0.);\n";
+        assert_eq!(step_color(text), Some([255, 0, 0]));
+        let partly = format!("{text}#4=ADVANCED_FACE('',(),#8,.T.);\n");
+        assert_eq!(step_color(&partly), None);
+    }
+
+    #[test]
+    fn a_rebuilt_body_takes_the_color_and_opacity_of_the_design() {
+        let commands = |part: &Value| appearances(arr_of(&emit(part).unwrap().script, "commands"));
+        assert_eq!(
+            commands(&painted_part(None)),
+            [json!({"bodies":["Body1"],"color":[40,80,120]})]
+        );
+        assert_eq!(
+            commands(&painted_part(Some(0.3))),
+            [json!({"bodies":["Body1"],"color":[40,80,120],"opacity":0.3})]
+        );
+        let mut plain = painted_part(Some(0.3));
+        plain.as_object_mut().unwrap().remove("stored");
+        assert_eq!(
+            commands(&plain),
+            [json!({"bodies":["Body1"],"color":PLAIN_COLOR,"opacity":0.3})]
+        );
+        plain["bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("opacity");
+        assert!(commands(&plain).is_empty());
+    }
+
+    #[test]
+    fn a_see_through_stored_shape_stays_see_through_wherever_it_is_placed() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let emitted = emit_with(&painted_part(None), &forced).unwrap();
+        // Its STEP text brings the color.
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        let emitted = emit_with(&painted_part(Some(0.3)), &forced).unwrap();
+        assert_eq!(
+            appearances(arr_of(&emitted.script, "commands")),
+            [json!({"bodies":["Body1"],"color":[40,80,120],"opacity":0.3})]
+        );
+
+        let place = |name: &str, x: i32| json!({"name":name,"document":"c1","suppressed":false,"grounded":false,"visible":true,"matrix_mm":[x,0,0,0,0,1,0,0,0,0,1,0]});
+        let mut part = painted_part(Some(0.3));
+        part["source"]["document"] = json!("Door");
+        let model = json!({"schema": MODEL_SCHEMA, "bodies":[], "timeline":[], "assembly":{
+            "documents":{"c1": part},
+            "occurrences":[place("Door:1", 1), place("Door:2", 1), place("Door:3", -1)],
+            "refusals":[]}});
+        let script = emit(&model).unwrap().script;
+        let commands = arr_of(&script, "commands");
+        // Once for the part and once for its mirrored copy, each before any mirroring.
+        assert_eq!(
+            appearances(commands),
+            [
+                json!({"bodies":["Body1 (Door)"],"color":[40,80,120],"opacity":0.3}),
+                json!({"bodies":["Body1 (Door (mirrored))"],"color":[40,80,120],"opacity":0.3}),
+            ]
+        );
     }
 
     #[test]
