@@ -1,6 +1,7 @@
 """Walks the timeline and builds the neutral model."""
 
 import os
+import re
 
 from . import features, primitive_operation
 from .bodies import extract_bodies
@@ -60,6 +61,32 @@ def _place(exc):
             place = f" ({os.path.basename(file)}:{trace.tb_lineno})"
         trace = trace.tb_next
     return place
+
+
+def _fusion_problem(tobj):
+    """What Fusion itself says is wrong with a feature it could not read, or "". A feature whose
+    profile, face, or body is gone from the design still shows its old shape, from Fusion's cache."""
+    try:
+        state = int(tobj.healthState)
+    except Exception:
+        return ""
+    if state == 4:  # RolledBackFeatureHealthState
+        return "Fusion has not computed it"
+    if state not in (1, 2):  # WarningFeatureHealthState, ErrorFeatureHealthState
+        return ""
+    try:
+        text = str(tobj.errorOrWarningMessage or "")
+    except Exception:
+        text = ""
+    lines = []
+    for line in re.split(r"<[^<>]*>", text):
+        line = " ".join(line.split()).rstrip(".")
+        if line and line not in lines:
+            lines.append(line)
+    said = ". ".join(lines)
+    if len(said) > 300:
+        said = said[:300].rsplit(" ", 1)[0] + " ..."
+    return "Fusion marks it with " + ("an error" if state == 2 else "a warning") + (f': "{said}"' if said else "")
 
 
 def _unsupported(tid, name, suppressed, fusion_type):
@@ -348,7 +375,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
             entry = _unsupported(tid, name, suppressed, ftype)
-            entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
+            problem = _fusion_problem(tobj)
+            entry["reason"] = (f"{ftype}: {problem}. Repair it in Fusion and export again to keep this step" if problem
+                               else f"{ftype}: Fusion could not provide the evaluated feature geometry")
             timeline.append(entry)
             refused = refused or not suppressed
             ctx.warn(f"{name}: {ftype} could not be read: {exc}{_place(exc)}")

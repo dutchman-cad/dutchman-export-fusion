@@ -705,6 +705,32 @@ def test_move_rejects_nonrigid_matrix(value):
     assert extract_design(fakes.fake_app(), design)["timeline"][-1]["kind"] == "unsupported"
 
 
+class _LostProfile:
+    objectType = "adsk::fusion::ExtrudeFeature"
+
+    @property
+    def profile(self):
+        raise RuntimeError("2 : InternalValidationError : res")
+
+
+@pytest.mark.parametrize("state,message,reason", [
+    (1, "Profile 1 missing<b>1 Reference Failures</b><br/>The profile reference is lost.<br/>Profile 1 missing",
+     'ExtrudeFeature: Fusion marks it with a warning: "Profile 1 missing. 1 Reference Failures. The profile '
+     'reference is lost". Repair it in Fusion and export again to keep this step'),
+    (2, "", "ExtrudeFeature: Fusion marks it with an error. Repair it in Fusion and export again to keep this step"),
+    (4, "", "ExtrudeFeature: Fusion has not computed it. Repair it in Fusion and export again to keep this step"),
+    (0, "", "ExtrudeFeature: Fusion could not provide the evaluated feature geometry"),
+])
+def test_a_feature_that_lost_its_input_says_what_fusion_says(state, message, reason):
+    entry = fakes.timeline_object(_LostProfile(), "Pocket")
+    entry.healthState, entry.errorOrWarningMessage = state, message
+    result = extract_design(fakes.fake_app(), fakes.fake_design([entry]))
+    step = result["timeline"][-1]
+    assert (step["kind"], step["reason"]) == ("unsupported", reason)
+    assert any(w.startswith("Pocket: ExtrudeFeature could not be read: 2 : InternalValidationError : res")
+               for w in result["warnings"])
+
+
 def test_revolve_two_sides_angle_extent_definition():
     design, sketch = box_design()
     design.timeline.item(1).entity = obj("RevolveFeature", operation=3,
