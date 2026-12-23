@@ -1461,20 +1461,39 @@ def extract_split_face(feature, tid, name, suppressed, ctx):
     )
 
 
+def _split_plane(tool):
+    """The origin (mm) and normal of a splitting tool, or a refusal that names what the tool is.
+
+    Fusion also splits with a solid, a surface, a curved face, or a sketch curve. A circle has a
+    normal too, but no origin, so the kind of the shape decides and not one of its members.
+    """
+    if tool is None:
+        raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the splitting tool")
+    try:
+        plane = getattr(tool, "geometry", None)
+        if plane is None and hasattr(tool, "normal"):
+            plane = tool
+        kind = type_name(plane)
+        origin, normal = getattr(plane, "origin", None), getattr(plane, "normal", None)
+    except RuntimeError as exc:
+        raise Unsupported(f"split: the shape of its {type_name(tool) or 'unknown'} tool can't be read: {exc}") from exc
+    if kind not in ("", "Plane") or origin is None or normal is None:
+        shape = f" ({kind})" if kind and plane is not tool else ""
+        raise Unsupported(f"split requires an evaluated plane and a named body; its tool is a "
+                          f"{type_name(tool) or 'tool of unknown type'}{shape}, not a plane or a flat face")
+    return units.point3_mm(origin), geometry.normalize(units.vector3(normal))
+
+
 def extract_split(feature, tid, name, suppressed, ctx):
-    tool = native(getattr(feature, "splittingTool", None))
-    plane = getattr(tool, "geometry", None)
+    origin, normal = _split_plane(native(getattr(feature, "splittingTool", None)))
     body = getattr(feature, "splitBody", None)
-    if plane is None and hasattr(tool, "normal"):
-        plane = tool
     if body is None:
         bodies = items(getattr(feature, "bodies", None))
         body = bodies[0] if bodies else None
-    if body is None or plane is None or not hasattr(plane, "normal"):
-        raise Unsupported("split requires an evaluated plane and a named body")
+    if body is None:
+        raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the body")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
-            "body": str(body.name), "plane": {"origin": units.point3_mm(plane.origin),
-            "normal": [-v for v in geometry.normalize(units.vector3(plane.normal))]}}
+            "body": str(body.name), "plane": {"origin": origin, "normal": [-v for v in normal]}}
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):

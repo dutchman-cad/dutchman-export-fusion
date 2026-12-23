@@ -538,6 +538,46 @@ def test_split_accepts_direct_plane_and_evaluated_body():
     assert extract_split(feature, "t1", "Split", False, Context())["plane"]["normal"] == [0, 0, -1]
 
 
+@pytest.mark.parametrize("tool, named", [
+    (obj("SketchCircle", geometry=obj("Circle3D", center=pt(0, 0, 0), normal=pt(0, 0, 1), radius=1)),
+     "SketchCircle (Circle3D)"),
+    (obj("SketchArc", geometry=obj("Arc3D", center=pt(0, 0, 0), normal=pt(0, 0, 1))), "SketchArc (Arc3D)"),
+    (obj("SketchLine", geometry=obj("Line3D")), "SketchLine (Line3D)"),
+    (obj("BRepFace", geometry=obj("Cylinder", origin=pt(0, 0, 0), axis=pt(0, 0, 1))), "BRepFace (Cylinder)"),
+    (obj("BRepBody", name="Cutter"), "BRepBody"),
+    (None, "doesn't give the splitting tool"),
+])
+def test_split_by_anything_but_a_plane_is_refused_by_name(tool, named):
+    split = obj("SplitBodyFeature", splittingTool=tool, bodies=[NS(name="Block")])
+    design, _ = box_design([fakes.timeline_object(split, "Split1")])
+    entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert entry["kind"] == "unsupported"
+    assert entry["reason"].startswith("SplitBodyFeature Split1: split requires an evaluated plane")
+    assert named in entry["reason"]
+
+
+def test_split_tool_that_fusion_does_not_read_is_named():
+    class Face:
+        objectType = "adsk::fusion::BRepFace"
+
+        @property
+        def geometry(self):
+            raise RuntimeError("3 : the face is gone")
+    split = obj("SplitBodyFeature", splittingTool=Face(), bodies=[NS(name="Block")])
+    design, _ = box_design([fakes.timeline_object(split, "Split1")])
+    reason = extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+    assert "its BRepFace tool can't be read: 3 : the face is gone" in reason
+
+
+@pytest.mark.parametrize("tool_type", ["ConstructionPlane", "BRepFace"])
+def test_split_by_a_plane_or_a_flat_face(tool_type):
+    tool = obj(tool_type, geometry=obj("Plane", origin=pt(1, 0, 2), normal=pt(0, 0, 2)))
+    split = obj("SplitBodyFeature", splittingTool=tool, bodies=[NS(name="Block")])
+    from extract.common import Context
+    entry = features.extract_split(split, "t1", "Split1", False, Context())
+    assert entry["plane"] == {"origin": [10, 0, 20], "normal": [0, 0, -1]}
+
+
 def test_base_step_payload_and_cleanup(tmp_path):
     from extract.features import extract_base
     from extract.common import Context
