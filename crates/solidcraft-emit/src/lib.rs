@@ -35,6 +35,9 @@ pub struct Emitted {
     /// The subset of `named_bodies` that the model records as hidden. The script
     /// hides them with a trailing `browser.visibility` command.
     pub hidden_bodies: Vec<String>,
+    /// Names of the sketches that the model records as hidden and the script creates. The
+    /// script of a part hides them; an assembly hides them once for all placements of the part.
+    pub hidden_sketches: Vec<String>,
     /// Whether every solid body of the model is in `named_bodies`.
     pub all_bodies_named: bool,
     /// The parts written as their `stored` shape instead of their steps.
@@ -2497,8 +2500,18 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                                 }
                             }
                         }
+                        // A sketch belongs to the component, which its copies share, so
+                        // one command hides it in every placement.
+                        if !emitted.hidden_sketches.is_empty() {
+                            let sketches: Vec<String> =
+                                emitted.hidden_sketches.iter().map(qualified).collect();
+                            self.hides.push(cmd(
+                                "browser.visibility",
+                                json!({"items": sketches, "visible": false}),
+                            ));
+                        }
                         for command in &commands {
-                            // Hiding is written per placement below.
+                            // Hiding bodies is written per placement below.
                             if command["command"] == "browser.visibility" {
                                 continue;
                             }
@@ -2863,6 +2876,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         sidecars: builder.sidecars,
         named_bodies: Vec::new(),
         hidden_bodies: Vec::new(),
+        hidden_sketches: Vec::new(),
         all_bodies_named: false,
         stored: builder.stored,
         single_body_parts,
@@ -2873,7 +2887,8 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
 /// includes the sketches inside a stored wire. SolidCraft refuses the whole script at a second
 /// feature of the same name, and features address a sketch by its id. Only the items that change
 /// are copied: the others can hold hundreds of megabytes of stored geometry.
-fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
+/// A hidden sketch also gives up the name of a body: SolidCraft takes that name for the body.
+fn renamed_sketches(timeline: &[Value], bodies: &[Value]) -> HashMap<usize, Value> {
     /// The sketch names in an item, each with its JSON pointer.
     fn sketch_names(item: &Value) -> Vec<(String, &str)> {
         match str_of(item, "kind") {
@@ -2906,10 +2921,16 @@ fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
                 .map(|(_, name)| name.to_owned()),
         );
     }
+    let bodies: HashSet<&str> = bodies
+        .iter()
+        .filter_map(|body| str_of(body, "name"))
+        .collect();
+    reserved.extend(bodies.iter().map(|&name| name.to_owned()));
     let mut renamed: HashMap<usize, Value> = HashMap::new();
     for (index, item) in timeline.iter().enumerate() {
+        let hidden = item["visible"].as_bool() == Some(false);
         for (pointer, base) in sketch_names(item) {
-            if given.insert(base) {
+            if given.insert(base) && !(hidden && bodies.contains(base)) {
                 continue;
             }
             let mut number = 2;
@@ -2925,6 +2946,30 @@ fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
         }
     }
     renamed
+}
+
+/// The names of the sketches that the design hides, of those that `commands` create. A step
+/// that was left out took its sketch with it.
+fn hidden_sketches(
+    timeline: &[Value],
+    renamed: &HashMap<usize, Value>,
+    commands: &[Value],
+) -> Vec<String> {
+    let created: HashSet<&str> = commands
+        .iter()
+        .filter(|command| command["command"] == "sketch.create")
+        .filter_map(|command| command["params"]["name"].as_str())
+        .collect();
+    timeline
+        .iter()
+        .enumerate()
+        .map(|(index, item)| renamed.get(&index).unwrap_or(item))
+        .filter(|item| str_of(item, "kind") == Some("sketch"))
+        .filter(|item| item["visible"].as_bool() == Some(false))
+        .filter_map(|item| str_of(item, "name"))
+        .filter(|name| created.contains(name))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The parts of a model with their documents: every placed document of an assembly by its
@@ -3194,7 +3239,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
 
     let mut sidecars = Vec::new();
     let timeline = arr_of(model, "timeline");
-    let renamed = renamed_sketches(timeline);
+    let renamed = renamed_sketches(timeline, arr_of(model, "bodies"));
     for (index, item) in timeline.iter().enumerate() {
         let item = renamed.get(&index).unwrap_or(item);
         let kind = str_of(item, "kind").unwrap_or("");
@@ -3816,6 +3861,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             json!({"items": hidden_bodies, "visible": false}),
         ));
     }
+    let hidden_sketches = hidden_sketches(timeline, &renamed, &commands);
+    if !hidden_sketches.is_empty() {
+        commands.push(cmd(
+            "browser.visibility",
+            json!({"items": hidden_sketches, "visible": false}),
+        ));
+    }
     let all_bodies_named = named.len() == solids.len();
     paint_bodies(model, &mut sidecars, &named_bodies, &mut commands);
 
@@ -3826,6 +3878,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         sidecars,
         named_bodies: named,
         hidden_bodies,
+        hidden_sketches,
         all_bodies_named,
         stored: Vec::new(),
         single_body_parts: Vec::new(),

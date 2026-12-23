@@ -84,6 +84,8 @@ def extract_assembly(app, design, later=None):
     called with the model once everything of the assembly has been read and checked."""
     from .linked import References, Unusable, identity, made_above, read_linked
     from .shared_steps import share_steps
+    from .bodies import apply_looks, placed_looks
+    from .sketch import hidden_sketches
     from .model import STORED_ONLY, _extract_part, _roll, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
@@ -225,6 +227,8 @@ def extract_assembly(app, design, later=None):
                     'a component pattern alongside evaluated assembly placements'))
 
     documented = {}  # (file id, component id) -> document key
+    # component key -> its occurrences in this assembly, which show what the assembly overrides
+    placements_of = {}
 
     def linked_row(did, component, warning):
         """Everything about a linked part that must be read while the assembly is open."""
@@ -244,6 +248,10 @@ def extract_assembly(app, design, later=None):
             stored_costs.append(attach_stored(probe, component, design))
             row['stored'] = probe.get('stored')
         try:
+            # Read while the assembly is open: what it shows wins over the linked design's own.
+            where = placements_of.get(component_key(component))
+            row['looks'] = placed_looks(component, where) if where else {}
+            row['hidden_sketches'] = hidden_sketches(component)
             row['id'], row['shape'] = identity(component)
             row['reference'] = references.find(component)
         except Unusable as why:
@@ -260,6 +268,7 @@ def extract_assembly(app, design, later=None):
         documented[(key[0][1], str(getattr(component, 'id', None)))] = did
         proxy = part_proxy(source, source_timeline, owned.get(key, []), component, given,
                            None if read_only else shared)
+        proxy.placements = placements_of
         try:
             documents[did] = _extract_part(app, proxy, read_only=read_only, host=design)
         except Exception as exc:
@@ -346,6 +355,10 @@ def extract_assembly(app, design, later=None):
     listed = {}  # occurrence names from the top -> matrix to the top, or None if two entries differ
     shown = {}   # occurrence names from the top -> shown there; a design can hide a part of a placed component
     for occurrence in items(getattr(root, 'allOccurrences', None)):
+        try:
+            placements_of.setdefault(component_key(occurrence.component), []).append(occurrence)
+        except Exception:
+            pass  # that placement's appearance overrides are not read
         try:
             names, matrix = occurrence_path(occurrence), matrix_mm(occurrence.transform2)
         except Exception:
@@ -788,6 +801,14 @@ def extract_assembly(app, design, later=None):
             if outcome == 'part':
                 value['source']['document'] = row['name']
                 refuse_component_patterns(value)
+                apply_looks(value['bodies'], row.get('looks', {}))
+                hidden = row.get('hidden_sketches')
+                if hidden is not None:
+                    for item in value['timeline']:
+                        if item.get('kind') == 'sketch':
+                            item.pop('visible', None)
+                            if item['name'] in hidden:
+                                item['visible'] = False
                 if row['stored'] and not all(item.get('kind') in STORED_ONLY for item in value['timeline']):
                     value['stored'] = row['stored']
                 documents[row['did']] = value

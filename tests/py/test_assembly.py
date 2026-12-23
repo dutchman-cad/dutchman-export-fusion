@@ -2696,3 +2696,46 @@ def test_a_rigid_joint_with_a_tilt_still_holds_parts_that_meet():
     joints, notes = exported(design)
     assert notes == [] and [joint['type'] for joint in joints] == ['rigid']
     assert not [key for key in joints[0] if key.startswith('_')]
+
+
+def green():
+    entry = NS(id='generic_diffuse', name='Color', value=NS(red=0, green=200, blue=0))
+    return NS(id='green', name='Green', appearanceProperties=[entry])
+
+
+def overridden_in_assembly(host, leaf):
+    """The assembly paints its placements of the part green; the part's own design doesn't."""
+    host.rootComponent.allOccurrences = host.rootComponent.occurrences
+    for placed in host.rootComponent.occurrences:
+        placed.appearance = green()
+    for body in leaf.bRepBodies:
+        body.createForAssemblyContext = lambda occurrence: NS(appearance=None, faces=[])
+
+
+def test_a_color_that_the_assembly_gives_a_linked_part_is_read():
+    host, leaf, _ = linked_fixture()
+    overridden_in_assembly(host, leaf)
+    model = extract_design(fakes.fake_app(), host)
+    assert linked_part(model)['bodies'][0]['color'] == [0, 200, 0]
+
+
+def test_the_looks_of_the_assembly_stay_when_the_linked_design_is_opened(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    overridden_in_assembly(host, leaf)
+    leaf.sketches = [NS(name='Sketch1', isLightBulbOn=False)]
+    part = linked_part(open_and_extract(app, host))
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert part['bodies'][0]['color'] == [0, 200, 0]
+    assert part['timeline'][0]['visible'] is False
+
+
+@pytest.mark.parametrize('bulb, folder, hidden', [
+    (True, True, False), (False, True, True), (True, False, True)])
+def test_a_sketch_that_fusion_hides_says_so(bulb, folder, hidden):
+    design, leaf = assembly_design()
+    leaf.sketches = [NS(name='Sketch1', isLightBulbOn=bulb)]
+    leaf.isSketchFolderLightBulbOn = folder
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    sketch = linked_part(model)['timeline'][0]
+    assert sketch.get('visible') is (False if hidden else None)

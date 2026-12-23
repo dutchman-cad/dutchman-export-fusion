@@ -8,7 +8,7 @@ from .bodies import extract_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
 from .parameters import extract_parameters
-from .sketch import extract_sketch
+from .sketch import extract_sketch, mark_hidden_sketches
 from .start_shape import SKIP, StartShapes
 
 MODEL_SCHEMA = "dutchman-export.model/1"
@@ -610,6 +610,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         for mesh in features.extract_meshes(component, ctx):
             timeline.append(mesh)
             bodies.append({"name": mesh["body_name"], "visible": mesh["visible"], "kind": "mesh"})
+    mark_hidden_sketches(timeline, ctx.sketch_owners, items(design.allComponents))
     try:
         document = str(app.activeDocument.name)
     except Exception:

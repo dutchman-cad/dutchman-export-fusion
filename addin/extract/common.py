@@ -165,6 +165,8 @@ class Context:
         # sketch entityToken -> timeline id, and entity token -> id within its sketch
         self.sketch_ids = {}
         self.sketch_entries = {}
+        # timeline id -> the component that holds the sketch, to read whether Fusion hides it
+        self.sketch_owners = {}
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}

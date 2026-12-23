@@ -2615,3 +2615,54 @@ fn a_trim_by_sketch_curves_names_its_sketch() {
     );
     assert!(trims[0]["params"].get("plane").is_none());
 }
+
+fn hidden_sketch_box() -> Value {
+    let mut part = read(repo_root().join("tests/models/box.json"));
+    part["timeline"][0]["visible"] = json!(false);
+    part
+}
+
+#[test]
+fn a_sketch_that_the_design_hides_is_hidden() {
+    let emitted = emit(&hidden_sketch_box()).unwrap();
+    assert_eq!(emitted.hidden_sketches, ["Sketch1"]);
+    assert_eq!(
+        visibility_commands(&emitted.script),
+        [&json!({"command":"browser.visibility",
+            "params":{"items":["Sketch1"],"visible":false}})]
+    );
+    // A model that says nothing about it keeps what SolidCraft does.
+    let plain = emit(&read(repo_root().join("tests/models/box.json"))).unwrap();
+    assert!(plain.hidden_sketches.is_empty());
+    assert!(visibility_commands(&plain.script).is_empty());
+}
+
+#[test]
+fn a_hidden_sketch_of_a_part_is_hidden_once_for_all_its_placements() {
+    let placed = |name: &str, x: f64| {
+        json!({"name":name, "document":"box", "visible":true, "grounded":false,
+            "matrix_mm":[1,0,0,x, 0,1,0,0, 0,0,1,0]})
+    };
+    let model = json!({"schema":solidcraft_emit::MODEL_SCHEMA,"assembly":{
+        "documents":{"box":hidden_sketch_box()},
+        "occurrences":[placed("box:1", 0.0), placed("box:2", 100.0)]
+    }});
+    let emitted = emit(&model).unwrap();
+    assert_eq!(
+        visibility_commands(&emitted.script),
+        [&json!({"command":"browser.visibility",
+            "params":{"items":["Sketch1 (box)"],"visible":false}})]
+    );
+}
+
+#[test]
+fn a_hidden_sketch_gives_up_the_name_of_a_body() {
+    let mut part = hidden_sketch_box();
+    part["timeline"][0]["name"] = json!("Body1");
+    let emitted = emit(&part).unwrap();
+    assert_eq!(emitted.hidden_sketches, ["Body1 2"]);
+    assert_eq!(
+        visibility_commands(&emitted.script)[0]["params"],
+        json!({"items":["Body1 2"],"visible":false})
+    );
+}

@@ -188,22 +188,26 @@ def _display_opacity(body, component):
     return opacity
 
 
-def _placed(body, component):
+def _placed(body, component, placements=None):
     """The body as each placement of its component shows it, where an appearance can be overridden,
-    each with its placement."""
+    each with its placement. `placements` are those of the assembly that is exported. A linked
+    component's own design doesn't have them, nor what that assembly overrides there."""
     try:
-        root = component.parentDesign.rootComponent
-        occurrences = _as_placed(root.allOccurrencesByComponent(component))[:_PLACEMENTS_READ]
+        if placements:
+            occurrences = placements[:_PLACEMENTS_READ]
+        else:
+            root = component.parentDesign.rootComponent
+            occurrences = _as_placed(root.allOccurrencesByComponent(component))[:_PLACEMENTS_READ]
         placed = [(body.createForAssemblyContext(each), each) for each in occurrences]
         return [(view, each) for view, each in placed if view is not None]
     except Exception:
         return []
 
 
-def body_look(body, component, opacities, colors):
+def body_look(body, component, opacities, colors, placements=None):
     """The opacity from 0 to 1 that Fusion shows `body` with, its color as (red, green, blue) or
     None, and whether placements show different colors. `opacities` and `colors` cache each
-    appearance.
+    appearance. `placements` are the component's occurrences in the exported assembly.
 
     A part has one color for all its placements, so the most frequent one wins."""
     def shown(view, occurrence):
@@ -213,7 +217,7 @@ def body_look(body, component, opacities, colors):
         opacity = 1.0 if value > 0.999 else round(max(value, MIN_OPACITY), 3)
         return opacity, _shown_color(body, view, occurrence, component, faces, colors)
 
-    views = [shown(view, occurrence) for view, occurrence in _placed(body, component)]
+    views = [shown(view, occurrence) for view, occurrence in _placed(body, component, placements)]
     alike = {opacity for opacity, _ in views}
     votes = Counter(color for _, color in views if color is not None)
     own = shown(body, None) if len(alike) != 1 or not views else None

@@ -3,7 +3,7 @@
 import math
 
 from . import geometry, units
-from .common import curve_weights, items, token, type_name
+from .common import component_key, curve_weights, items, token, type_name
 
 _CONSTRAINT_REFS = (
     "line", "lineOne", "lineTwo", "curve", "curveOne", "curveTwo",
@@ -109,6 +109,43 @@ def _ends_match(curve, points):
     return near(a, first) and near(b, last) or near(a, last) and near(b, first)
 
 
+def _switched_off(entity, name):
+    try:
+        return getattr(entity, name, True) is False
+    except Exception:
+        return False
+
+
+def hidden_sketches(component):
+    """The names of the sketches that Fusion hides in `component`, by their own light bulb or that
+    of the Sketches folder. None when the component's sketches can't be read."""
+    try:
+        sketches = items(component.sketches)
+        every = _switched_off(component, "isSketchFolderLightBulbOn")
+        return {str(s.name) for s in sketches if every or _switched_off(s, "isLightBulbOn")}
+    except Exception:
+        return None
+
+
+def mark_hidden_sketches(timeline, owners, components):
+    """State "visible": false on the sketch items that Fusion hides. Call it with the timeline
+    marker where the user left it: rolled back before the feature that uses a sketch, Fusion shows
+    the sketch again. `owners` maps a timeline id to the sketch's component; `components` are the
+    design's, for a sketch that doesn't name its own."""
+    read = {}
+    for entry in timeline:
+        if entry.get("kind") != "sketch":
+            continue
+        owner = owners.get(entry.get("id")) or (components[0] if len(components) == 1 else None)
+        if owner is None:
+            continue
+        key = component_key(owner)
+        if key not in read:
+            read[key] = hidden_sketches(owner)
+        if read[key] and entry["name"] in read[key]:
+            entry["visible"] = False
+
+
 def extract_sketch(sketch, tid, name, suppressed, ctx):
     """Return the neutral sketch item and register its entity ids in ctx."""
     # Sketch coordinates in this exporter are two dimensional. Never discard Z.
@@ -210,6 +247,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
 
     ctx.entity_ids.update(ids)
     ctx.sketch_ids[token(sketch)] = tid
+    ctx.sketch_owners[tid] = getattr(sketch, "parentComponent", None)
     return {
         "id": tid, "name": name, "kind": "sketch", "suppressed": suppressed,
         "plane": _plane(sketch),

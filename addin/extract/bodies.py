@@ -2,7 +2,7 @@
 
 from . import units
 from .appearance import body_look, colored_faces
-from .common import items
+from .common import component_key, items
 
 
 def _properties(body):
@@ -25,13 +25,41 @@ def _bounds(body):
         return None
 
 
+def placed_looks(component, placements):
+    """Each solid body's (opacity, color) as the exported assembly shows it, by name."""
+    looks, opacities, colors = {}, {}, {}
+    for body in items(getattr(component, "bRepBodies", None)):
+        try:
+            if getattr(body, "isSolid", True):
+                looks[str(body.name)] = body_look(body, component, opacities, colors, placements)[:2]
+        except Exception:
+            continue  # what was read from its own design stays
+    return looks
+
+
+def apply_looks(rows, looks):
+    """Give body rows that were read from a linked design the looks that the assembly shows."""
+    for row in rows:
+        if row.get("kind") == "mesh" or row.get("name") not in looks:
+            continue
+        opacity, color = looks[row["name"]]
+        row.pop("opacity", None)
+        if opacity < 1:
+            row["opacity"] = opacity
+        if color:
+            row["color"] = list(color)
+
+
 def extract_bodies(design, ctx):
     components = items(design.allComponents)
     if len(components) > 1:
         ctx.warn("the design has more than one component; body properties are in each component's own space")
     out = []
     opacities, colors = {}, {}
+    # A part of an assembly states where the assembly places it, by component key.
+    placements = getattr(design, "placements", None)
     for comp in components:
+        here = placements.get(component_key(comp)) if placements else None
         uneven = []
         for body in items(comp.bRepBodies):
             if not getattr(body, "isSolid", True):
@@ -46,7 +74,7 @@ def extract_bodies(design, ctx):
                     "area_mm2": float(props.area) * units.CM2_TO_MM2,
                     "center_of_mass_mm": units.point3_mm(props.centerOfMass),
                 }
-                opacity, color, differs = body_look(body, comp, opacities, colors)
+                opacity, color, differs = body_look(body, comp, opacities, colors, here)
                 if opacity < 1:
                     row["opacity"] = opacity
                 if color:
