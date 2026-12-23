@@ -1,5 +1,6 @@
 """docs/fusion-steps.md has one row for each kind of step that the timeline reader knows."""
 
+import itertools
 import os
 import re
 
@@ -9,9 +10,11 @@ PAGE = os.path.join(os.path.dirname(__file__), "..", "..", "docs", "fusion-steps
 
 
 def rows():
-    """The first cell of each row of the table."""
+    """The first cell of each row of the page's first table, the one of the steps."""
     with open(PAGE, encoding="utf-8") as page:
-        lines = [line for line in page if line.startswith("|")]
+        lines = list(itertools.takewhile(
+            lambda line: line.startswith("|"),
+            itertools.dropwhile(lambda line: not line.startswith("|"), page)))
     # The first two lines are the headings and the rule below them.
     return [line.split("|")[1] for line in lines[2:]]
 
