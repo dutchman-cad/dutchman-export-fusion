@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep a tapped hole editable in a linked design when its faces show the diameter of its thread. Such a hole was always refused there.
 - Export a revolve of a flat model face as an editable step. The face's outline becomes a sketch of its own, as for an extrude.
 - Start an extrude of a face of another component where that face stands at the step. It could come out in the wrong place when the two components stood apart.
 - Draw a revolve axis that is a line of another sketch in the profile's sketch, or refuse the step when the line isn't in that plane. It could be taken for a line of the profile's own sketch. A loft connector on a curve that isn't in its section's sketch is refused.

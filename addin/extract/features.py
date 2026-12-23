@@ -2544,9 +2544,9 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             modeled = getattr(feature, "isModeled", None)
         except RuntimeError:
             modeled = None
-        # Where Fusion doesn't say, the faces of the hole have to show that the thread is cosmetic,
-        # and they are only known to be the hole's own with the timeline just after it.
-        if modeled is not False and (modeled is not None or suppressed or getattr(ctx, "read_only", False)):
+        # Fusion doesn't say it for a hole, so the hole's faces have to show that the thread is
+        # cosmetic. In a linked design they are read at the end, and also need the thread's diameter.
+        if modeled is not False and (modeled is not None or suppressed):
             raise Unsupported(f"HoleFeature {name}: modeled or unknown tapped thread geometry")
         info = _required(feature, "tappedHoleInfo")
         tapped = {"minor": getattr(info, "minorDiameter", None), "stated_cosmetic": modeled is False}
