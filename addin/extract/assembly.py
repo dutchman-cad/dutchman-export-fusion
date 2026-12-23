@@ -82,7 +82,7 @@ class ComponentTimeline:
 def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
-    from .linked import References, Unusable, identity, read_linked
+    from .linked import References, Unusable, identity, made_above, read_linked
     from .model import STORED_ONLY, _extract_part, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
@@ -213,6 +213,8 @@ def extract_assembly(app, design, later=None):
                     'generated occurrence identities are unavailable; cannot replay '
                     'a component pattern alongside evaluated assembly placements'))
 
+    documented = {}  # (file id, component id) -> document key
+
     def linked_row(did, component, warning):
         """Everything about a linked part that must be read while the assembly is open."""
         row = dict(did=did, name=str(component.name), warning=warning)
@@ -244,6 +246,7 @@ def extract_assembly(app, design, later=None):
         did = f"c{len(definitions) + 1}"
         definitions[key] = did
         source, source_timeline, read_only = source_design(component)
+        documented[(key[0][1], str(getattr(component, 'id', None)))] = did
         proxy = part_proxy(source, source_timeline, owned.get(key, []), component, given)
         try:
             documents[did] = _extract_part(app, proxy, read_only=read_only, host=design)
@@ -738,17 +741,25 @@ def extract_assembly(app, design, later=None):
         entries_read = [tl.item(i) for i in range(marker)]
         collect(entries_read, source.rootComponent, linked_owned, *said, linked_given)
 
+        # The entries made_above() looks up by identity are the ones collected.
+        marked = ComponentTimeline(tl, entries_read)
+        marked.count = marker
+
         def read(component):
-            entries = linked_owned.get(component_key(component), [])
+            entries, above = linked_owned.get(component_key(component), []), None
+            if not entries:
+                found = made_above(source, marked, linked_owned, component)
+                if found:
+                    above, entries = found
             part = _extract_part(app, part_proxy(source, tl, entries, component, linked_given))
             if tl.count > marker:
                 part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
-            return part
+            return part, above
         return read, said
 
     def open_linked(model):
         said_now = model['warnings']
-        results, said = read_linked(app, reopen, reader, said_now)
+        results, said, taken = read_linked(app, reopen, reader, said_now)
         for row in reopen:
             outcome, value = results[row['did']]
             if outcome == 'part':
@@ -767,6 +778,12 @@ def extract_assembly(app, design, later=None):
                 said_now.append(f"{row['warning']}; {why}" if why else row['warning'])
             elif why:
                 documents[row['did']]['warnings'].append(f"Info: {row['name']}: {why}")
+        # A component whose bodies were moved into another one has no shape of its own, so what
+        # was said about its steps has no use once that part has them.
+        for file_id, above, did in taken:
+            from_above = documents.get(documented.get((file_id, above)))
+            if from_above and results[did][0] == 'part':
+                from_above['warnings'][:] = [note for note in from_above['warnings'] if note.startswith('Info:')]
         # What was said about a design from inside the assembly gives way to what its own reading said.
         for file_id, new in said:
             for all_said, old in zip((said_now, refusals), said_by_file.get(file_id, ([], [], []))[1:]):

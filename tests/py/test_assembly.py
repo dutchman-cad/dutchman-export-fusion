@@ -2561,6 +2561,67 @@ def test_one_warning_names_a_design_that_cannot_be_used_and_all_its_parts(monkey
                                             'Block', 'Cap')]
 
 
+def moved_down(monkeypatch, moved=0, extra=()):
+    """Holder's steps make a body, which is then moved into Block below it, in a linked design."""
+    app, host, leaf, own, _ = openable(monkeypatch)
+    linked = leaf.parentDesign
+    holder = NS(name='Holder', entityToken='holder', id='holder-id', bRepBodies=[], parentDesign=linked,
+                occurrences=[Nested(occurrence('Block:1', leaf))])
+    for entry in linked.timeline.entries:
+        entry.entity.parentComponent = holder
+    listed(app, 'linked', 3)
+    host.rootComponent.occurrences = [occurrence('Holder:1', holder)]
+    reference_to(host.rootComponent.occurrences[0], 'linked', 3)
+
+    class Holder:
+        name, entityToken, id, parentDesign, meshBodies = 'Holder', 'holder-own', 'holder-id', own, ()
+        occurrences = [occurrence('Block:1', None, moved)]
+
+        @property
+        def bRepBodies(self):  # it has them after the extrude and before they are moved
+            return [stored_body(), *extra] if own.timeline.markerPosition == 2 else []
+    above = Holder()
+    child = NS(name='Block', entityToken='block-own', id='block-id', occurrences=[],
+               bRepBodies=[stored_body()], parentDesign=own)
+    above.occurrences[0].component = child
+    for entry in own.timeline._items:
+        entry.entity.parentComponent = above
+    own.timeline = fakes.Timeline(own.timeline._items
+                                  + [fakes.timeline_object(fakes.obj('Occurrence'), 'Body->Comp1')])
+    own.rootComponent, own.allComponents = above, [above, child]
+    fakes.rolls_only_when_active(own, app)
+    return app, host, own
+
+
+def by_name(model):
+    return {d['source']['document']: d for d in model['assembly']['documents'].values()}
+
+
+def test_a_body_moved_into_a_component_below_takes_the_steps_that_made_it(monkeypatch):
+    app, host, own = moved_down(monkeypatch)
+    model = open_and_extract(app, host)
+    validate(model)
+    parts = by_name(model)
+    assert [s['kind'] for s in parts['Block']['timeline']] == ['sketch', 'extrude']
+    assert parts['Block']['bodies'][0]['volume_mm3'] == 1000
+    assert [s['kind'] for s in parts['Holder']['timeline']] == ['empty_base']
+    assert all(note.startswith('Info:') for note in parts['Holder']['warnings'])
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+@pytest.mark.parametrize('moved, extra, reason', [
+    (5, (), 'the steps of Holder made its bodies, and it has been moved away from them since'),
+    (0, (stored_body(),), "the steps of Holder that made its bodies don't make exactly these bodies"),
+])
+def test_steps_from_above_are_only_taken_for_exactly_their_bodies(monkeypatch, moved, extra, reason):
+    app, host, own = moved_down(monkeypatch, moved, extra)
+    model = open_and_extract(app, host)
+    block = by_name(model)['Block']
+    assert [s['kind'] for s in block['timeline']] == ['base_step']
+    assert any(reason in note for note in block['warnings'] + model['warnings'])
+    assert own.timeline.markerPosition == own.timeline.count
+
+
 def test_steps_after_a_step_that_cannot_be_exported_stay_in_an_opened_design(monkeypatch):
     from test_start_shape import REASON, Design, grow, odd, own_box
     app, host, leaf, own, _ = openable(monkeypatch)

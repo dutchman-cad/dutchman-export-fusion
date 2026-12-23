@@ -4,6 +4,7 @@ Seen from inside an assembly, a linked design can't be rolled, so some of its fe
 read. Opened as a document of its own it reads like any other design.
 """
 
+from .assembly import IDENTITY, matrix_mm
 from .bodies import _properties
 from .common import component_key, is_direct, items
 from .runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, UNRESTORED, _same_bodies, changed_bodies,
@@ -102,6 +103,42 @@ def identity(component):
     return stable, shape(component)
 
 
+def made_above(design, timeline, owned, component):
+    """The steps that made `component`'s bodies in the component above it, before the design moved
+    them into it (Create Components from Bodies). None when the steps aren't there to find."""
+    key = component_key(component)
+    above = [(parent, occurrence) for parent in items(design.allComponents)
+             for occurrence in items(getattr(parent, 'occurrences', None))
+             if component_key(occurrence.component) == key]
+    if len(above) != 1:
+        return None
+    parent, occurrence = above[0]
+    entries = owned.get(component_key(parent), [])
+    if (not entries or items(getattr(parent, 'bRepBodies', None))
+            or items(getattr(parent, 'meshBodies', None))):
+        return None
+    marker = timeline.markerPosition
+    place = {id(timeline.item(i)): i for i in range(marker)}
+    last = len(entries)
+    try:
+        while last:  # back to the last step after which the component above still had the bodies
+            timeline.markerPosition = place[id(entries[last - 1])] + 1
+            if items(getattr(parent, 'bRepBodies', None)):
+                break
+            last -= 1
+        there = shape(parent) if last else []
+    finally:
+        timeline.markerPosition = marker
+    if not last:
+        return None
+    name = str(parent.name)
+    if matrix_mm(occurrence.transform2) != IDENTITY:
+        raise Unusable(f"the steps of {name} made its bodies, and it has been moved away from them since")
+    if not same_shape(shape(component), there):
+        raise Unusable(f"the steps of {name} that made its bodies don't make exactly these bodies")
+    return parent, entries[:last]
+
+
 def _design_of(document):
     product = document.products.itemByProductType('DesignProductType')
     try:
@@ -197,9 +234,10 @@ def _open(app, reference, warnings):
 
 def _read_parts(app, design, wanted, reader):
     """Each part of `wanted` as read in the opened `design`, or why it isn't."""
-    results = {}
+    results, taken = {}, {}
     if is_direct(design):  # no timeline, so no steps to gain
-        return dict(warnings=[], results={row['did']: ('kept', None) for row in wanted}, said=None)
+        return dict(warnings=[], results={row['did']: ('kept', None) for row in wanted},
+                    said=None, taken=taken)
     home = component_key(design.rootComponent)[0]
     components = items(design.allComponents)
     read, said = reader(design)
@@ -213,15 +251,17 @@ def _read_parts(app, design, wanted, reader):
                                else "several of its components have the same id")
             if not same_shape(row['shape'], shape(matches[0])):
                 raise Unusable("its bodies differ from those of the linked component")
-            part = read(matches[0])
+            part, above = read(matches[0])
             if not part['timeline']:
                 raise Unusable("no step of its timeline makes this part")
             results[did] = ('part', part)
+            if above is not None:
+                taken[did] = str(getattr(above, 'id', None))
         except Unusable as why:
             results[did] = ('kept', str(why))
         except Exception as exc:
             results[did] = ('kept', f"reading it failed: {exc}")
-    return dict(warnings=[], results=results, said=said)
+    return dict(warnings=[], results=results, said=said, taken=taken)
 
 
 def _read_design(app, reference, wanted, reader, warnings):
@@ -280,10 +320,11 @@ def read_linked(app, rows, reader, warnings):
 
     `reader(design)` returns a function that reads one component's part, and what collecting the
     design's timeline said. Returns the results by document key, and what was said for each design
-    of which every part was read. A design that can't be used is named in one
+    of which every part was read, and the parts whose steps come from the component above them, as
+    (file id, id of that component, document key). A design that can't be used is named in one
     warning. The assembly is the active document again afterwards.
     """
-    results, said, designs = {}, [], {}
+    results, said, designs, taken = {}, [], {}, []
     closed = {}  # (design name, why) -> its rows
 
     def unusable(row, name, why):
@@ -306,6 +347,7 @@ def read_linked(app, rows, reader, warnings):
         try:
             model = _read_design(app, wanted[0]['reference'], wanted, reader, warnings)
             results.update(model['results'])
+            taken.extend((file_id, above, did) for did, above in model['taken'].items())
             if model['said'] and all(model['results'][row['did']][0] == 'part' for row in wanted):
                 said.append((file_id, model['said']))
         except Unusable as why:
@@ -321,4 +363,4 @@ def read_linked(app, rows, reader, warnings):
         info = '' if any(row['warning'] for row in parts) else 'Info: '
         warnings.append(f"{info}The linked design {name} could not be used: {why}. These parts keep "
                         f"what the assembly shows: {', '.join(row['name'] for row in parts)}")
-    return results, said
+    return results, said, taken
