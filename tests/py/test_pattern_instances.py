@@ -389,3 +389,79 @@ def test_a_turn_that_neither_shows_is_refused_with_the_numbers(angles):
     why = refusal(body_ring(angles))
     assert "aren't where its distance and direction put them (rows in cm; expected 4 instances, such as " in why
     assert f'read {len(angles)}, such as [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]' in why
+
+
+def body(name, center):
+    return obj('BRepBody', name=name, physicalProperties=NS(centerOfMass=pt(*center)))
+
+
+class Grows:
+    """A component whose bodies are those the timeline has made by where its marker stands."""
+
+    def __init__(self, before, made):
+        self.before, self.made, self.timeline = before, made, None
+
+    @property
+    def bRepBodies(self):
+        return self.before + (self.made if self.timeline.markerPosition else [])
+
+
+def pattern_names(kind, feature, sources, made):
+    """The rows of one pattern of the bodies `sources`, which makes the bodies `made`."""
+    component = Grows(sources, made)
+    feature = obj(kind, inputEntities=sources, suppressedElementsIds=[], parentComponent=component, **feature)
+    step = Step(feature, 'Copies')
+    design = fakes.fake_design([step])
+    step.timeline = component.timeline = design.timeline
+    return [row['parameters'].get('body_names') for row in extract_timeline(design, Context())]
+
+
+def ring_names(made):
+    turns = [fakes.matrix([[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0]]) for c, s in [(1, 0), (0, 1), (-1, 0), (0, -1)]]
+    feature = dict(axis=AXIS, quantity=fakes.param(4), totalAngle=fakes.param(2 * math.pi),
+                   patternElements=fakes.pattern_elements(turns))
+    return pattern_names('CircularPatternFeature', feature, [body('Body2', (2, 0, 0))], made)
+
+
+def test_a_circular_pattern_of_a_body_states_the_names_of_its_copies():
+    # Fusion's order of the component's bodies says nothing; each copy is told by where it is.
+    made = [body('Body5', (0, -2, 0)), body('Body3', (0, 2, 0)), body('Body4', (-2, 0, 0))]
+    assert ring_names(made) == [['Body3', 'Body4', 'Body5']]
+
+
+@pytest.mark.parametrize('made', [
+    [body('Body3', (0, 2, 0)), body('Body4', (-2, 0, 0))],
+    [body('Body3', (0, 2, 0)), body('Body4', (-2, 0, 0)), body('Body5', (9, 9, 0))],
+], ids=['one short', 'one elsewhere'])
+def test_copies_that_cannot_be_told_apart_are_left_unnamed(made):
+    assert ring_names(made) == [None]
+
+
+def test_the_names_of_several_bodies_go_body_by_body():
+    feature = dict(patternDistanceType=1, quantityOne=fakes.param(3), quantityTwo=fakes.param(1),
+                   distanceOne=fakes.param(2), directionOneEntity=X_EDGE,
+                   patternElements=shifts((0, 0), (2, 0), (4, 0)))
+    made = [body('Body3', (2, 0, 0)), body('Body4', (2, 3, 0)), body('Body5', (4, 0, 0)), body('Body6', (4, 3, 0))]
+    assert pattern_names('RectangularPatternFeature', feature, [body('Body1', (0, 0, 0)), body('Body2', (0, 3, 0))],
+                         made) == [['Body3', 'Body5', 'Body4', 'Body6']]
+
+
+def test_each_half_of_a_symmetric_pattern_states_its_own_names():
+    feature = dict(patternDistanceType=1, quantityOne=fakes.param(4), quantityTwo=fakes.param(1),
+                   distanceOne=fakes.param(2), directionOneEntity=X_EDGE, isSymmetricInDirectionOne=True,
+                   patternElements=shifts((0, 0), (2, 0), (4, 0), (-2, 0)))
+    made = [body('Body2', (-2, 0, 0)), body('Body3', (2, 0, 0)), body('Body4', (4, 0, 0))]
+    assert pattern_names('RectangularPatternFeature', feature, [body('Body1', (0, 0, 0))], made) == [
+        ['Body3', 'Body4'], ['Body2']]
+
+
+def test_a_mirrored_body_states_the_name_of_its_image():
+    source = body('Body1', (3, 1, 0))
+    component = Grows([source], [body('Body2', (-1, 1, 0))])
+    feature = obj('MirrorFeature', inputEntities=[source], parentComponent=component, isCombine=False,
+                  mirrorPlane=obj('ConstructionPlane', geometry=NS(origin=pt(1, 0, 0), normal=pt(1, 0, 0))))
+    step = Step(feature, 'Mirror1')
+    design = fakes.fake_design([step])
+    step.timeline = component.timeline = design.timeline
+    row, = extract_timeline(design, Context())
+    assert (row['bodies'], row['body_names']) == (['Body1'], ['Body2']), row

@@ -63,6 +63,14 @@ def _place(exc):
     return place
 
 
+def _failed(tobj):
+    """Whether Fusion shows the feature as failed (ErrorFeatureHealthState)."""
+    try:
+        return int(tobj.healthState) == 2
+    except Exception:
+        return False
+
+
 def _fusion_problem(tobj):
     """What Fusion itself says is wrong with a feature it could not read, or "". A feature whose
     profile, face, or body is gone from the design still shows its old shape, from Fusion's cache."""
@@ -291,11 +299,21 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if options["seeds"]:
                         entity = native(tobj.entity)
                 entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                if (ftype in ("FilletFeature", "ChamferFeature") and not suppressed and not read_only
+                        and features.only_smooth_edges(entity)):
+                    finished("whether Fusion could make it")
+                    if _failed(tobj):
+                        ctx.warn(f"Info: {name}: Fusion shows it as failed, and its edges are smooth, so it "
+                                 "changes no shape; skipped")
+                        n -= 1
+                        continue
                 changed, operand = None, entry.pop("_operand", None)
                 if operand:
                     changed = _settle_primitive(tl, tobj, marker, starts.component, entry, operand, read_only)
                     entity = native(tobj.entity)
                 features.settle_copied_bodies(entity, entry, ctx)
+                if "_pattern" in entry and not suppressed and not read_only:
+                    features.note_pattern_bodies(entity, entry, entry["_pattern"])
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot

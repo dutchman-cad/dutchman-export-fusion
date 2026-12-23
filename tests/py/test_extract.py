@@ -1686,7 +1686,7 @@ def test_loft_sections_and_named_guide_refusal():
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
-def test_loft_reads_a_rail_from_its_entity():
+def test_loft_reads_rails_from_their_entities():
     from extract.common import Context
     from extract.features import extract_loft
     rail = [fakes.sketch_line((0, 0), (1, 0), 'rail')]
@@ -1695,12 +1695,25 @@ def test_loft_reads_a_rail_from_its_entity():
     rail[0].parentSketch = NS(entityToken='guide')
     free = obj('LoftFreeEndCondition')
     feature = obj('LoftFeature', loftSections=[NS(entity=NS(), endCondition=free)] * 2,
-                  centerLineOrRails=NS(count=1, isCenterLine=False, item=lambda i: NS(entity=rail[0])),
+                  centerLineOrRails=NS(count=2, isCenterLine=False, item=lambda i: NS(entity=rail[0])),
                   isClosed=False, isSolid=True, operation=3)
     from unittest.mock import patch
     with patch('extract.features._profile_refs', return_value=('section', [])):
         entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
-    assert entry['rails'] == [{'sketch': 'g', 'curves': ['l9']}]
+    assert entry['rails'] == [{'sketch': 'g', 'curves': ['l9']}] * 2
+
+
+def test_a_loft_with_one_guide_rail_is_refused_by_name():
+    from extract.common import Context
+    from extract.features import extract_loft, Unsupported
+    rail = fakes.sketch_line((0, 0), (1, 0), 'rail')
+    ctx = Context()
+    ctx.sketch_ids['guide'], ctx.entity_ids['rail'] = 'g', 'l9'
+    rail.parentSketch = NS(entityToken='guide')
+    feature = obj('LoftFeature', loftSections=[], isClosed=False, isSolid=True, operation=3,
+                  centerLineOrRails=NS(count=1, isCenterLine=False, item=lambda i: NS(entity=rail)))
+    with pytest.raises(Unsupported, match='one guide rail'):
+        extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
 @pytest.mark.parametrize('position', [0, 1])
@@ -4812,3 +4825,28 @@ def test_a_placement_shows_its_own_body_appearance():
     row = extract_bodies(design, Context())[0]
     assert row["color"] == [10, 10, 10]
     validate({**extract_design(fakes.fake_app(), box_design()[0]), "bodies": [row]})
+
+
+@pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
+@pytest.mark.parametrize('health, second_normal, kept', [
+    (2, (0, 0, 1), False),   # failed in Fusion, on the line of a split face: there is nothing to cut
+    (0, (0, 0, 1), True),
+    (2, (1, 0, 0), True),    # failed for another reason, on a sharp edge
+])
+def test_a_failed_fillet_or_chamfer_on_smooth_edges_is_skipped(kind, health, second_normal, kept):
+    from extract.common import Context
+    from extract.model import extract_timeline
+
+    def side(normal):
+        return obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda point: (True, fakes.pt(*normal))))
+
+    edge = obj('BRepEdge', pointOnEdge=fakes.pt(2, 1.5, 1), faces=[side((0, 0, 1)), side(second_normal)])
+    edge_set = 'ConstantRadiusFilletEdgeSet' if kind == 'fillet' else 'EqualDistanceChamferEdgeSet'
+    size = {'radius' if kind == 'fillet' else 'distance': fakes.param(0.1)}
+    feature = obj('FilletFeature' if kind == 'fillet' else 'ChamferFeature',
+                  edgeSets=[obj(edge_set, edges=[edge], isTangentChain=False, **size)])
+    step = NS(entity=feature, name='Step1', isSuppressed=False, healthState=health)
+    ctx = Context()
+    rows = extract_timeline(fakes.fake_design([step]), ctx)
+    assert [row['kind'] for row in rows] == ([kind] if kept else []), rows
+    assert any('changes no shape' in warning for warning in ctx.warnings) != kept
