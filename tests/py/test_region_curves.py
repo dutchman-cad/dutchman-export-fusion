@@ -143,6 +143,38 @@ def test_an_arc_named_for_a_piece_of_another_arc_is_replaced():
     assert outline(model(sketch, region(sketch, pieces))) == ['a2', 'l1']
 
 
+@pytest.mark.parametrize('off', [0, 5e-6])  # cm that Fusion's piece lies beside the line
+def test_a_side_of_two_lines_that_fusion_names_as_one_lists_both(off):
+    # A bottom of two lines in one row, the first of them drawn twice. Fusion gave one name for both pieces.
+    right, again, left = (line(a, b, t) for a, b, t in (
+        ((4, 0), (2.5, 0), 'right'), ((4, 0), (2.5, 0), 'again'), ((2.5, 0), (0, 0), 'left')))
+    rest = [line(a, b, t) for a, b, t in (((0, 0), (0, 3), 'west'), ((0, 3), (4, 3), 'north'),
+                                          ((4, 3), (4, 0), 'east'))]
+    sketch = fakes.fake_sketch('s', [left, right, again, *rest])
+    sketch.name = 'Outline'
+    pieces = [piece(right), NS(sketchEntity=right, geometry=seg((2.5, off), (0, off))), *map(piece, rest)]
+    result = model(sketch, region(sketch, pieces, area=12))
+    assert sorted(outline(result)) == ['l1', 'l2', 'l4', 'l5', 'l6']
+
+
+def test_the_corner_beside_a_disc_lists_the_circle_that_fusion_names_as_the_side_it_touches():
+    # A disc of radius 0.3 touches the top side and reaches over the right one; the corner between
+    # them is a region. Fusion named the top side for its round piece.
+    top, again, side = (line(a, b, t) for a, b, t in (
+        ((-1, .3), (.2, .3), 'top'), ((-.4, .3), (.2, .3), 'again'), ((.2, .3), (.2, -1), 'side')))
+    disc = obj('SketchCircle', token='disc', centerSketchPoint=fakes.sketch_point(0, 0, 'middle'), radius=.3,
+               isConstruction=False)
+    sketch = fakes.fake_sketch('s', [top, again, side], circles=[disc])
+    sketch.name = 'Outline'
+    turn = math.acos(.2 / .3)
+    arc = [(.3 * math.cos(a), .3 * math.sin(a)) for a in (turn + (math.pi / 2 - turn) * n / 90 for n in range(91))]
+    low = arc[0]
+    round_piece = NS(sketchEntity=again, geometry=evaluated(arc, 'Arc3D', startPoint=pt(*low), endPoint=pt(*arc[-1])))
+    pieces = [piece(top, (0, .3), (.2, .3)), round_piece, piece(side, (.2, .3), low)]
+    result = model(sketch, region(sketch, pieces))
+    assert sorted(outline(result)) == ['c1', 'l1', 'l3']
+
+
 def test_a_piece_that_no_exported_curve_holds_is_refused():
     sketch = square()
     a, b, c, d = sketch.sketchCurves.sketchLines
