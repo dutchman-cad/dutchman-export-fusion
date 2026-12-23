@@ -73,6 +73,15 @@ def test_captured_positions_skipped_without_changing_model():
     assert design.timeline.markerPosition == original_marker
 
 
+def test_a_component_whose_bodies_are_gone_builds_none():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part = next(iter(model['assembly']['documents'].values()))
+    assert [item['kind'] for item in part['timeline']] == ['sketch']
+
+
 @pytest.mark.parametrize('separate_component', [False, True])
 def test_component_mirror_exports_evaluated_occurrences(separate_component):
     design, leaf = assembly_design()

@@ -167,6 +167,32 @@ def test_the_recompute_leaves_an_empty_timeline_alone():
     assert design.timeline.markerPosition == 0
 
 
+def test_a_move_the_recompute_undoes_is_put_back_before_the_export_reads_it():
+    import fakes
+    at = lambda x: NS(asArray=lambda: [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])  # noqa: E731
+    part = NS(name="Pin:1", transform2=at(6))
+
+    class Rolling:
+        count = position = 3
+
+        @property
+        def markerPosition(self):
+            return self.position
+
+        @markerPosition.setter
+        def markerPosition(self, value):
+            self.position, part.transform2 = value, at(0)  # the uncaptured move is lost
+
+    design = fakes.fake_design([])
+    design.timeline = Rolling()
+    design.rootComponent = NS(allOccurrences=[part])
+
+    def export(app, design):
+        return {'x': part.transform2.asArray()[3], 'warnings': []}
+
+    assert runner.extract_preserving_design(fakes.fake_app(), design, export) == {'x': 6, 'warnings': []}
+
+
 def test_guard_marker_off_by_one():
     # A marker setter that fails to restore must still fail the exact guard.
     import fakes

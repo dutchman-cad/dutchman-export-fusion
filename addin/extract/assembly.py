@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, native, no_shape_notes,
                      timeline_of, type_name)
+from .start_shape import _NO_BODY
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -303,6 +304,10 @@ def extract_assembly(app, design, later=None):
                         item.get('kind') in STORED_ONLY for item in steps)
 
         refuse_component_patterns(part)
+        if not items(getattr(component, 'bRepBodies', None)) and not items(getattr(component, 'meshBodies', None)):
+            # Its bodies were moved, removed, or pasted into another component. Building them
+            # here as well would put a second copy into the design.
+            part['timeline'] = [item for item in part['timeline'] if item.get('kind') in _NO_BODY]
 
         # Last, so it follows what was decided about the steps above.
         stored_costs.append(attach_stored(documents[did], component, design if read_only else None))
