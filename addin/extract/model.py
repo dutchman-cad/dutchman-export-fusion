@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import features, primitive_operation
+from . import features, primitive_operation, surfaces
 from .bodies import extract_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      timeline_of, type_name)
@@ -271,9 +271,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             elif ftype in _FEATURES:
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
                     from .common import items
-                    for profile in items(getattr(entity, "profile", None)):
-                        parent = getattr(profile, "parentSketch", None)
-                        if parent is not None and ctx.resolve(ctx.sketch_ids, parent) is None:
+                    for parent in surfaces.profile_sketches(getattr(entity, "profile", None)):
+                        if ctx.resolve(ctx.sketch_ids, parent) is None:
                             sid = tid + "_profile"
                             snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
                             timeline.append(snapshot)
@@ -320,6 +319,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if copied and copied not in starts.named_bodies(timeline + ([start] if start else [])):
                         raise features.Unsupported(f"no exported step names its source body {copied}")
                 starts.check_bodies(entry, start, timeline)
+                if entry["kind"] in surfaces.ON_BODIES:
+                    starts.check_named(entry, start, timeline)
                 if start is not None:
                     timeline.append(start)
                 if ("body_name" in entry and not suppressed and operand is None
@@ -363,6 +364,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 moved = entry.pop("_moved_faces", None)
                 if moved:
                     features.check_moved_faces(finished("where it moved the faces"), moved)
+                if "_surface" in entry:
+                    surfaces.settle(finished("the surface it leaves"), entry)
                 if "_fill" in entry:
                     features.settle_boundary_fill(finished("the body it makes"), entry)
                 if "_emboss" in entry:
@@ -618,6 +621,8 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 _FEATURES["PressPullFeature"] = features.extract_press_pull
 _FEATURES["ScaleFeature"] = features.extract_scale
 _FEATURES["BoundaryFillFeature"] = features.extract_boundary_fill
+_FEATURES.update(PatchFeature=surfaces.extract_patch, StitchFeature=surfaces.extract_stitch,
+                 TrimFeature=surfaces.extract_trim, ExtendFeature=surfaces.extract_extend)
 
 _FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=features.refuse_cut_paste_body)
 

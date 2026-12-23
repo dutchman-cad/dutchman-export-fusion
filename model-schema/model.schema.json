@@ -437,6 +437,12 @@
             "draft",
             "scale",
             "boundary_fill",
+            "surface_extrude",
+            "surface_revolve",
+            "surface_patch",
+            "surface_stitch",
+            "surface_trim",
+            "surface_extend",
             "loft",
             "rib",
             "web",
@@ -588,6 +594,24 @@
         },
         {
           "$ref": "#/$defs/boundary_fill"
+        },
+        {
+          "$ref": "#/$defs/surface_extrude"
+        },
+        {
+          "$ref": "#/$defs/surface_revolve"
+        },
+        {
+          "$ref": "#/$defs/surface_patch"
+        },
+        {
+          "$ref": "#/$defs/surface_stitch"
+        },
+        {
+          "$ref": "#/$defs/surface_trim"
+        },
+        {
+          "$ref": "#/$defs/surface_extend"
         },
         {
           "$ref": "#/$defs/loft"
@@ -1945,6 +1969,334 @@
             "cells",
             "remove_tools"
           ]
+        }
+      }
+    },
+    "surface_extrude": {
+      "type": "object",
+      "description": "Sketch curves extruded as a surface, without caps.",
+      "required": [
+        "sketch",
+        "curves",
+        "extent"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_extrude"
+        },
+        "sketch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        },
+        "start_offset_mm": {
+          "type": "number"
+        },
+        "extent": {
+          "type": "object",
+          "required": [
+            "type",
+            "distance_mm"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "distance",
+                "two_sides"
+              ]
+            },
+            "distance_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "distance2_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "direction": {
+              "enum": [
+                "positive",
+                "negative",
+                "symmetric"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "surface_revolve": {
+      "type": "object",
+      "description": "Sketch curves turned about a line of the same sketch as a surface.",
+      "required": [
+        "sketch",
+        "curves",
+        "axis",
+        "angle_deg"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_revolve"
+        },
+        "sketch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        },
+        "axis": {
+          "type": "object",
+          "required": [
+            "type",
+            "entity"
+          ],
+          "properties": {
+            "type": {
+              "const": "sketch_line"
+            },
+            "entity": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "angle_deg": {
+          "type": "number"
+        },
+        "angle2_deg": {
+          "type": "number"
+        },
+        "symmetric": {
+          "type": "boolean",
+          "description": "The angle is the whole turn, half on each side."
+        }
+      }
+    },
+    "surface_patch": {
+      "type": "object",
+      "description": "A flat face on one closed loop: curves of a sketch, or points on the edges of a body.",
+      "required": [],
+      "properties": {
+        "kind": {
+          "const": "surface_patch"
+        },
+        "sketch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "sketch",
+            "curves"
+          ]
+        },
+        {
+          "required": [
+            "body",
+            "edges"
+          ]
+        }
+      ]
+    },
+    "surface_stitch": {
+      "type": "object",
+      "description": "Surface bodies sewn into the first one; a solid when they close.",
+      "required": [
+        "bodies",
+        "tolerance_mm"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_stitch"
+        },
+        "bodies": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "tolerance_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        }
+      }
+    },
+    "surface_trim": {
+      "type": "object",
+      "description": "A surface body cut by a plane or by sketch curves along the sketch's normal.",
+      "required": [
+        "body",
+        "keep"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_trim"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keep": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "One point keeps its whole side; several keep the pieces they are on."
+        },
+        "plane": {
+          "type": "object",
+          "required": [
+            "origin",
+            "normal"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/point3"
+            },
+            "normal": {
+              "$ref": "#/$defs/point3"
+            }
+          }
+        },
+        "curves": {
+          "type": "object",
+          "required": [
+            "sketch",
+            "curves"
+          ],
+          "properties": {
+            "sketch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "curves": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "plane"
+          ]
+        },
+        {
+          "required": [
+            "curves"
+          ]
+        }
+      ]
+    },
+    "surface_extend": {
+      "type": "object",
+      "description": "Boundary edges pushed out along the surface they are on.",
+      "required": [
+        "body",
+        "edges",
+        "distance_mm",
+        "neighbours"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_extend"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "distance_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "neighbours": {
+          "type": "boolean",
+          "description": "Whether the edges beside an extended edge go on in their own direction."
         }
       }
     },

@@ -1,0 +1,63 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "surface.extrude",
+      "params": {
+        "sketch": "Sketch1",
+        "curves": [
+          "l1"
+        ],
+        "name": "Extrude1",
+        "body_name": "Wall",
+        "distance": 10,
+        "direction": "positive"
+      }
+    },
+    {
+      "command": "surface.extend",
+      "params": {
+        "name": "Extend1",
+        "body": "Wall",
+        "edges": [
+          [
+            40,
+            0,
+            5
+          ]
+        ],
+        "distance": 5,
+        "mode": "natural",
+        "neighbours": true
+      }
+    }
+  ]
+}

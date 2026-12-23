@@ -2499,3 +2499,59 @@ fn hidden_stored_placement_without_addressable_bodies_has_no_manual_hide_note() 
 fn extrude_object_offset_matches_golden() {
     check("extrude_object_offset");
 }
+
+#[test]
+fn surface_steps_match_goldens() {
+    for name in [
+        "surface_extrude",
+        "surface_revolve",
+        "surface_patch",
+        "surface_stitch",
+        "surface_trim",
+        "surface_extend",
+    ] {
+        check(name);
+    }
+}
+
+#[test]
+fn a_surface_step_on_an_unnamed_body_is_refused() {
+    for name in ["surface_stitch", "surface_trim", "surface_extend"] {
+        let mut model = read(repo_root().join(format!("tests/models/{name}.json")));
+        let step = model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        if name == "surface_stitch" {
+            step["bodies"][1] = json!("Elsewhere");
+        } else {
+            step["body"] = json!("Elsewhere");
+        }
+        let emitted = emit(&model).unwrap();
+        assert!(
+            emitted
+                .warnings
+                .iter()
+                .any(|note| note.contains("no exported step names its body Elsewhere")),
+            "{name}: {:?}",
+            emitted.warnings
+        );
+    }
+}
+
+#[test]
+fn a_trim_by_sketch_curves_names_its_sketch() {
+    let mut model = read(repo_root().join("tests/models/surface_trim.json"));
+    let step = &mut model["timeline"][2];
+    step.as_object_mut().unwrap().remove("plane");
+    step["curves"] = json!({"sketch": "t1", "curves": ["l1"]});
+    let emitted = emit(&model).unwrap();
+    let trims = commands_named(&emitted.script, "surface.trim");
+    assert_eq!(trims.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(
+        trims[0]["params"]["curves"],
+        json!({"sketch": "Sketch1", "curves": ["l1"]})
+    );
+    assert!(trims[0]["params"].get("plane").is_none());
+}

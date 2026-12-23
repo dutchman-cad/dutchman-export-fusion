@@ -727,7 +727,13 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     face_sketch = None
     texts = []
     profiles = items(feature.profile)
-    if any(type_name(p) == "BRepFace" for p in profiles):
+    from . import surfaces
+    open_curves = None
+    if surfaces.is_surface(feature):
+        surfaces.check_extrude(feature)
+        sketch_id, refs, open_curves, stand_in = surfaces.open_profile(feature, ctx)
+        profiles = [stand_in]
+    elif any(type_name(p) == "BRepFace" for p in profiles):
         if any(type_name(p) != "BRepFace" for p in profiles):
             raise Unsupported("model face profile mixes faces and sketch profiles")
         # All regions use the first face's frame, including oppositely oriented faces.
@@ -927,6 +933,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             "SolidCraft 0.61 (through_all2 does not support taper2)"
         )
 
+    if open_curves:
+        return surfaces.extrude_entry(dict(
+            id=tid, name=name, suppressed=suppressed, sketch=sketch_id, curves=refs, operation=operation,
+            extent=extent, taper_deg=taper, taper2_deg=taper2, start_offset_mm=start_offset, body_name=None),
+            open_curves, _plain_frame(profiles[0]), ctx)
+
     for words in texts:
         ctx.warn(f"Info: {name}: text {words} is exported as its outline curves; it keeps its shape "
                  "but can't be edited as text")
@@ -981,7 +993,19 @@ def fill_through_all_end(feature, entry, frame):
 
 
 def extract_revolve(feature, tid, name, suppressed, ctx):
-    sketch_id, refs = _profile_refs(feature.profile, ctx)
+    from . import surfaces
+    if surfaces.is_surface(feature):
+        extent = type_name(getattr(feature, "extentDefinition", None))
+        if extent in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
+            raise Unsupported("a surface revolve up to an object: SolidCraft's takes angles only")
+        sketch_id, ids, curves, _frame = surfaces.open_profile(feature, ctx)
+        entry = _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, [])
+        entry.pop("profiles")
+        return surfaces.revolve_entry({**entry, "curves": ids}, curves, native(feature.axis), ctx)
+    return _revolve_entry(feature, tid, name, suppressed, ctx, *_profile_refs(feature.profile, ctx))
+
+
+def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
     operation = _operation(feature, ctx, name)
     axis = native(feature.axis)
     axis_model = None
@@ -2806,6 +2830,7 @@ def _placement_numbers(candidates, placed):
 def settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
+    # Never read patternElements with the marker before the pattern: that ends Fusion 2707.
     try:
         elements = items(getattr(feature, 'patternElements', None))
         hidden = any(getattr(e, 'isSuppressed', False) is True for e in elements)
@@ -3140,6 +3165,8 @@ def named_bodies(timeline):
             names -= set(entry["tools"])
         elif kind == "split":
             names.discard(entry["body"])
+        elif kind == "surface_stitch":
+            names -= set(entry["bodies"])
         names |= {body["name"] for key in ("step_bodies", "result_bodies") for body in entry.get(key, [])}
         for owner in (entry, entry.get("parameters", {})):
             if owner.get("body_name"):
@@ -3627,12 +3654,15 @@ def settle_thread(feature, entry):
 def extract_coil(feature, tid, name, suppressed, ctx):
     # Native CoilFeature is not exposed in several Fusion API versions. Do not
     # derive its placement from a result bounding box.
+    if not any(hasattr(feature, key) for key in ('taperAngle', 'section', 'diameter', 'pitch', 'axis')):
+        raise Unsupported(f"CoilFeature {name}: Fusion's API gives none of a coil's settings: no taperAngle, "
+                          "diameter, pitch, section, or place")
     taper = param_value(_required(feature, 'taperAngle'))
     if taper != 0:
         raise Unsupported(f'CoilFeature {name}: taperAngle unsupported by solid.coil')
     section = str(_required(feature, 'section'))
     position = str(_required(feature, 'sectionPosition'))
-    if section not in ('circular', 'square', 'triangle'):
+    if section not in ('circular', 'square'):
         raise Unsupported(f'CoilFeature {name}: section {section}')
     if position not in ('inside', 'center', 'outside'):
         raise Unsupported(f'CoilFeature {name}: sectionPosition {position}')
@@ -3640,6 +3670,8 @@ def extract_coil(feature, tid, name, suppressed, ctx):
     axis = getattr(axis, 'geometry', axis)
     if not hasattr(axis, 'origin') or not hasattr(axis, 'direction'):
         raise Unsupported(f'CoilFeature {name}: axis origin/direction unavailable')
+    if _required(feature, 'isDirectionFlipped'):
+        raise Unsupported(f"CoilFeature {name}: a flipped direction, which SolidCraft's coil doesn't take")
     # Not worked out from the bodies: that needs the exact volume of the coil.
     _required(feature, 'operation')
     p = dict(diameter=units.cm_to_mm(param_value(_required(feature, 'diameter'))),

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from . import features
 from .common import component_key, items, native, token, type_name
+from .surfaces import ON_BODIES
 
 # Returned for a step that only moves or removes bodies of other components.
 SKIP = object()
@@ -46,6 +47,7 @@ def _operation(entry):
 def _makes_only(entry):
     """Whether the row makes its own body and touches no other."""
     return (entry["kind"] in ("base_step", "sheet_face", "sheet_contour")
+            or (entry["kind"] == "surface_patch" and not entry.get("body"))
             or bool(entry.get("parameters", {}).get("components"))
             or (entry["kind"] != "thicken" and _operation(entry) in ("new", "new_component")))
 
@@ -94,6 +96,9 @@ def used_bodies(feature, entry):
         return items(feature.sourceBody)
     if kind == "combine":
         return items(feature.targetBody) + items(feature.toolBodies)
+    elif kind in ON_BODIES:
+        names = _named_inputs(entry)
+        return [body for body in items(feature.parentComponent.bRepBodies) if _name(body) in names]
     elif kind == "thicken":
         picks = items(feature.inputFaces)
         if _operation(entry) != "new":
@@ -125,7 +130,7 @@ def _needs_body(entry):
     if _makes_only(entry) or entry["kind"] in _ONLY_USE:
         return False
     return (_operation(entry) in ("cut", "intersect") or entry["kind"] in _PICKS
-            or entry["kind"] in ("combine", "sheet_flange"))
+            or entry["kind"] in ("combine", "sheet_flange", *ON_BODIES))
 
 
 def _changes_body(entry):
@@ -310,6 +315,13 @@ class StartShapes:
         if unknown:
             raise features.Unsupported(f"it works on {', '.join(unknown)}, and neither the shape stored after "
                                        f"{self.cut.name} nor a step after that has a body of that name")
+
+    def check_named(self, entry, start, timeline):
+        """Refuse a step on a body that no exported step named: SolidCraft couldn't find it."""
+        known = self.named_bodies(timeline + ([start] if start else []))
+        unknown = [name for name in _named_inputs(entry) if name not in known]
+        if unknown:
+            raise features.Unsupported(f"no exported step names the body it works on: {', '.join(unknown)}")
 
     def store_cut(self, timeline):
         """Store the shapes behind the cut, when a step that works on them or makes a body is left."""
