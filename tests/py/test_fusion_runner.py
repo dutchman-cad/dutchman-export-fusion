@@ -267,13 +267,14 @@ def test_a_project_gives_its_designs_with_subfolders(fusion):
 
 def test_each_job_loads_the_exporter_again_and_leaves_the_buttons_copy(fusion, monkeypatch):
     (fusion.source / "a.f3d").write_text("x")
-    button = types.ModuleType("extract")
+    button, runner = types.ModuleType("extract"), types.ModuleType("extract.runner")
     monkeypatch.setitem(sys.modules, "extract", button)
+    monkeypatch.setitem(sys.modules, "extract.runner", runner)
     fusion.ask("one", action="export", folder=".", output="one")
     (fusion.extract / "runner.py").write_text(EXPORTER.replace('"bodies": [1]', '"bodies": [1, 2]'))
     fusion.ask("two", action="export", folder=".", output="two")
     assert [lines(fusion, name)[-1]["bodies"] for name in ("one", "two")] == [1, 2]
-    assert sys.modules["extract"] is button and "extract.runner" not in sys.modules
+    assert sys.modules["extract"] is button and sys.modules["extract.runner"] is runner
 
 
 def test_the_settings_can_name_another_exporter(fusion, tmp_path):
