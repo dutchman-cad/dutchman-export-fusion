@@ -450,6 +450,24 @@ def test_an_export_that_fails_still_names_what_stayed_moved():
     assert isinstance(stopped.value.__cause__, RuntimeError)
 
 
+@pytest.mark.parametrize('after_reading, after_closing, named', [
+    ([], ['Arm:1'], 'Arm:1'), (['Hinge'], ['Arm:1'], 'Arm:1, Hinge'), (['Hinge'], [], 'Hinge'), ([], [], None)])
+def test_a_failed_export_names_what_closing_a_timeline_group_moved(after_reading, after_closing, named, monkeypatch):
+    group = NS(name='Group1', isCollapsed=True)
+    design = NS(timeline=NS(markerPosition=3, count=3, timelineGroups=[group]), allComponents=[],
+                rootComponent=NS(allOccurrences=[]))
+    monkeypatch.setattr(runner, 'put_back', lambda poses, places: after_closing if group.isCollapsed else after_reading)
+
+    def extractor(app, design):
+        raise ValueError('synthetic failure')
+
+    with pytest.raises(runner.ExportStopped if named else ValueError) as stopped:
+        runner.extract_preserving_design(NS(activeDocument=NS(isModified=False)), design, extractor)
+    assert group.isCollapsed
+    said = 'synthetic failure'
+    assert str(stopped.value) == (f'The export stopped: {said}\n{runner.UNRESTORED}{named}' if named else said)
+
+
 def test_an_export_that_fails_cleanly_raises_its_own_error():
     design = NS(timeline=NS(markerPosition=3, count=3), allComponents=[], rootComponent=NS(allOccurrences=[]))
 
