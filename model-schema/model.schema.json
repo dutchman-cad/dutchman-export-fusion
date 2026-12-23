@@ -325,6 +325,17 @@
           "maximum": 1,
           "description": "How see-through the application shows the body. Left out when it is opaque."
         },
+        "color": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "The sRGB color the application shows the body with. Left out when it can't be told."
+        },
         "volume_mm3": {
           "type": "number"
         },

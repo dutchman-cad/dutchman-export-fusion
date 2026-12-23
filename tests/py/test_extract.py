@@ -4722,3 +4722,93 @@ def test_an_extrude_of_two_bodies_is_one_step_for_each(monkeypatch):
 def test_an_extrude_whose_regions_bodies_are_not_shown_stays_one_step(monkeypatch, containment):
     [step] = _two_pads(monkeypatch, lambda p, x0, x1: containment)
     assert (step['name'], step['body_name'], len(step['profiles'])) == ('Pads', None, 2)
+
+
+def _rgb(red, green, blue):
+    return NS(red=red, green=green, blue=blue)
+
+
+def _painted(name, color, **attrs):
+    entry = NS(id="generic_diffuse", name="Color", value=color and _rgb(*color), **attrs)
+    return NS(id=name, name=name, appearanceProperties=[entry])
+
+
+_STEEL = _painted("Steel - Satin", (160, 160, 160))
+_BLACK = _painted("Black", (10, 10, 10))
+_GREEN = _painted("Green", (0, 200, 0))
+
+
+def _steel_body(**attrs):
+    body = fakes.fake_body("Panel", 1.0, 6.0, (0, 0, 0))
+    vars(body).update(dict(material=NS(appearance=_STEEL), appearance=_STEEL), **attrs)
+    return body
+
+
+def _color(body=None, **component_attrs):
+    body = body or _steel_body()
+    component = fakes.obj("Component", name="Door", bRepBodies=[body], **component_attrs)
+    design = fakes.obj("Design", allComponents=[component])
+    return extract_bodies(design, Context())[0].get("color")
+
+
+def test_the_color_comes_from_what_fusion_shows():
+    assert _color() == [160, 160, 160]
+    assert _color(_steel_body(appearance=_BLACK)) == [10, 10, 10]
+    assert _color(appearance=_GREEN) == [0, 200, 0]
+    # The component's doesn't cover one that the body has of its own.
+    assert _color(_steel_body(appearance=_BLACK), appearance=_GREEN) == [10, 10, 10]
+    assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 2)) == [0, 200, 0]
+    mixed = [NS(appearance=_GREEN), NS(appearance=_BLACK)]
+    assert _color(_steel_body(appearance=_BLACK, faces=mixed)) == [10, 10, 10]
+    # Faces beyond those read may look different, so they don't speak for the body.
+    assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 61)) == [160, 160, 160]
+    body = _steel_body()
+    del body.appearance
+    assert _color(body) == [160, 160, 160]
+
+
+def test_a_color_that_cannot_be_told_is_left_out():
+    textured = _painted("Wood", None, connectedTexture=NS())
+    assert _color(_steel_body(appearance=textured)) is None
+    several = _painted("Two tone", None, values=[_rgb(1, 2, 3), _rgb(4, 5, 6)])
+    assert _color(_steel_body(appearance=several)) is None
+    based = _painted("Printed", (5, 6, 7), connectedTexture=NS())
+    assert _color(_steel_body(appearance=based)) == [5, 6, 7]
+    other = NS(name="Odd", appearanceProperties=[NS(id="odd_color", name="Color", value=_rgb(9, 8, 7))])
+    assert _color(_steel_body(appearance=other)) == [9, 8, 7]
+    assert _color(_steel_body(appearance=_look("Plain"), material=None)) is None
+
+
+def _placed_color(*overrides, around=None):
+    """A steel body whose placements have the given appearance overrides."""
+    body = _steel_body()
+    outer = around and NS(appearance=around, assemblyContext=None)
+    placements = [NS(appearance=look, assemblyContext=outer) for look in overrides]
+    # The body as a placement shows it still states the material's appearance here.
+    body.createForAssemblyContext = lambda occurrence: NS(appearance=_STEEL, faces=[])
+    component = fakes.obj("Component", name="Door", bRepBodies=[body])
+    component.parentDesign = NS(rootComponent=NS(allOccurrencesByComponent=lambda _: placements),
+                                activeOccurrence=None)
+    context = Context()
+    row = extract_bodies(fakes.obj("Design", allComponents=[component]), context)[0]
+    return row.get("color"), [text for text in context.warnings if "different colors" in text]
+
+
+def test_the_most_frequent_color_of_the_placements_wins():
+    assert _placed_color(_BLACK) == ([10, 10, 10], [])
+    assert _placed_color(None, around=_GREEN) == ([0, 200, 0], [])
+    color, notes = _placed_color(_GREEN, _BLACK, _BLACK)
+    assert color == [10, 10, 10]
+    assert len(notes) == 1 and notes[0].startswith("Info: Door: ") and "Panel" in notes[0]
+
+
+def test_a_placement_shows_its_own_body_appearance():
+    body = _steel_body()
+    body.createForAssemblyContext = lambda occurrence: NS(appearance=_BLACK, faces=[])
+    component = fakes.obj("Component", name="Door", bRepBodies=[body])
+    component.parentDesign = NS(rootComponent=NS(allOccurrencesByComponent=lambda _: [NS(appearance=None)]),
+                                activeOccurrence=None)
+    design = fakes.obj("Design", allComponents=[component])
+    row = extract_bodies(design, Context())[0]
+    assert row["color"] == [10, 10, 10]
+    validate({**extract_design(fakes.fake_app(), box_design()[0]), "bodies": [row]})
