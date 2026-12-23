@@ -3410,7 +3410,7 @@ fn history_before(timeline: &[Value], step: &str) -> (Vec<Value>, Vec<String>) {
     }
     if steps.is_empty() {
         // A start shape that no step works on is of no use.
-        kept.retain(|item| sketch(item));
+        kept.retain(sketch);
     }
     (kept, steps)
 }
