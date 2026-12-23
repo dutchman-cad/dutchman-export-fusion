@@ -183,6 +183,28 @@ def test_named_joint_origin_and_placement_refusals():
     assert sum('Pin origin' in r for r in model['warnings']) == 1
 
 
+def test_mirrored_placements_are_exported_with_their_reflection():
+    design, leaf = assembly_design()
+    mirrored = [-1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+    design.rootComponent.occurrences[1].transform2 = NS(asArray=lambda: mirrored)
+    sub = NS(name='Sub', entityToken='sub', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
+    sub.occurrences[0].transform2 = NS(asArray=lambda: mirrored)
+    holder = occurrence('Sub:1', sub)
+    holder.transform2 = NS(asArray=lambda: mirrored)
+    design.rootComponent.occurrences.append(holder)
+    design.allComponents.append(sub)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    a = model['assembly']
+    assert a['refusals'] == []
+    assert a['occurrences'][1]['matrix_mm'] == [-1,0,0,40, 0,1,0,0, 0,0,1,0]
+    assert a['occurrences'][2]['matrix_mm'][0] == -1
+    # Both placements of the part inside a mirrored one come over; the converter composes them.
+    child = a['occurrences'][2]['children'][0]
+    assert child['matrix_mm'][0] == -1
+    assert len({a['occurrences'][0]['document'], a['occurrences'][1]['document'], child['document']}) == 1
+
+
 def test_visibility_suppression_and_cycles():
     design, leaf = assembly_design()
     o = design.rootComponent.occurrences[1]

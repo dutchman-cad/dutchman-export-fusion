@@ -145,7 +145,9 @@ fn part_of_name<'a>(model: &'a Value, name: &str) -> Option<&'a str> {
     if model.get("assembly").is_none() {
         return Some(SINGLE_PART);
     }
-    only_part(model, |part| name.contains(&format!("({part})")))
+    only_part(model, |part| {
+        name.contains(&format!("({part})")) || name.contains(&format!("({part} (mirrored))"))
+    })
 }
 
 /// The part whose commands hold step `step` (counted from 1) of the script.
@@ -166,7 +168,9 @@ fn part_of_step<'a>(model: &'a Value, script: &Value, step: usize) -> Option<&'a
         .rev()
         .find(|c| c["command"] == "component.create")?["params"]["name"]
         .as_str()?;
-    only_part(model, |part| part == component)
+    only_part(model, |part| {
+        component == part || component.strip_suffix(" (mirrored)") == Some(part)
+    })
 }
 
 /// The number of the step that stopped a script, from what `solidcraft-cli` printed.
@@ -601,6 +605,20 @@ mod tests {
         assert!(!report.ok);
         assert_eq!(report.json["bodies"][0]["ok"], json!(true));
         assert_eq!(report.json["bodies"][1]["ok"], json!(false));
+    }
+
+    #[test]
+    fn a_mirrored_placement_compares_the_mirrored_center_and_names_its_part() {
+        let mut model = assembly(json!([-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        let report = compare(&model, &built(&[[80.0, 15.0, 5.0], [20.0, 15.0, 5.0]]));
+        assert!(report.ok, "{}", report.json);
+        model["assembly"]["documents"]["c1"]["source"] = json!({"document": "Block"});
+        assert_eq!(part_of_name(&model, "Body1 (Block (mirrored))"), Some("c1"));
+        let script = json!({"commands": [
+            {"command": "component.create", "params": {"name": "Block (mirrored)"}},
+            {"command": "solid.mirror", "params": {}},
+        ]});
+        assert_eq!(part_of_step(&model, &script, 2), Some("c1"));
     }
 
     #[test]

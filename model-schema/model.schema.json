@@ -1701,7 +1701,7 @@
           "items": {
             "type": "number"
           },
-          "description": "Row-major 3x4 parent-local rigid placement; translation in mm."
+          "description": "Row-major 3x4 parent-local placement with orthonormal axes; translation in mm. A negative determinant places the mirror image."
         },
         "children": {
           "type": "array",

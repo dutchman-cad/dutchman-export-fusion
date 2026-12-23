@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
+- Export parts that an assembly places as a mirror image. Each was left out; it now comes over as a mirrored part, with its steps when they name every body and as its mirrored stored shape otherwise. Joints on such a placement are still skipped by name.
 - Export assemblies that hold direct-modeling designs. Fusion gives those no timeline and no parameters, which stopped the whole export; their parts now come over as stored shapes, in place.
 - Keep a stored body made of separate lumps, as one body for each lump, and stored surface bodies. One of them used to take all the other bodies of its part with it.
 - Keep the color of a body when its shape is exported as stored geometry.
