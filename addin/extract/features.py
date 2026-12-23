@@ -430,6 +430,21 @@ class _MovedProfile:
         return getattr(self._profile, name)
 
 
+class _MovedFace(_MovedProfile):
+    """A flat profile face of another component, with its plane as it lies in the step's component."""
+
+    def __init__(self, face, relative, component):
+        self._profile = face
+        self.home_at = None
+        self.source = str(getattr(_owner_component(face), "name", "unnamed"))
+        self.geometry = _plane_there(relative, face.geometry)
+        self.body = SimpleNamespace(parentComponent=component)
+        self._relative = relative
+
+    def areaProperties(self):
+        return SimpleNamespace(centroid=_xyz_there(self._relative, self._profile.areaProperties().centroid))
+
+
 def _moved_by(sketch_id, ctx):
     """How the sketch row of this id was moved into the feature's component, or None."""
     return getattr(ctx, "copied_sketches", {}).get(sketch_id)
@@ -1049,10 +1064,18 @@ def _face_profile(face, tid, frame=None, sketch=None):
     return sketch, [{"loops": loops}]
 
 
-def _face_profiles(profiles, tid):
-    """(a sketch with the outlines of the flat model faces a step takes as its profile, its regions)."""
+def _face_profiles(feature, tid, ctx, suppressed):
+    """(a sketch with the outlines of the flat model faces a step takes as its profile, its regions,
+    the faces to read places from, how the sketch was moved into the step's component, or None)."""
+    raws = _raw(feature.profile)
+    profiles = [native(raw) for raw in raws]
     if any(type_name(p) != "BRepFace" for p in profiles):
         raise Unsupported("model face profile mixes faces and sketch profiles")
+    # A face states its geometry in its own component, which can stand elsewhere than the step's.
+    places_of = [_reference(raw, feature, ctx, "profile face", suppressed) for raw in raws]
+    relative = places_of[0]
+    if any(abs(a - b) > 1e-9 for place in places_of for a, b in zip(place or _IDENTITY, relative or _IDENTITY)):
+        raise Unsupported("the profile faces are in components that don't stand in the same place")
     # All regions use the first face's frame, including oppositely oriented faces.
     frames = [_profile_frame(p) for p in profiles]
     frame = frames[0]
@@ -1089,7 +1112,10 @@ def _face_profiles(profiles, tid):
     for region in refs:
         for loop in region["loops"]:
             loop["curves"] = [aliases.get(c, c) for c in loop["curves"]]
-    return sketch, refs
+    if relative:
+        sketch["plane"] = _move_plane(sketch["plane"], relative)
+        profiles = [_MovedFace(p, relative, feature.parentComponent) for p in profiles]
+    return sketch, refs, profiles, relative
 
 
 def _check_borrowed(feature, profiles, home):
@@ -1173,7 +1199,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         sketch_id, refs, open_curves, stand_in = surfaces.open_profile(feature, ctx)
         profiles = [stand_in]
     elif any(type_name(p) == "BRepFace" for p in profiles):
-        face_sketch, refs = _face_profiles(profiles, tid)
+        face_sketch, refs, profiles, _relative = _face_profiles(feature, tid, ctx, suppressed)
         sketch_id = face_sketch["id"]
         ctx.warn("Extrude profile captured from a model face")
     elif any(type_name(p) == "SketchText" for p in profiles):
@@ -1427,12 +1453,15 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
     profiles = items(feature.profile)
     if not any(type_name(p) == "BRepFace" for p in profiles):
         return _revolve_entry(feature, tid, name, suppressed, ctx, *_profile_refs(profiles, ctx))
-    sketch, refs = _face_profiles(profiles, tid)
+    sketch, refs, _faces, relative = _face_profiles(feature, tid, ctx, suppressed)
     ctx.sketch_entries[sketch["id"]] = sketch  # the axis is checked against it, and drawn in it
+    if relative:
+        ctx.copied_sketches[sketch["id"]] = relative
     try:
         entry = _revolve_entry(feature, tid, name, suppressed, ctx, sketch["id"], refs)
     except Exception:
         del ctx.sketch_entries[sketch["id"]]  # a refused step leaves no sketch
+        ctx.copied_sketches.pop(sketch["id"], None)
         raise
     ctx.warn("Revolve profile captured from a model face")
     return {**entry, "_path_sketches": [sketch]}

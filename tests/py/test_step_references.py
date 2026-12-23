@@ -13,7 +13,7 @@ import fakes
 from extract import extract_design, features, places
 from fakes import NS, obj, pt
 from test_extract import (_Occurrence, _boxed, _leaning, _moved_by, _named_component, _wall, box_design,
-                          path_pattern_feature, validate)
+                          flat_face_at, path_pattern_feature, validate)
 from test_surfaces import cut_wall
 
 TURNED = [[0, -1, 0, 5], [1, 0, 0, 2], [0, 0, 1, 0]]  # lengths in cm
@@ -132,6 +132,54 @@ def test_a_revolve_axis_of_a_component_in_the_same_place_is_read_as_it_is(kind):
         return
     assert kept(model, entry, "revolve")["axis"]["point"] == near(0, 0, 0)
     assert entry["axis"]["direction"] == near(1, 0, 0)
+
+
+# A profile that is a model face of the turned component: 10 x 20 mm, square to its X axis.
+
+def face_of_other(beside):
+    face = flat_face_at(1, [(1, 0), (2, 0), (2, 2), (1, 2)])
+    face.body = NS(parentComponent=beside.other)
+    face.areaProperties = lambda: NS(centroid=pt(1, 1.5, 1))
+    return beside.proxy(face)
+
+
+def corners(model):
+    """The corners of the outline that the step brought, in the part's space."""
+    sketch = next(row for row in model["timeline"] if row["id"].endswith("_profile"))
+    plane = sketch["plane"]
+    return sorted([round(o + a * x + b * y, 6) + 0.0 for o, x, y in
+                   zip(plane["origin"], plane["x_dir"], plane["y_dir"])]
+                  for a, b in (line["start"] for line in sketch["lines"] if not line["construction"]))
+
+
+# Its corners (10, 10..20, 0..20) mm, turned a quarter about Z and moved by (50, 20, 0).
+THERE = sorted([x, 30, z] for x in (40, 30) for z in (0, 20))
+
+
+def test_an_extrude_of_a_face_of_a_turned_component_starts_where_it_stands():
+    beside = Beside()
+    feature = obj("ExtrudeFeature", profile=face_of_other(beside), operation=3, hasTwoExtents=False,
+                  extentDefinition=obj("ToEntityExtentDefinition", entity=obj(
+                      "ConstructionPlane", component=beside.base,
+                      geometry=obj("Plane", origin=pt(0, 5, 0), normal=pt(0, 1, 0)))))
+    model, entry = beside.run(feature)
+    kept(model, entry, "extrude")
+    assert corners(model) == THERE
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(20),
+                               "direction": "positive"}
+    validate(model)
+
+
+def test_a_revolve_of_a_face_of_a_turned_component_turns_where_it_stands():
+    beside = Beside()
+    axis = obj("ConstructionAxis", component=beside.base,
+               geometry=obj("InfiniteLine3D", origin=pt(3, 3, 0), direction=pt(0, 0, 1)))
+    model, entry = beside.run(obj("RevolveFeature", profile=face_of_other(beside), operation=3, axis=axis,
+                                  angleOne=fakes.param(math.pi)))
+    kept(model, entry, "revolve")
+    assert corners(model) == THERE
+    assert entry["axis"]["point"] == near(30, 30, 0) and entry["axis"]["direction"] == near(0, 0, 1)
+    validate(model)
 
 
 def test_a_revolve_up_to_a_vertex_of_a_turned_component_ends_where_it_stands():
