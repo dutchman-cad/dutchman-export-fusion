@@ -452,3 +452,101 @@ def test_a_picked_point_is_inside_its_face(fusion, given, hole, kept):
 def test_a_face_without_room_for_a_point_is_refused(fusion):
     with pytest.raises(Unsupported, match='so narrow'):
         inner_point(square((1, 0), side=1e-3))
+
+
+def linked(shape, distance, picked=5, later=()):
+    """An offset by `distance` cm in a linked design, whose body `shape` is as the last step left it."""
+    from extract.features import extract_offset_faces
+    for each in shape.faces:
+        each.body = shape
+        for edge in each.edges:
+            edge.pointOnEdge = pt(0, 0, 0)  # every normal here is the same all over its face
+    shape.pointContainment = lambda at: 1
+    pick = NS(read_only=True, later_steps=lambda: [
+        obj('OffsetFacesFeature', distance=fakes.param(d), inputFaces=[shape.faces[n]]) for d, n in later],
+        body_copies=None)
+    feature = obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[shape.faces[picked]],
+                  parentComponent=NS(bRepBodies=[shape]))
+    return extract_offset_faces(feature, 't3', 'Step1', False, pick)
+
+
+@pytest.mark.parametrize('distance, x', [(.5, 35), (-.5, 45)])
+def test_a_flat_face_of_a_linked_design_is_picked_where_it_was_before_its_offset(distance, x):
+    entry = linked(block(), distance)
+    assert (entry['distance_mm'], entry['faces']) == (distance * 10, [pytest.approx([x, 15, 5])])
+
+
+def test_a_face_of_a_linked_design_goes_back_over_the_later_offsets_of_it_too():
+    # The last of the three is on another face.
+    entry = linked(block(), .5, later=[(.25, 5), (.1, 5), (2, 4)])
+    assert (entry['distance_mm'], entry['faces']) == (5, [pytest.approx([31.5, 15, 5])])
+
+
+def test_the_wall_of_a_hole_in_a_linked_design_goes_back_to_its_old_radius():
+    # An offset by 2 mm takes 2 mm off the radius of a hole: 7 mm before, 5 mm now.
+    entry = linked(block(holes=[(1, 1, .5)]), .2, picked=6)
+    assert entry['faces'] == [pytest.approx([17, 10, 5])]
+
+
+def alone(kind, point, normal, **shape):
+    """A round face without sides, on a body of its own."""
+    return NS(name='Body1', faces=[face(0, kind, point, normal, 1, (0, 0, 0), (1, 1, 1), shape)])
+
+
+@pytest.mark.parametrize('made, before', [
+    (lambda: alone('Cylinder', (.7, 0, .5), (1, 0, 0), origin=(0, 0, 0), axis=(0, 0, 1), radius=.7), [5, 0, 5]),
+    (lambda: alone('Cone', (1, 0, 1), (math.sqrt(.5), 0, -math.sqrt(.5)), origin=(0, 0, 0), axis=(0, 0, 1)),
+     [10 - math.sqrt(2), 0, 10 + math.sqrt(2)]),
+    (lambda: alone('Sphere', (0, 0, .7), (0, 0, 1), origin=(0, 0, 0), radius=.7), [0, 0, 5]),
+    (lambda: alone('Torus', (2, 0, .5), (0, 0, 1), origin=(0, 0, 0), axis=(0, 0, 1), majorRadius=2,
+                   minorRadius=.5), [20, 0, 3]),
+], ids=['cylinder', 'cone', 'sphere', 'torus'])
+def test_a_round_face_of_a_linked_design_goes_back_along_its_normal(made, before):
+    assert linked(made(), .2, picked=0)['faces'] == [pytest.approx(before)]
+
+
+@pytest.mark.parametrize('made, distance, reason', [
+    (lambda: alone('NurbsSurface', (0, 0, 0), (0, 0, 1)), .2, 'freeform face'),
+    (lambda: alone('Cylinder', (.5, 0, 0), (1, 0, 0), origin=(0, 0, 0), axis=(0, 0, 1), radius=.5), .5, 'no size'),
+    (lambda: alone('Torus', (2, 0, .5), (0, 0, 1), origin=(0, 0, 0), axis=(0, 0, 1), majorRadius=2,
+                   minorRadius=.5), .6, 'no size'),
+], ids=['freeform', 'cylinder that began at its axis', 'torus that began at its middle'])
+def test_a_face_of_a_linked_design_that_cannot_be_traced_back_is_refused(made, distance, reason):
+    with pytest.raises(Unsupported, match=reason):
+        linked(made(), distance, picked=0)
+
+
+def test_an_offset_with_tangent_faces_in_a_linked_design_is_still_refused():
+    made = rounded()
+    made.faces[5].evaluator = made.faces[4].evaluator
+    with pytest.raises(Unsupported, match='runs smoothly into another one'):
+        linked(made, .5, picked=4)
+
+
+def test_a_later_offset_that_cannot_be_read_stops_an_earlier_one_in_a_linked_design():
+    from extract.features import _moved_since
+    with pytest.raises(Unsupported, match='which faces a later offset moved'):
+        _moved_since(block().faces[5], [obj('OffsetFacesFeature', distance=fakes.param(1), inputFaces=[])])
+
+
+def leaning(lean, side=4.0):
+    """A flat face with a hole-free square outline, beside sides that lean by `lean` (the sine)."""
+    top = square((.05, side / 2), side=side)
+    top.objectType, top.geometry = 'adsk::fusion::BRepFace', obj('Plane')
+    top.entityToken = 'top'
+    top.evaluator.getNormalAtPoint = lambda at: (True, pt(0, 0, 1))
+    beside = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda at: (True, pt(math.sqrt(1 - lean * lean), 0, lean))))
+    for edge in top.edges:
+        edge.faces = [top, beside]
+    return NS(name='Body1', faces=[top])
+
+
+def test_a_flat_face_between_leaning_sides_gets_a_point_that_was_inside_it_too(fusion):
+    # Moved up 5 mm between sides at 45 degrees, its outline shifted by 5 mm: 0.5 mm from an edge
+    # is inside the face now, and wasn't before.
+    x, y, z = linked(leaning(math.sqrt(.5)), .5, picked=0)['faces'][0]
+    assert 5 < x < 35 and 5 < y < 35 and z == pytest.approx(-5)
+    x, y, z = linked(leaning(0), .5, picked=0)['faces'][0]
+    assert (x, y, z) == pytest.approx((.5, 20, -5))
+    with pytest.raises(Unsupported, match='too small to tell'):
+        linked(leaning(math.sqrt(.5), side=.9), .5, picked=0)

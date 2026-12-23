@@ -5390,10 +5390,11 @@ def _clearance(point, edges):
     return nearest
 
 
-def inner_point(face):
+def inner_point(face, room_wanted=_CLEAR):
     """A point (cm) inside a face, away from its edges and out of its holes: the one Fusion gives when
     it is such a point, otherwise the clearest of a grid over the face. The timeline has to be where
-    the face is wanted. A face that doesn't let itself be measured keeps Fusion's point."""
+    the face is wanted. A face that doesn't let itself be measured keeps Fusion's point. Where the
+    point has to keep more than the least distance from the edges, `room_wanted` (cm), it is refused."""
     given = face.pointOnFace
     try:
         evaluator, edges = face.evaluator, []
@@ -5401,13 +5402,13 @@ def inner_point(face):
             ok, low, high = edge.evaluator.getParameterExtents()
             ok, chain = edge.evaluator.getStrokes(low, high, _CLEAR / 10) if ok else (False, [])
             if not ok:
-                return given
+                raise ValueError("an edge can't be measured")
             edges.append([_xyz(p) for p in chain])
 
         def inside(point):
             ok, at = evaluator.getParameterAtPoint(point)
             return ok and evaluator.isParameterOnFace(at) and _clearance(_xyz(point), edges)
-        if inside(given) >= _CLEAR:
+        if inside(given) >= room_wanted:
             return given
         import adsk.core
         span = evaluator.parametricRange()
@@ -5424,11 +5425,107 @@ def inner_point(face):
                     room = _clearance(_xyz(point), edges) if ok else 0
                     if room > best[0]:
                         best = (room, point)
-            if best[0] >= _CLEAR:
+            if best[0] >= room_wanted:
                 return best[1]
     except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+        if room_wanted > _CLEAR:
+            raise Unsupported("the edges of a face it picks can't be measured") from None
         return given
+    if room_wanted > _CLEAR:
+        raise Unsupported("a face it picks has slanted sides and is too small to tell a point that was inside it "
+                          "before the step")
     raise Unsupported("a face it picks is so narrow that no point is clearly inside it")
+
+
+def _edge_shift(face, distance):
+    """How far (cm) the outline of a face can shift along the face when the face moves by `distance`
+    along its normals: the sides beside it can lean. Exact for flat sides of a flat face."""
+    shift = 0.0
+    for edge in items(getattr(face, "edges", None)):
+        for other in items(edge.faces):
+            if _same_entity(other, face):
+                continue
+            for point in _edge_points(edge):
+                lean = abs(geometry.dot(_offset_normal(face, point), _offset_normal(other, point)))
+                if lean > 1 - 1e-9:
+                    raise Unsupported("a face it picks runs smoothly into another one, so its outline before the "
+                                      "step can't be worked out")
+                shift = max(shift, abs(distance) * lean / math.sqrt(1 - lean * lean))
+    return shift
+
+
+def _edge_points(edge):
+    """Points along an edge at which the faces beside it are compared."""
+    try:
+        ok, low, high = edge.evaluator.getParameterExtents()
+        ok, points = edge.evaluator.getStrokes(low, high, .01) if ok else (False, [])
+    except (AttributeError, RuntimeError):
+        ok, points = False, []
+    return items(points) if ok else [edge.pointOnEdge]
+
+
+def _point_before(face, distance):
+    """A point (cm) of a face as it was before it moved by `distance` (cm) along its normals, read
+    where the timeline stands after that. A point goes back along the normal there, which is exact
+    for a flat, round, or conical face: its offset has the same normals."""
+    kind = type_name(getattr(face, "geometry", None))
+    if kind not in ("Plane", "Cylinder", "Cone", "Sphere", "Torus"):
+        raise Unsupported("a linked design's timeline isn't rolled, and where a freeform face was before the step "
+                          "can't be worked out")
+    try:
+        spot = inner_point(face, _CLEAR + _edge_shift(face, distance))
+        point, normal = _xyz(spot), geometry.normalize(_offset_normal(face, spot))
+        if on_body(getattr(face, "body", None), point) is False:
+            raise Unsupported("a linked design's timeline isn't rolled, and a face it picks isn't on its body now")
+        if kind != "Plane":
+            # From the axis, or the middle of the round, to the point: a face can't have crossed that.
+            out = [a - b for a, b in zip(point, _xyz(face.geometry.origin))]
+            if kind != "Sphere":
+                axis = geometry.normalize(_xyz(face.geometry.axis))
+                along = geometry.dot(out, axis)
+                radial = [a - along * b for a, b in zip(out, axis)]
+                if kind == "Torus":
+                    ring = geometry.normalize(radial)
+                    out = [a - face.geometry.majorRadius * b for a, b in zip(out, ring)]
+                else:
+                    out = radial
+            size = math.hypot(*out)
+            if size <= 1e-6 or size - distance * geometry.dot(out, normal) / size <= 1e-6:
+                raise Unsupported("a face it picks would have had no size before the step")
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        raise Unsupported(f"a linked design's timeline isn't rolled, and a face it picks can't be measured: {exc}"
+                          ) from None
+    return tuple(p - distance * n for p, n in zip(point, normal))
+
+
+def _picked_faces(feature):
+    """The faces an offset picks, or none when Fusion doesn't give them."""
+    for key in ("inputFaces", "inputEntities", "entities", "faces"):
+        try:
+            faces = items(getattr(feature, key, None))
+        except RuntimeError:
+            continue
+        if faces:
+            return faces
+    return []
+
+
+def _moved_since(face, later):
+    """How far (cm) later offsets of a linked design moved the same face again. `later` gives the
+    features after the step."""
+    total = 0.0
+    for feature in later:
+        if type_name(feature) == "PressPullFeature":
+            feature = getattr(feature, "resolvedFeature", None)
+        if type_name(feature) != "OffsetFacesFeature":
+            continue
+        faces, distance = _picked_faces(feature), param_value(getattr(feature, "distance", None))
+        if not faces or distance is None:
+            raise Unsupported("a linked design's timeline isn't rolled, and it can't be read which faces a later "
+                              "offset moved")
+        if any(_same_entity(native(other), face) for other in faces):
+            total += distance
+    return total
 
 
 def on_body(body, point):
@@ -5506,17 +5603,8 @@ def split_by_body(entry, known, ctx):
 
 def extract_offset_faces(feature, tid, name, suppressed, ctx):
     import math
-    if getattr(ctx, "read_only", False):
-        raise Unsupported("a linked design's timeline isn't rolled, so the faces can't be read where they "
-                          "were before it moved them")
-    faces = []
-    for key in ("inputFaces", "inputEntities", "entities", "faces"):
-        try:
-            faces = items(getattr(feature, key, None))
-        except RuntimeError:
-            continue
-        if faces:
-            break
+    read_only = getattr(ctx, "read_only", False)
+    faces = _picked_faces(feature)
     if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
         raise Unsupported("Offset Face: Fusion doesn't give the picked faces")
     faces = [native(face) for face in faces]  # a part is written in its own space
@@ -5524,13 +5612,18 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
     if distance is None or not math.isfinite(distance):
         raise Unsupported("OffsetFaces signed distance is unavailable or non-finite")
     try:
-        spots = [inner_point(f) for f in faces]
-        points = [units.point3_mm(spot) for spot in spots]
+        if read_only and not suppressed:
+            # The faces stand where the end of the timeline leaves them.
+            later = list(getattr(ctx, "later_steps", list)())
+            spots = [_point_before(f, distance + _moved_since(f, later)) for f in faces]
+        else:
+            spots = [inner_point(f) for f in faces]
+        points = [[units.cm_to_mm(v) for v in (spot if isinstance(spot, tuple) else _xyz(spot))] for spot in spots]
     except RuntimeError:
         raise Unsupported("OffsetFaces selected input faces have no evaluated points before the feature") from None
     if any(not math.isfinite(v) for p in points for v in p):
         raise Unsupported("OffsetFaces selected input face points are non-finite")
-    if not suppressed and any(on_body(getattr(f, "body", None), _xyz(spot)) is False for f, spot in zip(faces, spots)):
+    if not suppressed and not read_only and any(on_body(getattr(f, "body", None), _xyz(spot)) is False for f, spot in zip(faces, spots)):
         raise Unsupported("a face it picks isn't on its body just before it")
     entry = {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
              "distance_mm": units.cm_to_mm(distance), "faces": points}
@@ -5540,6 +5633,8 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         tangent = _tangent_faces(faces) if distance and not suppressed else []
     except Unsupported:
         tangent, unread = [], True
+    if read_only and (tangent or unread):
+        raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
     if tangent or unread:
         # Fusion lists only the picked faces but can move their tangent neighbors with them. The
         # timeline reader takes this out again and compares the body after the step.

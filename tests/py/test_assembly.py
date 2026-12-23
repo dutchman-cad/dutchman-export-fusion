@@ -937,6 +937,21 @@ def linked_fixture():
     return host, leaf, linked
 
 
+def test_an_offset_in_a_linked_part_stays_a_step_with_the_place_its_face_had():
+    host, leaf, linked = linked_fixture()
+    # The block is 10 mm high here, after an offset of 2 mm and another of 1 mm.
+    top = fakes.obj('BRepFace', pointOnFace=fakes.pt(2, 1.5, 1), geometry=fakes.obj('Plane'), edges=[],
+                    evaluator=NS(getNormalAtPoint=lambda at: (True, fakes.pt(0, 0, 1))))
+    for name, distance in (('Offset1', .2), ('Offset2', .1)):
+        step = fakes.obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[top], parentComponent=leaf)
+        linked.timeline.entries.append(fakes.timeline_object(step, name))
+    model = extract_design(fakes.fake_app(), host)
+    validate(model)
+    part = linked_part(model)
+    assert [(row['kind'], row.get('faces')) for row in part['timeline'][2:]] == [
+        ('offset_faces', [pytest.approx([20, 15, 7])]), ('offset_faces', [pytest.approx([20, 15, 9])])]
+
+
 def test_linked_twice_reads_own_timeline_once_without_rollback():
     host, leaf, linked = linked_fixture()
     a = extract_design(fakes.fake_app(), host)['assembly']

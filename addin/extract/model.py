@@ -276,6 +276,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
         share = None if suppressed else starts.shared.get(id(tobj))
         ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = None
         ctx.checked_sketches = set()
+        ctx.later_steps = lambda first=i + 1: [
+            native(item.entity) for item in map(tl.item, range(first, min(marker, tl.count)))
+            if not getattr(item, "isGroup", False) and not getattr(item, "isSuppressed", False)]
 
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
@@ -428,7 +431,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         raise features.Unsupported(f"no exported step names its source body {copied}")
                 if entry["kind"] in ("offset_faces", "move_face"):
                     features.check_face_bodies(entry, starts.named_bodies(timeline + ([start] if start else [])), ctx,
-                                               [] if read_only or suppressed or rolled_after
+                                               [] if suppressed or rolled_after
                                                else features.part_bodies(entity, ctx))
                 starts.check_bodies(entry, start, timeline)
                 if entry["kind"] in surfaces.ON_BODIES or "_split" in entry:

@@ -4135,12 +4135,6 @@ def test_an_offset_after_a_copied_body_names_its_body():
     assert (step["kind"], step["body"]) == ("offset_faces", "Body2")
 
 
-def test_an_offset_in_a_linked_design_is_refused_as_its_faces_have_moved():
-    from extract.features import extract_offset_faces, Unsupported
-    with pytest.raises(Unsupported, match="where they were before it moved them"):
-        extract_offset_faces(copied_offset(), "t1", "Offset1", False, NS(read_only=True))
-
-
 def test_a_point_is_enough_once_only_one_body_is_left():
     design = copied_body_design([copied_chamfer()])
     component = design.allComponents[0]
