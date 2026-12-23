@@ -1235,6 +1235,57 @@ def _step_text(manager, component, path):
         return stream.read()
 
 
+def _styles(text):
+    """The STEP records behind each styled shape: [COLOUR_RGB record number, its color text] by shape."""
+    import re
+    records = dict(re.findall(r"^#(\d+)\s*=\s*(.*?);\s*$", text, re.M | re.S))
+    found = []
+    for record in records.values():
+        if not record.startswith(("STYLED_ITEM", "OVER_RIDING_STYLED_ITEM")):
+            continue
+        # Follow only the style, which is the first list, down to its color.
+        queue, seen = re.findall(r"#(\d+)", record.split(")", 1)[0]), set()
+        while queue:
+            number = queue.pop()
+            if number in seen:
+                continue
+            seen.add(number)
+            inside = records.get(number, "")
+            if inside.startswith("COLOUR_RGB"):
+                found.append((number, inside))
+            queue += re.findall(r"#(\d+)", inside)
+    return found
+
+
+def _with_color(text, colored):
+    """`text` with the color of the one shape in `colored`, or as it is when that isn't clear."""
+    import re
+    # The color's name can hold commas and brackets, as in 'Opaque(48,59,150)'.
+    named = r"COLOUR_RGB\(\s*'(?:[^']|'')*'\s*,"
+    theirs = {re.sub(r"\s", "", re.sub(named, "", record, count=1)) for _, record in _styles(colored)}
+    ours = {number for number, _ in _styles(text)}
+    if len(theirs) != 1 or len(ours) != 1:
+        return text
+    return re.sub(rf"^(#{ours.pop()}\s*=\s*{named})[^;]*;", lambda m: m[1] + next(iter(theirs)) + ";",
+                  text, count=1, flags=re.M)
+
+
+def _colored_step_text(manager, design, body, path):
+    """The STEP file of the body as Fusion itself copies it, which has the right color. Fusion may move
+    that copy, so only its color is used. None when Fusion can't copy it, as from a linked design."""
+    import adsk.core
+    holder = None
+    try:
+        holder = design.rootComponent.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+        body.copyToComponent(holder)
+        return _step_text(manager, holder.component, path)
+    except (AttributeError, RuntimeError, OSError, Unsupported):
+        return None
+    finally:
+        if holder is not None:
+            holder.deleteMe()
+
+
 def _isolated_step_text(manager, design, body, path):
     """The STEP file of a copy of `body` in a component of its own, which is deleted again."""
     import adsk.core
@@ -1296,6 +1347,10 @@ def extract_base(feature, tid, name, suppressed, ctx):
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
                 text = _isolated_step_text(manager, home, body, path)
+                # A temporary copy has no color, and Fusion's API can name another one than it shows.
+                colored = _colored_step_text(manager, home, body, os.path.join(directory, f"{index}-color.step"))
+                if colored is not None:
+                    text = _with_color(text, colored)
             payloads.append({"name": str(body.name), "step_text": text})
     return {"id": tid, "name": name, "kind": "base_step", "suppressed": suppressed,
             "step_bodies": payloads}

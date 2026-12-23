@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from extract import extract_design
+from extract import extract_design, features
 from extract.model import MODEL_SCHEMA
 
 import fakes
@@ -3672,3 +3672,30 @@ def test_symmetric_pattern_is_two_patterns_that_share_the_seed(mode, distance, s
 ])
 def test_symmetric_pattern_refuses_what_is_not_exact(changes, reason):
     assert reason in _refusal(_edge_pattern(isSymmetricInDirectionOne=True, **changes))
+
+
+def _styled(rgb, extra=''):
+    return ("#1=MANIFOLD_SOLID_BREP('Body1',#2);\n#3=STYLED_ITEM('',(#4),#1);\n#4=PRESENTATION_STYLE_ASSIGNMENT((#5));\n"
+            f"#5=SURFACE_STYLE_USAGE(.BOTH.,#6);\n#6=COLOUR_RGB('Opaque(27,34,82)',{rgb});\n#7=COLOUR_RGB('',0.6,0.6,0.6);\n{extra}")
+
+
+def test_a_copied_body_takes_the_color_fusion_shows():
+    gray, yellow = _styled('0.6,0.6,0.6'), _styled('0.9,0.68,\n0.14')
+    assert features._with_color(gray, yellow) == _styled('0.9,0.68,0.14')
+    # Two colors on one body, or none, can't be put on the copy.
+    two = _styled('0.9,0.6,0.1', "#8=OVER_RIDING_STYLED_ITEM('',(#9),#2,#3);\n#9=COLOUR_RGB('',0.,0.,1.);\n")
+    assert features._with_color(gray, two) == gray
+    assert features._with_color(gray, "#1=MANIFOLD_SOLID_BREP('Body1',#2);") == gray
+
+
+def test_colors_never_stop_an_export(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=NS(Matrix3D=NS(create=lambda: None))))
+    monkeypatch.setitem(sys.modules, 'adsk.core', NS(Matrix3D=NS(create=lambda: None)))
+    gone = []
+    def refuse(_):
+        raise RuntimeError('3 : the body is in another design')
+    holder = NS(component=NS(), deleteMe=lambda: gone.append(1))
+    design = NS(rootComponent=NS(occurrences=NS(addNewComponent=lambda _: holder)))
+    assert features._colored_step_text(None, design, NS(copyToComponent=refuse), 'x') is None
+    assert gone == [1]

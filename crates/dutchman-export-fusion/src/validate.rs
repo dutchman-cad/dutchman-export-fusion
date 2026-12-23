@@ -132,7 +132,7 @@ fn expected_bodies(model: &Value) -> Vec<Value> {
 }
 
 /// The part called `name`, when only one has that name.
-fn only_part<'a>(model: &'a Value, matches: impl Fn(&str) -> bool) -> Option<&'a str> {
+fn only_part(model: &Value, matches: impl Fn(&str) -> bool) -> Option<&str> {
     let mut found = parts(model)
         .into_iter()
         .filter(|(_, document)| matches(part_name(document)));
@@ -426,9 +426,14 @@ fn join_lumps(script: &Value, eval: &mut Value) {
             Some((own, copy)) => (own.to_string(), Some(copy.to_string())),
             None => (name, None),
         };
-        let Some(whole) = first.get(&own) else {
-            joined.push(body);
-            continue;
+        let whole = match first.get(&own) {
+            Some(whole) => whole.clone(),
+            // The first lump, which can come after the others.
+            None if first.values().any(|whole| *whole == own) => own,
+            None => {
+                joined.push(body);
+                continue;
+            }
         };
         let whole = copy.map_or(whole.clone(), |copy| format!("\"{whole}\"@{copy}"));
         let Some(into) = joined.iter_mut().find(|b| b["name"] == whole.as_str()) else {
