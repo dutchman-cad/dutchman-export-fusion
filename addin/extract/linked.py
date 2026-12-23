@@ -165,13 +165,101 @@ class Taken:
         return None
 
 
-def made_above(design, timeline, owned, component):
+def _at(timeline, position, component, read, key):
+    """_bodies() of the component with the marker at `position`. `read` keeps what was read, so
+    the timeline goes to each position once for all the components that ask. The caller puts the
+    marker back."""
+    if (key, position) not in read:
+        timeline.markerPosition = position
+        read[key, position] = _bodies(component)
+    return read[key, position]
+
+
+def _below(component):
+    """The components of the same design that stand under the component."""
+    home, found, left = component_key(component)[0], {}, [component]
+    while left:
+        for occurrence in items(getattr(left.pop(), 'occurrences', None)):
+            try:
+                child = occurrence.component
+                key = component_key(child)
+            except (AttributeError, RuntimeError):
+                continue  # refused by name where the placement is read
+            if key[0] == home and key not in found:
+                found[key] = child
+                left.append(child)
+    return found
+
+
+def _consumed(steps):
+    """The names of the bodies that the steps themselves take away."""
+    names = set()
+    for row in steps:
+        if not row.get('suppressed'):
+            kind = row.get('kind')
+            if kind == 'combine' and not row['keep_tools']:
+                names |= set(row['tools'])
+            elif kind in ('remove', 'surface_stitch'):
+                names |= set(row['bodies'])
+            elif kind == 'split':
+                names.add(row['body'])
+    return names
+
+
+def moved_out(steps, component, owned, timeline=None, read=None):
+    """The names of the bodies that the component's steps make and that now stand in a component
+    under it. Fusion has no step for such a move, so the bodies are looked for.
+
+    A body is one of them when the component no longer has its name, and a component below holds it:
+    the same shape in the same place, or the same name, volume, and area. It is compared with what
+    stands below now and just before that component's own first step, which can change it. Without a
+    `timeline` nothing is rolled, and only the names tell.
+    """
+    below = _below(component)
+    if not any(items(getattr(child, 'bRepBodies', None)) or owned.get(key) for key, child in below.items()):
+        return []
+    kept = {str(body.name) for body in items(getattr(component, 'bRepBodies', None))}
+    if timeline is None:
+        held = {str(body.name) for child in below.values() for body in items(getattr(child, 'bRepBodies', None))}
+        return sorted((named_bodies(steps) - kept - _consumed(steps)) & held)
+    key = component_key(component)
+    entries = owned.get(key, [])
+    marker = timeline.markerPosition
+    place = {id(timeline.item(i)): i for i in range(marker)}
+    read = {} if read is None else read
+    found = set()
+    try:
+        held = []
+        for child_key, child in below.items():
+            first = next((place[id(entry)] for entry in owned.get(child_key, []) if id(entry) in place), None)
+            for position in (marker, first):
+                if position is None:
+                    continue
+                try:
+                    held += _at(timeline, position, child, read, child_key)
+                except (AttributeError, RuntimeError):
+                    pass  # the component isn't there yet at that position
+        if held:
+            for entry in reversed(entries):
+                for body in _at(timeline, place[id(entry)] + 1, component, read, key):
+                    if body[0] not in kept and any(
+                            _same_body(body, other) or (other[0] == body[0] and _same_bodies(
+                                [(*body[1][:2], (0, 0, 0))], [(*other[1][:2], (0, 0, 0))]))
+                            for other in held):
+                        found.add(body[0])
+    finally:
+        timeline.markerPosition = marker
+    return sorted(found - _consumed(steps))
+
+
+def made_above(design, timeline, owned, component, read=None):
     """The steps that made `component`'s bodies in the component above it, before the design moved
     them into it (Create Components from Bodies), as a Taken. None when the steps aren't there to
     find.
 
     Where the component stands doesn't matter: its bodies are compared in its own space, so the
-    steps make them there, and its placement moves them with everything else in it.
+    steps make them there, and its placement moves them with everything else in it. The component
+    above can keep bodies of its own; the component's bodies must be gone from it.
     """
     key = component_key(component)
     above = [parent for parent in items(design.allComponents)
@@ -180,10 +268,13 @@ def made_above(design, timeline, owned, component):
     if len(above) != 1 or component_key(above[0])[0] != key[0]:
         return None
     parent = above[0]
-    entries = owned.get(component_key(parent), [])
-    if (not entries or items(getattr(parent, 'bRepBodies', None))
-            or items(getattr(parent, 'meshBodies', None))):
+    above_key = component_key(parent)
+    entries = owned.get(above_key, [])
+    if not entries:
         return None
+    # A component that keeps something of its own need not have made these bodies at all.
+    kept = {str(body.name) for body in items(getattr(parent, 'bRepBodies', None))}
+    keeps = bool(kept or items(getattr(parent, 'meshBodies', None)))
     mine = _bodies(component)
     names = [body[0] for body in mine]
     if not mine or len(set(names)) != len(names):
@@ -191,16 +282,18 @@ def made_above(design, timeline, owned, component):
     marker = timeline.markerPosition
     place = {id(timeline.item(i)): i for i in range(marker)}
     found, seen, elsewhere = None, False, False
+    read = {} if read is None else read
     try:
         for last in range(len(entries), 0, -1):  # the latest step after which they were all above
-            timeline.markerPosition = place[id(entries[last - 1])] + 1
-            there = _bodies(parent)
+            there = _at(timeline, place[id(entries[last - 1])] + 1, parent, read, above_key)
             if not there:
                 continue
             seen = True
             picked = _pick(mine, there)
             apart = [body[0] for body in there]
             if picked is not None and all(apart) and len(set(apart)) == len(apart):
+                if any(apart[j] in kept for j in picked):
+                    return None  # it still has them, so these are copies
                 found = Taken(parent, entries[:last], mine, there, picked)
                 break
             elsewhere = elsewhere or all(any(
@@ -208,7 +301,7 @@ def made_above(design, timeline, owned, component):
                 and not _same_body(body, other) for other in there) for body in mine)
     finally:
         timeline.markerPosition = marker
-    if not seen:
+    if not seen or (found is None and keeps):
         return None
     name = str(parent.name)
     if found is None:
@@ -221,7 +314,7 @@ def made_above(design, timeline, owned, component):
     return found
 
 
-def steps_above(design, timeline, owned, given, component):
+def steps_above(design, timeline, owned, given, component, read=None):
     """made_above() for a component that has no step of its own. A face offset of the component above
     that moved faces of these bodies is no such step: it is among the steps taken from there. None
     also when the component has steps and can't take the others."""
@@ -230,7 +323,7 @@ def steps_above(design, timeline, owned, given, component):
     if any(given.get(id(entry)) != key for entry in own):
         return None
     try:
-        taken = made_above(design, timeline, owned, component)
+        taken = made_above(design, timeline, owned, component, read)
     except Unusable:
         if own:
             return None
