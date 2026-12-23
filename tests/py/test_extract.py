@@ -1193,6 +1193,22 @@ def test_offset_faces_with_unproven_tangent_faces_is_refused(monkeypatch, on_aft
     assert 'which faces tangent to the selected ones it moved' in entry['reason']
 
 
+def test_tapped_hole_in_the_timeline_reads_its_cut_face():
+    feature = obj('HoleFeature', name='Tap', holeType=0, holeTapType=2, isModeled=False,
+                  tappedHoleInfo=NS(threadType='ISO Metric profile', threadDesignation='M10x1.5',
+                                    threadClass='6H', isRightHanded=True, minorDiameter=.8526),
+                  holePositionDefinition=obj('PointHolePositionDefinition'), position=pt(1, 1, 1),
+                  direction=pt(0, 0, -1), holeDiameter=fakes.param(.85), tipAngle=None,
+                  extentDefinition=obj('AllHoleExtentDefinition'),
+                  sideFaces=[obj('BRepFace', geometry=obj('Cylinder', radius=.4263))])
+    design, _ = box_design([fakes.timeline_object(feature, 'Tap')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['diameter_mm'] == pytest.approx(8.526, abs=1e-9)
+    assert '_tapped' not in entry
+    validate(model)
+
+
 @pytest.mark.parametrize('kind, attrs, reason', [
     ('CombineFeature', {}, 'target/tool'),
     ('CombineFeature', {'isNewComponent': True}, 'new component'),

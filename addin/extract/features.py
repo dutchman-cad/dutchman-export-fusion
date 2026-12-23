@@ -1202,11 +1202,17 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         "diameter_mm": units.cm_to_mm(param_value(feature.holeDiameter)),
         "extent": extents[0][0],
     }
-    info = getattr(feature, "tapInfo", None)
-    if info is not None:
+    # HoleTapTypes: 0 simple, 1 clearance, 2 tapped, 3 taper tapped.
+    tap_type = getattr(feature, "holeTapType", None)
+    tapped = None
+    if tap_type == 3:
+        raise Unsupported(f"HoleFeature {name}: taper tapped hole")
+    if tap_type == 2:
         modeled = getattr(feature, "isModeled", None)
         if modeled is not False:
             raise Unsupported(f"HoleFeature {name}: modeled or unknown tapped thread geometry")
+        info = _required(feature, "tappedHoleInfo")
+        tapped = {"minor": getattr(info, "minorDiameter", None)}
         item["thread"] = {
             "modeled": False,
             "standard": str(_required(info, "threadType")),
@@ -1231,11 +1237,35 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     elif hole_type == "countersink":
         item["countersink_diameter_mm"] = units.cm_to_mm(param_value(feature.countersinkDiameter))
         item["countersink_angle_deg"] = units.rad_to_deg(param_value(feature.countersinkAngle))
-    if len(extents) == 1:
-        return item
-    return _split_steps(item, [(f"d{i}", {"extent": depth, "positions": group})
-                               for i, (depth, group) in enumerate(extents, 1)], ctx,
-                        plural=[i for i, (_depth, group) in enumerate(extents, 1) if len(group) > 1])
+    if len(extents) > 1:
+        item = _split_steps(item, [(f"d{i}", {"extent": depth, "positions": group})
+                                   for i, (depth, group) in enumerate(extents, 1)], ctx,
+                            plural=[i for i, (_depth, group) in enumerate(extents, 1) if len(group) > 1])
+    if tapped is not None and not suppressed:
+        # Fusion ignores holeDiameter under a thread; the timeline reader takes this out again
+        # and reads the diameter it cut.
+        item["_tapped"] = tapped
+    return item
+
+
+def settle_tapped_hole(feature, entry, state, read_only):
+    """Give a cosmetic tapped hole the diameter of its cut cylinder. `feature` is read with the
+    marker just after it, except in a linked design, where later steps may have changed the face."""
+    unread = f"HoleFeature {entry['name']}: the diameter Fusion cut for this tapped hole can't be read"
+    try:
+        radii = [float(f.geometry.radius) for f in items(feature.sideFaces) if type_name(f.geometry) == "Cylinder"]
+    except (AttributeError, RuntimeError, TypeError):
+        raise Unsupported(unread) from None
+    if "counterbore_diameter_mm" in entry:
+        counterbore = entry["counterbore_diameter_mm"] / 20
+        radii = [r for r in radii if abs(r - counterbore) > 1e-6]
+    if not radii or not 0 < min(radii) <= max(radii) <= min(radii) + 1e-6:
+        raise Unsupported(unread)
+    if read_only and (state["minor"] is None or abs(2 * radii[0] - state["minor"]) > 1e-6):
+        raise Unsupported(unread + ": a linked design's timeline isn't rolled, and its face isn't "
+                          "at the thread's minor diameter")
+    for step in [entry, *entry.get("_more_steps", [])]:
+        step["diameter_mm"] = units.cm_to_mm(2 * radii[0])
 
 
 def extract_plane(feature, tid, name, suppressed, ctx):
