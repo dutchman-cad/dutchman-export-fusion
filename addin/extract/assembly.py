@@ -147,6 +147,7 @@ def extract_assembly(app, design, later=None):
     from .linked import References, Unusable, identity, made_above, moved_out, read_linked, steps_above
     from .shared_steps import share_steps
     from .bodies import apply_looks, placed_looks, uneven_note
+    from .screen_colors import ScreenColors
     from .sketch import hidden_sketches
     from .features import named_bodies
     from .model import STORED_ONLY, _extract_part, _roll, attach_stored, note_stored_cost, MODEL_SCHEMA
@@ -303,6 +304,7 @@ def extract_assembly(app, design, later=None):
     documented = {}  # (file id, component id) -> document key
     # component key -> its occurrences in this assembly, which show what the assembly overrides
     placements_of = {}
+    screen = ScreenColors(design)
 
     def linked_row(did, component, warning):
         """Everything about a linked part that must be read while the assembly is open."""
@@ -324,7 +326,7 @@ def extract_assembly(app, design, later=None):
         try:
             # Read while the assembly is open: what it shows wins over the linked design's own.
             where = placements_of.get(component_key(component))
-            row['looks'], row['uneven'] = placed_looks(component, where) if where else ({}, [])
+            row['looks'], row['uneven'] = placed_looks(component, where, screen) if where else ({}, [])
             # The stored shape keeps them too, for a part that ends up without body rows.
             apply_looks((row['stored'] or {}).get('step_bodies', []), row['looks'])
             row['hidden_sketches'] = hidden_sketches(component)
@@ -342,7 +344,7 @@ def extract_assembly(app, design, later=None):
                   if item and item.get('kind') == 'base_step' for shape in item.get('step_bodies', [])]
         if not shapes:
             return
-        looks, uneven = placed_looks(component, placements_of.get(component_key(component)))
+        looks, uneven = placed_looks(component, placements_of.get(component_key(component)), screen)
         apply_looks(shapes, looks)
         if uneven:
             part['warnings'].append(uneven_note(component.name, uneven))
@@ -418,7 +420,7 @@ def extract_assembly(app, design, later=None):
         def read_part(steps, above=None):
             proxy = part_proxy(source, source_timeline, steps, component, given,
                                None if read_only else shared, above)
-            proxy.placements = placements_of
+            proxy.placements, proxy.screen = placements_of, screen
             return _extract_part(app, proxy, read_only=read_only, host=design)
 
         # A body made in one component and moved into one under it keeps its steps there.
@@ -980,6 +982,7 @@ def extract_assembly(app, design, later=None):
             text = left_out[id(entry)]
             (notes if text.startswith('Info:') else warnings).append(text)
     note_stored_cost(warnings, stored_costs)
+    warnings.extend(screen.notes())
     model = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                  document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
                  bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
@@ -1010,8 +1013,9 @@ def extract_assembly(app, design, later=None):
             elif not entries:
                 made_above(source, marked, linked_owned, component)  # says why there are none
             above = taken.above if taken else None
-            part = _extract_part(app, part_proxy(source, tl, entries, component, linked_given,
-                                                 linked_shared, above))
+            proxy = part_proxy(source, tl, entries, component, linked_given, linked_shared, above)
+            proxy.screen = ScreenColors()  # the assembly has told the colors that need a file
+            part = _extract_part(app, proxy)
             why = taken.finish(part) if taken else None
             if why:
                 raise Unusable(why)

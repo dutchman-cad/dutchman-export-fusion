@@ -1,12 +1,15 @@
 """Faces that have an appearance of their own."""
 
 import json
+import os
+import zipfile
 
 import pytest
 
 import fakes
-from extract import appearance, extract_design
-from extract.bodies import apply_looks
+from extract import appearance, extract_design, screen_colors
+from extract.bodies import apply_looks, extract_bodies, placed_looks
+from extract.common import Context
 from fakes import NS, pt
 from test_extract import box_design, validate
 
@@ -232,3 +235,221 @@ def test_copies_of_one_library_appearance_keep_their_own_colors():
     colors, opacities = {}, {}
     assert [appearance._appearance_color(look, colors) for look in copies] == [(255, 128, 64), (48, 59, 150)]
     assert [appearance._appearance_opacity(look, opacities) for look in copies] == [1.0, pytest.approx(0.3)]
+
+
+# Bodies whose appearance shares its ID with others, so that their colors come from a 3MF file.
+IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+STEEL = paint("Steel", (160, 160, 160))
+# The two triangles of each side, by the numbers of the box's corners.
+SIDES = [(0, 1, 3), (0, 3, 2), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+         (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 3, 7), (1, 7, 5)]
+
+
+def corners(size, at=(0, 0, 0)):
+    return [tuple(at[i] + size[i] * bit[i] for i in range(3))
+            for bit in ((x, y, z) for z in (0, 1) for y in (0, 1) for x in (0, 1))]
+
+
+def mesh(points, colors, sides=()):
+    """An object of a 3MF file: its corners in mm, its colors, and the color number of some triangles."""
+    return points, colors, dict(sides)
+
+
+def write_3mf(path, *objects, unit="millimeter", item=""):
+    text = [f'<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="{unit}" '
+            'xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"><resources>']
+    for number, (points, colors, sides) in enumerate(objects, 1):
+        text += [f'<m:colorgroup id="{2 * number}">', *(f'<m:color color="{color}"/>' for color in colors),
+                 f'</m:colorgroup><object id="{2 * number + 1}" name="Body1" pid="{2 * number}" pindex="0"><mesh><vertices>',
+                 *('<vertex x="%s" y="%s" z="%s"/>' % point for point in points), '</vertices><triangles>']
+        for index, side in enumerate(SIDES):
+            own = f' pid="{2 * number}" p1="{sides[index]}"' if index in sides else ""
+            text.append('<triangle v1="%s" v2="%s" v3="%s"' % side + own + '/>')
+        text.append('</triangles></mesh></object>')
+    text += ['</resources><build>', *(f'<item objectid="{2 * n + 1}"{item}/>' for n in range(1, len(objects) + 1)),
+             '</build></model>']
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("3D/3dmodel.model", "".join(text))
+
+
+class Writer:
+    """An export manager that writes the same objects each time, and keeps what it was asked for."""
+
+    def __init__(self, *objects, **how):
+        self.objects, self.how, self.asked = objects, how, []
+
+    def createC3MFExportOptions(self, geometry, path):
+        self.asked.append(NS(geometry=geometry, path=path, sendToPrintUtility=True))
+        return self.asked[-1]
+
+    def execute(self, options):
+        write_3mf(options.path, *self.objects, **self.how)
+        return True
+
+
+def shaped(size, look, *faces, name="Body1"):
+    """A steel body with the shape of a box, `size` in mm, that Fusion's API says has `look`."""
+    body = fakes.fake_body(name, 1.0, 6.0, (0, 0, 0))
+    body.material, body.appearance, body.faces = NS(appearance=STEEL), look, list(faces)
+    body.vertices = [NS(geometry=pt(*(v / 10 for v in point))) for point in corners(size)]
+    body.boundingBox = NS(minPoint=pt(0, 0, 0), maxPoint=pt(*(v / 10 for v in size)))
+    body.createForAssemblyContext = lambda _: NS(appearance=look, faces=body.faces)
+    return body
+
+
+def opaque(color):
+    look = paint("Opaque(%d,%d,%d)" % color, color)
+    look.id = "PrismOpaque"
+    return look
+
+
+ORANGE, BLUE = opaque((249, 103, 20)), opaque((48, 59, 150))
+BLACK_3MF, WHITE_3MF = "#191919FF", "#FAFAFAFF"
+SIZE = (20, 30, 10)
+
+
+def alone(body, writer, looks=(ORANGE, BLUE)):
+    """The body row and the warnings of a design with nothing but the body."""
+    design, _ = box_design()
+    component = design.allComponents[0]
+    component.bRepBodies = [body]
+    design.appearances, design.exportManager, design.rootComponent = list(looks), writer, component
+    component.parentDesign = design
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model["bodies"][0], [note for note in model["warnings"] if "color" in note]
+
+
+def test_a_shared_id_takes_the_color_on_screen():
+    writer = Writer(mesh(corners((5, 5, 5)), [WHITE_3MF]), mesh(corners(SIZE), [BLACK_3MF]))
+    row, notes = alone(shaped(SIZE, ORANGE), writer)
+    assert row["color"] == [25, 25, 25] and "face_colors" not in row and notes == []
+    assert len(writer.asked) == 1 and writer.asked[0].sendToPrintUtility is False
+    assert not os.path.exists(os.path.dirname(writer.asked[0].path))
+
+
+@pytest.mark.parametrize("looks", [(), (ORANGE,), (ORANGE, STEEL), (ORANGE, STEEL, STEEL)])
+def test_no_file_is_written_when_the_id_of_the_body_is_its_own(looks):
+    writer = Writer()
+    row, notes = alone(shaped(SIZE, ORANGE), writer, looks)
+    assert row["color"] == [249, 103, 20] and writer.asked == [] and notes == []
+
+
+def test_the_faces_get_their_colors_on_screen():
+    top = face(BLUE, OVERRIDE, at=(1.0, 1.0, 1.0))
+    others = [face(BLUE, at=at) for at in ((1, 1, 0), (1, 0, .5), (1, 3, .5), (0, 1, .5), (2, 1, .5))]
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF, WHITE_3MF], {2: 1, 3: 1}))
+    row, notes = alone(shaped(SIZE, ORANGE, top, *others), writer)
+    assert row["color"] == [25, 25, 25] and notes == []
+    assert row["face_colors"] == [{"color": [250, 250, 250], "points_mm": [[10.0, 10.0, 10.0]]}]
+
+
+def test_a_face_at_the_border_of_two_colors_is_named():
+    faces = [face(ORANGE, at=(1, 0, 1)), face(ORANGE, at=(1, 1, 0))]
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF, WHITE_3MF], {2: 1, 3: 1}))
+    row, notes = alone(shaped(SIZE, ORANGE, *faces), writer)
+    assert row["color"] == [25, 25, 25] and "face_colors" not in row
+    assert notes == ["Info: Body1: the colors of 1 face can't be told"]
+
+
+def test_a_file_in_another_unit():
+    points = [tuple(v / 10 for v in point) for point in corners(SIZE)]
+    assert alone(shaped(SIZE, ORANGE), Writer(mesh(points, [BLACK_3MF]), unit="centimeter"))[0]["color"] == [25, 25, 25]
+
+
+def damaged(options):
+    with open(options.path, "wb") as stream:
+        stream.write(b"PK no archive")
+    return True
+
+
+def cut_off(options):
+    with zipfile.ZipFile(options.path, "w") as archive:
+        archive.writestr("3D/3dmodel.model", '<model unit="millimeter"><resources><object id="1"><mesh>')
+    return True
+
+
+def fails(options):
+    raise RuntimeError("3 : not now")
+
+
+@pytest.mark.parametrize("writer, reason", [
+    (NS(), "this version of Fusion can't write 3MF files"),
+    (NS(execute=damaged), "its file is damaged"),
+    (NS(execute=cut_off), "its file is damaged"),
+    (NS(execute=lambda options: False), "Fusion couldn't write its file"),
+    (NS(execute=fails), "Fusion couldn't write its file: 3 : not now"),
+    (Writer(mesh(corners((20, 30, 11)), [BLACK_3MF])), "it isn't in the file from Fusion"),
+    (Writer(mesh(corners(SIZE), ["none"])), "its file has no color for it"),
+    (Writer(mesh(corners(SIZE), [BLACK_3MF]), item=' transform="1 0 0 0 1 0 0 0 1 5 0 0"'),
+     "its file is laid out in an unexpected way"),
+    (Writer(mesh(corners(SIZE), [BLACK_3MF]), mesh(corners(SIZE), [WHITE_3MF])),
+     "several bodies in the file from Fusion could be it"),
+])
+def test_without_a_sure_color_the_material_is_used_and_said(writer, reason):
+    if not isinstance(writer, Writer) and hasattr(writer, "execute"):
+        writer.createC3MFExportOptions = lambda geometry, path: NS(path=path)
+    row, notes = alone(shaped(SIZE, ORANGE), writer)
+    assert row["color"] == [160, 160, 160]
+    assert len(notes) == 1 and notes[0].startswith("Info: ") and notes[0].endswith(f"/Body1 ({reason})")
+
+
+@pytest.mark.parametrize("limit, reason", [("MAX_BYTES", "its file is too large"),
+                                           ("MAX_SECONDS", "reading the colors took too long")])
+def test_the_file_is_limited(monkeypatch, limit, reason):
+    monkeypatch.setattr(screen_colors, limit, -1)
+    row, notes = alone(shaped(SIZE, ORANGE), Writer(mesh(corners(SIZE), [BLACK_3MF])))
+    assert row["color"] == [160, 160, 160] and reason in notes[0]
+
+
+def test_a_mesh_without_some_round_corners_still_fits():
+    points = corners(SIZE)
+    points[7] = (19.8, 30, 10)
+    assert alone(shaped(SIZE, ORANGE), Writer(mesh(points, [BLACK_3MF])))[0]["color"] == [25, 25, 25]
+    # A smaller body in one end of it has half of its corners too.
+    inner = corners((20, 30, 5))
+    assert alone(shaped(SIZE, ORANGE), Writer(mesh(inner, [BLACK_3MF])))[0]["color"] == [160, 160, 160]
+
+
+def placed_part(name, body, path, move, looks, document, around=None):
+    """A component of a linked design and its placement, moved by `move` in cm."""
+    component = fakes.obj("Component", name=name, bRepBodies=[body])
+    component.parentDesign = NS(appearances=looks, parentDocument=NS(name=document), activeOccurrence=None)
+    matrix = list(IDENTITY)
+    matrix[3], matrix[7], matrix[11] = move
+    return component, NS(component=component, fullPathName=path, appearance=None, assemblyContext=around,
+                         transform2=NS(asArray=lambda: matrix))
+
+
+def test_one_file_covers_all_parts_of_a_linked_design():
+    looks = [ORANGE, BLUE]
+    unit, unit_at = placed_part("Unit", shaped((9, 9, 9), ORANGE), "Unit:1", (7, 0, 0), looks, "Unit")
+    one, one_at = placed_part("One", shaped(SIZE, ORANGE), "Unit:1+One:1", (7, 5, 0), looks, "Unit", unit_at)
+    two, two_at = placed_part("Two", shaped(SIZE, ORANGE), "Unit:1+Two:1", (7, 0, 5), looks, "Unit", unit_at)
+    # The file has the exported placement where its own component has it.
+    writer = Writer(mesh(corners(SIZE, (0, 50, 0)), [BLACK_3MF]), mesh(corners(SIZE, (0, 0, 50)), [WHITE_3MF]))
+    root = fakes.obj("Component", name="Root", allOccurrences=[unit_at, one_at, two_at])
+    screen = screen_colors.ScreenColors(NS(rootComponent=root, exportManager=writer))
+    seen = [placed_looks(part, [at], screen) for part, at in ((one, one_at), (two, two_at))]
+    assert seen == [({"Body1": (1.0, (25, 25, 25), [], True)}, []), ({"Body1": (1.0, (250, 250, 250), [], True)}, [])]
+    assert [each.geometry for each in writer.asked] == [unit_at] and screen.notes() == []
+
+
+def test_an_opened_linked_design_gets_the_colors_of_the_assembly():
+    # It writes no file of its own, and doesn't keep a color that can be another body's.
+    body = shaped(SIZE, ORANGE, face(BLUE, OVERRIDE), face(ORANGE))
+    component, _ = placed_part("One", body, "One:1", (0, 0, 0), [ORANGE, BLUE], "Unit")
+    screen, context = screen_colors.ScreenColors(), Context()
+    row = extract_bodies(NS(allComponents=[component], screen=screen), context)[0]
+    assert row["color"] == [160, 160, 160] and "face_colors" not in row
+    assert context.warnings == [] and screen.notes() == []
+    listed = [{"color": [4, 5, 6], "points_mm": [[0, 0, 0]]}]
+    apply_looks([row], {"Body1": (1.0, (160, 160, 160), listed, True)})
+    assert row["face_colors"] == listed
+
+
+def test_the_note_lists_a_few_of_many_bodies():
+    screen = screen_colors.ScreenColors(NS(rootComponent=None))
+    screen._failed = {"why": [f"Part/Body{i}" for i in range(1200)]}
+    note, = screen.notes()
+    assert "Part/Body9, and 1,190 more (why)" in note and "Body10" not in note

@@ -133,6 +133,13 @@ own keeps its color too, up to 2,000 such faces for each body. A note names the 
 can't be placed. Placements of one part with different colors get the most common one. Decals and
 canvases don't come over.
 
+An imported STEP file can give a design many appearances with the same internal ID, and so can
+copies of one library appearance. Fusion's API can then name the wrong one for a part of a linked
+design. For the bodies with such an appearance, the add-in has Fusion write a 3MF file into a
+temporary folder, reads the colors on screen from it, and deletes it. That makes the export of such
+a design longer. A body that can't be found in that file with certainty gets its material's color,
+and a note names it and says why. See-through settings still come from the API.
+
 ## Hidden things
 
 Hidden bodies, parts, and sketches come over and are hidden. When SolidCraft has no way to hide

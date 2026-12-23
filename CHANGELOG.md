@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Refuse a step that has lost one of its sketch profiles in Fusion, instead of exporting it with the profiles that are left. A hole could go missing without a warning. An extrude with straight sides is recognized in every language, other steps only when Fusion is set to English.
+- Give parts of linked assemblies the color that Fusion shows when several appearances of a design share one internal ID, as the colors of an imported STEP file do. Such a part could get the color of any of them, another one at each export. The colors now come from a 3MF file that Fusion writes into a temporary folder. A body that can't be found in it with certainty gets its material's color, and a note names it.
 - Export a part where it stands on screen when its move was never captured and the timeline has closed groups. The part arrived in its old place, and could be left there in the open design too, without a warning.
 - Keep sketches hidden in an assembly that also has a hidden part. The add-in showed all of them in the saved design, as lines that Fusion doesn't show.
 - Move an axis, direction, plane, or point that a step names in another component into the step's part, such as the axis of a revolve or circular pattern, a mirror plane, or the sketch point of a hole. It was read in its own component, so the step was built in the wrong place. A move along or about such a reference is refused by name.
