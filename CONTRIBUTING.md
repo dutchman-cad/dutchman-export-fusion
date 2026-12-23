@@ -69,13 +69,15 @@ Every release needs this step. Before pushing the tag, rebuild real exports in S
 program you are about to release:
 
 ```
-python3 scripts/check-rebuild.py target/release/dutchman-export-fusion /path/to/solidcraft-cli /path/to/exports --json .lane/rebuild.json
+python3 scripts/check-rebuild.py target/release/dutchman-export-fusion /path/to/solidcraft-cli tests/release /path/to/exports --json .lane/rebuild.json
 ```
 
-Give it `*.model.json` files, or folders that hold them. It emits and builds each design and each
-part of an assembly, and compares volume, area, and center of mass with Fusion's numbers. Timeline
-steps that shape a body are counted as rebuilt, named (left out with a reason), or lost. It prints
-one line for each design or part that isn't fully rebuilt, with SolidCraft's reason, and then a total.
+Give it `*.model.json` files, or folders that hold them. Always include `tests/release`: it holds
+assemblies whose features once went into the wrong part. CI builds that folder too. It emits and
+builds each design and each part of an assembly, and compares volume, area, and center of mass with
+Fusion's numbers. Timeline steps that shape a body are counted as rebuilt, named (left out with a
+reason), or lost. It prints one line for each design or part that isn't fully rebuilt, with
+SolidCraft's reason, and then a total.
 
 Don't release while it exits with 1: a step is lost, a design differs, stops, or runs out of time, or
 nothing was compared. "Not compared" means the model has no numbers to compare with; it is never a

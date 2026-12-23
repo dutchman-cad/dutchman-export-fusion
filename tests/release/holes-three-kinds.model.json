@@ -1,0 +1,1243 @@
+{
+ "assembly": {
+  "documents": {
+   "c1": {
+    "bodies": [
+     {
+      "area_mm2": 5531.946891450771,
+      "center_of_mass_mm": [
+       30.00000000000501,
+       15.000000000000002,
+       5.0
+      ],
+      "name": "Body1",
+      "visible": true,
+      "volume_mm3": 17717.256661176903
+     }
+    ],
+    "parameters": [
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d1",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d2",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d3",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d4",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d5",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d6",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d7",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d8",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "3.00 mm",
+      "kind": "model",
+      "name": "d9",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 3.0000000000000004
+     },
+     {
+      "expression": "11.00 mm",
+      "kind": "model",
+      "name": "d10",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 11.0
+     },
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d11",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d12",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d13",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d14",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "11.00 mm",
+      "kind": "model",
+      "name": "d15",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 11.0
+     },
+     {
+      "expression": "90 deg",
+      "kind": "model",
+      "name": "d16",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 90.0
+     }
+    ],
+    "schema": "dutchman-export.model/1",
+    "source": {
+     "app": "fusion",
+     "app_version": "2707.1.38",
+     "document": "simple"
+    },
+    "timeline": [
+     {
+      "arcs": [],
+      "circles": [],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t1",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         0.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         30.0
+        ],
+        "id": "l2",
+        "start": [
+         60.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         30.0
+        ],
+        "id": "l3",
+        "start": [
+         60.0,
+         30.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         0.0
+        ],
+        "id": "l4",
+        "start": [
+         0.0,
+         30.0
+        ]
+       }
+      ],
+      "name": "Sketch1",
+      "plane": {
+       "offset_mm": 0.0,
+       "origin": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [],
+      "suppressed": false
+     },
+     {
+      "body_name": "Body1",
+      "extent": {
+       "direction": "positive",
+       "distance_mm": 10.0,
+       "type": "distance"
+      },
+      "id": "t2",
+      "kind": "extrude",
+      "name": "Extrude1",
+      "operation": "new",
+      "profiles": [
+       {
+        "loops": [
+         {
+          "curves": [
+           "l4",
+           "l1",
+           "l2",
+           "l3"
+          ],
+          "outer": true
+         }
+        ],
+        "point": [
+         30.0,
+         15.0
+        ]
+       }
+      ],
+      "sketch": "t1",
+      "start_offset_mm": 0.0,
+      "suppressed": false,
+      "taper_deg": 0.0,
+      "targets": []
+     },
+     {
+      "arcs": [],
+      "circles": [],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t3",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         0.0,
+         30.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         0.0
+        ],
+        "id": "l2",
+        "start": [
+         0.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         30.0
+        ],
+        "id": "l3",
+        "start": [
+         60.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         30.0
+        ],
+        "id": "l4",
+        "start": [
+         60.0,
+         30.0
+        ]
+       }
+      ],
+      "name": "Sketch2",
+      "plane": {
+       "offset_mm": 10.0,
+       "origin": [
+        0.0,
+        0.0,
+        10.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [
+       {
+        "id": "p6",
+        "position": [
+         30.0,
+         15.0
+        ]
+       }
+      ],
+      "suppressed": false
+     },
+     {
+      "diameter_mm": 6.000000000000001,
+      "direction": [
+       -0.0,
+       -0.0,
+       -1.0
+      ],
+      "extent": {
+       "type": "through_all"
+      },
+      "hole_type": "simple",
+      "id": "t4",
+      "kind": "hole",
+      "name": "Hole1",
+      "positions": [
+       [
+        30.0,
+        15.0,
+        10.0
+       ]
+      ],
+      "suppressed": false,
+      "tip_angle_deg": 118.0
+     }
+    ],
+    "units": "mm",
+    "warnings": []
+   },
+   "c2": {
+    "bodies": [
+     {
+      "area_mm2": 5579.070781254618,
+      "center_of_mass_mm": [
+       30.00000000002766,
+       15.000000000000002,
+       4.959983521380417
+      ],
+      "name": "Body1",
+      "visible": true,
+      "volume_mm3": 17516.980129510517
+     }
+    ],
+    "parameters": [
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d1",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d2",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d3",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d4",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d5",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d6",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d7",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d8",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "3.00 mm",
+      "kind": "model",
+      "name": "d9",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 3.0000000000000004
+     },
+     {
+      "expression": "11.00 mm",
+      "kind": "model",
+      "name": "d10",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 11.0
+     },
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d11",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d12",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d13",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d14",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "11.00 mm",
+      "kind": "model",
+      "name": "d15",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 11.0
+     },
+     {
+      "expression": "90 deg",
+      "kind": "model",
+      "name": "d16",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 90.0
+     }
+    ],
+    "schema": "dutchman-export.model/1",
+    "source": {
+     "app": "fusion",
+     "app_version": "2707.1.38",
+     "document": "counterbore"
+    },
+    "timeline": [
+     {
+      "arcs": [],
+      "circles": [],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t1",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         0.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         30.0
+        ],
+        "id": "l2",
+        "start": [
+         60.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         30.0
+        ],
+        "id": "l3",
+        "start": [
+         60.0,
+         30.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         0.0
+        ],
+        "id": "l4",
+        "start": [
+         0.0,
+         30.0
+        ]
+       }
+      ],
+      "name": "Sketch1",
+      "plane": {
+       "offset_mm": 0.0,
+       "origin": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [],
+      "suppressed": false
+     },
+     {
+      "body_name": "Body1",
+      "extent": {
+       "direction": "positive",
+       "distance_mm": 10.0,
+       "type": "distance"
+      },
+      "id": "t2",
+      "kind": "extrude",
+      "name": "Extrude1",
+      "operation": "new",
+      "profiles": [
+       {
+        "loops": [
+         {
+          "curves": [
+           "l4",
+           "l1",
+           "l2",
+           "l3"
+          ],
+          "outer": true
+         }
+        ],
+        "point": [
+         30.0,
+         15.0
+        ]
+       }
+      ],
+      "sketch": "t1",
+      "start_offset_mm": 0.0,
+      "suppressed": false,
+      "taper_deg": 0.0,
+      "targets": []
+     },
+     {
+      "arcs": [],
+      "circles": [],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t3",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         0.0,
+         30.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         0.0
+        ],
+        "id": "l2",
+        "start": [
+         0.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         30.0
+        ],
+        "id": "l3",
+        "start": [
+         60.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         30.0
+        ],
+        "id": "l4",
+        "start": [
+         60.0,
+         30.0
+        ]
+       }
+      ],
+      "name": "Sketch2",
+      "plane": {
+       "offset_mm": 10.0,
+       "origin": [
+        0.0,
+        0.0,
+        10.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [
+       {
+        "id": "p6",
+        "position": [
+         30.0,
+         15.0
+        ]
+       }
+      ],
+      "suppressed": false
+     },
+     {
+      "counterbore_depth_mm": 3.0000000000000004,
+      "counterbore_diameter_mm": 11.0,
+      "diameter_mm": 6.000000000000001,
+      "direction": [
+       -0.0,
+       -0.0,
+       -1.0
+      ],
+      "extent": {
+       "type": "through_all"
+      },
+      "hole_type": "counterbore",
+      "id": "t4",
+      "kind": "hole",
+      "name": "Hole1",
+      "positions": [
+       [
+        30.0,
+        15.0,
+        10.0
+       ]
+      ],
+      "suppressed": false
+     }
+    ],
+    "units": "mm",
+    "warnings": [
+     "Info: Hole1: the 118 degree drill tip is left out; a through hole has no bottom"
+    ]
+   },
+   "c3": {
+    "bodies": [
+     {
+      "area_mm2": 5512.475420194007,
+      "center_of_mass_mm": [
+       30.000000000030983,
+       15.0,
+       4.982030218355544
+      ],
+      "name": "Body1",
+      "visible": true,
+      "volume_mm3": 17641.989337184623
+     }
+    ],
+    "parameters": [
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d1",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d2",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d3",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d4",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d5",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d6",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d7",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d8",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "3.00 mm",
+      "kind": "model",
+      "name": "d9",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 3.0000000000000004
+     },
+     {
+      "expression": "11.00 mm",
+      "kind": "model",
+      "name": "d10",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 11.0
+     },
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d11",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d12",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "6.00 mm",
+      "kind": "model",
+      "name": "d13",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 6.000000000000001
+     },
+     {
+      "expression": "118.0 deg",
+      "kind": "model",
+      "name": "d14",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 118.0
+     },
+     {
+      "expression": "11.00 mm",
+      "kind": "model",
+      "name": "d15",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 11.0
+     },
+     {
+      "expression": "90 deg",
+      "kind": "model",
+      "name": "d16",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 90.0
+     }
+    ],
+    "schema": "dutchman-export.model/1",
+    "source": {
+     "app": "fusion",
+     "app_version": "2707.1.38",
+     "document": "countersink"
+    },
+    "timeline": [
+     {
+      "arcs": [],
+      "circles": [],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t1",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         0.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         30.0
+        ],
+        "id": "l2",
+        "start": [
+         60.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         30.0
+        ],
+        "id": "l3",
+        "start": [
+         60.0,
+         30.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         0.0
+        ],
+        "id": "l4",
+        "start": [
+         0.0,
+         30.0
+        ]
+       }
+      ],
+      "name": "Sketch1",
+      "plane": {
+       "offset_mm": 0.0,
+       "origin": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [],
+      "suppressed": false
+     },
+     {
+      "body_name": "Body1",
+      "extent": {
+       "direction": "positive",
+       "distance_mm": 10.0,
+       "type": "distance"
+      },
+      "id": "t2",
+      "kind": "extrude",
+      "name": "Extrude1",
+      "operation": "new",
+      "profiles": [
+       {
+        "loops": [
+         {
+          "curves": [
+           "l4",
+           "l1",
+           "l2",
+           "l3"
+          ],
+          "outer": true
+         }
+        ],
+        "point": [
+         30.0,
+         15.0
+        ]
+       }
+      ],
+      "sketch": "t1",
+      "start_offset_mm": 0.0,
+      "suppressed": false,
+      "taper_deg": 0.0,
+      "targets": []
+     },
+     {
+      "arcs": [],
+      "circles": [],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t3",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         0.0,
+         30.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         0.0
+        ],
+        "id": "l2",
+        "start": [
+         0.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         60.0,
+         30.0
+        ],
+        "id": "l3",
+        "start": [
+         60.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         30.0
+        ],
+        "id": "l4",
+        "start": [
+         60.0,
+         30.0
+        ]
+       }
+      ],
+      "name": "Sketch2",
+      "plane": {
+       "offset_mm": 10.0,
+       "origin": [
+        0.0,
+        0.0,
+        10.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [
+       {
+        "id": "p6",
+        "position": [
+         30.0,
+         15.0
+        ]
+       }
+      ],
+      "suppressed": false
+     },
+     {
+      "countersink_angle_deg": 90.0,
+      "countersink_diameter_mm": 11.0,
+      "diameter_mm": 6.000000000000001,
+      "direction": [
+       -0.0,
+       -0.0,
+       -1.0
+      ],
+      "extent": {
+       "type": "through_all"
+      },
+      "hole_type": "countersink",
+      "id": "t4",
+      "kind": "hole",
+      "name": "Hole1",
+      "positions": [
+       [
+        30.0,
+        15.0,
+        10.0
+       ]
+      ],
+      "suppressed": false,
+      "tip_angle_deg": 118.0
+     }
+    ],
+    "units": "mm",
+    "warnings": []
+   }
+  },
+  "occurrences": [
+   {
+    "document": "c1",
+    "grounded": false,
+    "matrix_mm": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "name": "simple:1",
+    "suppressed": false,
+    "visible": true
+   },
+   {
+    "document": "c2",
+    "grounded": false,
+    "matrix_mm": [
+     1.0,
+     0.0,
+     0.0,
+     80.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "name": "counterbore:1",
+    "suppressed": false,
+    "visible": true
+   },
+   {
+    "document": "c3",
+    "grounded": false,
+    "matrix_mm": [
+     1.0,
+     0.0,
+     0.0,
+     160.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "name": "countersink:1",
+    "suppressed": false,
+    "visible": true
+   }
+  ],
+  "refusals": []
+ },
+ "bodies": [],
+ "parameters": [],
+ "schema": "dutchman-export.model/1",
+ "source": {
+  "app": "fusion",
+  "app_version": "2707.1.38",
+  "document": "Untitled"
+ },
+ "timeline": [],
+ "units": "mm",
+ "warnings": [
+  "Info: (Unsaved)/ simple:1: Occurrence timeline item skipped; placements and joints read separately",
+  "Info: (Unsaved)/ counterbore:1: Occurrence timeline item skipped; placements and joints read separately",
+  "Info: (Unsaved)/ countersink:1: Occurrence timeline item skipped; placements and joints read separately",
+  "Info: Position1: captured position skipped; occurrence positions are read from the occurrences",
+  "Info: Hole1: the 118 degree drill tip is left out; a through hole has no bottom"
+ ]
+}
