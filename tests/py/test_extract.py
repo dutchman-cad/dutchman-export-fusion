@@ -8,7 +8,7 @@ import re
 import pytest
 
 from extract import extract_design, features
-from extract.bodies import extract_bodies
+from extract.bodies import body_look, extract_bodies
 from extract.common import Context
 from extract.model import MODEL_SCHEMA
 
@@ -4782,11 +4782,59 @@ def test_the_color_comes_from_what_fusion_shows():
     assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 2)) == [0, 200, 0]
     mixed = [NS(appearance=_GREEN), NS(appearance=_BLACK)]
     assert _color(_steel_body(appearance=_BLACK, faces=mixed)) == [10, 10, 10]
-    # Faces beyond those read may look different, so they don't speak for the body.
-    assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 61)) == [160, 160, 160]
+    # Every face of these 61 is green, so Fusion shows the body green, however many there are.
+    assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 61)) == [0, 200, 0]
     body = _steel_body()
     del body.appearance
     assert _color(body) == [160, 160, 160]
+
+
+def _faces(*counted):
+    return [NS(appearance=look) for look, count in counted for _ in range(count)]
+
+
+@pytest.mark.parametrize('green, black, color', [
+    (9, 1, [0, 200, 0]),     # one face in ten may differ
+    (8, 2, [160, 160, 160]),  # more do, so the body keeps its own color
+    (55, 6, [0, 200, 0]),     # 61 faces, of which 6 may differ
+    (54, 7, [160, 160, 160]),
+    (4000, 1, [0, 200, 0]),
+])
+def test_nearly_all_faces_give_the_body_its_color(green, black, color):
+    for faces in (_faces((_GREEN, green), (_BLACK, black)), _faces((_BLACK, black), (_GREEN, green))):
+        assert _color(_steel_body(faces=faces)) == color
+
+
+class _Face:
+    reads = 0
+
+    def __init__(self, look):
+        self.look = look
+
+    @property
+    def appearance(self):
+        _Face.reads += 1
+        return self.look
+
+
+def test_reading_faces_stops_when_none_can_have_nearly_all():
+    _Face.reads = 0
+    faces = [_Face(_GREEN if n % 2 else _BLACK) for n in range(4000)]
+    component = fakes.obj("Component", name="Door", bRepBodies=[])
+    color = body_look(_steel_body(faces=faces), component, {}, {})[1]
+    # Half of them differ, which shows after about a fifth: 400 faces in 4000 may differ.
+    assert color == (160, 160, 160) and _Face.reads < 1000
+
+
+def test_placements_that_look_alike_read_all_faces_once():
+    _Face.reads = 0
+    faces = [_Face(_GREEN) for _ in range(500)]
+    body = _steel_body(faces=faces)
+    body.createForAssemblyContext = lambda occurrence: NS(appearance=_STEEL, faces=faces)
+    component = fakes.obj("Component", name="Door", bRepBodies=[body])
+    color = body_look(body, component, {}, {}, [NS(appearance=None)] * 8)[1]
+    # All 500 once, and the first 60 again for each of the other seven placements.
+    assert color == (0, 200, 0) and _Face.reads == 500 + 7 * 60
 
 
 def test_a_color_that_cannot_be_told_is_left_out():

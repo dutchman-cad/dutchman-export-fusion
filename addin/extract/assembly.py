@@ -84,7 +84,7 @@ def extract_assembly(app, design, later=None):
     called with the model once everything of the assembly has been read and checked."""
     from .linked import References, Unusable, identity, made_above, read_linked
     from .shared_steps import share_steps
-    from .bodies import apply_looks, placed_looks
+    from .bodies import apply_looks, placed_looks, uneven_note
     from .sketch import hidden_sketches
     from .model import STORED_ONLY, _extract_part, _roll, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
@@ -250,13 +250,28 @@ def extract_assembly(app, design, later=None):
         try:
             # Read while the assembly is open: what it shows wins over the linked design's own.
             where = placements_of.get(component_key(component))
-            row['looks'] = placed_looks(component, where) if where else {}
+            row['looks'], row['uneven'] = placed_looks(component, where) if where else ({}, [])
+            # The stored shape keeps them too, for a part that ends up without body rows.
+            apply_looks((row['stored'] or {}).get('step_bodies', []), row['looks'])
             row['hidden_sketches'] = hidden_sketches(component)
             row['id'], row['shape'] = identity(component)
             row['reference'] = references.find(component)
         except Unusable as why:
             row['why'] = str(why)
         return row
+
+    def color_stored(part, component):
+        """A part without body rows still has its stored shapes shown as Fusion shows them."""
+        if part['bodies']:
+            return
+        shapes = [shape for item in [part.get('stored'), *part['timeline']]
+                  if item and item.get('kind') == 'base_step' for shape in item.get('step_bodies', [])]
+        if not shapes:
+            return
+        looks, uneven = placed_looks(component, placements_of.get(component_key(component)))
+        apply_looks(shapes, looks)
+        if uneven:
+            part['warnings'].append(uneven_note(component.name, uneven))
 
     def definition(component):
         key = component_key(component)
@@ -339,6 +354,7 @@ def extract_assembly(app, design, later=None):
 
         # Last, so it follows what was decided about the steps above.
         stored_costs.append(attach_stored(documents[did], component, design if read_only else None))
+        color_stored(documents[did], component)
 
         if not items(getattr(component, 'bRepBodies', None)):
             lost = None  # nothing to lose, and no shape to check an opened design against
@@ -802,6 +818,10 @@ def extract_assembly(app, design, later=None):
                 value['source']['document'] = row['name']
                 refuse_component_patterns(value)
                 apply_looks(value['bodies'], row.get('looks', {}))
+                if row.get('uneven'):
+                    note = uneven_note(row['name'], row['uneven'])
+                    if note not in value['warnings']:
+                        value['warnings'].append(note)
                 hidden = row.get('hidden_sketches')
                 if hidden is not None:
                     for item in value['timeline']:
