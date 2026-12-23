@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Refuse a fillet with a tangency weight other than 1, by name. It came over as a plain round of the same radius.
 - Say that a fillet couldn't be read when Fusion doesn't give the direction of a face beside its edge. The note spoke of a face offset.
 - Export rule fillets with one radius, once the faces they made show which edges they round. Refuse other rule fillets and full round fillets with the real reason; they were all called fillets without edge sets.
 - Export mesh bodies. A mesh with larger faces comes over as triangles. Every mesh was left out, because the add-in asked Fusion for a property it doesn't have.

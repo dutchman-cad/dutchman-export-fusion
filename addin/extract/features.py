@@ -1432,6 +1432,9 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     sets, separate, picked_faces = [], [], False
     for es in items(feature.edgeSets):
         fields = {}
+        weight = param_value(getattr(es, "tangencyWeight", None))
+        if weight is not None and abs(weight - 1) > 1e-9:
+            raise Unsupported(f"fillet with a tangency weight of {weight:g}: only a weight of 1 gives a round of the radius")
         variable = type_name(es) == "VariableRadiusFilletEdgeSet"
         if type_name(es) not in ("ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"):
             raise Unsupported(f"{type_name(es)}: unresolved edge selection")
