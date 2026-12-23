@@ -2891,26 +2891,226 @@ def _split_plane(tool):
 def _bodies_split(feature):
     try:
         # Fusion gives the bodies it splits as a collection, and only just before the step.
-        bodies = items(getattr(feature, "splitBodies", None)) or items(getattr(feature, "splitBody", None))
+        return items(getattr(feature, "splitBodies", None)) or items(getattr(feature, "splitBody", None))
     except RuntimeError:
-        bodies = []
-    if len(bodies) > 1:
-        raise Unsupported(f"split of {len(bodies)} bodies at once ({', '.join(str(body.name) for body in bodies)}): "
-                          "only a split of one body can be exported")
-    return bodies
+        return []
 
 
 def extract_split(feature, tid, name, suppressed, ctx):
     tool = native(getattr(feature, "splittingTool", None))
+    bodies = _bodies_split(feature)
     if type_name(tool) == "SketchArc" and getattr(tool, "parentSketch", None) is not None:
+        if len(bodies) > 1:
+            raise Unsupported(f"split of {len(bodies)} bodies at once ({', '.join(str(body.name) for body in bodies)}): "
+                              "a split by a sketch arc can only be exported for one body")
         return _split_by_arc(feature, tool, tid, name, suppressed, ctx)
-    origin, normal = _split_plane(tool)
-    # At the end of a linked design only the pieces are left; the first one keeps the body's name.
-    body = next(iter(_bodies_split(feature) or items(getattr(feature, "bodies", None))), None)
-    if body is None:
+    cut = _split_tool(feature, tool)
+    if cut is None:
+        origin, normal = _split_plane(tool)
+        fields, tool_body = {"plane": {"origin": origin, "normal": [-v for v in normal]}}, None
+    else:
+        fields, tool_body = cut
+    if cut is None and len(bodies) < 2:
+        # At the end of a linked design only the pieces are left; the first one keeps the body's name.
+        body = next(iter(bodies or items(getattr(feature, "bodies", None))), None)
+        if body is None:
+            raise Unsupported("split body: Fusion doesn't give the body that is split")
+        return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": str(body.name), **fields}
+    if suppressed or getattr(ctx, "read_only", False):
+        raise Unsupported("split body: the bodies and the tool can only be read just before the step, "
+                          "and the timeline isn't there")
+    if not bodies:
         raise Unsupported("split body: Fusion doesn't give the body that is split")
-    return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
-            "body": str(body.name), "plane": {"origin": origin, "normal": [-v for v in normal]}}
+    before = [_before_split(body) for body in bodies]
+    names = [body[0] for body in before]
+    if len(set(names)) != len(names):
+        raise Unsupported("split body: two of the bodies it splits have the same name")
+    if len(before) > 1 and tool_body in names:
+        raise Unsupported(f"split body: its tool is on {tool_body}, which is one of the several bodies it splits")
+    # "_split" holds names and numbers only; settle_split reads the pieces after the step.
+    return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": names[0], **fields,
+            "_split": {"bodies": before, "tool": tool_body, "keep": cut is not None}}
+
+
+def _before_split(body):
+    """A body to be split, as its name, volume, and box."""
+    name = str(getattr(body, "name", None) or "")
+    if not name or getattr(body, "isSolid", None) is not True:
+        raise Unsupported("split body: only the split of a solid body with a name can be exported with this "
+                          "tool or with several bodies")
+    low, high = _box(body, "split body")
+    return name, float(_properties(body).volume), low, high
+
+
+# Surfaces that SolidCraft runs on by itself when it extends a tool face, as Fusion does. It continues
+# a bounded surface, such as a spline's, straight past its edges, which isn't Fusion's extension.
+_RUNS_ON = ("Cylinder", "Cone")
+_CURVED = (*_RUNS_ON, "Sphere", "Torus", "EllipticalCylinder", "EllipticalCone", "NurbsSurface")
+
+
+def _split_tool(feature, tool):
+    """(the step's fields, the name of the tool's body) for a tool that isn't a plane or a flat
+    face, or None for those two and for what _split_plane refuses by name."""
+    kind = type_name(tool)
+    try:
+        shape = type_name(tool.geometry) if kind == "BRepFace" else ""
+    except (AttributeError, RuntimeError):
+        return None
+    try:
+        if kind == "SketchLine" and getattr(tool, "parentSketch", None) is not None:
+            return _split_line(feature, tool), None
+        if kind == "BRepBody":
+            return _split_surface(feature, tool)
+        if shape in _CURVED:
+            return _split_face_tool(feature, tool)
+    except (AttributeError, RuntimeError) as exc:
+        raise Unsupported(f"split body: its tool is a {kind} that can't be read: {exc}") from exc
+    return None
+
+
+def _extended(feature, what):
+    extended = getattr(feature, "isSplittingToolExtended", None)
+    if not isinstance(extended, bool):
+        raise Unsupported(f"split body: its tool is {what}, and Fusion doesn't say whether it is extended")
+    return extended
+
+
+def _split_line(feature, line):
+    """A straight sketch line. Extended, it cuts along the whole plane through it, which is how
+    SolidCraft splits by one. The plane is written, because a script has no id to name the sketch by."""
+    what = "a SketchLine (Line3D)"
+    if not _extended(feature, what):
+        raise Unsupported(f"split body: its tool is {what} that isn't extended, and it isn't known that "
+                          "Fusion then cuts along the whole plane through the line")
+    component, home = getattr(feature, "parentComponent", None), getattr(line.parentSketch, "parentComponent", None)
+    if component is None or home is None or component_key(component) != component_key(home):
+        raise Unsupported(f"split body: its tool is {what} that isn't known to be in the component of the split")
+    plane = _split_tool_plane(line)
+    if plane is None:
+        raise Unsupported(f"split body: its tool is {what} that can't be read")
+    origin, normal = plane
+    return {"plane": {"origin": [units.cm_to_mm(v) for v in origin], "normal": normal}}
+
+
+def _tool_body_name(feature, body, what):
+    """The name by which SolidCraft finds the tool's body in the component of the split."""
+    name = str(getattr(body, "name", None) or "")
+    component, home = getattr(feature, "parentComponent", None), getattr(body, "parentComponent", None)
+    if component is None or home is None or component_key(component) != component_key(home):
+        raise Unsupported(f"split body: its tool is {what} that isn't known to be in the component of the split")
+    if not name or [str(b.name) for b in items(component.bRepBodies)].count(name) != 1:
+        raise Unsupported(f"split body: its tool is {what} on a body whose name doesn't name exactly one body")
+    return name
+
+
+def _split_face_tool(feature, face):
+    shape = type_name(face.geometry)
+    what = f"a BRepFace ({shape})"
+    body = getattr(face, "body", None)
+    if body is None:
+        raise Unsupported(f"split body: its tool is {what}, and Fusion doesn't say which body it is on")
+    extended = _extended(feature, what)
+    if extended and shape not in _RUNS_ON:
+        raise Unsupported(f"split body: its tool is {what} that is extended, and SolidCraft doesn't continue "
+                          "that surface the way Fusion does")
+    name = _tool_body_name(feature, body, what)
+    # Not extended, SolidCraft's "faces" cuts with the picked face exactly as it is.
+    return {"tool": {"body": name, "point": units.point3_mm(face.pointOnFace)},
+            "tool_sheet": "extended" if extended else "faces"}, name
+
+
+def _split_surface(feature, body):
+    what = f"a BRepBody {getattr(body, 'name', '')}".rstrip()
+    solid = getattr(body, "isSolid", None)
+    if solid is not False:
+        why = ("a solid body, and SolidCraft only cuts with every face of a surface body" if solid is True
+               else "and Fusion doesn't say whether it is solid")
+        raise Unsupported(f"split body: its tool is {what}, {why}")
+    name = _tool_body_name(feature, body, what)
+    faces = items(body.faces)
+    if not faces:
+        raise Unsupported(f"split body: its tool is {what} without faces")
+    sheet = "body"
+    if _extended(feature, what):
+        # SolidCraft cuts with a whole surface body only as it is. One face that runs on by itself
+        # is the same as that face extended.
+        if len(faces) != 1 or type_name(faces[0].geometry) not in ("Plane", *_RUNS_ON):
+            raise Unsupported(f"split body: its tool is {what}, a surface body that is extended, and only "
+                              "one flat, cylinder, or cone face can be extended the way Fusion does")
+        sheet = "extended"
+    return {"tool": {"body": name, "point": units.point3_mm(faces[0].pointOnFace)}, "tool_sheet": sheet}, name
+
+
+def settle_split(feature, entry, ctx):
+    """One step for each body split, with its two pieces, from the bodies just after the step."""
+    check = entry.pop("_split")
+    name = entry["name"]
+
+    def refuse(why):
+        raise Unsupported(f"SplitBodyFeature {name}: {why}")
+
+    pieces = items(_required(feature, "bodies"))
+    names = [str(piece.name) for piece in pieces]
+    if len(set(names)) != len(names):
+        refuse("two of the pieces have the same name")
+    if len(pieces) != 2 * len(check["bodies"]):
+        refuse(f"it leaves {len(pieces)} bodies from {len(check['bodies'])}, and only two pieces of each body "
+               "can be told apart")
+    if any(getattr(getattr(piece, "lumps", None), "count", 1) != 1 for piece in pieces):
+        refuse("a piece is in several lumps")
+    results = {row["name"]: row for row in split_result_bodies(feature)}
+    originals = {body[0] for body in check["bodies"]}
+    others = [piece for piece in pieces if str(piece.name) not in originals]
+    made = []
+    for body, volume, low, high in check["bodies"]:
+        keep = next((piece for piece in pieces if str(piece.name) == body), None)
+        if keep is None:
+            refuse(f"no piece keeps the name of {body}")
+        left = volume - float(_properties(keep).volume)
+        fits = [piece for piece in others if abs(float(_properties(piece).volume) - left) <= 1e-4 * volume]
+        if len(fits) > 1:
+            fits = [piece for piece in fits if _fill_box((keep, piece), low, high)]
+        if len(fits) != 1:
+            refuse(f"the volumes and boxes don't tell which piece is the rest of {body}")
+        other = fits[0]
+        others = [piece for piece in others if piece is not other]
+        row = {"body": body, "result_bodies": [results[str(keep.name)], results[str(other.name)]]}
+        if check["keep"]:
+            row["keep_name_at"] = _point_only_on(keep, other) or refuse(
+                f"no point tells the piece that keeps the name {body} from the other one")
+        made.append(row)
+    tool = check["tool"]
+    used_up = tool is not None and tool not in [
+        str(b.name) for b in items(_required(feature, "parentComponent").bRepBodies)]
+    if used_up and (len(made) > 1 or tool in names):
+        refuse(f"it uses up its tool {tool}, which can only be exported for a split of one body whose pieces "
+               "have other names")
+    entry.pop("body")
+    if len(made) > 1:
+        entry.update(_split_steps(dict(entry), [(f"s{n}", row) for n, row in enumerate(made, 1)], ctx))
+        return
+    entry.update(made[0])
+    if used_up:
+        entry["_more_steps"] = [{"id": f"{entry['id']}_r", "name": f"{name}_remove", "kind": "remove",
+                                 "suppressed": False, "bodies": [tool]}]
+
+
+def _fill_box(pieces, low, high):
+    """Whether the boxes of the pieces together are the box from low to high, in cm."""
+    boxes = [_box(piece, "split body") for piece in pieces]
+    return (all(abs(min(box[0][i] for box in boxes) - low[i]) <= 1e-4 for i in range(3))
+            and all(abs(max(box[1][i] for box in boxes) - high[i]) <= 1e-4 for i in range(3)))
+
+
+def _point_only_on(keep, other):
+    """A point of `keep`, in mm, that Fusion finds outside `other`, or None."""
+    import adsk.core
+    outside = 2
+    for face in items(keep.faces):
+        point = face.pointOnFace
+        if int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside:
+            return units.point3_mm(point)
+    return None
 
 
 def _split_by_arc(feature, arc, tid, name, suppressed, ctx):

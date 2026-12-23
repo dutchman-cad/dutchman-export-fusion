@@ -176,6 +176,8 @@ def _named_inputs(entry):
     copies = {face["body_name"] for face in faces}  # thicken makes these itself
     names += [face["body"] for face in faces]
     names += [name for name in entry.get("surface_bodies") or [] if name not in copies]
+    if "_split" in entry:  # a split that states its tool, or that splits several bodies
+        names += [body[0] for body in entry["_split"]["bodies"]] + [entry["_split"]["tool"]]
     return [name for name in dict.fromkeys(names) if name]
 
 

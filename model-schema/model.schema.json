@@ -437,6 +437,39 @@
         }
       ]
     },
+    "split": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "split"
+        },
+        "tool": {
+          "type": "object",
+          "description": "A face of a body as the splitting tool, instead of a plane.",
+          "required": ["body", "point"],
+          "additionalProperties": false,
+          "properties": {
+            "body": {"type": "string", "minLength": 1},
+            "point": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+          }
+        },
+        "tool_sheet": {
+          "description": "What of the tool's body cuts: the face extended, the face as it is, or every face of a surface body.",
+          "enum": ["extended", "faces", "body"]
+        },
+        "keep_name_at": {
+          "type": "array",
+          "description": "A point of the piece that keeps the body's name, and of no other piece.",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "dependencies": {
+        "tool": ["tool_sheet", "keep_name_at"],
+        "tool_sheet": ["tool"]
+      }
+    },
     "timelineItem": {
       "type": "object",
       "required": [
@@ -574,6 +607,9 @@
           }
         },
         {
+          "$ref": "#/$defs/split"
+        },
+        {
           "$ref": "#/$defs/sweep"
         },
         {
@@ -611,7 +647,6 @@
             "kind": {
               "enum": [
                 "mirror",
-                "split",
                 "split_face",
                 "move",
                 "remove",
