@@ -325,3 +325,33 @@ def test_a_symmetric_extrude_is_exported(full, distance, total):
     row = export(sketch, extrude)[-1]
     assert row['kind'] == 'extrude', row
     assert row['extent'] == {'type': 'distance', 'distance_mm': total, 'direction': 'symmetric'}
+
+
+def flat_second(elements, **changes):
+    """Three places along x, and a second direction of three instances with no length and no line."""
+    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed', operation=1)], directionOneEntity=X_EDGE,
+                  quantityTwo=fakes.param(3), distanceTwo=fakes.param(0))
+    return row_of(elements, **{**values, **changes})
+
+
+ROW = [(0, 0), (2, 0), (4, 0)]
+
+
+@pytest.mark.parametrize('times', [1, 3])
+def test_a_second_direction_of_no_length_adds_nothing(times):
+    row, = export(flat_second(shifts(*ROW * times)))
+    params = row['parameters']
+    assert row['kind'] == 'rectangular_pattern', row
+    assert (params['dir1'], params['count1'], params['spacing1']) == ([1, 0, 0], 3, 20)
+    assert 'dir2' not in params and 'count2' not in params
+
+
+@pytest.mark.parametrize('elements, changes', [
+    (shifts(*ROW, (0, 1), (2, 1), (4, 1)), {}),                             # the second direction moves
+    (shifts(*ROW * 2), {}),                                                 # neither once nor three times
+    (shifts(*ROW * 3), {'distanceTwo': fakes.param(0.1)}),                  # it has a length
+    (shifts(*ROW * 3), {'inputEntities': [obj('ExtrudeFeature', name='Seed', operation=3)]}),  # new bodies
+    (shifts(*ROW * 3), {'inputEntities': [obj('BRepBody', name='Body1')]}),
+])
+def test_a_second_direction_that_may_add_something_stays_out(elements, changes):
+    assert 'direction Two' in refusal(flat_second(elements, **changes))

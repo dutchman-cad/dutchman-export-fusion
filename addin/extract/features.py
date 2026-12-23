@@ -1991,7 +1991,8 @@ def settle_pattern(feature, entry, check):
         shown = False
     if shown:
         candidates = check['measure'](placed) if 'measure' in check else check['candidates']
-        fits = [c for c in candidates if _same_placements(placed, c[1])]
+        times = sorted({1, check.get('repeats', 1)})
+        fits = [c for c in candidates if any(_same_placements(placed, c[1] * n) for n in times)]
     if fits is None and check['needs_proof'] and check.get('seed'):
         try:
             found = [face for e in elements for face in _pattern_faces(e.faces)]
@@ -2026,6 +2027,8 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
         raise Unsupported('rectangular pattern unknown distance mode')
     counts = [_pattern_count(getattr(feature, 'quantity' + suffix, 1)) for suffix in ('One', 'Two')]
     stated, symmetric, unread = True, '', []
+    # How often Fusion's instances repeat each place: more than once after a direction of no length.
+    repeats = 1
     # Per direction: its unit vector, or None when only the instances can show it, the lengths its
     # step can have in cm, and a function that gives the ways to run along a vector. A way is the
     # parameters of each pattern it takes, and its offsets in cm.
@@ -2046,6 +2049,11 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
             raise Unsupported('rectangular pattern missing distance ' + suffix)
         if not math.isfinite(distance):
             raise Unsupported('rectangular pattern non-finite distance ' + suffix)
+        if axis is None and suffix == 'Two' and distance == 0 and _adds_nothing_twice(feature, seeds):
+            # Its instances lie on those of direction One, and a second join or cut in one place
+            # changes nothing.
+            repeats = count
+            continue
         if axis is None:
             if count == 1:
                 raise Unsupported(f'direction {suffix}: {why}, and the pattern has only one instance to show it')
@@ -2076,9 +2084,22 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
         entry['_pattern'] = _measured_check(
             params, candidates, '; '.join(unread),
             "the pattern's instances don't show it, because they aren't moved in straight, even rows by its distance")
+        entry['_pattern']['repeats'] = repeats
         return entry
     check = _pattern_check(feature, params, candidates(), stated, symmetric=symmetric, of_faces=bool(seeds))
+    check['repeats'] = repeats
+    if repeats > 1:
+        check['misfit'] = ("the pattern's instances don't show that direction Two, of distance zero, adds "
+                           "nothing to direction One")
     return {**entry, 'parameters': check['candidates'][0][0][0], '_pattern': check}
+
+
+def _adds_nothing_twice(feature, seeds):
+    """Whether a second instance in the same place changes nothing: every repeated feature only
+    joins or cuts."""
+    entities = list(seeds) or items(getattr(feature, 'inputEntities', None))
+    return all(type_name(e) == 'HoleFeature' or type_name(e).endswith('Feature')
+               and getattr(e, 'operation', None) in (0, 1) for e in entities)
 
 
 def _pattern_ways(index, count, distance, distance_type, symmetric):
