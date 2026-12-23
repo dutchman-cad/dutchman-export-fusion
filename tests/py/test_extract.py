@@ -1712,6 +1712,36 @@ def test_extrude_independent_side_tapers(second):
     validate(extract_design(fakes.fake_app(), design))
 
 
+def two_distances(first, second, taper=0):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('DistanceExtentDefinition', distance=fakes.param(first))
+    ext.extentTwo = obj('DistanceExtentDefinition', distance=fakes.param(second))
+    ext.taperAngleOne = fakes.param(math.radians(taper))
+    ext.taperAngleTwo = fakes.param(0)
+    return extract_design(fakes.fake_app(), design)['timeline'][1]
+
+
+def test_negative_second_distance_starts_the_extrude_inside_the_first_side():
+    entry = two_distances(1.5, -.5)
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': pytest.approx(10), 'direction': 'positive'}
+    assert entry['start_offset_mm'] == pytest.approx(5)
+    assert 'taper2_deg' not in entry
+
+
+@pytest.mark.parametrize('first,second,taper,reason', [
+    (.5, -1.5, 0, 'only a negative second distance shorter than the first'),
+    (.5, -.5, 0, 'only a negative second distance shorter than the first'),
+    (-.5, 1.5, 0, 'only a negative second distance shorter than the first'),
+    (-.5, -1.5, 0, 'only a negative second distance shorter than the first'),
+    (1.5, -.5, 5, 'together with a taper'),
+])
+def test_other_negative_two_sided_distances_are_refused(first, second, taper, reason):
+    entry = two_distances(first, second, taper)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
 def test_extrude_modern_negative_extent_direction():
     design, _ = box_design()
     ext = design.timeline.item(1).entity
