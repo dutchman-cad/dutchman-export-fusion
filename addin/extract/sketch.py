@@ -146,6 +146,32 @@ def mark_hidden_sketches(timeline, owners, components):
             entry["visible"] = False
 
 
+_SPLINE_KINDS = ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
+                 "sketchControlPointSplines", "sketchConicCurves", "sketchFixedSplines")
+
+
+def _other_curves(sketch, ids, ctx):
+    """The curves of the sketch that are in none of the collections read above."""
+    every = sketch.sketchCurves
+    if not (hasattr(every, "count") or hasattr(every, "__iter__")):
+        return []
+    known = sum(len(items(getattr(every, collection, None)))
+                for collection in ("sketchLines", "sketchArcs", "sketchCircles", *_SPLINE_KINDS))
+    found = items(every)
+    if len(found) <= known:
+        return []
+    return [curve for curve in found
+            if ctx.resolve(ids, curve) is None and ctx.resolve(ctx.curve_refusals, curve) is None]
+
+
+def _left_out(curve, why, name, ctx):
+    """Name a curve that isn't written."""
+    label = str(getattr(curve, "name", "") or type_name(curve) or "a curve")
+    built = bool(getattr(curve, "isConstruction", False))
+    ctx.warn(f"{'Info: ' if built else ''}sketch {name}: the "
+             f"{'construction curve' if built else 'curve'} {label} isn't written: {why}")
+
+
 def extract_sketch(sketch, tid, name, suppressed, ctx):
     """Return the neutral sketch item and register its entity ids in ctx."""
     # Sketch coordinates in this exporter are two dimensional. Never discard Z.
@@ -181,6 +207,8 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             normal_z = arc.geometry.normal.z
         except Exception:
             normal_z = 1.0
+            ctx.warn(f"sketch {name}: Fusion couldn't say which way arc a{i} at {center} mm turns, "
+                     "so it may be written as the rest of its circle")
         eid = f"a{i}"
         ids[token(arc)] = eid
         arcs.append({
@@ -204,19 +232,24 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         occupied.append(center)
 
     splines = []
-    for collection in ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
-                       "sketchControlPointSplines", "sketchConicCurves", "sketchFixedSplines"):
+    for collection in _SPLINE_KINDS:
         for curve in items(getattr(sketch.sketchCurves, collection, None)):
             eid = f"s{len(splines)+1}"
             spline, why = _exact_spline(curve, eid)
             if spline is None:
                 ctx.curve_refusals[token(curve)] = why
+                _left_out(curve, why, name, ctx)
                 continue
             splines.append(spline)
             ids[token(curve)] = eid
             # A fixed spline's inner control points are no sketch points, so one there is free.
             points_of = spline["points"]
             occupied.extend([points_of[0], points_of[-1]] if collection == "sketchFixedSplines" else points_of)
+
+    for curve in _other_curves(sketch, ids, ctx):
+        why = "the exporter doesn't know this kind of curve"
+        ctx.curve_refusals[token(curve)] = why
+        _left_out(curve, why, name, ctx)
 
     candidates = []
     origin_pt = getattr(sketch, "originPoint", None)

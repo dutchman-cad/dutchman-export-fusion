@@ -195,3 +195,32 @@ def test_a_curve_that_cant_be_read_is_said():
     result = model(sketch, region(sketch, [Dim(c) for c in sketch.sketchCurves.sketchLines]))
     assert outline(result) == ['l1', 'l2', 'l3', 'l4']
     assert any("isn't checked that its curves close" in w for w in result['warnings'])
+
+
+def test_a_refused_curve_is_named_with_its_sketch():
+    ring = fakes.nurbs(isPeriodic=True, degree=2, knots=[0, 1, 2], controlPoints=[], isRational=False)
+    sketch = square()
+    sketch.sketchCurves.sketchFittedSplines = [
+        obj('SketchFittedSpline', name='Loose', isConstruction=False, geometry=ring),
+        obj('SketchFittedSpline', name='Guide', isConstruction=True, geometry=ring)]
+    result = model(sketch, region(sketch, [piece(c) for c in sketch.sketchCurves.sketchLines]))
+    assert "sketch Outline: the curve Loose isn't written: it is construction geometry" not in result['warnings']
+    assert any(w.startswith("sketch Outline: the curve Loose isn't written: it is periodic")
+               for w in result['warnings'])
+    assert any(w.startswith("Info: sketch Outline: the construction curve Guide isn't written")
+               for w in result['warnings'])
+
+
+def test_a_curve_of_an_unknown_kind_is_named():
+    class Curves(list):
+        pass
+
+    sketch = square()
+    every = Curves(sketch.sketchCurves.sketchLines)
+    every.sketchLines = list(every)
+    every.sketchArcs, every.sketchCircles = [], []
+    every.append(obj('SketchNewCurve', name='Helix', isConstruction=False))
+    sketch.sketchCurves = every
+    result = model(sketch, region(sketch, [piece(c) for c in every.sketchLines]))
+    assert any("the curve Helix isn't written: the exporter doesn't know this kind" in w
+               for w in result['warnings'])
