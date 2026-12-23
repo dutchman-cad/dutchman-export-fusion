@@ -6,6 +6,7 @@ sentence the caller turns into an "unsupported" entry plus a warning.
 
 import itertools
 import math
+from types import SimpleNamespace
 
 from . import geometry, units
 from .common import component_key, is_direct, items, native, param_value, token, type_name
@@ -1240,6 +1241,43 @@ def _faces_picked(pick):
     return faces
 
 
+def _rule_fillet_picks(settings):
+    """The faces and features of a rule fillet, or for the rule "between" the edges between its two sides."""
+    if settings is None:
+        raise Unsupported("rule fillet: Fusion doesn't give its settings")
+    if settings.isConstantRadius is not True:
+        raise Unsupported("rule fillet with two different offsets: only a constant radius can be exported")
+    if int(settings.topologyType) != 0:
+        raise Unsupported("rule fillet of only the edges that stick out or only those that go in isn't supported")
+    if int(settings.ruleType) == 0:
+        return items(settings.facesOrFeatures)
+    first, second = ([face for pick in items(side) for face in _faces_picked(pick)]
+                     for side in (settings.facesOrFeaturesOne, settings.facesOrFeaturesTwo))
+    edges = []
+    for face in first:
+        for edge in items(getattr(face, "edges", None)):
+            others = [other for other in items(edge.faces) if not _same_entity(other, face)]
+            if (any(_same_entity(other, known) for other in others for known in second)
+                    and not any(_same_entity(edge, known) for known in edges)):
+                edges.append(edge)
+    return edges
+
+
+def _rule_fillet(feature, suppressed, ctx):
+    """A rule fillet as the edges it rounds. It holds faces and no edge sets; `settle_fillet` proves
+    from its result that exactly these edges were rounded."""
+    picks, radius = [], 1.0
+    if not suppressed and not getattr(ctx, "read_only", False):  # refused below with the reason
+        settings = getattr(feature, "ruleFilletSettings", None)
+        picks = _rule_fillet_picks(settings)
+        radius = units.cm_to_mm(param_value(settings.radius))
+        if not picks:
+            raise LostInput("rule fillet: it has no readable faces, or no edge lies between them")
+    # The rule itself names every face, so no tangent chain is followed.
+    selection = SimpleNamespace(edges=picks, isTangentChain=False)
+    return _fillet_of_faces(feature, [(selection, {"edge_sets": [{"radius_mm": radius}]})], suppressed, ctx)
+
+
 def _fillet_of_faces(feature, separate, suppressed, ctx):
     """The sets of a fillet that rounds whole faces or features, as their edges.
 
@@ -1369,6 +1407,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                  "(straight edges between planar faces only); Fusion blend shape has no exact SolidCraft quintic mapping")
     if bool(getattr(feature, "isG2", False)):
         raise Unsupported(g2_reason)
+    fillet_type = int(getattr(feature, "filletFeatureType", 0) or 0)
+    if fillet_type == 2:
+        raise Unsupported("full round fillet: a round that replaces a whole face isn't supported")
+    if fillet_type == 1:
+        return {"id": tid, "name": name, "kind": "fillet", "suppressed": suppressed,
+                **_rule_fillet(feature, suppressed, ctx)}
     for edge_set in items(feature.edgeSets):
         if int(getattr(edge_set, "continuity", 1) or 1) != 1:
             raise Unsupported(g2_reason)

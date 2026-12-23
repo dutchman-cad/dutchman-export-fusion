@@ -96,6 +96,11 @@ def used_bodies(feature, entry):
             picks = picks + (_read(feature, "participantBodies") or [])
     elif kind in _PICKS:
         picks = next((found for found in (_read(feature, key) for key in _PICKS[kind]) if found), None)
+        rule = getattr(feature, "ruleFilletSettings", None) if kind == "fillet" and not picks else None
+        if rule is not None:
+            sides = _read(rule, "facesOrFeatures") or (_read(rule, "facesOrFeaturesOne") or []) + (
+                _read(rule, "facesOrFeaturesTwo") or [])
+            picks = [SimpleNamespace(objectType="FilletEdgeSet", edges=sides)] if sides else None
         if kind in ("split", "hole"):
             return picks  # these are the bodies themselves
     elif _operation(entry) is not None:
