@@ -3974,7 +3974,8 @@ const PLAIN_COLOR: [u8; 3] = [160, 160, 160];
 /// appearance on a component or an occurrence covers it. The STEP text brings no transparency,
 /// and a body rebuilt from steps brings neither, so it takes the color of its stored shape when
 /// the design states none. An assigned body appearance replaces the colors of single faces in
-/// an imported shape, so where there are some, the color goes into the STEP text instead.
+/// an imported shape, so where there are some, the color and the transparency go into the STEP
+/// text instead.
 fn paint_bodies(
     model: &Value,
     sidecars: &mut [Sidecar],
@@ -3999,14 +4000,18 @@ fn paint_bodies(
             .find(|sidecar| sidecar.body_name == name);
         let (bodies, color) = if let Some(sidecar) = imported {
             let stated = step_color(&sidecar.text);
-            if opacity.is_none() {
-                let Some(color) = shown.filter(|color| Some(*color) != stated) else {
-                    continue;
-                };
-                if let Some(text) = recolor_solids(&sidecar.text, color) {
-                    sidecar.text = text;
-                    continue;
+            let color = match opacity {
+                None => {
+                    let Some(color) = shown.filter(|color| Some(*color) != stated) else {
+                        continue;
+                    };
+                    color
                 }
+                Some(_) => shown.or(stated).unwrap_or(PLAIN_COLOR),
+            };
+            if let Some(text) = recolor_solids(&sidecar.text, color, opacity) {
+                sidecar.text = text;
+                continue;
             }
             (sidecar.pieces.clone(), shown.or(stated))
         } else if named_bodies.contains(name) {
@@ -4099,27 +4104,91 @@ fn is_solid(record: &str) -> bool {
     record.starts_with("MANIFOLD_SOLID_BREP(") || record.starts_with("BREP_WITH_VOIDS(")
 }
 
+/// The item that a styled item gives its styles to, and how many references follow the styles:
+/// an overriding item names the item it styles before the styled item that it overrides.
+fn styled_target(record: &str) -> Option<(String, usize)> {
+    let after = if record.starts_with("STYLED_ITEM(") {
+        1
+    } else if record.starts_with("OVER_RIDING_STYLED_ITEM(") {
+        2
+    } else {
+        return None;
+    };
+    let mut named = references(record);
+    named.truncate(named.len().checked_sub(after - 1)?);
+    Some((named.pop()?, after))
+}
+
+/// The number of the first color record behind the styles of a styled item.
+fn style_color(records: &HashMap<&str, &str>, record: &str, after: usize) -> Option<String> {
+    let mut queue = references(record);
+    queue.truncate(queue.len().checked_sub(after)?);
+    let mut seen = HashSet::new();
+    while let Some(number) = queue.pop() {
+        let Some(inside) = records.get(number.as_str()) else {
+            continue;
+        };
+        if inside.starts_with("COLOUR_RGB(") {
+            return Some(number);
+        }
+        if seen.insert(number) {
+            queue.extend(references(inside));
+        }
+    }
+    None
+}
+
+/// Add the records of a surface style that has the color of record `rgb`, see-through when an
+/// opacity is given. They are numbered from `next`; the number of the assignment that a styled
+/// item names is returned.
+fn surface_style(added: &mut String, next: &mut u64, rgb: &str, opacity: Option<f64>) -> u64 {
+    let mut number = || {
+        *next += 1;
+        *next - 1
+    };
+    let [fill_color, fill, surface_fill] = [number(), number(), number()];
+    added.push_str(&format!(
+        "#{fill_color}=FILL_AREA_STYLE_COLOUR('',#{rgb});\n\
+         #{fill}=FILL_AREA_STYLE('',(#{fill_color}));\n\
+         #{surface_fill}=SURFACE_STYLE_FILL_AREA(#{fill});\n"
+    ));
+    let mut elements = format!("#{surface_fill}");
+    if let Some(opacity) = opacity {
+        let [transparent, rendering] = [number(), number()];
+        let transparency = format!("{:.15}", 1.0 - opacity);
+        added.push_str(&format!(
+            "#{transparent}=SURFACE_STYLE_TRANSPARENT({transparency});\n\
+             #{rendering}=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#{rgb},(#{transparent}));\n"
+        ));
+        elements.push_str(&format!(",#{rendering}"));
+    }
+    let [side, usage, style] = [number(), number(), number()];
+    added.push_str(&format!(
+        "#{side}=SURFACE_SIDE_STYLE('',({elements}));\n\
+         #{usage}=SURFACE_STYLE_USAGE(.BOTH.,#{side});\n\
+         #{style}=PRESENTATION_STYLE_ASSIGNMENT((#{usage}));\n"
+    ));
+    style
+}
+
 /// The STEP text with `color` on its solids and the colors of single faces left as they are.
-/// None for a file without colored faces or without a solid.
-fn recolor_solids(text: &str, color: [u8; 3]) -> Option<String> {
+/// With an opacity, the solids and the colored faces get it too. None for a file without
+/// colored faces or without a solid.
+fn recolor_solids(text: &str, color: [u8; 3], opacity: Option<f64>) -> Option<String> {
     let records = step_records(text);
     let bodies: HashMap<&str, &str> = records
         .iter()
         .map(|record| (record.number.as_str(), record.body.as_str()))
         .collect();
-    // The styled shape of a styled item comes last, after the styles.
-    let styled = |record: &StepRecord| {
-        record
-            .body
-            .starts_with("STYLED_ITEM(")
-            .then(|| references(&record.body).pop())
-            .flatten()
-    };
-    let has_colored_faces = records.iter().filter_map(styled).any(|number| {
+    let is_face = |number: &str| {
         bodies
-            .get(number.as_str())
+            .get(number)
             .is_some_and(|body| body.starts_with("ADVANCED_FACE("))
-    });
+    };
+    let has_colored_faces = records
+        .iter()
+        .filter_map(|record| styled_target(&record.body))
+        .any(|(number, _)| is_face(&number));
     let mut unstyled: Vec<&str> = records
         .iter()
         .filter(|record| is_solid(&record.body))
@@ -4134,37 +4203,52 @@ fn recolor_solids(text: &str, color: [u8; 3]) -> Option<String> {
         .filter_map(|record| record.number.parse::<u64>().ok())
         .max()
         .filter(|last| *last < u64::MAX / 2)?;
-    let id: [u64; 7] = std::array::from_fn(|n| last + 1 + n as u64);
-    let [rgb, fill_color, fill, surface_fill, side, usage, style] = id;
+    let rgb = last + 1;
     let [r, g, b] = color.map(|channel| format!("{:.15}", f64::from(channel) / 255.0));
-    let mut added = format!(
-        "#{rgb}=COLOUR_RGB('',{r},{g},{b});\n\
-         #{fill_color}=FILL_AREA_STYLE_COLOUR('',#{rgb});\n\
-         #{fill}=FILL_AREA_STYLE('',(#{fill_color}));\n\
-         #{surface_fill}=SURFACE_STYLE_FILL_AREA(#{fill});\n\
-         #{side}=SURFACE_SIDE_STYLE('',(#{surface_fill}));\n\
-         #{usage}=SURFACE_STYLE_USAGE(.BOTH.,#{side});\n\
-         #{style}=PRESENTATION_STYLE_ASSIGNMENT((#{usage}));\n"
-    );
+    let mut added = format!("#{rgb}=COLOUR_RGB('',{r},{g},{b});\n");
+    let mut next = rgb + 1;
+    let style = surface_style(&mut added, &mut next, &rgb.to_string(), opacity);
     let mut edits = Vec::new();
+    // One see-through style for each color of a face, under the face's own color record.
+    let mut face_styles: HashMap<String, u64> = HashMap::new();
     for record in &records {
-        let Some(solid) = styled(record) else {
+        let Some((target, after)) = styled_target(&record.body) else {
             continue;
         };
         if bodies
-            .get(solid.as_str())
+            .get(target.as_str())
             .is_some_and(|body| is_solid(body))
         {
-            unstyled.retain(|number| *number != solid);
+            // An overriding item of a solid keeps its style.
+            if after != 1 {
+                continue;
+            }
+            unstyled.retain(|number| *number != target);
             edits.push((
                 record.at.clone(),
-                format!("#{}=STYLED_ITEM('',(#{style}),#{solid});", record.number),
+                format!("#{}=STYLED_ITEM('',(#{style}),#{target});", record.number),
             ));
+        } else if opacity.is_some() && is_face(&target) {
+            let Some(own) = style_color(&bodies, &record.body, after) else {
+                continue;
+            };
+            let style = *face_styles
+                .entry(own)
+                .or_insert_with_key(|own| surface_style(&mut added, &mut next, own, opacity));
+            let number = &record.number;
+            let line = match references(&record.body).pop().filter(|_| after == 2) {
+                Some(over) => {
+                    format!("#{number}=OVER_RIDING_STYLED_ITEM('',(#{style}),#{target},#{over});")
+                }
+                None => format!("#{number}=STYLED_ITEM('',(#{style}),#{target});"),
+            };
+            edits.push((record.at.clone(), line));
         }
     }
     let mut new_items = String::new();
-    for (n, solid) in unstyled.iter().enumerate() {
-        let item = style + 1 + n as u64;
+    for solid in &unstyled {
+        let item = next;
+        next += 1;
         added.push_str(&format!("#{item}=STYLED_ITEM('',(#{style}),#{solid});\n"));
         new_items.push_str(&format!("#{item},"));
     }
@@ -4496,6 +4580,58 @@ mod refusal_tests {
         )
     }
 
+    /// [`styled_step`] with the face that it colors, listed as Fusion writes a STEP file.
+    fn faced_step(name: &str) -> String {
+        format!(
+            "{}#8=ADVANCED_FACE('',(),#9,.T.);\nENDSEC;\n",
+            styled_step(name)
+        )
+    }
+
+    fn painted_part_of(opacity: Option<f64>, text: String) -> Value {
+        let mut part = painted_part(opacity);
+        part["stored"]["step_bodies"] = json!([{"name":"Body1","step_text":text}]);
+        part
+    }
+
+    #[test]
+    fn a_see_through_stored_shape_keeps_the_colors_of_its_faces() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let part = painted_part_of(Some(0.3), faced_step("Body1"));
+        let emitted = emit_with(&part, &forced).unwrap();
+        // An assigned appearance would replace the face's color.
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        let text = &emitted.sidecars[0].text;
+        // Records 9 to 17 are the color and see-through style of the solid, 18 to 25 that of
+        // the face, under the face's own color record.
+        assert!(text.contains("#2=STYLED_ITEM('',(#17),#1);"));
+        assert!(text.contains("#7=OVER_RIDING_STYLED_ITEM('',(#25),#8,#2);"));
+        assert!(text.contains("#18=FILL_AREA_STYLE_COLOUR('',#6);"));
+        assert!(text.contains("#13=SURFACE_STYLE_TRANSPARENT(0.700000000000000);"));
+        assert!(text.contains("#21=SURFACE_STYLE_TRANSPARENT(0.700000000000000);"));
+        assert!(text
+            .contains("#14=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#9,(#13));"));
+        assert!(text.contains("#15=SURFACE_SIDE_STYLE('',(#12,#14));"));
+        assert_eq!(step_color(text), Some([40, 80, 120]));
+        // An opaque one needs nothing: its STEP text already has that color.
+        let part = painted_part_of(None, faced_step("Body1"));
+        let emitted = emit_with(&part, &forced).unwrap();
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        assert!(!emitted.sidecars[0].text.contains("TRANSPARENT"));
+    }
+
+    #[test]
+    fn an_opaque_stored_shape_keeps_overriding_face_colors_under_another_color() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let mut part = painted_part_of(None, faced_step("Body1"));
+        part["bodies"][0]["color"] = json!([10, 10, 10]);
+        let emitted = emit_with(&part, &forced).unwrap();
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        let text = &emitted.sidecars[0].text;
+        assert_eq!(step_color(text), Some([10, 10, 10]));
+        assert!(text.contains("#7=OVER_RIDING_STYLED_ITEM('',(#6),#8,#2);"));
+    }
+
     fn appearances(commands: &[Value]) -> Vec<Value> {
         commands
             .iter()
@@ -4575,7 +4711,7 @@ mod refusal_tests {
         let text = "#1=MANIFOLD_SOLID_BREP('a',#9);\n#2=ADVANCED_FACE('',(),#9,.T.);\n\
                     #3=STYLED_ITEM('',(#4),#1);\n#4=COLOUR_RGB('',0.5,0.5,0.5);\n\
                     #5=STYLED_ITEM('',(#6),#2);\n#6=COLOUR_RGB('',1.,0.,0.);\nENDSEC;\n";
-        let painted = recolor_solids(text, [10, 20, 30]).unwrap();
+        let painted = recolor_solids(text, [10, 20, 30], None).unwrap();
         assert_eq!(step_color(&painted), Some([10, 20, 30]));
         assert!(painted.contains("#5=STYLED_ITEM('',(#6),#2);"));
         assert!(painted.ends_with("ENDSEC;\n"));
@@ -4584,11 +4720,11 @@ mod refusal_tests {
             "ENDSEC;",
             "#8=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#5),#9);\nENDSEC;",
         );
-        let painted = recolor_solids(&bare, [10, 20, 30]).unwrap();
+        let painted = recolor_solids(&bare, [10, 20, 30], None).unwrap();
         assert_eq!(step_color(&painted), Some([10, 20, 30]));
         assert!(painted.contains("REPRESENTATION('',(#16,#5),#9);"));
         // Without colored faces, the assigned appearance does it.
-        assert_eq!(recolor_solids(&styled_step("a"), [10, 20, 30]), None);
+        assert_eq!(recolor_solids(&styled_step("a"), [10, 20, 30], None), None);
     }
 
     #[test]

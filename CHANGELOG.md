@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the colors of single faces on a body that comes over as a finished shape. This holds for a see-through body too, and for one that gets another color than its STEP file states. They were replaced by one color for the whole body.
 - The exporter now needs SolidCraft 0.62 or newer. SolidCraft 0.61 ignores which piece of a split body keeps the name.
 - Keep only the refused part of an assembly as a finished shape when other parts have the same name. Until now the exporter couldn't tell which part SolidCraft had stopped at, so the whole design wasn't built.
 - Export the color and transparency that an assembly gives a part linked from another design, such as a printed part that the assembly paints green. Until now only the linked design's own look was read, so such a part arrived in its material's gray.
