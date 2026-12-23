@@ -21,7 +21,10 @@ _CLEAR_PROPERTIES = ("transparent_", "solidglass_", "glazing_")
 _COLOR_PROPERTIES = ("generic_diffuse", "opaque_albedo", "metal_f0", "layered_diffuse",
                      "transparent_color", "glazing_transmittance_color",
                      "solidglass_transmittance_color")
+# The faces read for each placement of a body before all of them are.
 _FACES_READ = 60
+# One face in this many may look different and the others still speak for the body.
+_ODD_FACES = 10
 _PLACEMENTS_READ = 8
 _NESTING_READ = 20
 
@@ -121,15 +124,41 @@ def _appearance_color(appearance, known):
     return color
 
 
-def _faces_look(body):
-    """The appearance on the body's faces when those read agree, and whether that was all of
-    them."""
+def _look_name(look):
+    return None if look is None else str(_get(look, "name"))
+
+
+def _faces_look(body, known):
+    """The appearance that all or nearly all faces of the body have, and True. Else False, with the
+    appearance of the faces sampled when those agree, which still says how see-through they are.
+
+    Every face is read once for bodies that look alike in their first faces and as a whole, so
+    that placements don't repeat it. `known` caches that."""
     faces = _as_placed(_get(body, "faces"))
-    looks = [_get(face, "appearance") for face in faces[:_FACES_READ]]
-    if looks and all(look is not None for look in looks):
-        if len({str(_get(look, "name")) for look in looks}) == 1:
-            return looks[0], len(faces) <= _FACES_READ
-    return None, False
+    sample = [_get(face, "appearance") for face in faces[:_FACES_READ]]
+    names = [_look_name(look) for look in sample]
+    key = (_look_name(_get(body, "appearance")), len(faces), tuple(names))
+    if len(faces) > _FACES_READ and key in known:
+        return known[key]
+    need = len(faces) - len(faces) // _ODD_FACES
+    counts, looks, most = Counter(), {}, 0
+    for index, face in enumerate(faces):
+        if most + len(faces) - index < need:
+            break  # no appearance can have enough faces any more
+        look = sample[index] if index < len(sample) else _get(face, "appearance")
+        name = _look_name(look)
+        if name is not None:
+            looks.setdefault(name, look)
+            counts[name] += 1
+            most = max(most, counts[name])
+    if faces and most >= need:
+        result = looks[counts.most_common(1)[0][0]], True
+    elif names and None not in names and len(set(names)) == 1:
+        result = sample[0], False
+    else:
+        result = None, False
+    known[key] = result
+    return result
 
 
 def _overrides(occurrence):
@@ -144,7 +173,7 @@ def _overrides(occurrence):
 def _shown_color(body, view, occurrence, component, faces, known):
     """The color Fusion shows `view` with: `body` itself, or as the placement `occurrence` has it.
 
-    Faces that all agree come first (only when all of them were read), then the body in the context
+    What all or nearly all faces have comes first, then the body in the context
     of its placement, the placement, the component, the body, and the material. One that only shows
     the material's appearance again doesn't override anything, so the next one is asked."""
     material = _get(_get(body, "material"), "appearance")
@@ -167,9 +196,13 @@ def _shown_color(body, view, occurrence, component, faces, known):
 
 def colored_faces(body):
     """Whether some faces of the body have an appearance of their own. The model has one color for a body."""
-    names = {str(_get(look, "name")) for face in _list(_get(body, "faces"))[:_FACES_READ]
-             for look in [_get(face, "appearance")] if look is not None}
-    return len(names) > 1
+    first = None
+    for face in _list(_get(body, "faces")):
+        name = _look_name(_get(face, "appearance"))
+        first = first or name
+        if name not in (None, first):
+            return True
+    return False
 
 
 def _display_opacity(body, component):
@@ -210,8 +243,10 @@ def body_look(body, component, opacities, colors, placements=None):
     appearance. `placements` are the component's occurrences in the exported assembly.
 
     A part has one color for all its placements, so the most frequent one wins."""
+    known = {}
+
     def shown(view, occurrence):
-        faces = _faces_look(view)
+        faces = _faces_look(view, known)
         look = faces[0] if faces[0] is not None else _get(view, "appearance")
         value = _appearance_opacity(look, opacities) * _display_opacity(view, component)
         opacity = 1.0 if value > 0.999 else round(max(value, MIN_OPACITY), 3)
