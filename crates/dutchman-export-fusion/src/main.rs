@@ -3,6 +3,7 @@
 //! Subcommands: `info`, `install-addin`, `open-docs`, `emit`, `validate`, `complete`.
 
 mod edge_bodies;
+mod imports;
 mod install;
 mod surfaces;
 mod validate;
@@ -55,7 +56,8 @@ enum Cmd {
         /// comma in it has to be given as its key.
         #[arg(long, value_name = "PART", value_delimiter = ',')]
         stored: Vec<String>,
-        /// Leave out stored surface bodies that this solidcraft-cli can't read.
+        /// Leave out stored surface bodies that this solidcraft-cli can't read, and let it read the
+        /// other stored shapes several at a time, so that the build after this finds them ready.
         #[arg(long)]
         solidcraft_cli: Option<PathBuf>,
     },
@@ -122,6 +124,10 @@ fn run_emit(
     }
     let mut emitted = solidcraft_emit::emit_with(&model, &forced)?;
     write_script(&mut emitted, output)?;
+    if cli.is_some() {
+        let folder = output.parent().unwrap_or_else(|| Path::new(""));
+        imports::read_ahead(&emitted.script, folder, &validate::find_cli(cli));
+    }
     save_notes(model_path, &mut model, &emitted)
 }
 

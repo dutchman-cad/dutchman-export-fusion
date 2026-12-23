@@ -203,6 +203,72 @@ printf '{"bodies":[{"name":"Seed","volume_mm3":%s,"area_mm2":600.0,"center_of_ma
     assert!(dir.path().join("part.json.base-0-0.step").is_file());
 }
 
+/// A stand-in `solidcraft-cli` that notes what it was asked to read.
+#[cfg(unix)]
+#[test]
+fn stored_shapes_are_read_ahead_and_the_script_stays_the_same() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut model: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("tests/models/base_step.json")).unwrap(),
+    )
+    .unwrap();
+    // Three shapes, each large enough for a run of its own.
+    let seed = model["timeline"][0]["step_bodies"][0].clone();
+    let shapes: Vec<Value> = ["One", "Two", "Three"]
+        .iter()
+        .map(|name| {
+            let text = seed["step_text"].as_str().unwrap();
+            let text = text.replace(
+                "MANIFOLD_SOLID_BREP('Seed',",
+                &format!("MANIFOLD_SOLID_BREP('{name}',"),
+            );
+            serde_json::json!({"name": name, "step_text": text + &" ".repeat(900_000)})
+        })
+        .collect();
+    model["timeline"][0]["step_bodies"] = Value::from(shapes);
+    let model_path = dir.path().join("model.json");
+    std::fs::write(&model_path, model.to_string()).unwrap();
+    let cli = dir.path().join("fake-cli");
+    std::fs::write(
+        &cli,
+        "#!/bin/sh\necho \"$1 $(grep -o 'base-0-[0-9].step' \"$2\")\" >> asked.txt\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let emit = |script: &str, ahead: bool| {
+        let mut command = bin();
+        command
+            .arg("emit")
+            .arg(&model_path)
+            .arg("-o")
+            .arg(dir.path().join(script));
+        if ahead {
+            command.arg("--solidcraft-cli").arg(&cli);
+        }
+        // A run that fails is left to the build to report.
+        assert!(command.output().unwrap().status.success());
+        std::fs::read_to_string(dir.path().join(script)).unwrap()
+    };
+    let plain = emit("a.json", false);
+    assert!(!dir.path().join("asked.txt").exists());
+    assert_eq!(emit("b.json", true).replace("b.json.", "a.json."), plain);
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    if cores >= 4 {
+        let asked = std::fs::read_to_string(dir.path().join("asked.txt")).unwrap();
+        let mut asked: Vec<&str> = asked.lines().collect();
+        asked.sort_unstable();
+        assert_eq!(
+            asked,
+            [
+                "run base-0-0.step",
+                "run base-0-1.step",
+                "run base-0-2.step"
+            ]
+        );
+    }
+}
+
 /// Real Fusion exports in `tests/release`. The rebuild check before each release reads the
 /// same folder. Needs SolidCraft: set SOLIDCRAFT_CLI to a solidcraft-cli binary.
 #[test]

@@ -365,6 +365,8 @@ pub fn run(model: &Path, script: &Path, cli: Option<&Path>) -> Result<Report, St
     let model_json: Value = serde_json::from_str(&model_text)
         .map_err(|e| format!("{} is not valid JSON: {e}", model.display()))?;
     let cli = find_cli(cli);
+    let folder = script.parent().unwrap_or_else(|| Path::new(""));
+    crate::imports::read_ahead(&read_script(script), folder, &cli);
     // SolidCraft reads a script's stored-geometry STEP files relative to its
     // working folder, so run it from the script's folder.
     let mut command = Command::new(&cli);
