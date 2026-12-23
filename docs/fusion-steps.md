@@ -84,6 +84,13 @@ The exporter needs SolidCraft 0.62 or newer.
 | As-built Joint (`AsBuiltJoint`) | See [Joints](#joints). | | |
 | Constraints between components (`AssemblyConstraintSet`) | Never. SolidCraft has nothing exact for them. The parts stay where they stand. | Always. | |
 
+When a step has lost one of its sketch profiles, Fusion still shows the shape it made and marks the
+step with a warning. The step is refused with Fusion's message, and the part is kept as finished
+shape up to there. An extrude with straight sides is recognized by its side faces, in any language.
+For a revolve, sweep, loft, or drafted or thin extrude, only Fusion's message says so, and it's
+understood only when Fusion is set to English. In another language, such a step comes over with the
+profiles that are left, so repair steps with a warning before you export.
+
 ## Joints
 
 Rigid, revolute, slider, cylindrical, pin-slot, planar, and ball joints come over as joints, with

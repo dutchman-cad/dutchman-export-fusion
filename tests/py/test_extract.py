@@ -872,6 +872,32 @@ def test_an_extrude_that_lost_one_of_its_profiles_is_not_exported_with_the_rest(
         assert 'Fusion marks it with a warning: "Profile 2 missing' in entry["reason"]
 
 
+def _side(kind, **shape):
+    return NS(geometry=obj(kind, **{k: v if k == "radius" else NS(x=v[0], y=v[1], z=v[2]) for k, v in shape.items()}))
+
+
+@pytest.mark.parametrize("extra,health,kept", [
+    ([], 1, True),  # a warning about something else: every side stands on a named line
+    ([_side("Cylinder", origin=(1, 1, 0), axis=(0, 0, 1), radius=.2)], 1, False),
+    ([_side("Plane", origin=(.5, 0, 0), normal=(1, 0, 0))], 1, False),
+    ([_side("Cylinder", origin=(1, 1, 0), axis=(1, 0, 0), radius=.2)], 1, True),  # not along the extrude
+    ([_side("Cylinder", origin=(1, 1, 0), axis=(0, 0, 1), radius=.2)], 0, True),  # a healthy step isn't checked
+])
+def test_an_extrude_with_a_side_on_no_named_curve_lost_a_profile_in_any_language(extra, health, kept):
+    design, sketch = box_design()
+    step = design.timeline.item(1)
+    step.healthState, step.errorOrWarningMessage = health, "Profil 2 fehlt<br/>Die Profilreferenz ging verloren"
+    sides = []
+    for line in sketch.sketchCurves.sketchLines:
+        a, b = line.startSketchPoint.geometry, line.endSketchPoint.geometry
+        sides.append(_side("Plane", origin=(a.x, a.y, a.z), normal=(b.y - a.y, a.x - b.x, 0)))
+    step.entity.sideFaces = sides + extra
+    entry = extract_design(fakes.fake_app(), design)["timeline"][1]
+    assert entry["kind"] == ("extrude" if kept else "unsupported"), entry
+    if not kept:
+        assert "one of its profiles is gone" in entry["reason"] and "Profil 2 fehlt" in entry["reason"]
+
+
 def test_revolve_two_sides_angle_extent_definition():
     design, sketch = box_design()
     design.timeline.item(1).entity = obj("RevolveFeature", operation=3,

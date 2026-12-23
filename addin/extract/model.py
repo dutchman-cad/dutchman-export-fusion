@@ -100,17 +100,28 @@ def _fusion_problem(tobj):
     return "Fusion marks it with " + ("an error" if state == 2 else "a warning") + (f': "{said}"' if said else "")
 
 
-def _lost_profiles(timeline, marker):
-    """What Fusion says about each step before the marker that lost one of its profiles, by its
-    place in the timeline. Such a step still shows the shape the profile gave, from Fusion's cache,
-    but names only the profiles that are left. Asked before the marker moves, because Fusion states
-    a step's health only where it is computed."""
-    lost = {}
-    for i in range(min(timeline.count, marker)):
-        said = _fusion_problem(timeline.item(i))
-        if re.search(r"\bprofile\b[^.]*\b(missing|lost)\b", said, re.IGNORECASE):
-            lost[i] = said
-    return lost
+def _troubles(timeline, marker):
+    """What Fusion says about each step before the marker that it marks with a warning or an error,
+    by its place in the timeline. Asked before the marker moves, because Fusion states a step's
+    health only where it is computed."""
+    said = {i: _fusion_problem(timeline.item(i)) for i in range(min(timeline.count, marker))}
+    return {i: words for i, words in said.items() if words}
+
+
+def _says_profile_lost(said):
+    """Whether Fusion's words say that a step lost one of its profiles. Such a step still shows the
+    shape the profile gave, from Fusion's cache, but names only the profiles that are left.
+
+    Fusion writes its words in the user's language and gives no code beside them, so this only
+    knows English. In any language, `features.side_without_curve` finds an extrude with straight
+    sides that lost a profile. A revolve, sweep, loft, or drafted or thin extrude has no such sign:
+    outside English it is exported with the profiles that are left."""
+    return re.search(r"\bprofile\b[^.]*\b(missing|lost)\b", said, re.IGNORECASE) is not None
+
+
+def _lost_profile(said):
+    return features.Unsupported("one of its profiles is gone, and Fusion shows what it made from its cache; "
+                                f"{said}. Repair it in Fusion and export again to keep this step")
 
 
 def _unsupported(tid, name, suppressed, fusion_type):
@@ -211,7 +222,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
     rolled_back = 0
     starts = ctx.starts = StartShapes(design, ctx, tl, lambda obj, before: _roll(tl, obj, before, marker), read_only)
     refused = False  # the part is kept as finished shape, so it needs no starting shapes
-    lost_profiles = _lost_profiles(tl, marker)
+    troubles = _troubles(tl, marker)
 
     def refuse(tobj, entry):
         """Add a step that can't be exported. The steps after it go on from the shape it leaves."""
@@ -338,10 +349,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         entity = native(tobj.entity)
                 try:
                     entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
-                    if i in lost_profiles and not suppressed and ftype in _TAKES_PROFILES:
-                        raise features.Unsupported("one of its profiles is gone, and Fusion shows what it made from "
-                                                   f"its cache; {lost_profiles[i]}. Repair it in Fusion and export "
-                                                   "again to keep this step")
+                    trouble = None if suppressed or ftype not in _TAKES_PROFILES else troubles.get(i)
+                    if trouble and _says_profile_lost(trouble):
+                        raise _lost_profile(trouble)
                     if not suppressed:
                         features.check_copied_sketches(entity, _named_sketches(entry), ctx, suppressed)
                     if not suppressed:  # again below, for names that only the result shows
@@ -526,6 +536,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     raise features.Unsupported(f"it repeats {split[0]}, a symmetric pattern that is exported in two halves")
                 if entry.get("kind") == "split" and not suppressed and "result_bodies" not in entry:
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
+                # A step shared between parts may have its faces in another component than its sketch.
+                if (ftype == "ExtrudeFeature" and i in troubles and not suppressed and not read_only
+                        and share is None and ctx.home is None):
+                    row = next(iter(entry.get("_path_sketches", [])), None) or ctx.sketch_entries.get(entry.get("sketch"))
+                    if row and features.side_without_curve(finished("the faces it made"), entry, row):
+                        raise _lost_profile(troubles[i])
                 more_steps = entry.pop("_more_steps", [])
                 if not suppressed:
                     for row in (entry, *more_steps, *others):

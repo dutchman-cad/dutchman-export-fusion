@@ -1424,6 +1424,47 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     }
 
 
+def side_without_curve(feature, entry, sketch):
+    """Whether a side face of the finished extrude stands on none of the profile curves the step
+    names: a flat face on no line, or a cylinder on no circle or arc. A profile that is gone from
+    the design leaves such faces in Fusion's cached result. Only straight sides are told apart, and
+    a face of any other kind says nothing. The sketch row and the faces are in one component."""
+    if entry.get("kind") != "extrude" or entry.get("thin") or entry.get("taper_deg") or entry.get("taper2_deg"):
+        return False
+    plane = sketch["plane"]
+    x, y = plane["x_dir"], plane["y_dir"]
+    normal = geometry.normalize([x[1]*y[2] - x[2]*y[1], x[2]*y[0] - x[0]*y[2], x[0]*y[1] - x[1]*y[0]])
+
+    def flat(point):
+        away = _sub(units.point3_mm(point), plane["origin"])
+        return geometry.dot(away, x), geometry.dot(away, y)
+
+    named = {curve for profile in entry["profiles"] for loop in profile["loops"] for curve in loop["curves"]}
+    lines = [row for row in sketch["lines"] if row["id"] in named]
+    rounds = [row for row in (*sketch["arcs"], *sketch["circles"]) if row["id"] in named]
+    for face in items(getattr(feature, "sideFaces", None)):
+        shape = getattr(face, "geometry", None)
+        kind = type_name(shape)
+        if kind == "Cylinder":
+            if abs(abs(geometry.dot(geometry.normalize(units.vector3(shape.axis)), normal)) - 1) > 1e-8:
+                continue
+            u, v = flat(shape.origin)
+            radius = units.cm_to_mm(shape.radius)
+            if not any(math.hypot(row["center"][0] - u, row["center"][1] - v) < 1e-3
+                       and abs(row["radius_mm"] - radius) < 1e-3 for row in rounds):
+                return True
+        elif kind == "Plane":
+            across = geometry.normalize(units.vector3(shape.normal))
+            if abs(geometry.dot(across, normal)) > 1e-8:
+                continue
+            u, v = flat(shape.origin)
+            du, dv = geometry.dot(across, x), geometry.dot(across, y)
+            if not any(all(abs((end[0] - u) * du + (end[1] - v) * dv) < 1e-3 for end in (row["start"], row["end"]))
+                       for row in lines):
+                return True
+    return False
+
+
 def _plain_frame(profile):
     """The profile plane's origin in mm and its unit normal, as numbers that outlive a timeline move."""
     origin, _x, _y, normal = _profile_frame(profile)
