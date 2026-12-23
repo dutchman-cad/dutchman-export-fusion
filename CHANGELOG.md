@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Export a circular pattern when the faces of its instances prove it and their transforms don't. When neither does, the warning now gives the expected and read places of up to three instances.
+- Export a circular pattern when the faces of its instances prove it and their transforms don't. When neither does, the warning now shows where up to three instances were expected. It also shows where Fusion put them.
 - Export a boundary fill when a cell's center of mass isn't found inside it but the middle of its box is. When neither is, the warning now gives the numbers.
 - Export a cosmetic tapped hole when Fusion doesn't say whether its thread is modeled and the hole's faces are all flat, round, or conical.
 - Export a new-body extrude of several regions as one step for each region, so that each body has its name. A paste of those bodies no longer stays as stored shape.
