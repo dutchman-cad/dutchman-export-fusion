@@ -2450,33 +2450,39 @@ def settle_copied_bodies(feature, entry, ctx):
 
 def extract_delete_faces(feature, tid, name, suppressed, ctx):
     # The timeline reader rolls before this feature, where deleted faces still exist.
+    said = None  # what Fusion raised for a selection, to tell an empty step from an unreadable one
     try:
         faces = []
         for key in ("deletedFaces", "faces", "inputFaces", "inputEntities"):
             try:
                 selection = getattr(feature, key)
-            except Exception:
+            except AttributeError:
+                continue
+            except Exception as exc:
+                said = said or str(exc)
                 continue
             if selection is not None:
                 faces = items(selection)
                 if faces:
                     break
         if not 1 <= len(faces) <= 4096:
-            raise ValueError("invalid selection count")
+            raise ValueError(f"Fusion gives {len(faces)} deleted faces" if faces or not said
+                             else f"Fusion raised: {said}")
         points = []
         for face in faces:
             face = native(face)
             if type_name(face) != "BRepFace":
-                raise ValueError("not a face")
+                raise ValueError(f"a deleted entity is a {type_name(face) or 'thing without a type'}, not a face")
             point = face.pointOnFace
             if not all(hasattr(point, axis) for axis in ("x", "y", "z")):
-                raise ValueError("incomplete point")
+                raise ValueError("a deleted face has no complete point")
             pick = units.point3_mm(point)
             if not all(math.isfinite(v) and abs(v) < 1e9 for v in pick):
-                raise ValueError("invalid point")
+                raise ValueError("a deleted face's point is out of range")
             points.append(pick)
-    except Exception:
-        raise Unsupported("DeleteFaceFeature: deleted faces unavailable in the input state") from None
+    except Exception as exc:
+        why = ("a linked design's timeline isn't rolled" if getattr(ctx, "read_only", False) else str(exc))
+        raise Unsupported(f"DeleteFaceFeature: deleted faces unavailable in the input state ({why})") from None
     heal = None
     for key in ("isHealing", "heal", "isHeal"):
         try:

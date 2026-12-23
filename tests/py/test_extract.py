@@ -3855,3 +3855,25 @@ def test_extrude_starts_at_a_face_of_another_component():
                                                      offset=fakes.param(0.5))
     entry = extract_design(fakes.fake_app(), design)["timeline"][1]
     assert entry["start_offset_mm"] == pytest.approx(45)
+
+
+@pytest.mark.parametrize("read_only,selection,why", [
+    (False, [], "Fusion gives 0 deleted faces"),
+    (False, [obj("BRepEdge")], "a deleted entity is a BRepEdge, not a face"),
+    (False, RuntimeError("3 : Didn't roll editing feature back."), "Fusion raised: 3 : Didn't roll"),
+    (True, RuntimeError("3 : Didn't roll editing feature back."), "linked design's timeline isn't rolled"),
+])
+def test_delete_faces_refusal_says_what_was_read(read_only, selection, why):
+    from extract.features import extract_delete_faces, Unsupported
+
+    class Delete:
+        @property
+        def deletedFaces(self):
+            if isinstance(selection, Exception):
+                raise selection
+            return selection
+
+    ctx = Context()
+    ctx.read_only = read_only
+    with pytest.raises(Unsupported, match="unavailable in the input state.*" + why):
+        extract_delete_faces(Delete(), "t1", "Delete", False, ctx)
