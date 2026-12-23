@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 
 import pytest
 
@@ -3744,3 +3745,113 @@ def test_colors_never_stop_an_export(monkeypatch):
     design = NS(rootComponent=NS(occurrences=NS(addNewComponent=lambda _: holder)))
     assert features._colored_step_text(None, design, NS(copyToComponent=refuse), 'x') is None
     assert gone == [1]
+
+
+class _Occurrence:
+    """An occurrence whose placement can only be read with the marker just before the step."""
+
+    objectType = "adsk::fusion::Occurrence"
+
+    def __init__(self, design, name, component, rows, at):
+        self.design, self.name, self.component, self.rows, self.at = design, name, component, rows, at
+
+    @property
+    def transform2(self):
+        if self.design.timeline.markerPosition != self.at:
+            raise RuntimeError("the placement was read at the wrong timeline position")
+        cells = [float(v) for row in self.rows for v in row] + [0.0, 0.0, 0.0, 1.0]
+        return NS(asArray=lambda: cells)
+
+
+def _moved_by(x=0.0, y=0.0, z=0.0):
+    return [[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z]]
+
+
+def _two_components(target_rows=None, here_rows=None, extra_target=None, kind="BRepFace", normal=(0, 0, 1),
+                    point=(1, 1, 2), picked=False):
+    """The box's extrude in component Base, and a flat face of component Lid to end at (cm)."""
+    design, sketch = box_design()
+    root = NS(name="Root", bRepBodies=[])
+    base, lid = NS(name="Base"), NS(name="Lid")
+    document = fakes.component_document([root, base, lid])
+    document.rootComponent = root
+    sketch.parentComponent = base
+    body = NS(name="LidBody", parentComponent=lid)
+    plane = NS(origin=pt(*point), normal=pt(*normal))
+    if kind == "BRepVertex":
+        entity = obj(kind, geometry=pt(*point), body=body)
+    elif kind == "BRepFace":
+        entity = obj(kind, geometry=plane, body=body, pointOnFace=pt(*point),
+                     evaluator=NS(getNormalAtPoint=lambda p: (True, pt(*normal))))
+    else:
+        entity = obj(kind, geometry=plane, component=lid)
+    occurrences = [_Occurrence(design, "Base:1", base, here_rows or _moved_by(), 1),
+                   _Occurrence(design, "Lid:1", lid, target_rows or _moved_by(z=3), 1)]
+    if extra_target:
+        occurrences.append(_Occurrence(design, "Lid:2", lid, extra_target, 1))
+    root.allOccurrences = occurrences
+    if picked:
+        entity = obj(kind, assemblyContext=occurrences[-1], nativeObject=entity)
+    return design, entity
+
+
+def _to_entity(design, entity, offset=0.0):
+    design.timeline.item(1).entity.extentDefinition = obj(
+        "ToEntityExtentDefinition", entity=entity, offset=fakes.param(offset))
+    return extract_design(fakes.fake_app(), design)["timeline"][1]
+
+
+@pytest.mark.parametrize("kind", ["BRepFace", "ConstructionPlane"])
+@pytest.mark.parametrize("offset", [0.0, 0.5])
+def test_extrude_ends_at_a_plane_of_another_component(kind, offset):
+    design, entity = _two_components(here_rows=_moved_by(z=1), kind=kind)
+    entry = _to_entity(design, entity, offset)
+    # The plane is at z = 2 cm in Lid, Lid stands at 3 cm, and Base at 1 cm.
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(40 + offset * 10),
+                               "direction": "positive"}
+
+
+def test_extrude_to_another_component_follows_its_turn():
+    # Lid is turned a quarter about X, so its plane y = 2 cm is the plane z = 2 cm outside it.
+    turn = [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0]]
+    design, entity = _two_components(target_rows=turn, normal=(0, 1, 0), point=(1, 2, 1))
+    assert _to_entity(design, entity)["extent"]["distance_mm"] == pytest.approx(20)
+
+
+def test_extrude_to_the_picked_occurrence_of_another_component():
+    design, entity = _two_components(extra_target=_moved_by(z=-7), picked=True)
+    entry = _to_entity(design, entity)
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(50), "direction": "negative"}
+
+
+def test_extrude_ends_at_a_vertex_of_another_component():
+    design, entity = _two_components(kind="BRepVertex")
+    assert _to_entity(design, entity)["extent"]["point_mm"] == [10, 10, 50]
+
+
+@pytest.mark.parametrize("changes,reason", [
+    (dict(extra_target=_moved_by(z=9)), "component Lid has 2 matching occurrences"),
+    (dict(normal=(0, 1, 1)), r"another component \(Lid\) and isn't parallel to the sketch"),
+    (dict(target_rows=[[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 3]]), "placed as a mirror image"),
+])
+def test_unproven_plane_of_another_component_is_refused(changes, reason):
+    design, entity = _two_components(**changes)
+    entry = _to_entity(design, entity)
+    assert entry["kind"] == "unsupported"
+    assert re.search(reason, entry["reason"]), entry["reason"]
+
+
+def test_placements_of_a_linked_design_are_not_read():
+    from extract.features import _extrude_to_entity, Unsupported
+    design, entity = _two_components()
+    profile = design.timeline.item(1).entity._feature.profile
+    with pytest.raises(Unsupported, match="timeline isn't rolled"):
+        _extrude_to_entity(obj("ToEntityExtentDefinition", entity=entity), profile, 0, rolled=False)
+
+
+def test_extrude_starts_at_a_face_of_another_component():
+    design, entity = _two_components(here_rows=_moved_by(z=1))
+    design.timeline.item(1).entity.startExtent = obj("FromEntityStartDefinition", entity=entity,
+                                                     offset=fakes.param(0.5))
+    entry = extract_design(fakes.fake_app(), design)["timeline"][1]
+    assert entry["start_offset_mm"] == pytest.approx(45)

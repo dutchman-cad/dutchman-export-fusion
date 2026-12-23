@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Carry a flat face, construction plane, or vertex of another component into the extruded component's space for an extrude that starts or ends there. Its place was read as if both components stood at the same spot. The step is now refused, with the reason, when a placement is not certain.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
 - Give a body that is rebuilt from its steps the color it has in the design. It came over in SolidCraft's blue-gray.

@@ -130,7 +130,77 @@ def _face_extent(definition, target, profile, start_offset, direction):
         target, getattr(target, "body", None), profile, start_offset, direction))
 
 
-def _outward_offset(definition, profile, target, point, way):
+_IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+
+
+def _owner_component(entity):
+    """The component an entity belongs to, or None when it doesn't say."""
+    for path in (("body", "parentComponent"), ("parentSketch", "parentComponent"),
+                 ("parentComponent",), ("component",)):
+        value = entity
+        for member in path:
+            try:
+                value = getattr(value, member, None)
+            except RuntimeError:  # Fusion raises for a property the object does not offer
+                value = None
+        if value is not None:
+            return value
+    return None
+
+
+def _from_other_component(raw, profile, rolled, lead):
+    """(the placement that carries a selection into the profile's component, the selection's
+    component), or None when both are in one component or stand in the same place.
+
+    `raw` is the selection as the definition gives it: only then does it still say through which
+    occurrence it was picked. The placements are the occurrences' own at the marker, which is just
+    before the feature.
+    """
+    there, here = _owner_component(native(raw)), _owner_component(profile)
+    if there is None or here is None or there is here or component_key(there) == component_key(here):
+        return None
+    from .assembly import compose, matrix_mm, reflected
+    from .joints import inverse, occurrence_path
+    lead += ": it is in another component (" + str(getattr(there, "name", "unnamed")) + ")"
+
+    def refuse(why):
+        raise Unsupported(lead + " and " + why)
+    if not rolled:
+        refuse("a linked design's timeline isn't rolled, so the placements at this step can't be read")
+    try:
+        if component_key(there)[0] != component_key(here)[0]:
+            refuse("the two components belong to different designs")
+        root = here.parentDesign.rootComponent
+        occurrences = items(root.allOccurrences)
+        picked = getattr(raw, "assemblyContext", None)
+
+        def placement(component, context):
+            if component_key(component) == component_key(root):
+                return _IDENTITY
+            found = [o for o in occurrences if component_key(o.component) == component_key(component)]
+            if context is not None:
+                found = [o for o in found if occurrence_path(o) == occurrence_path(context)]
+            if len(found) != 1:
+                refuse(f"component {getattr(component, 'name', 'unnamed')} has {len(found)} matching "
+                       "occurrences, so no single placement is proven")
+            matrix = matrix_mm(found[0].transform2)
+            if reflected(matrix):
+                refuse(f"component {getattr(component, 'name', 'unnamed')} is placed as a mirror image")
+            return matrix
+        relative = compose(inverse(placement(here, None)), placement(there, picked))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        refuse("the occurrences' placements can't be read")
+    if all(abs(a - b) <= 1e-9 for a, b in zip(relative, _IDENTITY)):
+        return None
+    return relative, str(getattr(there, "name", "unnamed"))
+
+
+def _carried_point(relative, point):
+    """A point in mm moved by a row-major 3x4 placement in mm."""
+    return [sum(relative[r*4+k] * point[k] for k in range(3)) + relative[r*4+3] for r in range(3)]
+
+
+def _outward_offset(definition, profile, target, point, way, relative=None):
     """The definition's offset in mm along the extrude (`way` is 1 along the profile's normal, or -1).
 
     Fusion measures it outward from the target: along the normal of a face, or of a construction
@@ -148,7 +218,11 @@ def _outward_offset(definition, profile, target, point, way):
             raise Unsupported("to-entity offset: the target face's outside is unavailable")
     else:
         outward = target.geometry.normal
-    along = way * geometry.dot(units.vector3(outward), geometry.normalize(units.vector3(_profile_frame(profile)[3])))
+    outward = units.vector3(outward)
+    if relative:
+        from .joints import turned
+        outward = turned(relative, outward)
+    along = way * geometry.dot(outward, geometry.normalize(units.vector3(_profile_frame(profile)[3])))
     if abs(along) < 1e-9:
         raise Unsupported("to-entity offset: the target runs along the extrude")
     return offset if along > 0 else -offset
@@ -168,12 +242,13 @@ def _body_extent(definition, body, profile, start_offset, direction):
     return _object_extent(definition, profile, *_target_hit(body, body, profile, start_offset, direction))
 
 
-def _extrude_to_entity(definition, profile, start_offset, direction=None):
+def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled=True):
     # Resolving entity can fail in Fusion's internal targets.size() validation.
-    target = None
+    target = raw = None
     for attribute in ("entity", "toEntity"):
         try:
-            target = native(getattr(definition, attribute, None))
+            raw = getattr(definition, attribute, None)
+            target = native(raw)
         except RuntimeError:
             continue
         if target is not None:
@@ -186,6 +261,9 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None):
         plane = getattr(target, "geometry", None)
         if type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin")):
             return _face_extent(definition, target, profile, start_offset, direction)
+        carried = _from_other_component(raw, profile, rolled, "to-entity extrude")
+        if carried:
+            return _carried_extent(definition, target, plane, profile, start_offset, *carried)
         if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
             if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
                 raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
@@ -212,6 +290,37 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None):
         return geometry.extrude_extent("one_side", distance)
     except RuntimeError:
         raise Unsupported("to-entity extrude: evaluated target geometry or offset is unavailable") from None
+
+
+def _carried_extent(definition, target, plane, profile, start_offset, relative, component):
+    """An extrude to a flat face, a construction plane, or a vertex of another component."""
+    lead = f"to-entity extrude: it is in another component ({component}) and "
+    if hasattr(plane, "normal") and hasattr(plane, "origin"):
+        distance = _carried_distance(profile, plane, relative, lead + "isn't parallel to the sketch")
+        distance -= start_offset
+        way = 1 if distance >= 0 else -1
+        distance += way * _outward_offset(definition, profile, target,
+                                          getattr(target, "pointOnFace", None), way, relative)
+        return geometry.extrude_extent("one_side", distance)
+    if type_name(target) != "BRepVertex" or not hasattr(plane, "x"):
+        raise Unsupported(lead + "only a flat face, a construction plane, or a vertex can be carried over")
+    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+        raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
+    return {"type": "to_entity", "point_mm": _carried_point(relative, units.point3_mm(plane)),
+            "extend_to_face": bool(getattr(definition, "isExtended", False))}
+
+
+def _carried_distance(profile, plane, relative, not_parallel):
+    """How far along the profile's normal another component's plane lies, in mm."""
+    from .joints import turned
+    origin, _x, _y, normal = _profile_frame(profile)
+    n = geometry.normalize(units.vector3(normal))
+    pn = geometry.normalize(turned(relative, units.vector3(plane.normal)))
+    if abs(abs(geometry.dot(n, pn)) - 1.0) > 1e-8:
+        raise Unsupported(not_parallel)
+    point = _carried_point(relative, units.point3_mm(plane.origin))
+    distance = geometry.dot([a-b for a, b in zip(point, units.point3_mm(origin))], n)
+    return distance
 
 
 def _revolve_target_point(definition):
@@ -634,18 +743,28 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if type_name(start) == "OffsetStartDefinition":
         start_offset = units.cm_to_mm(param_value(start.offset))
     elif type_name(start) == "FromEntityStartDefinition":
-        start_target = native(getattr(start, "entity", None))
+        raw = getattr(start, "entity", None)
+        start_target = native(raw)
         plane = getattr(start_target, "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("from-entity start has no evaluated plane")
-        origin, _x, _y, normal = _profile_frame(profiles[0])
-        n = geometry.normalize(units.vector3(normal))
-        pn = geometry.normalize(units.vector3(plane.normal))
-        if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
-            raise Unsupported("from-entity start is not parallel to the sketch")
-        start_offset = geometry.dot([a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
+        relative = None
+        carried = _from_other_component(raw, profiles[0], not read_only, "from-entity start")
+        if carried:
+            relative, component = carried
+            start_offset = _carried_distance(
+                profiles[0], plane, relative,
+                f"from-entity start: it is in another component ({component}) and isn't parallel to the sketch")
+        else:
+            origin, _x, _y, normal = _profile_frame(profiles[0])
+            n = geometry.normalize(units.vector3(normal))
+            pn = geometry.normalize(units.vector3(plane.normal))
+            if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
+                raise Unsupported("from-entity start is not parallel to the sketch")
+            start_offset = geometry.dot(
+                [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
         start_offset += _outward_offset(start, profiles[0], start_target,
-                                        getattr(start_target, "pointOnFace", None), 1)
+                                        getattr(start_target, "pointOnFace", None), 1, relative)
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
@@ -665,7 +784,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                     distances.append(_dist_mm(definition))
                 else:
                     try:
-                        resolved = _extrude_to_entity(definition, profiles[0], start_offset)
+                        resolved = _extrude_to_entity(definition, profiles[0], start_offset, rolled=not read_only)
                     except Unsupported as exc:
                         raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
                                           + ": " + str(exc)) from None
@@ -690,7 +809,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            extent = _extrude_to_entity(defn, profiles[0], start_offset)
+            extent = _extrude_to_entity(defn, profiles[0], start_offset, rolled=not read_only)
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
