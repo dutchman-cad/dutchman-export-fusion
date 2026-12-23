@@ -5904,6 +5904,38 @@ def test_a_region_alone_with_its_outer_curves_states_no_pick_point():
     assert all("pick_point" not in profile for profile in step["profiles"])
 
 
+@pytest.mark.parametrize("stroked", [True, False])
+def test_a_spline_in_several_pieces_is_picked_by_a_point_or_listed_once(stroked):
+    # Another curve cuts the spline, and SolidCraft can count its pieces in another way than Fusion.
+    spline = obj("SketchFittedSpline", token="arch", isConstruction=False, geometry=fakes.nurbs(
+        isPeriodic=False, degree=2, knots=[0, 0, 0, 1, 1, 1], controlPoints=[pt(0, 0), pt(1, 2), pt(2, 0)],
+        isRational=False))
+    base = fakes.sketch_line((2, 0), (0, 0), "base")
+    sketch = fakes.fake_sketch("arch", lines=[base], circles=[_sketch_circle(1, .5, .2, "window")])
+    sketch.sketchCurves.sketchFittedSplines = [spline]
+    pieces = [(spline, [(0, 0), (.5, .75), (1, 1)]), (spline, [(1, 1), (1.5, .75), (2, 0)]),
+              (base, [(2, 0), (1, 0)]), (base, [(1, 0), (0, 0)])]
+    outer = [_stroked(*piece) if stroked else NS(sketchEntity=piece[0]) for piece in pieces]
+    window = sketch.sketchCurves.sketchCircles[0]
+    inner = [_stroked(window, _round(1, .5, .2)) if stroked else NS(sketchEntity=window)]
+    profile = obj("Profile", parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=outer),
+                                                               NS(isOuter=False, profileCurves=inner)])
+    sketch.profiles = [profile]
+    extrude = obj("ExtrudeFeature", profile=[profile], operation=3, hasTwoExtents=False,
+                  extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1.0)),
+                  taperAngle=fakes.param(0.0), bodies=[])
+    design = fakes.fake_design([fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Arch")])
+    step = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert step["kind"] == "extrude", step
+    region = step["profiles"][0]
+    assert ("pick_point" in region) == stroked
+    if stroked:
+        x, y = (value / 10 for value in region["pick_point"])
+        assert math.hypot(x - 1, y - .5) > .21 and 0 < y < 1
+    else:
+        assert region["loops"][0]["curves"] == ["s1", "l1", "l1"]
+
+
 @pytest.mark.parametrize("extra,picked", [(((0.5, 0), (1.5, 0)), True), (((2, 0), (3, 0)), False),
                                           (((0, 0.5), (2, 0.5)), False)])
 def test_a_region_beside_a_line_that_runs_along_its_side_is_picked_by_a_point(extra, picked):

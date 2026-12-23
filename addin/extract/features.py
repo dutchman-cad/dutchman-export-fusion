@@ -783,7 +783,9 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
     """State `pick_point` for each region that its curves don't name for certain: another region of
     its sketch has the same outer curves, or one of its curves lies along another line.
 
-    SolidCraft has to pick such a region by a point inside.
+    SolidCraft has to pick such a region by a point inside. The same goes for a region that lists a
+    spline or an ellipse once for each of its pieces: SolidCraft wants as many as it cuts the curve
+    into itself, which can differ. Without a point, such a curve is listed once.
     """
     try:
         outlines = [frozenset(_curve_id(piece, sketch, ctx) for loop in items(region.profileLoops)
@@ -792,20 +794,27 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
     except Exception:  # The regions of a sketch can't always be listed.
         outlines = []
     doubled = _doubled_lines(sketch, ctx)
+    entry = ctx.sketch_entries.get(ctx.resolve(ctx.sketch_ids, sketch) if sketch is not None else None, {})
+    plain = {row["id"] for kind in ("lines", "arcs", "circles") for row in entry.get(kind, [])}
     for profile, ref in zip(profiles, refs):
+        pieces = [cid for loop in ref["loops"] for cid in loop["curves"]]
+        cut = {cid for cid in pieces if entry and cid not in plain and pieces.count(cid) > 1}
         outer = frozenset(cid for loop in ref["loops"] if loop["outer"] for cid in loop["curves"])
-        if outlines.count(outer) < 2 and not any(
-                cid in doubled for loop in ref["loops"] for cid in loop["curves"]):
+        if outlines.count(outer) < 2 and not cut and doubled.isdisjoint(pieces):
             continue
         point = ref.get("point")
         if point is None:
             try:
                 inside = _interior_point(profile)
             except Exception:  # Curve evaluators are optional, as for the centroid above.
-                continue
+                inside = None
             point = inside and [units.cm_to_mm(value) for value in inside]
         if point:
             ref["pick_point"] = point
+            continue
+        for loop in ref["loops"] if cut else ():
+            curves = loop["curves"]
+            loop["curves"] = [cid for i, cid in enumerate(curves) if cid not in cut or cid not in curves[:i]]
 
 
 def _interior_point(profile):
