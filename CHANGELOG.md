@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Leave out the steps behind the timeline marker when an assembly is exported, and name them. A part could get steps that the design doesn't show.
 - Export the steps inside a closed timeline group. Fusion doesn't list them while the group is closed, so they were lost without a note. The export now opens the groups, reads the steps, and closes the groups again. It stops with the group's name when one can't be opened.
 - Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
 - Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain.

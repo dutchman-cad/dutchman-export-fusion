@@ -638,8 +638,8 @@ def test_timeline_ownership_exception_refuses_only_named_item(failure):
                 return self
             raise AttributeError(attr)
 
-    marker = design.timeline.markerPosition
     design.timeline._items.append(Broken())
+    marker = design.timeline.markerPosition = design.timeline.count
     model = extract_design(fakes.fake_app(), design)
     validate(model)
     assert model['assembly']['refusals'] == []

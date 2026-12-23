@@ -90,7 +90,14 @@ def extract_assembly(app, design, later=None):
     notes = []
     warnings = []
     timeline = timeline_of(design)
-    entries = [timeline.item(i) for i in range(timeline.count)]
+    # Steps behind the marker have no effect on what Fusion shows, so no part gets them. A part's own
+    # list of steps has other positions than the timeline, so it can't tell this itself.
+    marker = timeline.markerPosition
+    entries = [timeline.item(i) for i in range(min(marker, timeline.count))]
+    for index in range(marker, timeline.count):
+        entry = timeline.item(index)
+        if not getattr(entry, 'isGroup', False):
+            warnings.append(f"{root.name}/{entry.name}: rolled back past the timeline marker; not part of the design as shown")
     for entry in entries:
         refuse_collapsed(entry)
     # Component maps cross document boundaries; sketch and entity token maps in

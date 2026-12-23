@@ -66,3 +66,23 @@ def test_a_linked_design_keeps_the_steps_of_a_closed_group():
     model = extract_design(fakes.fake_app(), host)
     assert kinds(model["assembly"]["documents"]["c1"]) == ["sketch", "extrude"]
     assert linked.timeline.group.isCollapsed is True  # nothing of a linked design is changed
+
+
+def test_an_assembly_leaves_out_the_steps_behind_the_marker():
+    design, leaf = assembly_design()
+    later, _ = box_design()
+    entries = [design.timeline.item(i) for i in range(2)]
+    other = [later.timeline.item(i) for i in range(2)]
+    for index, entry in enumerate(other):
+        entry.name += " later"
+        entry.entity.parentComponent = leaf
+    # A step of the assembly itself stands first, so the part's own list is shorter than the timeline.
+    captured = [fakes.timeline_object(fakes.obj("Snapshot"), f"Position{i}") for i in range(3)]
+    design.timeline = fakes.Timeline([*captured, *entries, *other])
+    design.timeline.markerPosition = 5
+    model = extract_design(fakes.fake_app(), design)
+    assert [row["name"] for row in model["assembly"]["documents"]["c1"]["timeline"]] == ["Sketch1", "Extrude1"]
+    assert [note for note in model["warnings"] if "rolled back" in note] == [
+        "Root/Sketch1 later: rolled back past the timeline marker; not part of the design as shown",
+        "Root/Extrude1 later: rolled back past the timeline marker; not part of the design as shown"]
+    assert design.timeline.markerPosition == 5
