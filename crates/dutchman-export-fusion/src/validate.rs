@@ -279,6 +279,48 @@ pub fn drop_face_color(script: &mut Value, step: usize, problem: &str) -> Option
     ))
 }
 
+/// A cosmetic thread that SolidCraft doesn't take stops the script too, and says nothing about the
+/// shape: leave it out of every hole that has the same one. Gives what to say about it, or nothing
+/// when the step failed for another reason.
+pub fn drop_hole_thread(script: &mut Value, step: usize, problem: &str) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let failed = commands.get(step.checked_sub(1)?)?;
+    let key = |command: &Value| {
+        let params = &command["params"];
+        (command["command"] == "solid.hole" && params["thread"].is_string())
+            .then(|| (params["thread"].clone(), params["thread_class"].clone()))
+    };
+    let wanted = key(failed)?;
+    if !["thread", "tapped"]
+        .iter()
+        .any(|word| problem.contains(word))
+    {
+        return None;
+    }
+    let mut holes = Vec::new();
+    for command in commands.iter_mut() {
+        if key(command).as_ref() != Some(&wanted) {
+            continue;
+        }
+        holes.push(
+            command["params"]["name"]
+                .as_str()
+                .unwrap_or("a hole")
+                .to_string(),
+        );
+        if let Some(params) = command["params"].as_object_mut() {
+            for name in ["thread", "thread_class", "hand"] {
+                params.remove(name);
+            }
+        }
+    }
+    Some(format!(
+        "{}: the cosmetic thread {} couldn't be kept; the hole has the diameter Fusion cut: {problem}",
+        holes.join(", "),
+        wanted.0.as_str().unwrap_or("")
+    ))
+}
+
 fn add_once(names: &mut Vec<String>, name: &str) {
     if !names.iter().any(|n| n == name) {
         names.push(name.to_string());
@@ -901,6 +943,34 @@ mod tests {
         let note = drop_face_color(&mut script, 2, "no face there").unwrap();
         assert!(note.starts_with("Body1: ") && note.ends_with("no face there"));
         assert_eq!(script, json!({"commands": [color]}));
+    }
+
+    #[test]
+    fn a_thread_that_solidcraft_refuses_is_left_out_of_the_holes_that_have_it() {
+        let hole = |name: &str, thread: &str| {
+            json!({"command": "solid.hole", "params": {"name": name, "diameter": 5, "thread": thread,
+                "thread_class": "6H", "hand": "left"}})
+        };
+        let plain =
+            |name: &str| json!({"command": "solid.hole", "params": {"name": name, "diameter": 5}});
+        let given = [
+            hole("A", "M6x1"),
+            hole("B", "M8x1.25"),
+            hole("C", "M6x1"),
+            plain("D"),
+        ];
+        let mut script = json!({"commands": given});
+        assert_eq!(drop_hole_thread(&mut script, 1, "not on a face"), None);
+        assert_eq!(drop_hole_thread(&mut script, 4, "unknown thread"), None);
+        let note = drop_hole_thread(&mut script, 1, "unknown thread").unwrap();
+        assert!(
+            note.starts_with("A, C: ") && note.contains("M6x1"),
+            "{note}"
+        );
+        assert_eq!(
+            script,
+            json!({"commands": [plain("A"), given[1], plain("C"), plain("D")]})
+        );
     }
 
     #[test]
