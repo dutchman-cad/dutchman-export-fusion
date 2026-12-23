@@ -2106,10 +2106,16 @@ def _split_plane(tool):
 
 def extract_split(feature, tid, name, suppressed, ctx):
     origin, normal = _split_plane(native(getattr(feature, "splittingTool", None)))
-    body = getattr(feature, "splitBody", None)
-    if body is None:
-        bodies = items(getattr(feature, "bodies", None))
-        body = bodies[0] if bodies else None
+    try:
+        # Fusion gives the bodies it splits as a collection, and only just before the step.
+        bodies = items(getattr(feature, "splitBodies", None)) or items(getattr(feature, "splitBody", None))
+    except RuntimeError:
+        bodies = []
+    if len(bodies) > 1:
+        raise Unsupported(f"split of {len(bodies)} bodies at once ({', '.join(str(body.name) for body in bodies)}): "
+                          "only a split of one body can be exported")
+    # At the end of a linked design only the pieces are left; the first one keeps the body's name.
+    body = next(iter(bodies or items(getattr(feature, "bodies", None))), None)
     if body is None:
         raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the body")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,

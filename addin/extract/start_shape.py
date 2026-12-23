@@ -31,7 +31,7 @@ _PICKS = {
     "draft": ("inputFaces",), "scale": ("inputEntities",), "split_face": ("facesToSplit",), "emboss": ("inputFaces",), "sheet_hem": ("edges",),
     "mirror": ("inputEntities",), "rectangular_pattern": ("inputEntities",),
     "circular_pattern": ("inputEntities",), "move": ("inputEntities",),
-    "remove": ("bodies", "entity"), "split": ("splitBody", "bodies"), "hole": ("participantBodies",),
+    "remove": ("bodies", "entity"), "split": ("splitBodies", "splitBody", "bodies"), "hole": ("participantBodies",),
 }
 
 
