@@ -4,6 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Leave a line that's too short to mean anything out of the exported sketch, with a note, when both of its ends are on one point and no region or step uses it, or when it's shorter than SolidCraft can draw. The design in Fusion isn't changed.
+- Name each sketch curve that isn't written, with the reason. A curve that no step used could be left out without a word.
+- Refuse a step when Fusion's list of curves for a sketch region is incomplete, instead of exporting it that way without a warning. The curves have to close and enclose the area that Fusion states, and the warning names the sketch and the size of the gap. Where curves run along one another, the one under each part of the outline is now listed.
+- Pick a sketch region by a point inside it when another curve runs along one of its sides, such as a short leftover line with both ends on an arc. SolidCraft could take that line into the outline and refuse the step.
 - Export a revolve of a flat model face as an editable step. The face's outline becomes a sketch of its own, as for an extrude.
 - Start an extrude of a face of another component where that face stands at the step. It could come out in the wrong place when the two components stood apart.
 - Draw a revolve axis that is a line of another sketch in the profile's sketch, or refuse the step when the line isn't in that plane. It could be taken for a line of the profile's own sketch. A loft connector on a curve that isn't in its section's sketch is refused.

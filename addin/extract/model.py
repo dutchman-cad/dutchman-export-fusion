@@ -4,7 +4,7 @@ import os
 import re
 
 from . import face_moves, features, primitive_operation, surfaces
-from . import places
+from . import places, region
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -599,6 +599,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             done.append((tobj, entity, entry))
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
+    region.drop_tiny_lines(timeline, ctx)
     starts.store_cut(timeline)
     return timeline
 
