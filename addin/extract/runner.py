@@ -1,5 +1,6 @@
 """Writes the model next to the export and runs the module program on it."""
 
+import gc
 import glob
 import math
 import json
@@ -7,6 +8,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import traceback
 
 PROGRAM = "dutchman-export-fusion"
 SCRIPT_SUFFIX = ".solidcraft.json"
@@ -598,6 +601,21 @@ def collapse_groups(opened):
     return sorted(stuck)
 
 
+def let_go(error=None):
+    """Free every Fusion object that reading a design left behind, while its document is still open.
+
+    Python keeps objects that refer to each other until it next looks for them, and an error keeps
+    all that its functions held. Fusion ends when such an object is freed after its document was
+    closed, so this has to run before anybody can close it.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        traceback.clear_frames(error.__traceback__)  # the lines stay readable, only the values go
+        error = error.__cause__ or error.__context__
+    gc.collect()
+
+
 def extract_preserving_design(app, design, extractor=None, open_linked=False):
     """ROG and the UI share this guard; errors and cancellation also run it.
 
@@ -615,6 +633,8 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         model = _extract_guarded(app, design, extractor, open_linked, was_modified)
     finally:
         stuck = collapse_groups(opened)
+        opened = timeline = None
+        let_go(sys.exc_info()[1])
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(
             f"Info: the export opened these timeline groups and couldn't close them again: {', '.join(stuck)}")

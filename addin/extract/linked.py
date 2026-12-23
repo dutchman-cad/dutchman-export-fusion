@@ -4,11 +4,13 @@ Seen from inside an assembly, a linked design can't be rolled, so some of its fe
 read. Opened as a document of its own it reads like any other design.
 """
 
+import sys
+
 from .assembly import IDENTITY, matrix_mm
 from .bodies import _properties
 from .common import component_key, is_direct, items
 from .runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, UNRESTORED, _same_bodies, changed_bodies,
-                     design_bodies, extract_preserving_design)
+                     design_bodies, extract_preserving_design, let_go)
 
 
 class Unusable(Exception):
@@ -312,6 +314,8 @@ def _read_design(app, reference, wanted, reader, warnings):
         raise Unusable(f"reading it failed: {exc}") from None
     finally:
         if ours:
+            design = failure = None
+            let_go(sys.exc_info()[1])
             _close(document, warnings, name)
 
 

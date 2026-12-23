@@ -1,9 +1,12 @@
 import copy
+import gc
 import itertools
 import json
 import math
 from pathlib import Path
 import time
+import traceback
+import weakref
 
 import pytest
 import fakes
@@ -2303,6 +2306,61 @@ def test_a_document_fusion_loaded_for_the_assembly_is_closed_after_use(monkeypat
     app.documents.opened_now.append(loaded)
     open_and_extract(app, host)
     assert app.log == [('close', 'Block v3')]
+
+
+class FromFusion:
+    """Stands for an object of Fusion's that only a reference to itself keeps."""
+
+    def __init__(self):
+        self.itself = self
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_nothing_of_a_design_is_kept_when_its_document_closes(monkeypatch, fails):
+    from extract import model as model_module
+    app, host, *_ = openable(monkeypatch)
+    original, close, left, closed = model_module._extract_part, fakes.Document.close, [], []
+
+    def read(app_, design, **options):
+        kept = FromFusion()
+        left.append(weakref.ref(kept))
+        if fails and app_.activeDocument.name != 'Assembly':
+            raise RuntimeError('broken')
+        return original(app_, design, **options)
+
+    def closing(document, save):
+        closed.append([ref() is None for ref in left])
+        return close(document, save)
+
+    monkeypatch.setattr(model_module, '_extract_part', read)
+    monkeypatch.setattr(fakes.Document, 'close', closing)
+    gc.disable()  # Python may also look for such objects on its own at any time
+    try:
+        extract_preserving_design(app, host, open_linked=True)
+        after = [ref() is None for ref in left]
+    finally:
+        gc.enable()
+    assert len(closed) == 1 and closed[0] and all(closed[0])
+    assert len(after) >= len(closed[0]) and all(after)
+
+
+def test_an_export_that_fails_keeps_nothing_of_the_design(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    left = []
+
+    def broken(app_, design):
+        kept = FromFusion()
+        left.append(weakref.ref(kept))
+        raise RuntimeError('broken')
+
+    gc.disable()
+    try:
+        with pytest.raises(RuntimeError, match='broken') as stopped:
+            extract_preserving_design(app, host, broken)
+        assert left[0]() is None
+        assert 'in broken' in ''.join(traceback.format_exception(stopped.type, stopped.value, stopped.tb))
+    finally:
+        gc.enable()
 
 
 def test_a_document_that_refuses_to_be_active_while_hidden_is_opened_visibly(monkeypatch):
