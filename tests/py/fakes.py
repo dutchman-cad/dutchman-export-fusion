@@ -291,3 +291,12 @@ def rolls_only_when_active(design, app):
             app.activeDocument.isModified = True
             return roll(before)
         entry.rollTo = roll
+
+
+def nurbs(**values):
+    """A curve that gives its weights the way Fusion does: only through `getData`."""
+    weights = values.pop("weights", [])
+    curve = obj("NurbsCurve3D", **values)
+    curve.getData = lambda: (True, curve.controlPoints, curve.degree, curve.knots, curve.isRational,
+                             weights, curve.isPeriodic)
+    return curve

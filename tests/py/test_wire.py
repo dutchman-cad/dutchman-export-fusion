@@ -2,11 +2,11 @@ from types import SimpleNamespace as NS
 import pytest
 from extract.wire import extract_wires
 from extract.features import Unsupported, extract_base, extract_sweep
-from fakes import obj, pt
+from fakes import nurbs, obj, pt
 
 
 def wire(points, **kw):
-    g = obj('NurbsCurve3D', controlPoints=[pt(*p) for p in points], degree=2,
+    g = nurbs(controlPoints=[pt(*p) for p in points], degree=2,
             knots=[0,0,0,1,1,1], isPeriodic=False, isRational=False, **kw)
     edge = obj('BRepEdge', geometry=g)
     return NS(faces=[], edges=[edge]), edge

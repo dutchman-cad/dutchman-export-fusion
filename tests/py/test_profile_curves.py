@@ -1,6 +1,6 @@
 """Exact resolved sketch geometry and profile identity."""
 import pytest
-from fakes import NS, obj, pt
+from fakes import NS, nurbs, obj, pt
 import fakes
 from extract import extract_design
 from extract.sketch import _resolved_spline
@@ -11,7 +11,7 @@ def curve(**changes):
                   controlPoints=[pt(0, 0), pt(1, 1), pt(2, 0)], isRational=False)
     values.update(changes)
     return obj('SketchFittedSpline', isConstruction=False,
-               geometry=obj('NurbsCurve3D', **values))
+               geometry=nurbs(**values))
 
 
 def test_exact_spline_profile_identity():
@@ -42,3 +42,18 @@ def test_resolved_conic_weights():
     assert _resolved_spline(c, 's1')['weights'] == [1, .5, 1]
     c.isConstruction = True
     assert _resolved_spline(c, 's1') is None
+
+
+def test_a_failed_read_says_where_it_happened():
+    class Broken:
+        objectType, entityToken = 'adsk::fusion::Sketch', 'broken'
+        is3D = False
+
+        @property
+        def sketchCurves(self):
+            raise RuntimeError('2 : InternalValidationError : res')
+
+    result = extract_design(fakes.fake_app(), fakes.fake_design([
+        fakes.timeline_object(Broken(), 'Sketch')]))
+    assert any('could not be read: 2 : InternalValidationError : res (sketch.py:' in w
+               for w in result['warnings']), result['warnings']

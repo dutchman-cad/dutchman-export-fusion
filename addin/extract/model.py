@@ -1,5 +1,7 @@
 """Walks the timeline and builds the neutral model."""
 
+import os
+
 from . import features, primitive_operation
 from .bodies import extract_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -47,6 +49,18 @@ _FEATURES["ContourFlangeFeature"] = features.extract_sheet_contour
 _FEATURES["HemFeature"] = features.extract_sheet_hem
 for _sheet_type in features.SHEET_METAL_REFUSALS:
     _FEATURES[_sheet_type] = features.refuse_sheet_metal
+
+
+def _place(exc):
+    """The exporter's line that was reading, as " (features.py:12)". Fusion's message doesn't say."""
+    folder, place, trace = os.path.dirname(__file__), "", exc.__traceback__
+    while trace:
+        file = trace.tb_frame.f_code.co_filename
+        if os.path.dirname(file) == folder:
+            place = f" ({os.path.basename(file)}:{trace.tb_lineno})"
+        trace = trace.tb_next
+    return place
+
 
 def _unsupported(tid, name, suppressed, fusion_type):
     return {
@@ -337,7 +351,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             entry["reason"] = f"{ftype}: Fusion could not provide the evaluated feature geometry"
             timeline.append(entry)
             refused = refused or not suppressed
-            ctx.warn(f"{name}: {ftype} could not be read: {exc}")
+            ctx.warn(f"{name}: {ftype} could not be read: {exc}{_place(exc)}")
         if not suppressed:
             done.append((tobj, entity, entry))
     if rolled_back:
