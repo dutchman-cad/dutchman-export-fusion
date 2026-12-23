@@ -55,12 +55,14 @@ enum Cmd {
         /// comma in it has to be given as its key.
         #[arg(long, value_name = "PART", value_delimiter = ',')]
         stored: Vec<String>,
-        /// Leave out stored surface bodies that this solidcraft-cli can't read.
+        /// Compare each part with Fusion in this SolidCraft, as `complete` does, and leave out
+        /// stored surface bodies that it can't read.
         #[arg(long)]
         solidcraft_cli: Option<PathBuf>,
     },
     /// Emit, validate, and switch wrong parts to their stored shape until every body
-    /// matches or nothing changes.
+    /// matches or nothing changes. Exits with 1 when bodies still differ, and with 3 when
+    /// nothing could be compared.
     Complete {
         model: PathBuf,
         #[arg(short = 'o', long = "output")]
@@ -110,9 +112,6 @@ fn run_emit(
     cli: Option<&Path>,
 ) -> Result<(), String> {
     let mut model = read_json(model_path)?;
-    if cli.is_some() {
-        surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
-    }
     let mut forced = BTreeMap::new();
     for selector in stored {
         forced.insert(
@@ -120,9 +119,20 @@ fn run_emit(
             "asked for with --stored".to_string(),
         );
     }
+    if cli.is_some() {
+        // With a SolidCraft at hand, the parts are compared as `complete` does.
+        let (_, text) = run_complete(model_path, output, cli, forced)?;
+        print!("{text}");
+        return Ok(());
+    }
     let mut emitted = solidcraft_emit::emit_with(&model, &forced)?;
     write_script(&mut emitted, output)?;
-    save_notes(model_path, &mut model, &emitted)
+    save_notes(model_path, &mut model, &emitted)?;
+    // Not saved in the model: a later check would leave it standing there.
+    if has_steps(&model, &emitted) {
+        eprintln!("warning: {NOT_CHECKED}, because no SolidCraft was given.");
+    }
+    Ok(())
 }
 
 /// Write the script and the files it reads; gives the paths of those files.
@@ -194,19 +204,32 @@ fn save_notes(model_path: &Path, model: &mut Value, emitted: &Emitted) -> Result
     Ok(())
 }
 
-/// The most comparisons `complete` makes. A step that stops the script is not one: nothing
-/// was compared, and each such stop switches one more part.
-const ROUNDS: usize = 3;
+/// How the sentence starts that says nothing was compared. The add-in looks for it.
+const NOT_CHECKED: &str = "The steps weren't checked against Fusion";
 
-/// Emit and validate, switching wrong parts to their stored shape, then print what each
-/// part came to. True when every body matches.
-fn run_complete(model_path: &Path, output: &Path, cli: Option<&Path>) -> Result<bool, String> {
+/// What came of comparing the built bodies with Fusion's.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Matches,
+    Differs,
+    NotChecked,
+}
+
+/// Emit and validate, switching wrong parts to their stored shape until every body matches or
+/// nothing is left to switch. `forced` holds the parts to store from the start. One build names
+/// every wrong part, so they are all switched together. Gives the outcome and what each part
+/// came to.
+fn run_complete(
+    model_path: &Path,
+    output: &Path,
+    cli: Option<&Path>,
+    mut forced: BTreeMap<String, String>,
+) -> Result<(Outcome, String), String> {
     let mut model = read_json(model_path)?;
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
-    let mut forced: BTreeMap<String, String> = BTreeMap::new();
     let mut written: Vec<PathBuf> = Vec::new();
-    let mut rounds = 0;
-    let (emitted, report) = loop {
+    // Every round switches at least one more part, so this ends.
+    let (mut emitted, report) = loop {
         let mut emitted = solidcraft_emit::emit_with(&model, &forced)?;
         let files = write_script(&mut emitted, output)?;
         for old in written {
@@ -216,31 +239,115 @@ fn run_complete(model_path: &Path, output: &Path, cli: Option<&Path>) -> Result<
             }
         }
         written = files;
-        let report = validate::run(model_path, output, cli)?;
+        // The script is written, so the export goes on even if it can't be checked.
+        let report = validate::run(model_path, output, cli)
+            .unwrap_or_else(|problem| validate::not_run(&problem));
         if report.ok {
             break (emitted, report);
         }
-        let stopped = report.json.get("failed_step").is_some();
-        if !stopped {
-            rounds += 1;
-        }
         let switch = switchable(&model, &emitted, &forced, &report.json);
-        if switch.is_empty() || rounds >= ROUNDS {
+        if switch.is_empty() {
             break (emitted, report);
         }
-        let reason = if stopped {
-            let problem = report.json["problems"][0].as_str().unwrap_or("");
-            format!("SolidCraft stopped at one of its steps: {problem}")
-        } else {
-            "its bodies did not match".to_string()
-        };
+        let stopped = report.json.get("failed_step").is_some();
+        let mut found = validate::differences(&report.json).parts;
         for key in switch {
-            forced.insert(key, reason.clone());
+            let reason = match found.remove(&key) {
+                _ if stopped => format!(
+                    "SolidCraft stopped at one of its steps: {}",
+                    last_problem(&report.json)
+                ),
+                Some(differs) => format!("its steps give another shape: {differs}"),
+                None => format!(
+                    "SolidCraft could not build it from its steps: {}",
+                    last_problem(&report.json)
+                ),
+            };
+            forced.insert(key, reason);
         }
     };
-    print!("{}", summary(&model, &emitted, &report.json));
+    let outcome = if report.ok {
+        Outcome::Matches
+    } else if report.json["compared"] == json!(false) {
+        Outcome::NotChecked
+    } else {
+        Outcome::Differs
+    };
+    let notes = verdict(&model, &emitted, &report.json, outcome);
+    emitted.warnings.extend(notes);
+    let text = summary(&model, &emitted, &report.json);
     save_notes(model_path, &mut model, &emitted)?;
-    Ok(report.ok)
+    Ok((outcome, text))
+}
+
+fn last_problem(report: &Value) -> &str {
+    report["problems"]
+        .as_array()
+        .and_then(|problems| problems.last())
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// What the report has to say plainly about the script that is delivered.
+fn verdict(model: &Value, emitted: &Emitted, report: &Value, outcome: Outcome) -> Vec<String> {
+    match outcome {
+        Outcome::Matches => return Vec::new(),
+        Outcome::NotChecked => return vec![format!("{NOT_CHECKED}: {}", last_problem(report))],
+        Outcome::Differs => {}
+    }
+    let found = validate::differences(report);
+    let mut notes = Vec::new();
+    for (key, document) in solidcraft_emit::parts(model) {
+        let Some(differs) = found.parts.get(key) else {
+            continue;
+        };
+        let stored = emitted.stored.iter().any(|part| part.key == key);
+        let why = if !stored && document.get("stored").is_none() {
+            " (it has no finished shape to use instead)"
+        } else {
+            ""
+        };
+        notes.push(format!(
+            "{}: still differs from Fusion{why}: {differs}",
+            part_name(document)
+        ));
+    }
+    if let Some(others) = &found.others {
+        notes.push(format!("The design still differs from Fusion: {others}"));
+    }
+    if notes.is_empty() {
+        notes.push(format!(
+            "The design still differs from Fusion: {}",
+            last_problem(report)
+        ));
+    }
+    notes
+}
+
+/// Whether the script rebuilds any part from steps.
+fn has_steps(model: &Value, emitted: &Emitted) -> bool {
+    solidcraft_emit::parts(model).iter().any(|(key, document)| {
+        !emitted.stored.iter().any(|part| part.key == *key)
+            && document["timeline"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|step| {
+                    step["suppressed"] != json!(true)
+                        && !matches!(
+                            step["kind"].as_str(),
+                            Some(
+                                "base_step"
+                                    | "base_mesh"
+                                    | "base_wire"
+                                    | "empty_base"
+                                    | "unsupported"
+                                    | "sketch"
+                                    | "construction_plane"
+                            )
+                        )
+                })
+    })
 }
 
 /// The wrong parts that have a stored shape not tried yet.
@@ -344,7 +451,7 @@ fn summary(model: &Value, emitted: &Emitted, report: &Value) -> String {
             )
         })
         .collect();
-    if report.get("failed_step").is_some() {
+    if report["compared"] == json!(false) {
         lines.push("bodies still wrong: not compared".to_string());
     } else {
         lines.push(format!("bodies still wrong: {}", wrong.len()));
@@ -449,11 +556,13 @@ fn run() -> Result<ExitCode, String> {
             output,
             solidcraft_cli,
         } => {
-            let ok = run_complete(&model, &output, solidcraft_cli.as_deref())?;
-            Ok(if ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
+            let (outcome, text) =
+                run_complete(&model, &output, solidcraft_cli.as_deref(), BTreeMap::new())?;
+            print!("{text}");
+            Ok(match outcome {
+                Outcome::Matches => ExitCode::SUCCESS,
+                Outcome::Differs => ExitCode::from(1),
+                Outcome::NotChecked => ExitCode::from(3),
             })
         }
         Cmd::Validate {

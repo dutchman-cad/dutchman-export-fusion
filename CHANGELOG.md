@@ -8,6 +8,8 @@ All notable changes to this project are listed here.
 - Export a boundary fill when a cell's center of mass isn't found inside it but the middle of its box is. When neither is, the warning now gives the numbers.
 - Export a cosmetic tapped hole when Fusion doesn't say whether its thread is modeled and the hole's faces are all flat, round, or conical.
 - Export a new-body extrude of several regions as one step for each region, so that each body has its name. A paste of those bodies no longer stays as stored shape.
+- Bring a part whose steps give another shape than in Fusion over as its finished shape, and name what differs and by how much. The export now checks every part with SolidCraft as it makes the script, and `emit --solidcraft-cli` does too.
+- Say when the steps weren't checked against Fusion. That happens without SolidCraft, or when it can't build the design. A part that still differs after the fallback is named as such.
 - Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
 - Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain. A rounded corner that travels along with a moved flat edge keeps the step editable.
 - Join a mirrored body to its source when the design does. The join was lost without a note, so the part was rebuilt as two halves. A mirror whose join can't be read is now refused by name.
@@ -49,6 +51,7 @@ All notable changes to this project are listed here.
 - Name the right sketch lines for a profile whose sides lie on one straight line. Fusion names the first of those lines for all of them, and SolidCraft then refused the extrude.
 - Keep stored bodies with very small faces, such as a rounding of 0.01 mm. Fusion states an accuracy of 0.01 mm in every file, which made SolidCraft drop those faces. The body then had no volume. The exporter now states 0.001 mm.
 - Say what is wrong when a feature lost its sketch profile, face, or body in Fusion itself. The step comes over as a finished shape. The note now gives Fusion's own warning. With it you can repair the feature and export again.
+- Notice a part that is turned about its own center. The check compared volume, area, and center of mass, which such a turn doesn't change; it now also compares where each body reaches.
 - Hide each copy of a part by the name SolidCraft gives its body. A wrong name left every hidden part of the design visible.
 - Name hidden bodies of repeated parts the way SolidCraft does. A wrong name stopped the build. A large assembly with hidden parts also builds in seconds now, not minutes, and a part that can't be hidden is shown instead of losing the design.
 - Keep every body of a large assembly. A part whose steps are refused or left incomplete now comes over as its stored shape, with one warning, and the new `complete` command also switches the parts that `validate` finds wrong. `emit --stored` does it for parts you name.

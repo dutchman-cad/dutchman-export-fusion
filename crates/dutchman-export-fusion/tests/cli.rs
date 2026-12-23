@@ -198,9 +198,232 @@ printf '{"bodies":[{"name":"Seed","volume_mm3":%s,"area_mm2":600.0,"center_of_ma
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}");
     assert!(text.contains("parts kept as stored shapes: 1"), "{text}");
-    assert!(text.contains("its bodies did not match"), "{text}");
+    assert!(
+        text.contains(
+            "its steps give another shape: body Seed volume is 900.00 mm3, not 1000.00 (10.000% off)"
+        ),
+        "{text}"
+    );
     assert!(text.contains("bodies still wrong: 0"), "{text}");
     assert!(dir.path().join("part.json.base-0-0.step").is_file());
+}
+
+/// An assembly of box parts, each with a stored shape, 100 mm apart along X.
+#[cfg(unix)]
+fn box_assembly(names: &[&str]) -> Value {
+    let read = |name: &str| -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(repo_root().join(format!("tests/models/{name}.json")))
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let stored = read("base_step")["timeline"][0].clone();
+    let mut documents = serde_json::Map::new();
+    let mut occurrences = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut part = read("box");
+        part["source"]["document"] = serde_json::json!(name);
+        part["stored"] = stored.clone();
+        part["bodies"] = serde_json::json!([{"name": "Seed", "volume_mm3": 1000.0,
+            "area_mm2": 600.0, "center_of_mass_mm": [5.0, 5.0, 5.0]}]);
+        let key = format!("c{}", i + 1);
+        documents.insert(key.clone(), part);
+        occurrences.push(
+            serde_json::json!({"name": format!("{name}:1"), "document": key,
+            "suppressed": false, "grounded": false, "visible": true,
+            "matrix_mm": [1, 0, 0, 100 * i, 0, 1, 0, 0, 0, 0, 1, 0]}),
+        );
+    }
+    serde_json::json!({"schema": "dutchman-export.model/1", "timeline": [], "bodies": [],
+        "assembly": {"documents": documents, "occurrences": occurrences, "refusals": []}})
+}
+
+/// A stand-in `solidcraft-cli` for `box_assembly`. A part named in `wrong` measures too small
+/// unless the script reads its stored shape; one in `always` measures too small either way.
+/// Each build adds a line to `builds` beside the program.
+#[cfg(unix)]
+fn fake_assembly_cli(
+    folder: &std::path::Path,
+    names: &[&str],
+    wrong: &[&str],
+    always: &[&str],
+) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let mut script = String::from("#!/bin/sh\necho build >> \"$(dirname \"$0\")/builds\"\n");
+    let mut bodies = Vec::new();
+    let mut values = String::new();
+    for (i, name) in names.iter().enumerate() {
+        let n = i + 1;
+        if always.contains(name) {
+            script.push_str(&format!("v{n}=900.0\n"));
+        } else if wrong.contains(name) {
+            script.push_str(&format!(
+                "v{n}=900.0\ngrep -q 'document-{n}/' \"$2\" && v{n}=1000.0\n"
+            ));
+        } else {
+            script.push_str(&format!("v{n}=1000.0\n"));
+        }
+        let at = 100 * i;
+        bodies.push(format!(
+            "{{\"name\":\"Seed ({name})\",\"volume_mm3\":%s,\"area_mm2\":600.0,\
+             \"center_of_mass\":[{},5,5],\"bbox\":{{\"min\":[{at},0,0],\"max\":[{},10,10]}}}}",
+            at + 5,
+            at + 10
+        ));
+        values.push_str(&format!(" \"$v{n}\""));
+    }
+    script.push_str(&format!(
+        "printf '{{\"bodies\":[{}]}}'{values}\n",
+        bodies.join(",")
+    ));
+    let cli = folder.join("fake-cli");
+    std::fs::write(&cli, script).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    cli
+}
+
+/// Run `complete` on a box assembly: the exit code, what it printed, and the number of builds.
+#[cfg(unix)]
+fn complete_assembly(
+    folder: &std::path::Path,
+    names: &[&str],
+    wrong: &[&str],
+    always: &[&str],
+) -> (Option<i32>, String, usize) {
+    let model = folder.join("model.json");
+    std::fs::write(&model, box_assembly(names).to_string()).unwrap();
+    let cli = fake_assembly_cli(folder, names, wrong, always);
+    let out = bin()
+        .arg("complete")
+        .arg(&model)
+        .arg("-o")
+        .arg(folder.join("design.json"))
+        .arg("--solidcraft-cli")
+        .arg(&cli)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let builds =
+        std::fs::read_to_string(folder.join("builds")).map_or(0, |lines| lines.lines().count());
+    (out.status.code(), text, builds)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wrong_part_of_an_assembly_is_stored_and_the_rest_keeps_its_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text, builds) = complete_assembly(dir.path(), &["Block", "Peg"], &["Peg"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(builds, 2, "{text}");
+    assert!(text.contains("parts with editable steps: 1"), "{text}");
+    assert!(
+        text.contains("Peg: kept as stored shape: its steps give another shape: body Peg:1/Seed volume is 900.00 mm3, not 1000.00"),
+        "{text}"
+    );
+    assert!(!text.contains("Block: kept"), "{text}");
+    assert!(dir
+        .path()
+        .join("design.json.document-2/base-0-0.step")
+        .is_file());
+    assert!(!dir.path().join("design.json.document-1").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn two_wrong_parts_are_found_by_one_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = ["Block", "Peg", "Cap"];
+    let (code, text, builds) = complete_assembly(dir.path(), &names, &["Block", "Cap"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    // One build names both, and one more checks the result.
+    assert_eq!(builds, 2, "{text}");
+    assert!(text.contains("parts kept as stored shapes: 2"), "{text}");
+    assert!(text.contains("parts with editable steps: 1"), "{text}");
+    assert!(text.contains("bodies still wrong: 0"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn right_parts_keep_their_steps_after_one_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text, builds) = complete_assembly(dir.path(), &["Block", "Peg"], &[], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(builds, 1, "{text}");
+    assert!(text.contains("parts with editable steps: 2"), "{text}");
+    assert!(!text.contains("another shape"), "{text}");
+    assert!(!text.contains("weren't checked"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_part_that_still_differs_is_said_plainly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text, _) = complete_assembly(dir.path(), &["Block", "Peg"], &[], &["Peg"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("Peg: still differs from Fusion: body Peg:1/Seed volume is 900.00 mm3"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn emit_with_solidcraft_compares_the_parts_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = ["Block", "Peg"];
+    let model = dir.path().join("model.json");
+    std::fs::write(&model, box_assembly(&names).to_string()).unwrap();
+    let cli = fake_assembly_cli(dir.path(), &names, &["Block"], &[]);
+    let out = bin()
+        .arg("emit")
+        .arg(&model)
+        .arg("-o")
+        .arg(dir.path().join("design.json"))
+        .arg("--solidcraft-cli")
+        .arg(&cli)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("parts kept as stored shapes: 1"), "{text}");
+}
+
+#[test]
+fn without_solidcraft_the_report_says_the_steps_were_not_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("model.json");
+    std::fs::copy(repo_root().join("tests/models/box.json"), &model).unwrap();
+    let script = dir.path().join("design.json");
+    let out = bin()
+        .arg("emit")
+        .arg(&model)
+        .arg("-o")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let said = "The steps weren't checked against Fusion";
+    assert!(String::from_utf8_lossy(&out.stderr).contains(said));
+
+    // A SolidCraft that can't be run leaves the script, and nothing is called wrong.
+    let out = bin()
+        .arg("complete")
+        .arg(&model)
+        .arg("-o")
+        .arg(&script)
+        .arg("--solidcraft-cli")
+        .arg(dir.path().join("no-such-cli"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(text.contains(said) && text.contains("cannot run"), "{text}");
+    assert!(script.is_file());
 }
 
 /// Real Fusion exports in `tests/release`. The rebuild check before each release reads the

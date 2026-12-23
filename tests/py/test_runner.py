@@ -18,7 +18,7 @@ def test_without_the_program_only_the_model_is_written(tmp_path):
     assert "not found" in result["messages"][0]
 
 
-def test_emit_then_validate_are_run_in_order(tmp_path):
+def test_one_complete_run_makes_and_checks_the_script(tmp_path):
     calls = []
 
     def fake_run(args, **kwargs):
@@ -29,21 +29,23 @@ def test_emit_then_validate_are_run_in_order(tmp_path):
     script = str(tmp_path / "part.solidcraft.json")
     result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
     assert result["emitted"] is True and result["validated"] is True
-    assert calls[0][:2] == ["/bin/dxf", "emit"]
-    assert calls[1] == ["/bin/scc", "--version"]
-    assert calls[2][:2] == ["/bin/dxf", "validate"]
-    assert calls[2][-2:] == ["--solidcraft-cli", "/bin/scc"]
+    assert calls[0] == ["/bin/scc", "--version"]
+    assert calls[1][:2] == ["/bin/dxf", "complete"]
+    assert calls[1][-2:] == ["--solidcraft-cli", "/bin/scc"]
+    assert len(calls) == 2
 
 
-def test_validate_is_skipped_without_solidcraft_cli(tmp_path):
+def test_without_solidcraft_the_report_says_once_that_the_steps_were_not_checked(tmp_path):
     def fake_run(args, **kwargs):
-        return NS(returncode=0, stdout="", stderr="warning: x skipped\n")
+        return NS(returncode=0, stdout="", stderr="warning: x skipped\n"
+                  "warning: The steps weren't checked against Fusion, because no SolidCraft was given.\n")
 
     script = str(tmp_path / "part.solidcraft.json")
     result = runner.export_files({}, script, runner=fake_run, environ={},
                                  which={"dutchman-export-fusion": "/bin/dxf"}.get)
     assert result["emitted"] is True and result["validated"] is None
-    assert "warning: x skipped" in result["messages"]
+    assert result["messages"] == ["warning: x skipped",
+                                  "The steps weren't checked against Fusion, because solidcraft-cli was not found."]
 
 
 def test_a_failed_emit_is_reported(tmp_path):
@@ -246,14 +248,17 @@ def test_the_program_beside_the_addin_comes_before_path(tmp_path):
 
 
 def test_a_model_without_bodies_is_not_called_a_mismatch(tmp_path):
+    said = "warning: The steps weren't checked against Fusion: the model lists no bodies"
+
     def fake_run(args, **kwargs):
-        failed = args[1] == "validate"
-        return NS(returncode=1 if failed else 0, stdout='{"ok": false, "compared": false}' if failed else "", stderr="")
+        if args[1] == "complete":
+            return NS(returncode=3, stdout="", stderr=said + "\n")
+        return NS(returncode=0, stdout="", stderr="")
 
     paths = {"dutchman-export-fusion": "/bin/dxf", "solidcraft-cli": "/bin/scc"}
     result = runner.export_files({}, str(tmp_path / "a.solidcraft.json"), runner=fake_run, environ={}, which=paths.get)
-    assert result["validated"] is None
-    assert "nothing to compare" in result["messages"][-1]
+    assert result["emitted"] is True and result["validated"] is None
+    assert result["messages"] == [said]
 
 
 def test_posed_joints_are_put_back():
@@ -476,7 +481,7 @@ def test_a_solidcraft_that_does_not_start_is_not_reported_as_a_mismatch(tmp_path
     script = str(tmp_path / "part.solidcraft.json")
     result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
     assert result["emitted"] is True and result["validated"] is None
-    assert "was not checked" in result["messages"][-1]
+    assert "weren't checked against Fusion" in result["messages"][-1]
     path, problem = runner.save_design(script, fake_run, {}, paths.get, [])
     assert path is None and "Windows 10 or newer" in problem
     assert "exit code 3" in runner.ask_version("/bin/scc", lambda args, **kw: NS(returncode=3))[1]
@@ -640,8 +645,8 @@ def test_solidcraft_runs_from_the_script_folder(tmp_path):
 
     runner.export_files({}, str(script), runner=fake_run, environ={},
                         which={"dutchman-export-fusion": "/x/def", "solidcraft-cli": "/x/sc"}.get)
-    validates = [cwd for args, cwd in seen if "validate" in args]
-    assert validates == [str(tmp_path)]
+    checks = [cwd for args, cwd in seen if "complete" in args]
+    assert checks == [str(tmp_path)]
 
 
 def _copied(monkeypatch, name, platform):
@@ -807,19 +812,17 @@ def test_a_refused_step_brings_only_its_part_over_as_a_finished_shape(tmp_path):
     paths = {'dutchman-export-fusion': '/bin/dxf', 'solidcraft-cli': '/bin/scc'}
     for code, validated, said in ((0, True, 'kept as stored geometry'),
                                   (1, False, 'does not match the Fusion bodies'),
-                                  (2, False, 'does not match the Fusion bodies')):
+                                  (2, None, "weren't checked against Fusion, because the check failed")):
         ran = []
 
         def fake_run(args, code=code, ran=ran, **kwargs):
             ran.append(args[1])
-            if args[1] == 'validate':
-                return NS(returncode=1, stdout='{"ok": false, "failed_step": 3}', stderr='')
             if args[1] == 'complete':
                 return NS(returncode=code, stdout='', stderr='warning: Bed: kept as stored geometry\n')
             return NS(returncode=0, stdout='', stderr='')
 
         result = runner.export_files({}, str(tmp_path / 'a.solidcraft.json'), runner=fake_run, environ={}, which=paths.get)
-        assert result['validated'] is validated
+        assert result['emitted'] is True and result['validated'] is validated
         assert any(said in line for line in result['messages'])
         # A failed try leaves the plain script behind, not a half-made one.
-        assert ran == ['emit', '--version', 'validate', 'complete'] + (['emit'] if code == 2 else [])
+        assert ran == ['--version', 'complete'] + (['emit'] if code == 2 else [])

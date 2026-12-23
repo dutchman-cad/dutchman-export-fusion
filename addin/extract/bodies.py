@@ -16,6 +16,15 @@ def _properties(body):
         return body.physicalProperties
 
 
+def _bounds(body):
+    """The body's box in its component's own space, or None when Fusion doesn't give one."""
+    try:
+        box = body.boundingBox
+        return [units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)]
+    except Exception:
+        return None
+
+
 def extract_bodies(design, ctx):
     components = items(design.allComponents)
     if len(components) > 1:
@@ -39,6 +48,9 @@ def extract_bodies(design, ctx):
                 opacity = body_opacity(body, comp, appearances)
                 if opacity < 1:
                     row["opacity"] = opacity
+                bounds = _bounds(body)
+                if bounds:
+                    row["bounds_mm"] = bounds
                 out.append(row)
             except Exception as exc:
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
