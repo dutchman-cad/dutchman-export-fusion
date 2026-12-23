@@ -523,6 +523,8 @@ def _export(runner, job, answer):
             line["project"] = job["project"]
         with open(record, "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         last[line["key"]] = line
 
     for line in list(last.values()):
@@ -602,6 +604,24 @@ def _end_last_line(record):
                 f.truncate(start)
 
 
+def _on_disk(folder, stem):
+    """Wait until every file of an export is on the disk. Only then may its line say `exported`: when the computer
+    itself stops, the system can lose what it hadn't written yet, and the line would stand beside half a file."""
+    with os.scandir(folder) as entries:
+        found = [entry.path for entry in entries if entry.name == stem or entry.name.startswith(stem + ".")]
+    for path in found:
+        inner = [os.path.join(at, name) for at, _, names in os.walk(path) for name in names] if os.path.isdir(path) else [path]
+        for name in inner:
+            for wait in (0, 0.2, 1, 3):  # a virus scanner can hold a new file for a moment
+                time.sleep(wait)
+                with contextlib.suppress(PermissionError):
+                    with open(name, "rb+") as f:  # Windows writes out only a file that is open for writing
+                        os.fsync(f.fileno())
+                    break
+            else:
+                raise RuntimeError("another program keeps %s open" % os.path.basename(name))
+
+
 def _export_one(runner, tools, name, open_it, output, most, minutes, line):
     document, fresh = _open_document(runner, open_it)
     own = not fresh and runner.is_mine(document) and not runner.changed(document)
@@ -634,6 +654,7 @@ def _export_one(runner, tools, name, open_it, output, most, minutes, line):
             raise RuntimeError(model["error"])
         if not made["emitted"]:
             raise RuntimeError("; ".join(made["messages"]) or "no script was made")
+        _on_disk(output, line["model"][:-len(".model.json")])
         line.update(state="exported", why=None if saved else said)
     finally:
         design = None

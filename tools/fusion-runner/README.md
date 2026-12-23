@@ -71,7 +71,7 @@ Each design writes `NAME.model.json`, `NAME.solidcraft.json`, and `NAME.sc`, as 
 
 `state` is `started`, `exported`, `skipped`, `failed`, or `ended Fusion`. The last line of a `key` counts. `matches`: the bodies in SolidCraft have Fusion's volume, area, and center (true or false), null when that wasn't compared. A design that was too large (`max_steps`) is looked at again by a later job; all others are left out when the `key` with the same `version` is there.
 
-After a crash: start Fusion again, and an `export` job goes on by itself. Every other job is `failed` with "Fusion ended during this job": send it again. The design that was open is noted as `ended Fusion` and left out. What the job did before the crash isn't done again, even with `again`. `run` in each line of `designs.jsonl` tells which run of a job wrote it.
+After a crash: start Fusion again, and an `export` job goes on by itself. Every other job is `failed` with "Fusion ended during this job": send it again. The design that was open is noted as `ended Fusion` and left out; its files can be incomplete, so don't use them. A design noted as `exported` is whole, because the line is written only when its files are on the disk. What the job did before the crash isn't done again, even with `again`. `run` in each line of `designs.jsonl` tells which run of a job wrote it.
 
 A file that can't be looked at, such as a link that leads out of the source folder, or a design that the data panel doesn't give, is named in `unread` of the answer. The others are exported. A linked subfolder isn't read, and it is named there too.
 

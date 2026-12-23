@@ -178,6 +178,24 @@ def test_after_a_crash_the_job_goes_on_without_that_design(fusion):
     assert fusion.app.opened == ["a.f3d", "crash.f3d", "z.f3d"]
 
 
+def test_a_design_counts_as_exported_only_when_its_files_are_on_the_disk(fusion, monkeypatch):
+    """When the computer itself stops, a line that came before its files would stand beside half a file."""
+    import os
+    order, real = [], os.fsync
+
+    def noted(number):
+        order.append(os.path.basename(os.readlink(f"/proc/self/fd/{number}")) if os.path.isdir("/proc/self/fd") else "file")
+        real(number)
+
+    (fusion.source / "a.f3d").write_text("x")
+    monkeypatch.setattr(os, "fsync", noted)
+    fusion.ask("e", action="export", folder=".")
+    written = [path.name for path in (fusion.base / "exports").iterdir() if path.name != "designs.jsonl"]
+    assert written and len(order) == len(written) + 2  # the line `started`, the files, the line `exported`
+    if "file" not in order:
+        assert (order[0], order[-1], sorted(order[1:-1])) == ("designs.jsonl", "designs.jsonl", sorted(written))
+
+
 def test_a_last_line_without_a_line_break_is_kept_when_it_is_whole(fusion):
     (fusion.source / "a.f3d").write_text("x")
     (fusion.base / "exports").mkdir()
