@@ -203,6 +203,58 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
     Ok((commands, sidecars))
 }
 
+/// A split by the cylinder of a sketch arc. A surface from the arc is the tool, because SolidCraft
+/// runs a face tool's cylinder on all the way round; the surface is removed after the split.
+fn emit_cylinder_split(
+    item: &Value,
+    index: usize,
+    sketches: &HashMap<String, String>,
+    named_bodies: &mut HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "split")?;
+    let body = need_str(item, "body", name)?;
+    let cylinder = need_val(item, "cylinder", name)?;
+    let sketch = sketches
+        .get(need_str(cylinder, "sketch", name)?)
+        .ok_or_else(|| format!("{name}: the sketch of the arc is not in the timeline before it"))?;
+    let keep = need_val(item, "keep_name_at", name)?;
+    let others: Vec<&str> = arr_of(item, "result_bodies")
+        .iter()
+        .filter_map(|result| str_of(result, "name"))
+        .filter(|made| *made != body)
+        .collect();
+    let [other] = others.as_slice() else {
+        return Err(format!("{name}: a split by an arc needs two named pieces"));
+    };
+    let tool = format!("__split_tool_{index}");
+    let second = format!("{body} (1)");
+    if named_bodies.contains(&tool)
+        || named_bodies.contains(&second)
+        || named_bodies.contains(*other)
+    {
+        return Err(format!("{name}: input or result body identity collision"));
+    }
+    out.push(cmd(
+        "surface.extrude",
+        json!({"name": format!("{name} tool"), "sketch": sketch,
+            "curves": [need_str(cylinder, "curve", name)?], "body_name": tool,
+            "distance": need_num(cylinder, "distance_mm", name)?, "direction": "symmetric"}),
+    ));
+    out.push(cmd(
+        "solid.split_body",
+        json!({"body": body, "keep_name_at": keep,
+            "tool": {"body": tool, "point": need_val(cylinder, "point", name)?}}),
+    ));
+    out.push(cmd("solid.remove", json!({"bodies": [tool]})));
+    if *other != second {
+        out.push(cmd("body.rename", json!({"body": second, "name": other})));
+    }
+    named_bodies.insert(body.to_string());
+    named_bodies.insert((*other).to_string());
+    Ok(())
+}
+
 // The planar split in 0.60.1 keeps the positive half-space under the input
 // name. Certify two separated pieces geometrically, never by Fusion collection order.
 fn split_names(item: &Value) -> Result<Vec<String>, String> {
@@ -3426,6 +3478,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     }
                     commands.push(cmd("solid.mirror", Value::Object(params)));
                 }
+                "split" if item.get("cylinder").is_some() => {
+                    emit_cylinder_split(item, index, &sketches, &mut named_bodies, &mut commands)?;
+                }
                 "split" => {
                     let body = need_str(item, "body", "split")?;
                     let keep = item.get("keep_side").map(|v| v.as_str().unwrap_or(""));
@@ -4593,6 +4648,39 @@ mod body_name_tests {
             remove.insert("bodies".into(), json!([removed]));
         }
         model
+    }
+
+    #[test]
+    fn a_split_by_an_arc_cuts_with_a_surface_and_removes_it() {
+        let item = json!({"name": "Split1", "body": "Body1", "keep_name_at": [0.0, 0.0, 5.0],
+            "cylinder": {"sketch": "t3", "curve": "a1", "point": [10.0, 0.0, 0.0],
+                "distance_mm": 22.0},
+            "result_bodies": [{"name": "Body1"}, {"name": "Body2"}]});
+        let sketches = HashMap::from([("t3".to_string(), "Sketch2".to_string())]);
+        let (mut named, mut out) = (HashSet::new(), Vec::new());
+        emit_cylinder_split(&item, 4, &sketches, &mut named, &mut out).expect("split");
+        let commands: Vec<&str> = out.iter().filter_map(|c| str_of(c, "command")).collect();
+        assert_eq!(
+            commands,
+            [
+                "surface.extrude",
+                "solid.split_body",
+                "solid.remove",
+                "body.rename"
+            ]
+        );
+        assert_eq!(out[0]["params"]["curves"], json!(["a1"]));
+        assert_eq!(out[0]["params"]["distance"], json!(22.0));
+        assert_eq!(
+            out[1]["params"]["tool"],
+            json!({"body": "__split_tool_4", "point": [10.0, 0.0, 0.0]})
+        );
+        assert_eq!(out[1]["params"]["keep_name_at"], json!([0.0, 0.0, 5.0]));
+        assert_eq!(
+            out[3]["params"],
+            json!({"body": "Body1 (1)", "name": "Body2"})
+        );
+        assert!(named.contains("Body1") && named.contains("Body2"));
     }
 
     #[test]

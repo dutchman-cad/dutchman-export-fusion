@@ -9,6 +9,7 @@ import math
 from types import SimpleNamespace
 
 from . import geometry, units
+from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
 
 
@@ -2633,8 +2634,7 @@ def _split_plane(tool):
     return units.point3_mm(origin), geometry.normalize(units.vector3(normal))
 
 
-def extract_split(feature, tid, name, suppressed, ctx):
-    origin, normal = _split_plane(native(getattr(feature, "splittingTool", None)))
+def _bodies_split(feature):
     try:
         # Fusion gives the bodies it splits as a collection, and only just before the step.
         bodies = items(getattr(feature, "splitBodies", None)) or items(getattr(feature, "splitBody", None))
@@ -2643,12 +2643,216 @@ def extract_split(feature, tid, name, suppressed, ctx):
     if len(bodies) > 1:
         raise Unsupported(f"split of {len(bodies)} bodies at once ({', '.join(str(body.name) for body in bodies)}): "
                           "only a split of one body can be exported")
+    return bodies
+
+
+def extract_split(feature, tid, name, suppressed, ctx):
+    tool = native(getattr(feature, "splittingTool", None))
+    if type_name(tool) == "SketchArc" and getattr(tool, "parentSketch", None) is not None:
+        return _split_by_arc(feature, tool, tid, name, suppressed, ctx)
+    origin, normal = _split_plane(tool)
     # At the end of a linked design only the pieces are left; the first one keeps the body's name.
-    body = next(iter(bodies or items(getattr(feature, "bodies", None))), None)
+    body = next(iter(_bodies_split(feature) or items(getattr(feature, "bodies", None))), None)
     if body is None:
         raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the body")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
             "body": str(body.name), "plane": {"origin": origin, "normal": [-v for v in normal]}}
+
+
+def _split_by_arc(feature, arc, tid, name, suppressed, ctx):
+    """A split by a sketch arc, which Fusion makes along the arc's cylinder.
+
+    SolidCraft's sketch curve tool continues an arc along its tangents, which is another shape.
+    Its face tool runs a cylinder on all the way round, so the row asks for a surface from the arc
+    as the tool. settle_split_arc proves from the pieces that the whole cylinder gives them.
+    """
+    def refuse(why):
+        raise Unsupported(f"SplitBodyFeature {name}: split by a sketch arc: {why}")
+
+    if suppressed or getattr(ctx, "read_only", False):
+        refuse("the body can only be read just before the step, and the timeline isn't there")
+    bodies = _bodies_split(feature)
+    if not bodies:
+        refuse("Fusion doesn't give the body")
+    sid = ctx.resolve(ctx.sketch_ids, arc.parentSketch)
+    eid = ctx.resolve(ctx.entity_ids, arc)
+    sketch = ctx.sketch_entries.get(sid)
+    row = next((row for row in (sketch or {}).get("arcs", []) if row["id"] == eid), None)
+    if row is None:
+        refuse("its sketch isn't exported before the step")
+    if row["construction"]:
+        refuse("the arc is construction geometry, which a surface can't be made from")
+    plane, (u, v) = sketch["plane"], row["center"]
+    x, y = plane["x_dir"], plane["y_dir"]
+
+    def world(a, b):
+        return [o + a * i + b * j for o, i, j in zip(plane["origin"], x, y)]
+
+    axis = geometry.normalize(geometry.cross(x, y))
+    center = world(u, v)
+    turn = math.atan2(row["start"][1] - v, row["start"][0] - u) + math.radians(row["sweep_deg"]) / 2
+    point = world(u + row["radius_mm"] * math.cos(turn), v + row["radius_mm"] * math.sin(turn))
+    body = bodies[0]
+    box = getattr(body, "boundingBox", None)
+    if box is None:
+        refuse("the body has no evaluated box")
+    corners = itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)))
+    # Past the body on both sides of the sketch.
+    reach = max(abs(geometry.dot(_sub(corner, center), axis)) for corner in corners) + 1
+    volume = float(_properties(body).volume) * units.CM3_TO_MM3
+    return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": str(body.name),
+            "cylinder": {"sketch": sid, "curve": eid, "point": point, "distance_mm": 2 * reach},
+            "_cylinder": dict(center=center, axis=axis, radius=row["radius_mm"], volume=volume)}
+
+
+_ON_CYLINDER = 1e-5  # mm
+
+
+def _from_axis(point, check):
+    offset = _sub(point, check["center"])
+    along = geometry.dot(offset, check["axis"])
+    return math.hypot(*(o - along * n for o, n in zip(offset, check["axis"])))
+
+
+def _same_side(point, mid, start, end, normal):
+    """Whether two points of a plane are on the same side of the chord from start to end."""
+    across = geometry.cross(normal, _sub(end, start))
+    return geometry.dot(_sub(point, start), across) * geometry.dot(_sub(mid, start), across) >= 0
+
+
+def _edge_reach(edge, check, refuse):
+    """The nearest and farthest that an edge comes to the axis, in mm."""
+    curve = edge.geometry
+    kind = type_name(curve)
+    if kind == "Line3D":
+        a, b = (units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex))
+        axis = check["axis"]
+        flat = [[o - geometry.dot(off, axis) * n for o, n in zip(off, axis)]
+                for off in (_sub(a, check["center"]), _sub(b, check["center"]))]
+        step = _sub(flat[1], flat[0])
+        length = geometry.dot(step, step)
+        t = 0 if length < 1e-18 else max(0, min(1, -geometry.dot(flat[0], step) / length))
+        return (math.hypot(*(p + t * s for p, s in zip(flat[0], step))),
+                max(math.hypot(*flat[0]), math.hypot(*flat[1])))
+    if kind not in ("Circle3D", "Arc3D"):
+        refuse(f"an edge of type {kind or 'unknown'} can't be measured against the cylinder")
+    normal = geometry.normalize(units.vector3(curve.normal))
+    if abs(geometry.dot(normal, check["axis"])) < 1 - 1e-9:
+        refuse("a circular edge of a piece is tilted against the cylinder")
+    mid, radius = units.point3_mm(curve.center), units.cm_to_mm(curve.radius)
+    apart = _from_axis(mid, check)
+    if apart < _ON_CYLINDER:
+        return radius, radius
+    nearest, farthest = abs(apart - radius), apart + radius
+    if kind == "Circle3D":
+        return nearest, farthest
+    start, end = (units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex))
+    on = units.point3_mm(edge.pointOnEdge)
+    toward = _sub(check["center"], mid)
+    toward = _sub(toward, [geometry.dot(toward, normal) * n for n in normal])
+    toward = geometry.normalize(toward)
+    ends = [_from_axis(start, check), _from_axis(end, check)]
+    low, high = min(ends), max(ends)
+    if _same_side([m + radius * t for m, t in zip(mid, toward)], on, start, end, normal):
+        low = nearest
+    if _same_side([m - radius * t for m, t in zip(mid, toward)], on, start, end, normal):
+        high = farthest
+    return low, high
+
+
+def _holds(point, edges, normal):
+    """Whether a flat face with these edges holds a point of its plane. The face is the polygon of
+    the edges' chords, with each arc's circle segment added or taken away, so parity tells."""
+    u = geometry.normalize(geometry.cross(normal, [1, 0, 0] if abs(normal[0]) < 0.9 else [0, 1, 0]))
+    v = geometry.cross(normal, u)
+
+    def flat(p):
+        offset = _sub(p, point)
+        return geometry.dot(offset, u), geometry.dot(offset, v)
+
+    inside = False
+    for edge in edges:
+        kind = type_name(edge.geometry)
+        if kind == "Circle3D":
+            center = units.point3_mm(edge.geometry.center)
+            inside ^= math.hypot(*flat(center)) < units.cm_to_mm(edge.geometry.radius)
+            continue
+        start, end = (units.point3_mm(p.geometry) for p in (edge.startVertex, edge.endVertex))
+        (ax, ay), (bx, by) = flat(start), flat(end)
+        if (ay > 0) != (by > 0) and ax - ay * (bx - ax) / (by - ay) > 0:
+            inside = not inside
+        if kind == "Arc3D":
+            center = units.point3_mm(edge.geometry.center)
+            if (math.hypot(*flat(center)) < units.cm_to_mm(edge.geometry.radius)
+                    and _same_side(point, units.point3_mm(edge.pointOnEdge), start, end, normal)):
+                inside = not inside
+    return inside
+
+
+def _piece_side(body, check, refuse):
+    """"inside" or "outside" when the whole piece is on that side of the cylinder.
+
+    A solid is on one side of an endless cylinder when all of its faces are.
+    """
+    low, high = math.inf, 0.0
+    axis = check["axis"]
+    for face in items(body.faces):
+        surface = face.geometry
+        kind = type_name(surface)
+        if kind == "Cylinder":
+            if abs(geometry.dot(geometry.normalize(units.vector3(surface.axis)), axis)) < 1 - 1e-9:
+                refuse("a round face of a piece crosses the cylinder's direction")
+        elif kind != "Plane":
+            refuse(f"a face of type {kind or 'unknown'} can't be measured against the cylinder")
+        edges = items(face.edges)
+        if not edges:
+            refuse("a face of a piece has no edges")
+        for edge in edges:
+            near, far = _edge_reach(edge, check, refuse)
+            low, high = min(low, near), max(high, far)
+        if kind == "Plane":
+            normal = geometry.normalize(units.vector3(surface.normal))
+            slope = geometry.dot(normal, axis)
+            if abs(slope) > 1e-9:
+                # The axis goes through this plane. Inside the face, the distance there is zero.
+                height = geometry.dot(_sub(units.point3_mm(surface.origin), check["center"]), normal) / slope
+                pierce = [c + height * n for c, n in zip(check["center"], axis)]
+                if _holds(pierce, edges, normal):
+                    low = 0.0
+    if high <= check["radius"] + _ON_CYLINDER:
+        return "inside"
+    if low >= check["radius"] - _ON_CYLINDER:
+        return "outside"
+    refuse("a piece reaches both sides of the arc's cylinder, so the whole cylinder would cut "
+           "where Fusion didn't")
+
+
+def settle_split_arc(feature, entry):
+    """Prove from the two pieces that a cut by the arc's whole cylinder gives them."""
+    check = entry.pop("_cylinder")
+
+    def refuse(why):
+        raise Unsupported(f"SplitBodyFeature {entry['name']}: split by a sketch arc: {why}")
+
+    pieces = items(_required(feature, "bodies"))
+    if len(pieces) != 2:
+        refuse(f"it leaves {len(pieces)} bodies, and only a split into two can be checked")
+    keep = [piece for piece in pieces if str(piece.name) == entry["body"]]
+    if len(keep) != 1 or str(pieces[0].name) == str(pieces[1].name):
+        refuse("its pieces don't have the names that show which one is the body split")
+    if any(getattr(getattr(piece, "lumps", None), "count", 1) != 1 for piece in pieces):
+        refuse("a piece is in several lumps")
+    volume = sum(float(_properties(piece).volume) * units.CM3_TO_MM3 for piece in pieces)
+    if abs(volume - check["volume"]) > 1e-4 * check["volume"]:
+        refuse(f"its pieces hold {volume:.4f} mm3, and the body held {check['volume']:.4f} mm3")
+    if {_piece_side(piece, check, refuse) for piece in pieces} != {"inside", "outside"}:
+        refuse("both pieces are on the same side of the arc's cylinder")
+    for face in items(keep[0].faces):
+        point = units.point3_mm(face.pointOnFace)
+        if abs(_from_axis(point, check) - check["radius"]) > 1e-3:
+            entry["keep_name_at"] = point
+            return
+    refuse("no point tells the piece that keeps the name from the other one")
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):
@@ -2681,7 +2885,6 @@ def extract_remove(feature, tid, name, suppressed, ctx):
 
 def split_result_bodies(feature):
     """Read identities and geometry at the marker immediately after the split."""
-    from .bodies import _properties
     results = []
     for body in items(getattr(feature, "bodies", None)):
         props = _properties(body)
