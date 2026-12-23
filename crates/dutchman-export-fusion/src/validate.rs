@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, parts, SINGLE_PART};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -310,7 +311,8 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             if let Some(part) = part {
                 add_once(&mut wrong, part);
             }
-            bodies.push(json!({"index": i, "name": name, "part": part, "ok": false}));
+            bodies
+                .push(json!({"index": i, "name": name, "part": part, "ok": false, "built": false}));
             continue;
         };
         let ev = e.get("volume_mm3").and_then(Value::as_f64);
@@ -365,7 +367,8 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 ));
             }
             body_ok &= fits;
-            entry["bounds_mm"] = json!({"expected": place, "actual": built, "outside_mm": outside});
+            entry["bounds_mm"] = json!({"expected": place, "actual": built, "outside_mm": outside,
+                "ok": fits});
         }
         if !mass_ok {
             problems.push(format!("body {name}: mass properties differ from Fusion (tolerance {TOLERANCE}); see body comparison"));
@@ -376,11 +379,14 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         entry["ok"] = json!(body_ok);
         bodies.push(entry);
     }
+    let mut extras = Vec::new();
     for body in &extra {
         let name = body.get("name").and_then(Value::as_str).unwrap_or("?");
-        if let Some(part) = part_of_name(model, name) {
+        let part = part_of_name(model, name);
+        if let Some(part) = part {
             add_once(&mut wrong, part);
         }
+        extras.push(json!({"name": name, "part": part}));
     }
     let ok = problems.is_empty() && bodies.iter().all(|b| b["ok"] == json!(true));
     Report {
@@ -390,9 +396,118 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             "compared": true,
             "tolerance": TOLERANCE,
             "bodies": bodies,
+            "extra": extras,
             "parts": wrong,
             "problems": problems,
         }),
+    }
+}
+
+/// The most differences named for one part.
+const DIFFERENCES_NAMED: usize = 3;
+
+/// What one body of a report differs in, and by how much.
+fn body_differences(body: &Value) -> Vec<String> {
+    let name = body["name"].as_str().unwrap_or("?");
+    if body["built"] == json!(false) {
+        return vec![format!("SolidCraft did not build body {name}")];
+    }
+    let mut found = Vec::new();
+    let off = |value: &Value| {
+        value["rel_error"]
+            .as_f64()
+            .filter(|error| *error > TOLERANCE)
+    };
+    for (key, label, unit) in [("volume_mm3", "volume", "mm3"), ("area_mm2", "area", "mm2")] {
+        let value = &body[key];
+        if let (Some(error), Some(expected), Some(actual)) = (
+            off(value),
+            value["expected"].as_f64(),
+            value["actual"].as_f64(),
+        ) {
+            found.push(format!(
+                "body {name} {label} is {actual:.2} {unit}, not {expected:.2} ({:.3}% off)",
+                error * 100.0
+            ));
+        }
+    }
+    let center = &body["center_of_mass_mm"];
+    if let (Some(_), Some(expected), Some(actual)) = (
+        off(center),
+        vec3(center.get("expected")),
+        vec3(center.get("actual")),
+    ) {
+        let apart = (0..3)
+            .map(|k| (actual[k] - expected[k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        found.push(format!("body {name} center of mass is {apart:.3} mm away"));
+    }
+    if body["bounds_mm"]["ok"] == json!(false) {
+        let outside = body["bounds_mm"]["outside_mm"].as_f64().unwrap_or(0.0);
+        found.push(format!(
+            "body {name} reaches {outside:.2} mm out of its box"
+        ));
+    }
+    if found.is_empty() && body["ok"] != json!(true) {
+        found.push(format!("body {name} lacks numbers to compare"));
+    }
+    found
+}
+
+/// What a report found wrong, in words.
+pub struct Differences {
+    /// Per part key.
+    pub parts: BTreeMap<String, String>,
+    /// What no part can be named for.
+    pub others: Option<String>,
+}
+
+fn in_one_line(found: &[String]) -> String {
+    let mut line = found[..found.len().min(DIFFERENCES_NAMED)].join("; ");
+    if found.len() > DIFFERENCES_NAMED {
+        line.push_str(&format!("; and {} more", found.len() - DIFFERENCES_NAMED));
+    }
+    line
+}
+
+pub fn differences(report: &Value) -> Differences {
+    let mut parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut others = Vec::new();
+    let mut add = |part: Option<&str>, found: Vec<String>| {
+        if found.is_empty() {
+            return;
+        }
+        match part {
+            Some(part) => parts.entry(part.to_string()).or_default().extend(found),
+            None => others.extend(found),
+        }
+    };
+    for body in list(report, "bodies") {
+        add(body["part"].as_str(), body_differences(&body));
+    }
+    for body in list(report, "extra") {
+        let name = body["name"].as_str().unwrap_or("?");
+        add(
+            body["part"].as_str(),
+            vec![format!("SolidCraft built an extra body {name}")],
+        );
+    }
+    Differences {
+        parts: parts
+            .into_iter()
+            .map(|(part, found)| (part, in_one_line(&found)))
+            .collect(),
+        others: (!others.is_empty()).then(|| in_one_line(&others)),
+    }
+}
+
+/// The report of a build that could not be run or read.
+pub fn not_run(problem: &str) -> Report {
+    Report {
+        ok: false,
+        json: json!({"ok": false, "compared": false, "tolerance": TOLERANCE, "bodies": [],
+            "parts": [], "problems": [problem]}),
     }
 }
 
@@ -535,7 +650,7 @@ fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report 
     };
     let mut json = match &measured {
         Some(eval) => compare(model, eval).json,
-        None => json!({"compared": true, "tolerance": TOLERANCE, "bodies": [], "parts": [],
+        None => json!({"compared": false, "tolerance": TOLERANCE, "bodies": [], "parts": [],
             "problems": []}),
     };
     let mut wrong: Vec<String> = list(&json, "parts")

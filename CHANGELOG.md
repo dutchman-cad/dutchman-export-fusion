@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Bring a part whose steps give another shape than in Fusion over as its finished shape, and name what differs and by how much. The export now checks every part with SolidCraft as it makes the script, and `emit --solidcraft-cli` does too.
+- Say when the steps weren't checked against Fusion. That happens without SolidCraft, or when it can't build the design. A part that still differs after the fallback is named as such.
 - Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
 - Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain.
 - Join a mirrored body to its source when the design does. The join was lost without a note, so the part was rebuilt as two halves. A mirror whose join can't be read is now refused by name.

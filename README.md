@@ -107,6 +107,9 @@ Use `dutchman-export-fusion emit --help` and `validate --help` for options.
 
 `dutchman-export-fusion complete design.model.json -o design.solidcraft.json` emits, validates,
 and switches the parts that come out wrong to their stored shapes, then lists what each part came to.
+One build names every wrong part. It exits with 1 when bodies still differ, and with 3 when nothing
+could be compared. `emit --solidcraft-cli` compares the same way; without it, `emit` says that the
+steps weren't checked.
 
 In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
 
@@ -117,11 +120,13 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
 2. Open a design and choose **Utilities > Add-Ins > Export to SolidCraft...**.
 3. Choose a name for the `.sc` design. Beside it the add-in writes `<design>.model.json`,
    then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
-4. If SolidCraft is installed, the add-in builds the script in it and saves `<design>.sc` beside
-   the script: open that file in SolidCraft. No existing file is ever replaced; the new files
-   get the next free name, such as `<design> (2).sc`. The add-in also runs `validate`,
-   which builds the script in SolidCraft and compares each body's volume, area, and center of
-   mass with the numbers Fusion reported (relative tolerance 1e-4).
+4. If SolidCraft is installed, the add-in runs `complete` instead of `emit`. That builds the
+   script in SolidCraft and compares each part's bodies with the numbers Fusion reported: their
+   count, volume, area, center of mass (relative tolerance 1e-4), and box. A part that differs comes
+   over as its finished shape, and the report names it and what differs. The add-in then saves
+   `<design>.sc` beside the script: open that file in SolidCraft. No existing file is ever replaced;
+   the new files get the next free name, such as `<design> (2).sc`. Without SolidCraft, the report
+   says that the steps weren't checked.
 
 The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
 full path) chooses another one; without either, it looks on `PATH`.
