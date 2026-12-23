@@ -86,8 +86,9 @@ def unstated(kinds, read_only=False, suppressed=False):
     return item
 
 
-def test_an_unstated_thread_on_plain_faces_is_cosmetic():
-    item = unstated(['Cylinder', 'Cone'])
+@pytest.mark.parametrize('read_only', [False, True])
+def test_an_unstated_thread_on_plain_faces_is_cosmetic(read_only):
+    item = unstated(['Cylinder', 'Cone'], read_only)
     assert item['thread']['modeled'] is False
     assert item['diameter_mm'] == pytest.approx(8.526, abs=1e-9)
 
@@ -95,12 +96,65 @@ def test_an_unstated_thread_on_plain_faces_is_cosmetic():
 @pytest.mark.parametrize('kinds, options, reason', [
     (['Cylinder', 'NurbsSurface'], {}, 'its faces are Cylinder, NurbsSurface'),
     ([], {}, 'the diameter|its faces are not given'),
-    (['Cylinder'], {'read_only': True}, 'modeled or unknown'),
+    (['Cylinder', 'NurbsSurface'], {'read_only': True}, 'its faces are Cylinder, NurbsSurface'),
     (['Cylinder'], {'suppressed': True}, 'modeled or unknown'),
 ])
 def test_an_unstated_thread_that_nothing_shows_is_cosmetic_is_refused(kinds, options, reason):
     with pytest.raises(Unsupported, match=reason):
         unstated(kinds, **options)
+
+
+def cut_volume(item, thickness):
+    """The volume in mm3 that the hole of `item` takes out of a block, worked out from its own numbers."""
+    r = item['diameter_mm'] / 2
+    through = item['extent']['type'] == 'through_all'
+    deep = thickness if through else item['extent']['distance_mm']  # to where the hole is still full width
+    volume = math.pi * r * r * deep
+    if not through and item['tip_angle_deg'] < 180:
+        volume += math.pi * r ** 3 / math.tan(math.radians(item['tip_angle_deg'] / 2)) / 3
+    if 'counterbore_diameter_mm' in item:
+        wide = item['counterbore_diameter_mm'] / 2
+        volume += math.pi * (wide * wide - r * r) * item['counterbore_depth_mm']
+    if 'countersink_diameter_mm' in item:
+        wide = item['countersink_diameter_mm'] / 2
+        tall = (wide - r) / math.tan(math.radians(item['countersink_angle_deg'] / 2))
+        volume += math.pi * tall * (wide * wide + wide * r + r * r) / 3 - math.pi * r * r * tall
+    return volume
+
+
+BLIND = obj('DistanceExtentDefinition', distance=fakes.param(1.2))
+THROUGH = obj('AllExtentDefinition')
+M6, M10 = ('M6x1', .5, .5035, .25175), ('M10x1.5', .85, .8526, .4263)
+
+
+@pytest.mark.parametrize('size, faces, options, before, after', [
+    # Fusion's own faces and volumes (cm3) of a 12 x 3 x 2 cm block, one hole after the other.
+    (M6, [('Cylinder', .25175), ('Cone', .12546421238256236)], dict(extentDefinition=BLIND), 72.0, 71.75103086310507),
+    (M6, [('Plane', None), ('Cylinder', .25175)], dict(extentDefinition=BLIND, tipAngle=fakes.param(math.pi)),
+     71.75103086310507, 71.51210119644655),
+    (M10, [('Cylinder', .4263)], dict(extentDefinition=THROUGH), 71.51210119644655, 70.37024731198959),
+    (M6, [('Cylinder', .5), ('Plane', None), ('Cylinder', .25175)],
+     dict(extentDefinition=THROUGH, holeType=1, counterboreDiameter=fakes.param(1.0), counterboreDepth=fakes.param(.4)),
+     70.37024731198959, 69.73751515775257),
+    (M6, [('Cone', .375), ('Cylinder', .25175)],
+     dict(extentDefinition=THROUGH, holeType=2, countersinkDiameter=fakes.param(1.0),
+          countersinkAngle=fakes.param(math.pi / 2)), 69.73751515775257, 69.27453641187356),
+], ids=['drill tip', 'flat bottom', 'through', 'counterbore', 'countersink'])
+@pytest.mark.parametrize('read_only', [False, True])
+def test_a_tapped_hole_takes_out_what_fusion_takes_out(size, faces, options, before, after, read_only):
+    name, drill, minor, radius = size
+    made = [NS(geometry=obj(kind, **({} if r is None else {'radius': r}))) for kind, r in faces]
+    feature = hole(**{'tipAngle': fakes.param(math.radians(118)), **options}, holeTapType=2, faces=made,
+                   sideFaces=[f for f in made if getattr(f.geometry, 'radius', None) == radius],
+                   tappedHoleInfo=NS(threadType='ISO Metric profile', threadDesignation=name, threadClass='6H',
+                                     isRightHanded=True, minorDiameter=minor))
+    feature.holeDiameter = fakes.param(drill)  # the tap drill, which Fusion doesn't cut
+    context = Context()
+    context.read_only = read_only
+    item = extract_hole(feature, 't1', 'Tap1', False, context)
+    settle_tapped_hole(feature, item, item.pop('_tapped'), read_only)
+    assert item['diameter_mm'] == pytest.approx(20 * radius, abs=1e-9)
+    assert cut_volume(item, 20) == pytest.approx((before - after) * 1000, rel=1e-8)
 
 
 def test_taper_tapped_hole_refused():

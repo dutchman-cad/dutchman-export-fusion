@@ -2219,6 +2219,45 @@ def test_design_without_a_timeline_exports_its_parts_as_finished_shapes(monkeypa
     assert model['warnings'] == [] and written == [('host manager', 'Block')]
 
 
+def test_a_single_part_without_a_timeline_keeps_the_names_and_colors_of_its_bodies(monkeypatch):
+    record_steps(monkeypatch)
+    red, blue = ([NS(objectType='adsk::core::ColorProperty', value=NS(red=r, green=0, blue=b, opacity=255))]
+                 for r, b in ((200, 0), (0, 200)))
+    monkeypatch.setattr(features, '_isolated_step_text', lambda manager, design, body, path: 'STEP of ' + body.name)
+    monkeypatch.setattr(features, '_colored_step_text', lambda *args: None)
+    root = fakes.obj('Component', name='Block', token='root', occurrences=[])
+    bodies = []
+    for token, name, look in (('b1', 'Lid', red), ('b2', 'Base', blue)):
+        body = fakes.fake_body(name, 1, 6, (0, 0, 0))
+        body.entityToken, body.faces, body.parentComponent = token, [], root
+        body.appearance = NS(name=name, id=name, appearanceProperties=look)
+        body.faces = [NS(appearance=body.appearance)]
+        bodies.append(body)
+    root.bRepBodies = bodies
+    source = fakes.obj('Design', rootComponent=root, allComponents=[root])
+    direct = root.parentDesign = NoHistory(source, 'manager')
+    model = extract_design(fakes.fake_app(), direct)
+    assert [(row['kind'], row['step_bodies']) for row in model['timeline']] == [('base_step', [
+        {'name': 'Lid', 'step_text': 'STEP of Lid'}, {'name': 'Base', 'step_text': 'STEP of Base'}])]
+    assert [(row['name'], row['color']) for row in model['bodies']] == [('Lid', [200, 0, 0]), ('Base', [0, 0, 200])]
+    assert model['warnings'] == ['Info: the design has no timeline in Fusion (direct modeling), so its shapes are '
+                                 'exported without steps']
+
+
+def test_a_component_that_fails_without_a_timeline_does_not_stop_the_others(monkeypatch):
+    from extract.model import _extract_part
+    written = record_steps(monkeypatch)
+    parts = []
+    for name in ('Good', 'Bad'):
+        part = fakes.obj('Component', name=name, token=name, occurrences=[], bRepBodies=[stored_body()])
+        parts.append(part)
+    source = fakes.obj('Design', rootComponent=parts[0], allComponents=parts)
+    parts[0].parentDesign = NoHistory(source, 'manager')  # the other one names no design to export it
+    model = _extract_part(fakes.fake_app(), parts[0].parentDesign)
+    assert [row['name'] for row in model['timeline']] == ['Good'] and written == [('manager', 'Good')]
+    assert any(note.startswith('Bad: its finished shape could not be exported: ') for note in model['warnings'])
+
+
 def test_linked_design_without_a_timeline_is_exported_through_the_open_design(monkeypatch):
     written = record_steps(monkeypatch)
     host, leaf, linked = linked_fixture()
