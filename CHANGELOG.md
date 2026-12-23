@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Name the faces that differ and how far they went in the refusal of a press or pull that took tangent faces along. Also refuse such a step when a rounding only touches the plane of a moved flat face without running on from it, because SolidCraft would leave that rounding where it was.
 - The exporter now needs SolidCraft 0.62 or newer. SolidCraft 0.61 ignores which piece of a split body keeps the name.
 - Keep only the refused part of an assembly as a finished shape when other parts have the same name. Until now the exporter couldn't tell which part SolidCraft had stopped at, so the whole design wasn't built.
 - Export the color and transparency that an assembly gives a part linked from another design, such as a printed part that the assembly paints green. Until now only the linked design's own look was read, so such a part arrived in its material's gray.

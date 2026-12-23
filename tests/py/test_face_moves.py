@@ -221,3 +221,43 @@ def test_tangent_faces_that_nothing_proves_are_refused_by_name(after, reason):
     assert entry['kind'] == 'unsupported'
     assert 'which faces tangent to the selected ones it moved: ' in entry['reason']
     assert reason in entry['reason']
+
+
+def apart(made, one, other):
+    """`made` without the edge between two of its faces."""
+    for first, second in ((one, other), (other, one)):
+        face_ = made.faces[first]
+        face_.edges = [edge for edge in face_.edges if made.faces[second] not in edge.faces]
+    return made
+
+
+def test_a_round_that_only_touches_the_plane_of_a_pushed_face_does_not_travel_with_it():
+    before, after = apart(rounded(), 4, 5), apart(rounded(depth=3.5), 4, 5)
+    entry = pressed(before, after)
+    assert entry['kind'] == 'unsupported'
+    assert "aren't an offset by its distance" in entry['reason']
+
+
+def test_a_plain_step_states_a_round_apart_from_the_pushed_face_as_its_own_move():
+    rows = moved(apart(rounded(), 4, 5), apart(rounded(depth=3.5), 4, 5))
+    assert [row['kind'] for row in rows] == ['offset_faces', 'move_face']
+
+
+def test_faces_that_cannot_be_read_are_named_in_the_refusal():
+    before = rounded()
+    before.faces[0].evaluator = NS(getNormalAtPoint=lambda at: (False, None))
+    entry = pressed(before, rounded(width=4.5, depth=3.5, radius=1.5))
+    assert entry['kind'] == 'unsupported'
+    assert entry['reason'].endswith("it moved: the faces just before it can't be read: a face's outside is unavailable")
+
+
+@pytest.mark.parametrize('after,seen', [
+    (rounded(width=4.2, depth=3.2, radius=1.2), '1 Cylinder offset by 2 mm, 2 Plane offset by 2 mm'),
+    (rounded(), 'no face differs'),
+    (rounded(depth=3.5), '1 Cylinder moved 5 mm, 1 Plane offset by 5 mm'),
+])
+def test_a_refused_press_or_pull_says_which_faces_differ(after, seen):
+    # The picked face x = width stays where it is in the last two, so the step is not proven.
+    entry = pressed(rounded(), after, picked=6)
+    assert entry['kind'] == 'unsupported'
+    assert seen in entry['reason']

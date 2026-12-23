@@ -4275,6 +4275,7 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
     the picked faces' bodies to compare."""
     from . import face_moves
     rows = flat = before = keys = None
+    blind = ""
     try:
         if not unread:
             rows = [(str(f.body.name), _xyz(f.pointOnFace), _offset_normal(f, f.pointOnFace)) for f in faces + tangent]
@@ -4286,14 +4287,15 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
     try:
         keys = [(str(face.body.name), face_moves.face_key(face)) for face in faces]
         before = face_moves.shapes_of({name: face.body for (name, _), face in zip(keys, faces)}.values())
-    except (AttributeError, RuntimeError, ValueError):
+    except (AttributeError, RuntimeError, ValueError) as exc:
         before = None
+        blind = f"the faces just before it can't be read: {' '.join(str(exc).split())}"
     if rows is None and before is None:
-        raise Unsupported(_NO_TANGENT)
+        raise Unsupported(f"{_NO_TANGENT}: {blind}")
     # A part that got another component's step looks at its own bodies, not at that component's.
     part = getattr(ctx, "offset_part", None)
     return {"distance": distance, "picked": len(faces), "rows": rows, "flat": flat, "keys": keys,
-            "before": before, "component": part}
+            "before": before, "blind": blind, "component": part}
 
 
 def _xyz(point):
@@ -4340,7 +4342,7 @@ def settle_offset_faces(feature, entry, state, read_only):
             return
         except Unsupported:
             if state["before"] is None:
-                raise
+                raise Unsupported(f"{_NO_TANGENT}: {state['blind']}") from None
     try:
         after = face_moves.shapes_of(body for body in items(component.bRepBodies)
                                      if str(body.name) in state["before"])
