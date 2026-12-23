@@ -575,12 +575,13 @@ def extract_assembly(app, design, later=None):
                                  for candidate in candidates for axis in axes):
                 raise ValueError(reason)
             return primary
+        resolve.placement = placement
         return resolve
 
     def read_through(key, joint, as_built, sides):
         """The joint in the top design's space, the placement it was read through, and its sides
         named from there."""
-        from .joints import inverse, only_joint_origins, place, read_joint
+        from .joints import holds_only, inverse, only_joint_origins, place, read_joint
 
         left_out = []
 
@@ -602,7 +603,8 @@ def extract_assembly(app, design, later=None):
             standing(places[0])
             world = stands[places[0]][0]
             row = read(places[0], inverse(world))
-            prove_component_space(key, row, sides)
+            if not holds_only(joint, as_built):  # its frame was taken from where the part stands
+                prove_component_space(key, row, sides)
             return dict(row, **{side: place(row[side], world) for side in sides}), places[0], sides, left_out
         standing(path)
         world = stands[path][0]

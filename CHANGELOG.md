@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export rigid as-built joints. Fusion gives no position for them, so every one was skipped; they now hold the two parts where they stand.
 - Name the kind of a hem, and the direction of a contour flange, when it can't be exported. The notes said that Fusion didn't give them.
 - Keep curves in a sketch that come from projecting or intersecting other shapes. Fusion lists them apart from drawn splines, so profiles that used them were refused.
 - Refuse a thickened surface with rounded corners where its faces meet, by name. It came over with sharp corners.

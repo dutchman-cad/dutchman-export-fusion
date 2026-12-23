@@ -101,8 +101,23 @@ def inverse(matrix):
             for r in range(3) for c in range(4)]
 
 
+def holds_only(joint, as_built):
+    """Whether this is a rigid as-built joint, for which Fusion gives no geometry at all."""
+    return (as_built and getattr(joint, 'geometry', None) is None
+            and getattr(getattr(joint, 'jointMotion', None), 'jointType', None) == 0)
+
+
+def standing_frame(matrix, occurrence):
+    """The frame of a part itself, from its row-major 3x4 placement in mm. A rigid joint only holds
+    two parts where they stand, so any one frame for both sides states it."""
+    return dict(occurrence=str(required(occurrence, 'name')), point=[matrix[i] for i in (3, 7, 11)],
+                z=[matrix[i] for i in (2, 6, 10)], x=[matrix[i] for i in (0, 4, 8)])
+
+
 def only_joint_origins(joint, as_built):
     """Whether every frame of the joint comes from a JointOrigin, and none from picked geometry."""
+    if holds_only(joint, as_built):
+        return False
     members = ('geometry',) if as_built else ('geometryOrOriginOne', 'geometryOrOriginTwo')
     return all(hasattr(required(joint, member), 'geometry') for member in members)
 
@@ -366,7 +381,12 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
     a, b = getattr(joint, 'occurrenceOne', None), getattr(joint, 'occurrenceTwo', None)
     if a is None or b is None:
         raise ValueError(f'{TYPES[kind]} joint root-component endpoint: root-local origin frames are not mapped yet')
-    if as_built:
+    if holds_only(joint, as_built):
+        # Side `a` is occurrenceTwo; its part's own frame is stated in the space of the placements.
+        placement = getattr(turn, 'placement', None)
+        matrix = placement(b) if placement else [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+        oa, ob = standing_frame(matrix, a), standing_frame(matrix, b)
+    elif as_built:
         frame = required(joint, 'geometry')
         matrix = turn(frame, a, b) if callable(turn) else turn
         oa, ob = origin(frame, a, matrix), origin(frame, b, matrix)
