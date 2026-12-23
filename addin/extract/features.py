@@ -3762,6 +3762,8 @@ def settle_copied_bodies(feature, entry, ctx):
     kind = entry.get("kind")
     if not ctx.body_copies or entry.get("suppressed") or kind == "unsupported" or kind in _BODIES_STATED:
         return
+    if kind in ("offset_faces", "move_face") and entry.get("body"):
+        return
     if ctx.body_copies == "same component":
         try:
             if len(items(feature.parentComponent.bRepBodies)) == 1:
@@ -3859,6 +3861,7 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
             break
     if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
         raise Unsupported("OffsetFaces face selections missing: inputFaces/inputEntities/entities/faces unavailable")
+    faces = [native(face) for face in faces]  # a part is written in its own space
     distance = param_value(getattr(feature, "distance", None))
     if distance is None or not math.isfinite(distance):
         raise Unsupported("OffsetFaces signed distance is unavailable or non-finite")
@@ -3870,22 +3873,45 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         raise Unsupported("OffsetFaces selected input face points are non-finite")
     entry = {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
              "distance_mm": units.cm_to_mm(distance), "faces": points}
-    tangent = _tangent_faces(faces) if distance and not suppressed else []
-    if tangent:
+    unread = False
+    try:
+        tangent = _tangent_faces(faces) if distance and not suppressed else []
+    except Unsupported:
+        tangent, unread = [], True
+    if tangent or unread:
         # Fusion lists only the picked faces but can move their tangent neighbors with them. The
         # timeline reader takes this out again and compares the body after the step.
-        try:
-            rows = [(str(f.body.name), _xyz(f.pointOnFace), _offset_normal(f, f.pointOnFace)) for f in faces + tangent]
-        except (AttributeError, RuntimeError):
-            raise Unsupported(_NO_TANGENT) from None
-        # The way a picked flat face goes. A rounded corner beside it can travel along unchanged.
-        flat = [normal for face, (_, _, normal) in zip(faces, rows)
-                if type_name(getattr(face, "geometry", None)) == "Plane"]
-        entry["_tangent"] = {"distance": distance, "picked": len(faces), "rows": rows, "flat": flat}
+        entry["_tangent"] = _tangent_state(faces, tangent, unread, distance, ctx)
     return entry
 
 
 _NO_TANGENT = "it can't be read which faces tangent to the selected ones it moved"
+
+
+def _tangent_state(faces, tangent, unread, distance, ctx):
+    """What settle_offset_faces needs from just before the step: points to test, and every face of
+    the picked faces' bodies to compare."""
+    from . import face_moves
+    rows = flat = before = keys = None
+    try:
+        if not unread:
+            rows = [(str(f.body.name), _xyz(f.pointOnFace), _offset_normal(f, f.pointOnFace)) for f in faces + tangent]
+            # The way a picked flat face goes. A rounded corner beside it can travel along unchanged.
+            flat = [normal for face, (_, _, normal) in zip(faces, rows)
+                    if type_name(getattr(face, "geometry", None)) == "Plane"]
+    except (AttributeError, RuntimeError, Unsupported):
+        rows = None
+    try:
+        keys = [(str(face.body.name), face_moves.face_key(face)) for face in faces]
+        before = face_moves.shapes_of({name: face.body for (name, _), face in zip(keys, faces)}.values())
+    except (AttributeError, RuntimeError, ValueError):
+        before = None
+    if rows is None and before is None:
+        raise Unsupported(_NO_TANGENT)
+    # A part that got another component's step looks at its own bodies, not at that component's.
+    part = getattr(ctx, "offset_part", None)
+    return {"distance": distance, "picked": len(faces), "rows": rows, "flat": flat, "keys": keys,
+            "before": before, "component": part}
 
 
 def _xyz(point):
@@ -3920,17 +3946,37 @@ def _tangent_faces(picked):
 
 def settle_offset_faces(feature, entry, state, read_only):
     """Add the tangent neighbors that the step moved to its faces. `feature` is read with the
-    marker just after it. A face moved when its point, pushed out by the distance, is on the body
+    marker just after it. Points of the faces tell which moved; where they don't, the faces of the
+    bodies before and after the step are compared."""
+    from . import face_moves
+    if read_only:
+        raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
+    component = state["component"] or getattr(feature, "parentComponent", None)
+    if state["rows"] is not None:
+        try:
+            _settle_by_points(component, entry, state)
+            return
+        except Unsupported:
+            if state["before"] is None:
+                raise
+    try:
+        after = face_moves.shapes_of(body for body in items(component.bRepBodies)
+                                     if str(body.name) in state["before"])
+        entry["faces"] = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+    except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
+        raise Unsupported(f"{_NO_TANGENT}: {why}") from None
+
+
+def _settle_by_points(component, entry, state):
+    """A face moved when its point, pushed out by the distance, is on the body
     and the point itself no longer is; it stayed when that is the other way around. A neighbor that
     did neither, but stands one distance further along a picked flat face's normal, traveled with
     that face: moving the flat face alone does the same, so it isn't listed."""
-    if read_only:
-        raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
     try:
         import adsk.core
         import adsk.fusion
         on_boundary = adsk.fusion.PointContainment.PointOnPointContainment
-        bodies = {str(b.name): b for b in items(feature.parentComponent.bRepBodies)}
+        bodies = {str(b.name): b for b in items(component.bRepBodies)}
 
         def on(name, point):
             return bodies[name].pointContainment(adsk.core.Point3D.create(*point)) == on_boundary

@@ -1,0 +1,483 @@
+"""Works a step that moves faces out from the bodies just before and just after it.
+
+Fusion gives some of these steps only as a plain Feature, without any setting, and lists only the
+picked faces of a press or pull that took tangent faces along. The faces of each body are compared
+by the surface they lie on and by their neighbors. A step is exported only when every face
+corresponds to one face, the faces keep their neighbors, and one move explains every surface that
+differs. The body's volume and box, and the faces away from the move, then have to agree with it.
+"""
+
+import math
+from types import SimpleNamespace
+
+from . import geometry, units
+from .common import items, token, type_name
+from .features import NothingHere, Unsupported
+
+_LENGTH = 1e-6   # cm
+_TURN = 1e-9
+_SHARE = 1e-6    # how much an area may differ, as a share, and still be unchanged
+_MOST = 200      # more changed faces than this aren't one move of a few faces
+_PLAIN = "Fusion gives this step only as a plain Feature, without its settings, and "
+
+
+def _xyz(point):
+    return [float(point.x), float(point.y), float(point.z)]
+
+
+def _sub(a, b):
+    return [x - y for x, y in zip(a, b)]
+
+
+def _add(a, b, scale=1.0):
+    return [x + scale * y for x, y in zip(a, b)]
+
+
+def _length(a):
+    return math.sqrt(geometry.dot(a, a))
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _across(vector, axis):
+    """The part of a vector at a right angle to a unit axis."""
+    return _add(vector, axis, -geometry.dot(vector, axis))
+
+
+def face_key(face):
+    """What tells two faces of one body apart."""
+    number = getattr(face, "tempId", None)
+    return number if isinstance(number, int) else token(face)
+
+
+def _box(entity):
+    box = entity.boundingBox
+    return [_xyz(box.minPoint), _xyz(box.maxPoint)]
+
+
+def _sense(normal, radial):
+    return 1.0 if geometry.dot(normal, radial) > 0 else -1.0
+
+
+def _face(face):
+    surface = face.geometry
+    kind = type_name(surface)
+    at = face.pointOnFace
+    ok, normal = face.evaluator.getNormalAtPoint(at)
+    if not ok:
+        raise ValueError("a face's outside is unavailable")
+    point, normal = _xyz(at), geometry.normalize(_xyz(normal))
+    centroid = getattr(face, "centroid", None)
+    shape = SimpleNamespace(kind=kind, point=point, normal=normal, area=float(face.area), box=_box(face),
+                            centroid=point if centroid is None else _xyz(centroid), beside=set())
+    if kind == "Plane":
+        shape.level = geometry.dot(normal, point)
+    elif kind in ("Cylinder", "Cone", "Sphere", "Torus"):
+        shape.origin = _xyz(surface.origin)
+    if kind in ("Cylinder", "Cone", "Torus"):
+        shape.axis = geometry.normalize(_xyz(surface.axis))
+    if kind == "Cylinder":
+        shape.radius = float(surface.radius)
+        shape.sense = _sense(normal, _across(_sub(point, shape.origin), shape.axis))
+    elif kind == "Sphere":
+        shape.radius = float(surface.radius)
+        shape.sense = _sense(normal, _sub(point, shape.origin))
+    elif kind == "Torus":
+        shape.radius, shape.minor = float(surface.majorRadius), float(surface.minorRadius)
+        ring = geometry.normalize(_across(_sub(point, shape.origin), shape.axis))
+        shape.sense = _sense(normal, _sub(point, _add(shape.origin, ring, shape.radius)))
+    elif kind == "Cone":
+        # The tangent plane at any point passes through the apex, however Fusion states the cone.
+        slope = geometry.dot(normal, shape.axis)
+        if abs(slope) < _TURN:
+            raise ValueError("a cone's apex can't be worked out")
+        shape.slope = slope
+        along = geometry.dot(normal, _sub(point, shape.origin)) / slope
+        shape.apex = _add(shape.origin, shape.axis, along)
+    return shape
+
+
+def body_shape(body):
+    """The faces of a body with their neighbors, and its volume, area, and box."""
+    faces = items(body.faces)
+    if not faces:
+        raise ValueError("a body has no faces")
+    keys = {face_key(face): i for i, face in enumerate(faces)}
+    if len(keys) != len(faces):
+        raise ValueError("the faces of a body can't be told apart")
+    shapes = [_face(face) for face in faces]
+    for i, face in enumerate(faces):
+        for edge in items(face.edges):
+            for other in items(edge.faces):
+                j = keys[face_key(other)]
+                if j != i:
+                    shapes[i].beside.add(j)
+    volume, area = getattr(body, "volume", None), getattr(body, "area", None)
+    if volume is None or area is None:
+        properties = body.physicalProperties
+        volume, area = properties.volume, properties.area
+    return SimpleNamespace(faces=shapes, keys=keys, volume=float(volume), area=float(area), box=_box(body))
+
+
+def shapes_of(bodies):
+    """{body name: body_shape} of the solid bodies, or ValueError when they can't be read."""
+    found = {}
+    try:
+        for body in bodies:
+            if getattr(body, "isSolid", True) is False:
+                continue
+            name = str(body.name)
+            if name in found:
+                raise ValueError(f"two bodies have the name {name}")
+            found[name] = body_shape(body)
+    except (AttributeError, KeyError, RuntimeError, TypeError) as exc:
+        raise ValueError(f"the faces can't be read: {exc}") from exc
+    return found
+
+
+def _near(a, b, reach=_LENGTH):
+    return all(abs(x - y) <= reach for x, y in zip(a, b))
+
+
+def _parallel(a, b):
+    return abs(geometry.dot(a, b)) > 1 - _TURN
+
+
+def _same_surface(a, b):
+    if a.kind != b.kind:
+        return False
+    if a.kind == "Plane":
+        return geometry.dot(a.normal, b.normal) > 1 - _TURN and abs(a.level - b.level) <= _LENGTH
+    if a.kind == "Cylinder":
+        return (_parallel(a.axis, b.axis) and abs(a.radius - b.radius) <= _LENGTH and a.sense == b.sense
+                and _length(_across(_sub(b.origin, a.origin), a.axis)) <= _LENGTH)
+    if a.kind == "Cone":
+        return (_parallel(a.axis, b.axis) and _near(a.apex, b.apex)
+                and abs(abs(a.slope) - abs(b.slope)) <= 1e-7)
+    if a.kind == "Sphere":
+        return _near(a.origin, b.origin) and abs(a.radius - b.radius) <= _LENGTH and a.sense == b.sense
+    if a.kind == "Torus":
+        return (_parallel(a.axis, b.axis) and _near(a.origin, b.origin) and abs(a.radius - b.radius) <= _LENGTH
+                and abs(a.minor - b.minor) <= _LENGTH and a.sense == b.sense)
+    return (abs(a.area - b.area) <= _SHARE * a.area and _near(a.centroid, b.centroid)
+            and _near(a.box[0], b.box[0]) and _near(a.box[1], b.box[1]))
+
+
+def _match(before, after, name):
+    """{face before: face after}. Faces on the same surface are paired first, the nearest ones
+    first. The others are paired by their kind and by the neighbors already paired."""
+    if len(before.faces) != len(after.faces):
+        raise Unsupported(f"{name} has {len(before.faces)} faces before it and {len(after.faces)} after it, "
+                          "so faces appeared or vanished")
+    found, taken = {}, set()
+    same = sorted((math.dist(a.centroid, b.centroid), i, j)
+                  for i, a in enumerate(before.faces) for j, b in enumerate(after.faces) if _same_surface(a, b))
+    for _, i, j in same:
+        if i not in found and j not in taken:
+            found[i] = j
+            taken.add(j)
+    if len(before.faces) - len(found) > _MOST:
+        raise Unsupported(f"more than {_MOST} faces of {name} changed")
+    while len(found) < len(before.faces):
+        best = None
+        for i, a in enumerate(before.faces):
+            if i in found:
+                continue
+            images = {found[n] for n in a.beside if n in found}
+            for j, b in enumerate(after.faces):
+                if j in taken or b.kind != a.kind:
+                    continue
+                score = (-len(images & b.beside), -geometry.dot(a.normal, b.normal),
+                         math.dist(a.centroid, b.centroid), i, j)
+                if best is None or score < best:
+                    best = score
+        if best is None:
+            raise Unsupported(f"a face of {name} changed to another kind of surface")
+        found[best[3]] = best[4]
+        taken.add(best[4])
+    for i, j in found.items():
+        if {found[n] for n in before.faces[i].beside} != after.faces[j].beside:
+            raise Unsupported(f"the faces of {name} don't keep their neighbors")
+    return found
+
+
+def _basis(axis):
+    other = [1.0, 0.0, 0.0] if abs(axis[0]) < 0.9 else [0.0, 1.0, 0.0]
+    first = geometry.normalize(_across(other, axis))
+    return first, _cross(axis, first)
+
+
+def _motion(a, b):
+    """How one surface became the other: ("offset", distance), ("shift", [(direction, distance)]),
+    or ("turn",)."""
+    if a.kind == "Plane":
+        if geometry.dot(a.normal, b.normal) > 1 - _TURN:
+            return ("offset", b.level - a.level)
+        return ("turn",)
+    if a.kind == "Cylinder" and _parallel(a.axis, b.axis) and a.sense == b.sense:
+        move = _across(_sub(b.origin, a.origin), a.axis)
+        if abs(a.radius - b.radius) <= _LENGTH:
+            return ("shift", [(u, geometry.dot(u, move)) for u in _basis(a.axis)])
+        if _length(move) <= _LENGTH:
+            return ("offset", (b.radius - a.radius) * a.sense)
+    elif a.kind == "Cone" and _parallel(a.axis, b.axis) and abs(abs(a.slope) - abs(b.slope)) <= 1e-7:
+        move = _sub(b.apex, a.apex)
+        if _length(_across(move, a.axis)) <= _LENGTH:
+            # Every point moves the same way along its normal when the apex slides along the axis.
+            return ("offset", geometry.dot(move, a.axis) * a.slope)
+        return ("shift", [(u, v) for u, v in zip(([1, 0, 0], [0, 1, 0], [0, 0, 1]), move)])
+    elif a.kind == "Sphere" and a.sense == b.sense:
+        if _near(a.origin, b.origin):
+            return ("offset", (b.radius - a.radius) * a.sense)
+        if abs(a.radius - b.radius) <= _LENGTH:
+            return ("shift", [(u, v) for u, v in zip(([1, 0, 0], [0, 1, 0], [0, 0, 1]), _sub(b.origin, a.origin))])
+    elif a.kind == "Torus" and _parallel(a.axis, b.axis) and a.sense == b.sense and abs(a.radius - b.radius) <= _LENGTH:
+        if _near(a.origin, b.origin):
+            return ("offset", (b.minor - a.minor) * a.sense)
+        if abs(a.minor - b.minor) <= _LENGTH:
+            return ("shift", [(u, v) for u, v in zip(([1, 0, 0], [0, 1, 0], [0, 0, 1]), _sub(b.origin, a.origin))])
+    raise Unsupported(f"a face on a {a.kind or 'unknown surface'} changed in a way that is neither an offset "
+                      "nor a straight move")
+
+
+def _changes(before, after):
+    """The faces whose surface differs, and the matching of each body."""
+    if set(before) != set(after):
+        raise Unsupported("bodies appeared or vanished")
+    changed, matched = [], {}
+    for name in before:
+        matched[name] = _match(before[name], after[name], name)
+        for i, j in sorted(matched[name].items()):
+            a, b = before[name].faces[i], after[name].faces[j]
+            if not _same_surface(a, b):
+                changed.append(SimpleNamespace(body=name, index=i, a=a, b=b, motion=_motion(a, b)))
+    return changed, matched
+
+
+def _touches(face, flat):
+    """Whether a round runs tangentially into a flat face's surface."""
+    if face.kind == "Cylinder" and abs(geometry.dot(face.axis, flat.normal)) > 1e-6:
+        return False
+    if face.kind not in ("Cylinder", "Sphere"):
+        return False
+    return abs(abs(geometry.dot(flat.normal, face.origin) - flat.level) - face.radius) <= 1e-5
+
+
+def _as_offset(changed):
+    """(distance, the faces to offset, the rounds that travel along) when one offset explains all."""
+    offsets = [c for c in changed if c.motion[0] == "offset"]
+    if not offsets or any(c.motion[0] == "turn" for c in changed):
+        return None
+    distance = offsets[0].motion[1]
+    if abs(distance) <= _LENGTH or any(abs(c.motion[1] - distance) > _LENGTH for c in offsets):
+        return None
+    flats = [c for c in offsets if c.a.kind == "Plane"]
+    travel = [c for c in changed if c.motion[0] == "shift"]
+    for c in travel:
+        # A round beside a pushed flat face moves as far as that face, and stays tangent to it.
+        if not any(f.body == c.body and _touches(c.a, f.a)
+                   and all(abs(distance * geometry.dot(u, f.a.normal) - v) <= 1e-5 for u, v in c.motion[1])
+                   for f in flats):
+            return None
+    return distance, offsets, travel
+
+
+def _translation(changed):
+    """The one straight move, the smallest that does it, that puts every changed surface where it is."""
+    rows = []
+    for c in changed:
+        rows += [(c.a.normal, c.motion[1])] if c.a.kind == "Plane" else (
+            c.motion[1] if c.motion[0] == "shift" else [(None, None)])
+    if any(u is None for u, _ in rows):
+        return None
+    move, basis = [0.0, 0.0, 0.0], []
+    for direction, value in rows:
+        rest = list(direction)
+        for unit in basis:
+            rest = _add(rest, unit, -geometry.dot(rest, unit))
+        size = _length(rest)
+        if size > 1e-6:
+            unit = [v / size for v in rest]
+            move = _add(move, unit, (value - geometry.dot(direction, move)) / size)
+            basis.append(unit)
+    if any(abs(geometry.dot(u, move) - v) > 1e-5 for u, v in rows):
+        return None
+    return move
+
+
+def _moved(c):
+    """How far a changed face went, in cm."""
+    if c.motion[0] == "offset":
+        return abs(c.motion[1])
+    if c.motion[0] == "shift":
+        return math.sqrt(sum(v * v for _, v in c.motion[1]))
+    return max(abs(geometry.dot(c.b.normal, _sub(c.a.centroid, c.b.point))),
+               abs(geometry.dot(c.a.normal, _sub(c.b.centroid, c.a.point))))
+
+
+def _volume_change(c):
+    """(the volume a face's move adds, how far off that may be)."""
+    a, b = c.a, c.b
+    if c.motion[0] == "offset":
+        term = (a.area + b.area) / 2 * c.motion[1]
+        return term, 0.02 * abs(term)
+    if c.motion[0] == "turn":
+        # How far the old face's middle is from the new plane, and the new middle from the old one.
+        there = geometry.dot(b.normal, _sub(b.point, a.centroid)) / geometry.dot(a.normal, b.normal)
+        here = geometry.dot(a.normal, _sub(b.centroid, a.point))
+        term = (a.area * there + b.area * here) / 2
+        return term, 0.02 * (a.area * abs(there) + b.area * abs(here))
+    # A round that travels sweeps at most its area times its way; a whole hole sweeps nothing.
+    return 0.0, a.area * _moved(c)
+
+
+def _prove(before, after, changed, matched):
+    """The finished volume, the box, and the faces away from the move have to agree with it."""
+    for name in before:
+        was, now = before[name], after[name]
+        here = [c for c in changed if c.body == name]
+        near = {c.index for c in here}
+        near |= {n for c in here for n in c.a.beside}
+        for i, j in matched[name].items():
+            a, b = was.faces[i], now.faces[j]
+            if i not in near and (abs(a.area - b.area) > _SHARE * a.area
+                                  or not _near(a.box[0], b.box[0]) or not _near(a.box[1], b.box[1])):
+                raise Unsupported(f"the area or box of a face of {name} away from the moved faces changed")
+        terms = [_volume_change(c) for c in here]
+        expected = sum(term for term, _ in terms)
+        reach = sum(slack for _, slack in terms) + 1e-7 * abs(was.volume) + 1e-6
+        found = now.volume - was.volume
+        if abs(found - expected) > reach:
+            raise Unsupported(f"the volume of {name} changes by {found * 1000:.4f} mm3, and the move gives "
+                              f"{expected * 1000:.4f} mm3")
+        limit = 1e-4 + max([2 * _moved(c) for c in here]
+                           + [abs(x - y) for c in here for one, two in zip(c.a.box, c.b.box) for x, y in zip(one, two)]
+                           + [0.0])
+        if any(abs(x - y) > limit for one, two in zip(was.box, now.box) for x, y in zip(one, two)):
+            raise Unsupported(f"the box of {name} changes by more than the move")
+
+
+def _mm(point):
+    return [units.cm_to_mm(v) for v in point]
+
+
+def _offset_row(distance, faces):
+    return {"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance),
+            "faces": [_mm(c.a.point) for c in faces]}
+
+
+def _turn_row(c):
+    a, b = c.a, c.b
+    cross = _cross(a.normal, b.normal)
+    sine, cosine = _length(cross), geometry.dot(a.normal, b.normal)
+    if sine <= 1e-6:
+        raise Unsupported("a face is turned to face the other way")
+    axis = [v / sine for v in cross]
+    level = geometry.dot(b.normal, b.point)
+    share = 1 - cosine * cosine
+    origin = _add([(a.level - level * cosine) / share * n for n in a.normal],
+                  b.normal, (level - a.level * cosine) / share)
+    origin = _add(origin, axis, geometry.dot(axis, a.centroid))
+    return {"kind": "move_face", "face": _mm(a.point), "axis": axis, "origin": _mm(origin),
+            "angle_deg": math.degrees(math.atan2(sine, cosine))}
+
+
+def _rows(changed):
+    """(rows, body of each) for the one move that explains every changed face."""
+    offset = _as_offset(changed)
+    if offset:
+        distance, faces, _ = offset
+        return [(_offset_row(distance, [c for c in faces if c.body == body]), body)
+                for body in dict.fromkeys(c.body for c in faces)]
+    turned = [c for c in changed if c.motion[0] == "turn"]
+    if turned:
+        if len(changed) != 1 or turned[0].a.kind != "Plane":
+            raise Unsupported(f"it turns a face and changes {len(changed)} faces in all, and only one turned "
+                              "flat face can be stated")
+        return [(_turn_row(turned[0]), turned[0].body)]
+    move = _translation(changed)
+    if move is None:
+        raise Unsupported("its faces moved in different ways that no single offset or straight move explains")
+    moved = {(c.body, c.index) for c in changed}
+    if any((c.body, n) in moved for c in changed for n in c.a.beside):
+        raise Unsupported(f"{len(changed)} faces that touch each other moved together, and SolidCraft "
+                          "moves one face at a time")
+    rows = []
+    # Faces that grow the body go first, so that none is pushed past one that has yet to move.
+    for c in sorted(changed, key=lambda c: -c.motion[1] if c.motion[0] == "offset" else 0.0):
+        if c.a.kind == "Plane":
+            rows.append((_offset_row(c.motion[1], [c]), c.body))
+            continue
+        own = _translation([c])
+        rows.append(({"kind": "move_face", "face": _mm(c.a.point), "translate": _mm(own)}, c.body))
+    return rows
+
+
+def offset_faces(before, after, distance, picked):
+    """The points of the faces that an offset by `distance` cm moved, the `picked` ones first.
+    `picked` holds (body name, face key) of the faces Fusion lists."""
+    changed, matched = _changes(before, after)
+    found = _as_offset(changed)
+    if not found or abs(found[0] - distance) > 1e-5:
+        raise Unsupported("the faces that differ after it aren't an offset by its distance")
+    faces = {(c.body, c.index): c for c in found[1]}
+    chosen = []
+    for name, key in picked:
+        index = before[name].keys.get(key) if name in before else None
+        if index is None or (name, index) not in faces:
+            raise Unsupported("a face it selects didn't move by its distance")
+        chosen.append((name, index))
+    _prove(before, after, changed, matched)
+    others = [where for where in faces if where not in chosen]
+    return [_mm(faces[where].a.point) for where in chosen + others]
+
+
+def extract_face_move(feature, tid, name, suppressed, ctx):
+    """A step Fusion gives only as a plain Feature. Its faces are read just before it, and
+    settle_face_move compares them with those just after it."""
+    if suppressed:
+        raise Unsupported(_PLAIN + "a suppressed step has no result to compare")
+    if getattr(ctx, "read_only", False):
+        raise Unsupported(_PLAIN + "a linked design's timeline isn't rolled, so the bodies around it can't be read")
+    component = ctx.starts.component or getattr(feature, "parentComponent", None)
+    try:
+        before = shapes_of(items(component.bRepBodies))
+    except (AttributeError, RuntimeError, ValueError) as exc:
+        raise Unsupported(f"{_PLAIN}the bodies just before it can't be read: {exc}") from exc
+    return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": False,
+            "_face_move": (component, before)}
+
+
+def settle_face_move(entry, state):
+    """Make `entry` the move that the step made, read with the marker just after it. Returns the
+    names of the bodies it moved faces of."""
+    component, before = state
+    try:
+        after = shapes_of(items(component.bRepBodies))
+    except (AttributeError, RuntimeError, ValueError) as exc:
+        raise Unsupported(f"{_PLAIN}the bodies just after it can't be read: {exc}") from exc
+    try:
+        changed, matched = _changes(before, after)
+        if not changed:
+            raise NothingHere(_PLAIN + "no face of this part differs after it")
+        rows = _rows(changed)
+        _prove(before, after, changed, matched)
+    except NothingHere:
+        raise
+    except Unsupported as why:
+        raise Unsupported(f"{_PLAIN}it isn't a face move that can be worked out: {why}") from why
+    steps = []
+    for number, (row, body) in enumerate(rows, start=1):
+        step = {"id": entry["id"] if number == 1 else f"{entry['id']}_{number}",
+                "name": entry["name"] if number == 1 else f"{entry['name']}_{number}",
+                "suppressed": False, **row}
+        if len(before) > 1:
+            step["body"] = body
+        steps.append(step)
+    entry.clear()
+    entry.update(steps[0])
+    if steps[1:]:
+        entry["_more_steps"] = steps[1:]
+    return list(dict.fromkeys(body for _, body in rows))

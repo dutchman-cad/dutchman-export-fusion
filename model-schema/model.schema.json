@@ -429,6 +429,7 @@
             "sheet_hem",
             "combine",
             "offset_faces",
+            "move_face",
             "delete_faces",
             "thicken",
             "coil_native",
@@ -573,6 +574,9 @@
         },
         {
           "$ref": "#/$defs/offset_faces"
+        },
+        {
+          "$ref": "#/$defs/move_face"
         },
         {
           "$ref": "#/$defs/thicken"
@@ -1843,6 +1847,41 @@
           "items": {
             "$ref": "#/$defs/point3"
           }
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "move_face": {
+      "type": "object",
+      "required": [
+        "kind",
+        "face"
+      ],
+      "properties": {
+        "kind": {
+          "const": "move_face"
+        },
+        "face": {
+          "$ref": "#/$defs/point3"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "translate": {
+          "$ref": "#/$defs/point3"
+        },
+        "axis": {
+          "$ref": "#/$defs/point3"
+        },
+        "origin": {
+          "$ref": "#/$defs/point3"
+        },
+        "angle_deg": {
+          "type": "number"
         }
       }
     },
