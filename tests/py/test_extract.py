@@ -1036,6 +1036,7 @@ def test_emboss_that_is_not_proven_is_refused(change, reason):
 
 def _fill(monkeypatch, volume=6.0, inside=0, center=(1, 1.5, .5), **change):
     # `inside` is what Fusion says about the middle of the cell's box; other points are outside.
+    # Only the finished body is asked: asking a cell has ended Fusion.
     core = NS(Point3D=NS(create=pt))
     adsk = types.ModuleType('adsk')
     adsk.core = core
@@ -1046,13 +1047,13 @@ def _fill(monkeypatch, volume=6.0, inside=0, center=(1, 1.5, .5), **change):
         return inside if (point.x, point.y, point.z) == (1, 1.5, .5) else 2
     # The left half of the 4 x 3 x 1 cm box, cut off by a plane at x = 2 cm.
     half = NS(minPoint=pt(0, 0, 0), maxPoint=pt(2, 3, 1))
-    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half, pointContainment=containment,
+    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half,
                                            physicalProperties=NS(centerOfMass=pt(*center))))
     feature = obj('BoundaryFillFeature', operation=3, isRemoveTools=False,
                   tools=[obj('BRepBody', name='Body1'),
                          obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))],
                   bRepCells=[cell, NS(isSelected=False)],
-                  bodies=[NS(name='Body2', volume=volume, boundingBox=half)])
+                  bodies=[NS(name='Body2', volume=volume, boundingBox=half, pointContainment=containment)])
     for key, value in change.items():
         setattr(feature, key, value)
     design, _ = box_design([fakes.timeline_object(feature, 'Fill1')])
@@ -1070,6 +1071,23 @@ def test_boundary_fill_of_a_body_and_a_plane(monkeypatch, center):
                                    'cells': [[10, 15, 5]], 'remove_tools': False}
     assert '_fill' not in entry
     validate(model)
+
+
+def test_boundary_fill_of_two_cells_names_a_point_only_one_of_them_holds(monkeypatch):
+    def cell(low, high, center):
+        return NS(isSelected=True, cellBody=NS(volume=3.0, boundingBox=NS(minPoint=pt(*low), maxPoint=pt(*high)),
+                                               physicalProperties=NS(centerOfMass=pt(*center))))
+
+    def fill(second):
+        whole = NS(minPoint=pt(0, 0, 0), maxPoint=pt(2, 3, 1))
+        return _fill(monkeypatch, bRepCells=[cell((0, 0, 0), (1, 3, 1), (.5, 1.5, .5)), second],
+                     bodies=[NS(name='Body2', volume=6.0, boundingBox=whole, pointContainment=lambda point: 0)])[1]
+
+    entry = fill(cell((1, 0, 0), (2, 3, 1), (1.5, 1.5, .5)))
+    assert entry['parameters']['cells'] == [[5, 15, 5], [15, 15, 5]]
+    # The second cell reaches around the first one, whose points could be in either.
+    entry = fill(cell((0, 0, 0), (2, 3, 1), (1.5, 1.5, .5)))
+    assert entry['kind'] == 'unsupported' and 'no point is proven' in entry['reason']
 
 
 @pytest.mark.parametrize('change, reason', [
