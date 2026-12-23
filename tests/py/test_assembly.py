@@ -141,6 +141,33 @@ def test_mirrored_component_without_steps_keeps_its_shape(monkeypatch, readable)
     assert ('kept as stored geometry' if readable else 'it is left empty') in part['warnings'][-1]
 
 
+def test_a_component_without_steps_keeps_its_solids_beside_its_meshes(monkeypatch):
+    record_steps(monkeypatch)
+    design, leaf = assembly_design()
+    leaf.bRepBodies, leaf.meshBodies, leaf.parentDesign = [stored_body()], [scan_mesh()], design
+    design.timeline, design.exportManager = fakes.Timeline([]), 'manager'
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part, = model['assembly']['documents'].values()
+    assert [s['kind'] for s in part['timeline']] == ['base_step', 'base_mesh']
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+    assert part['timeline'][1]['body_name'] == 'Scan'
+    assert [b['name'] for b in part['bodies']] == ['Body1', 'Scan']
+    assert 'stored' not in part  # the shapes are written once
+    assert part['warnings'] == ['Block: no feature of its own makes its bodies; kept as stored geometry']
+
+
+def test_an_opened_design_with_only_a_mesh_step_does_not_replace_the_solid(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    leaf.meshBodies = own.rootComponent.meshBodies = [scan_mesh()]
+    host.timeline = own.timeline = fakes.Timeline([])
+    model = open_and_extract(app, host)
+    validate(model)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step', 'base_mesh']
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+
+
 def test_mixed_component_body_mirror_still_refused():
     design, leaf = assembly_design()
     mirror = fakes.obj('MirrorFeature', parentComponent=leaf,
@@ -2120,7 +2147,7 @@ def scan_mesh(name='Scan'):
 
 
 def test_a_linked_part_left_without_steps_gets_its_finished_shape_and_look(monkeypatch):
-    """The design's timeline can't be read, and a mesh beside the solid left no step to store it."""
+    """The design's timeline can't be read, and a mesh stands beside the solid."""
     written = record_steps(monkeypatch)
     host, leaf, linked = linked_fixture()
     host.exportManager = 'host manager'
@@ -2140,12 +2167,42 @@ def test_a_linked_part_left_without_steps_gets_its_finished_shape_and_look(monke
     validate(model)
     part = linked_part(model)
     assert [s['kind'] for s in part['timeline']] == ['base_step', 'base_mesh']
-    shape = part['timeline'][0]['step_bodies'][0]
-    assert (shape['name'], shape['color'], shape['opacity']) == ('Body1', [0, 200, 0], 0.5)
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+    look = next(row for row in part['bodies'] if row['name'] == 'Body1')
+    assert (look['color'], look['opacity']) == ([0, 200, 0], 0.5)
     assert 'linked' not in part['source']
-    assert model['warnings'] == ['Block is linked from another design and one of its features could not be read; '
-                                 'its shape is kept as stored geometry']
+    assert model['warnings'] == ['Block is linked from another design and its features could not all be read; its shape '
+                                 'is kept as stored geometry']
     assert written == [('host manager', 'Block')]
+
+
+def test_a_part_read_without_rolling_that_loses_its_steps_gets_its_finished_shape(monkeypatch):
+    """Fusion fails to say which design the component is of, so its steps are read but not kept."""
+    written = record_steps(monkeypatch)
+    design, leaf = assembly_design()
+
+    class Unsaid:
+        name, entityToken, occurrences = 'Block', 'block', []
+        bRepBodies = [stored_body()]
+
+        @property
+        def parentDesign(self):
+            raise RuntimeError('unavailable')
+
+    unsaid = Unsaid()
+    overridden_in_assembly(design, unsaid)
+    for placed in design.rootComponent.occurrences:
+        placed.component = unsaid
+    for entry in design.timeline._items:
+        entry.entity.parentComponent = unsaid
+    design.allComponents, design.exportManager = [design.rootComponent, unsaid], 'manager'
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step']
+    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]  # no body row is left to state it
+    assert model['warnings'][-1].endswith('its shape is kept as stored geometry')
+    assert written == [('manager', 'Block')]
 
 
 def test_part_with_steps_also_carries_its_stored_shape(monkeypatch):

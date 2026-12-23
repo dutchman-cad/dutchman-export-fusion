@@ -446,7 +446,7 @@ def _read_parts(app, design, wanted, reader):
             if not same_shape(row['shape'], shape(matches[0])):
                 raise Unusable("its bodies differ from those of the linked component")
             part, above = read(matches[0])
-            if not part['timeline']:
+            if all(step.get('kind') == 'base_mesh' for step in part['timeline']):  # a mesh is no step
                 raise Unusable("no step of its timeline makes this part")
             results[did] = ('part', part)
             if above is not None:

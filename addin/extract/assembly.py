@@ -240,11 +240,11 @@ def extract_assembly(app, design, later=None):
         except Exception:
             row['design'] = row['name']
         part = documents[did]
-        steps = part['timeline']
+        shapes = [item for item in part['timeline'] if item.get('kind') != 'base_mesh']
         if 'stored' in part:
             row['stored'] = part['stored']
-        elif len(steps) == 1 and steps[0].get('kind') == 'base_step':
-            row['stored'] = dict(steps[0], id='stored', name=row['name'])
+        elif len(shapes) == 1 and shapes[0].get('kind') == 'base_step':
+            row['stored'] = dict(shapes[0], id='stored', name=row['name'])
         else:
             probe = dict(timeline=[dict(kind='unsupported')], warnings=[])
             stored_costs.append(attach_stored(probe, component, design))
@@ -377,9 +377,10 @@ def extract_assembly(app, design, later=None):
             if not read_only:
                 marked = ComponentTimeline(timeline, entries)
             drop_moved_out(part, component, owned, marked, read_at, design if read_only else None)
-        without_steps = not part['timeline']
+        # A mesh is a finished shape of its own, not a step that makes a solid.
+        without_steps = all(item.get('kind') == 'base_mesh' for item in part['timeline'])
         lost, again = None, False  # what to say for the assembly, and whether opening its design can help
-        if not part['timeline'] and items(getattr(component, 'bRepBodies', None)):
+        if without_steps and items(getattr(component, 'bRepBodies', None)):
             # A component mirror gives its copy bodies without any feature in that component, a design
             # made with direct modeling has no features at all, and a linked design may not say them.
             # The shape has no other source then, so a part without steps would come out empty.
@@ -388,20 +389,22 @@ def extract_assembly(app, design, later=None):
             ctx = Context()
             ctx.host_design = design if read_only else None
             try:
-                part['timeline'] = [extract_base(SimpleNamespace(bodies=component.bRepBodies,
-                    parentComponent=component), 'stored', str(component.name), False, ctx)]
+                part['timeline'].insert(0, extract_base(SimpleNamespace(bodies=component.bRepBodies,
+                    parentComponent=component), 'stored', str(component.name), False, ctx))
                 if direct:
                     part['warnings'].append(f'Info: {component.name}: {DIRECT}')
                 elif not read_only:
                     part['warnings'].append(f'{component.name}: no feature of its own makes its bodies; kept as stored geometry')
             except Exception as exc:
-                part['warnings'].append(f'{component.name}: no feature of its own makes its bodies, and their shape could not be exported: {exc}; it is left empty')
+                outcome = 'the solids are left out' if part['timeline'] else 'it is left empty'
+                part['warnings'].append(f'{component.name}: no feature of its own makes its bodies, and their shape could not be exported: {exc}; {outcome}')
         part['source']['document'] = str(component.name)
         if not_taken:
             part['warnings'].append(f'Info: {component.name}: {not_taken}')
         if read_only:
             steps = part['timeline']
-            stored = bool(steps) and all(item.get('kind') == 'base_step' for item in steps)
+            kinds = {item.get('kind') for item in steps}
+            stored = 'base_step' in kinds and kinds <= {'base_step', 'base_mesh'}
             unread = key in unreadable or any(not note.startswith('Info:') for note in part['warnings'])
             if stored:
                 # Finished shapes need nothing more from the linked design, so the part is
