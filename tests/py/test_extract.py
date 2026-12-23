@@ -940,6 +940,122 @@ def test_fusion_shell_matches_shared_model(inside, outside, direction):
     validate(model)
 
 
+def _emboss(depth=.1, centroid=(2, 1.5), volume=13.2, **change):
+    # The 12 cm3 box from z = 0 to 1 cm, with the whole 4 x 3 cm profile raised from its top.
+    def flat(z, **more):
+        face = obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt(2, 1.5, z),
+                   evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))), **more)
+        face.body = NS(name='Body1', volume=12.0)
+        return face
+
+    sketch = fakes.box_sketch('emboss')
+    profile = fakes.profile_for(sketch)
+    profile.areaProperties = lambda: NS(area=12.0, centroid=pt(2, 1.5))
+    feature = obj('EmbossFeature', profiles=[profile], inputFaces=[flat(1)], depth=fakes.param(depth),
+                  horizontalDistance=fakes.param(0), verticalDistance=fakes.param(0),
+                  rotationAngle=fakes.param(0), bodies=[NS(name='Body1', volume=volume)],
+                  faces=[flat(1 + depth, area=12.0, centroid=pt(*centroid, 1 + depth))])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'Emboss1')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+@pytest.mark.parametrize('depth, volume, mode', [(.1, 13.2, 'emboss'), (-.1, 10.8, 'deboss')])
+def test_emboss_on_one_flat_face(depth, volume, mode):
+    model, entry = _emboss(depth, volume=volume)
+    assert entry['kind'] == 'emboss', entry.get('reason')
+    assert entry['parameters']['mode'] == mode and entry['parameters']['depth'] == 1
+    assert '_emboss' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'centroid': (2.5, 1.5)}, 'straight over'),
+    ({'volume': 14.0}, 'volume'),
+    ({'faces': []}, 'area of its profiles'),
+    ({'inputFaces': [NS(), NS()]}, 'wraps onto 2 faces'),
+    ({'rotationAngle': fakes.param(.5)}, 'rotationAngle'),
+])
+def test_emboss_that_is_not_proven_is_refused(change, reason):
+    _, entry = _emboss(**change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def _fill(volume=6.0, inside=0, **change):
+    # The left half of the 4 x 3 x 1 cm box, cut off by a plane at x = 2 cm.
+    half = NS(minPoint=pt(0, 0, 0), maxPoint=pt(2, 3, 1))
+    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half, pointContainment=lambda point: inside,
+                                           physicalProperties=NS(centerOfMass=pt(1, 1.5, .5))))
+    feature = obj('BoundaryFillFeature', operation=3, isRemoveTools=False,
+                  tools=[obj('BRepBody', name='Body1'),
+                         obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))],
+                  bRepCells=[cell, NS(isSelected=False)],
+                  bodies=[NS(name='Body2', volume=volume, boundingBox=half)])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    design, _ = box_design([fakes.timeline_object(feature, 'Fill1')])
+    design.timeline.item(1).entity.bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))]
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_boundary_fill_of_a_body_and_a_plane():
+    model, entry = _fill()
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['body_name'] == 'Body2'
+    assert entry['parameters'] == {'tools': ['Body1'], 'planes': [{'base': 'YZ', 'offset_mm': 20}],
+                                   'cells': [[10, 15, 5]], 'remove_tools': False}
+    assert '_fill' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'volume': 5.0}, 'not its selected cells'),
+    ({'inside': 2}, 'not inside'),
+    ({'operation': 0}, 'new body'),
+    ({'tools': [obj('BRepBody', name='Elsewhere')]}, 'no exported step names'),
+])
+def test_boundary_fill_that_is_not_proven_is_refused(change, reason):
+    _, entry = _fill(**change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def _two_sided_shell(inside, outside, after):
+    # The 40 x 30 x 10 mm box, opened on its top.
+    body = NS(name='Body1', boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))
+    top = obj('BRepFace', pointOnFace=pt(2, 1.5, 1), geometry=obj('Plane'),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))))
+    top.body = body
+    made = NS(name='Body1', boundingBox=NS(minPoint=pt(*after[0]), maxPoint=pt(*after[1])))
+    feature = obj('ShellFeature', insideThickness=fakes.param(inside), outsideThickness=fakes.param(outside),
+                  shellType=0, inputEntities=[top], bodies=[made])
+    design, _ = box_design([fakes.timeline_object(feature, 'Shell1')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_shell_to_both_sides_with_equal_thicknesses():
+    model, entry = _two_sided_shell(.1, .1, ((-.1, -.1, -.1), (4.1, 3.1, 1)))
+    assert entry['kind'] == 'shell', entry.get('reason')
+    assert entry['direction'] == 'both' and entry['thickness_mm'] == 2
+    assert '_shell' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('inside, outside, after, reason', [
+    (.2, .1, ((-.1, -.1, -.1), (4.1, 3.1, 1)), '2 mm inside and 1 mm outside'),
+    (.1, .1, ((0, 0, 0), (4, 3, 1)), "doesn't reach"),
+])
+def test_shell_to_both_sides_that_is_not_proven_is_refused(inside, outside, after, reason):
+    _, entry = _two_sided_shell(inside, outside, after)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
 def test_fusion_equal_chamfer_matches_shared_model():
     feature = obj('ChamferFeature', edgeSets=[obj('EqualDistanceChamferEdgeSet',
         distance=fakes.param(0.1), edges=[obj('BRepEdge', pointOnEdge=pt(2, 0, 1))])])
@@ -1035,7 +1151,7 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
     ('CoilFeature', 'taperAngle'),
     ('LoftFeature', 'sections'),
     ('PressPullFeature', 'resolved'),
-    ('DraftFeature', 'isNeutralPlane'), ('ThickenFeature', 'thickness'),
+    ('DraftFeature', 'draftType'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
     ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule predicates'), ('FlangeFeature', 'flange definition'),
 ])
@@ -1083,7 +1199,8 @@ def test_rectangular_pattern_unsupported_options(change, reason):
 
 def path_pattern_feature(**changes):
     values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')],
-                  orientation=0, startPoint=fakes.param(0), quantity=fakes.param(3),
+                  isOrientationAlongPath=False, startPoint=fakes.param(0), quantity=fakes.param(3),
+                  patternElements=fakes.pattern_elements([fakes.shift(i) for i in range(3)]),
                   distance=fakes.param(1), patternDistanceType=1,
                   path=[NS(entity=obj('SketchLine', worldGeometry=obj(
                       'Line3D', startPoint=pt(0, 0, 0), endPoint=pt(10, 0, 0))),
@@ -1103,8 +1220,10 @@ def test_straight_path_pattern_matches_golden_model():
 
 
 @pytest.mark.parametrize('changes, option', [
-    ({'orientation': 1}, 'orientation'),
-    ({'startPoint': fakes.param(0.5)}, 'startPoint'),
+    # Instances that turn with the path, or sit anywhere else, are not a rectangular pattern.
+    ({'patternElements': fakes.pattern_elements([fakes.shift(0), fakes.shift(1), fakes.shift(2.5)])},
+     "aren't where"),
+    ({'patternElements': []}, "doesn't give the positions"),
     ({'isSymmetric': True}, 'symmetric'),
     ({'path': []}, 'path placement'),
     ({'path': [NS(entity=obj('SketchArc', geometry=obj('Arc3D')))]}, 'curved'),
@@ -1120,6 +1239,16 @@ def test_path_pattern_refuses_options(changes, option):
     assert option in entry['reason']
 
 
+def test_path_pattern_runs_where_its_instances_are():
+    # The other way from the line's own direction, as a flipped pattern or a later start point gives.
+    feature = path_pattern_feature(isOrientationAlongPath=True, startPoint=fakes.param(0.5),
+                                   patternElements=fakes.pattern_elements([fakes.shift(-i) for i in range(3)]))
+    design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['parameters']['dir1'] == [-1, 0, 0]
+    assert entry['parameters']['spacing1'] == 10
+
+
 @pytest.mark.parametrize('distance, mode, opposed, expected', [
     (2, 0, False, [1, 0, 0]),
     (-1, 1, False, [-1, 0, 0]),
@@ -1128,6 +1257,7 @@ def test_path_pattern_refuses_options(changes, option):
 def test_path_pattern_distance_and_direction(distance, mode, opposed, expected):
     feature = path_pattern_feature(distance=fakes.param(distance), patternDistanceType=mode)
     feature.path[0].isOpposedToEntity = opposed
+    feature.patternElements = fakes.pattern_elements([fakes.shift(i * expected[0]) for i in range(3)])
     design, _ = box_design([fakes.timeline_object(feature, 'Copies')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'rectangular_pattern'
@@ -1261,16 +1391,157 @@ def test_iso_thread_reader_refuses_unverified_geometry(modeled):
             'whether the cylinder is a hole or a shaft') in entry['reason']
 
 
-def test_neutral_plane_draft_reader():
-    feature = obj('DraftFeature', isNeutralPlane=True, angle=fakes.param(math.pi/60),
-                  neutralPlane=NS(geometry=obj('Plane', origin=pt(0,0,0), normal=pt(0,0,1))),
-                  pullDirection=pt(0,0,1), faces=[NS(pointOnFace=pt(0,1.5,.5))])
+def _wall(at, normal):
+    """A flat face through `at` (cm) with that outward normal."""
+    return NS(pointOnFace=pt(*at), geometry=obj('Plane'),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
+
+
+def _draft(made, definition=None, angles=(5,), **change):
+    # A 40 x 30 x 10 mm box drafted on the face at x = 40 about its bottom plane.
+    definition = definition or obj('AngleExtentDefinition', angle=fakes.param(math.radians(angles[0])))
+    feature = obj('DraftFeature', draftType=0, plane=NS(geometry=obj('Plane', origin=pt(0, 0, 0), normal=pt(0, 0, 1))),
+                  draftDefinition=definition, inputFaces=[_wall((4, 1.5, .5), (1, 0, 0))], faces=made)
+    for key, value in change.items():
+        setattr(feature, key, value)
     design, _ = box_design([fakes.timeline_object(feature, 'Draft1')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'draft'
-    assert entry['parameters']['angle'] == pytest.approx(3)
-    assert entry['parameters']['faces'] == [[0,15,5]]
-    assert entry['parameters']['pull'] == [0,0,1]
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def _leaning(degrees, height=0.5, hinge=0.0):
+    """The face at x = 40 mm after it turned by `degrees` about the line at z = `hinge` cm."""
+    a = math.radians(degrees)
+    return _wall((4 - (height - hinge) * math.tan(a), 1.5, height), (math.cos(a), 0, math.sin(a)))
+
+
+@pytest.mark.parametrize('lean', [5, -5])
+def test_draft_takes_its_direction_from_the_faces_it_made(lean):
+    model, entry = _draft([_leaning(lean)])
+    assert entry['kind'] == 'draft', entry.get('reason')
+    assert entry['parameters']['angle'] == pytest.approx(lean)
+    assert entry['parameters']['faces'] == [[40, 15, 5]]
+    assert entry['parameters']['pull'] == [0, 0, 1]
+    assert entry['parameters']['neutral'] == {'origin': [0, 0, 0], 'normal': [0, 0, 1]}
+    assert '_draft' not in entry
+    validate(model)
+
+
+def test_draft_with_two_sides_and_faces_on_one_side():
+    sides = obj('TwoSidesAngleExtentDefinition', angleOne=fakes.param(math.radians(5)),
+                angleTwo=fakes.param(math.radians(10)))
+    _, entry = _draft([_leaning(10)], sides)
+    assert entry['kind'] == 'draft', entry.get('reason')
+    assert entry['parameters']['angle'] == pytest.approx(10)
+
+
+@pytest.mark.parametrize('made, change, reason', [
+    # Two sides split a face at the neutral plane.
+    ([_leaning(5, .75, .5), _leaning(-10, .25, .5)], {}, '1 faces became 2'),
+    ([_leaning(4)], {}, 'not the angle of the feature'),
+    ([_leaning(5, hinge=.5)], {}, 'turn about its line'),
+    ([_leaning(5)], {'draftType': 1}, 'parting-line'),
+    ([_leaning(5)], {'inputFaces': [NS(geometry=obj('Cylinder'))]}, 'only flat faces'),
+    ([_leaning(5)], {'inputFaces': [_wall((4, 1.5, .5), (.8, 0, .6))]}, 'not square'),
+])
+def test_draft_that_is_not_proven_is_refused(made, change, reason):
+    _, entry = _draft(made, **change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason'] and 'Draft1' in entry['reason']
+
+
+def _rectangle(x0, x1, body=None):
+    """A flat face at z = 1 cm, from x0 to x1 and 3 cm deep."""
+    corners = [pt(x, y, 1) for x, y in ((x0, 0), (x1, 0), (x1, 3), (x0, 3))]
+    face = obj('BRepFace', geometry=obj('Plane'), area=(x1 - x0) * 3.0, pointOnFace=pt((x0 + x1) / 2, 1.5, 1),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))),
+               edges=[NS(geometry=obj('Line3D'))] * 4, vertices=[NS(geometry=corner) for corner in corners])
+    face.body = body
+    return face
+
+
+def _split_face(tool, pieces):
+    body = NS(name='Body1')
+    top = _rectangle(0, 4, body)
+    body.faces = [top]
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=[top],
+                  bodies=[NS(name='Body1', faces=[_rectangle(*span) for span in pieces])])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+@pytest.mark.parametrize('tool', [
+    obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0))),
+    obj('SketchLine', worldGeometry=obj('Line3D', startPoint=pt(2, 0, 1), endPoint=pt(2, 3, 1)),
+        parentSketch=NS(xDirection=pt(1, 0, 0), yDirection=pt(0, 1, 0))),
+])
+def test_split_face_along_a_plane_or_a_straight_line(tool):
+    model, entry = _split_face(tool, [(0, 2), (2, 4)])
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['body'] == 'Body1' and entry['faces'] == [[20, 15, 10]]
+    assert entry['plane']['origin'][0] == 20
+    assert [abs(v) for v in entry['plane']['normal']] == [1, 0, 0]
+    assert '_split_face' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('pieces, reason', [
+    ([(0, 4)], 'not the pieces'),
+    ([(0, 1), (1, 4)], 'not cut along the whole plane'),
+    ([(0, 2), (2, 3)], 'not the pieces'),
+])
+def test_split_face_that_is_not_proven_is_refused(pieces, reason):
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))
+    _, entry = _split_face(tool, pieces)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def _boxed(name, high, volume):
+    return obj('BRepBody', name=name, volume=volume,
+               boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(*high)))
+
+
+def _scale(after, **change):
+    # Body1 is 4 x 3 x 1 cm, scaled about the origin.
+    feature = obj('ScaleFeature', inputEntities=[_boxed('Body1', (4, 3, 1), 12.0)], isUniform=True,
+                  point=obj('ConstructionPoint', geometry=pt(0, 0, 0)), scaleFactor=fakes.param(2),
+                  bodies=[after])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    design, _ = box_design([fakes.timeline_object(feature, 'Scale1')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_uniform_scale():
+    model, entry = _scale(_boxed('Body1', (8, 6, 2), 96.0))
+    assert entry['kind'] == 'scale', entry.get('reason')
+    assert entry['parameters'] == {'bodies': ['Body1'], 'factor': 2, 'origin': [0, 0, 0], 'name': 'Scale1'}
+    assert '_scale' not in entry
+    validate(model)
+
+
+def test_scale_with_a_factor_for_each_axis():
+    model, entry = _scale(_boxed('Body1', (8, 3, .5), 12.0), isUniform=False, xScale=fakes.param(2),
+                          yScale=fakes.param(1), zScale=fakes.param(.5))
+    assert entry['kind'] == 'scale', entry.get('reason')
+    assert entry['parameters']['factors'] == [2, 1, .5]
+    validate(model)
+
+
+@pytest.mark.parametrize('after, change, reason', [
+    (_boxed('Body1', (6, 8, 2), 96.0), {}, 'not where its factors and point put it'),
+    (_boxed('Body1', (8, 6, 2), 90.0), {}, 'volume'),
+    (_boxed('Body2', (8, 6, 2), 96.0), {}, 'not the bodies it scaled'),
+    (_boxed('Body1', (8, 6, 2), 96.0), {'inputEntities': [obj('Occurrence')]}, 'only bodies'),
+    (_boxed('Body1', (8, 6, 2), 96.0), {'point': None}, 'missing point'),
+])
+def test_scale_that_is_not_proven_is_refused(after, change, reason):
+    _, entry = _scale(after, **change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
 
 
 def test_loft_sections_and_named_guide_refusal():
@@ -1283,7 +1554,7 @@ def test_loft_sections_and_named_guide_refusal():
     for loop in profile.profileLoops:
         for pc in loop.profileCurves:
             ctx.entity_ids[token(pc.sketchEntity)] = 'edge'
-    feature = obj('LoftFeature', loftSections=[NS(profile=profile, continuity=0)] * 2,
+    feature = obj('LoftFeature', loftSections=[NS(entity=profile, endCondition=obj('LoftFreeEndCondition'))] * 2,
                   centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
     entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
     assert len(entry['sections']) == 2
@@ -1292,28 +1563,52 @@ def test_loft_sections_and_named_guide_refusal():
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
-@pytest.mark.parametrize('position', [0, 1, 2])
-@pytest.mark.parametrize('condition', [None, 1, 2, 3, 99])
+def test_loft_reads_a_rail_from_its_entity():
+    from extract.common import Context
+    from extract.features import extract_loft
+    rail = [fakes.sketch_line((0, 0), (1, 0), 'rail')]
+    ctx = Context()
+    ctx.sketch_ids['guide'], ctx.entity_ids['rail'] = 'g', 'l9'
+    rail[0].parentSketch = NS(entityToken='guide')
+    free = obj('LoftFreeEndCondition')
+    feature = obj('LoftFeature', loftSections=[NS(entity=NS(), endCondition=free)] * 2,
+                  centerLineOrRails=NS(count=1, isCenterLine=False, item=lambda i: NS(entity=rail[0])),
+                  isClosed=False, isSolid=True, operation=3)
+    from unittest.mock import patch
+    with patch('extract.features._profile_refs', return_value=('section', [])):
+        entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
+    assert entry['rails'] == [{'sketch': 'g', 'curves': ['l9']}]
+
+
+@pytest.mark.parametrize('position', [0, 1])
+@pytest.mark.parametrize('condition', [None, 'LoftTangentEndCondition', 'LoftSmoothEndCondition',
+                                       'LoftDirectionEndCondition'])
 def test_loft_nonfree_or_unavailable_conditions_are_named(position, condition):
     from extract.common import Context
     from extract.features import extract_loft, Unsupported
-    # Empty profiles are sufficient: the non-free condition must be refused
-    # before any attempt to approximate it or resolve its geometry.
-    sections = [NS(continuity=0, profile=None) for _ in range(3)]
-    if condition is None:
-        del sections[position].continuity
-    else:
-        sections[position].continuity = condition
+    # The condition must be refused before any attempt to resolve the section's geometry.
+    free = obj('LoftFreeEndCondition')
+    sections = [NS(endCondition=free, entity=NS()) for _ in range(2)]
+    sections[position].endCondition = None if condition is None else obj(condition)
     feature = obj('LoftFeature', loftSections=sections,
                   centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
-    # Supply valid earlier sections without depending on Fusion geometry.
     from unittest.mock import patch
     with patch('extract.features._profile_refs', return_value=('section', [])):
-        location = ['start', 'interior', 'end'][position]
-        reason = ('condition unavailable' if condition is None else
-                  f'condition {condition}: non-free continuity/direction is not supported')
+        location = ['start', 'end'][position]
+        reason = 'condition unavailable' if condition is None else f'condition {condition}'
         with pytest.raises(Unsupported, match=f'LoftFeature {location} {reason}'):
             extract_loft(feature, 'loft', 'Loft', False, Context())
+
+
+def test_loft_passes_through_a_middle_section_without_a_condition():
+    from extract.common import Context
+    from extract.features import extract_loft
+    free = obj('LoftFreeEndCondition')
+    feature = obj('LoftFeature', loftSections=[NS(endCondition=c, entity=NS()) for c in (free, None, free)],
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    from unittest.mock import patch
+    with patch('extract.features._profile_refs', return_value=('section', [])):
+        assert len(extract_loft(feature, 'loft', 'Loft', False, Context())['sections']) == 3
 
 
 @pytest.mark.parametrize('kind', ['rib', 'web'])
@@ -3423,10 +3718,12 @@ def test_fillet_after_a_copied_body_names_its_body(body):
 
 
 def copied_draft(body):
-    return obj("DraftFeature", isNeutralPlane=True, angle=fakes.param(math.pi / 60),
-               neutralPlane=NS(geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1))),
-               pullDirection=pt(0, 0, 1),
-               faces=[obj("BRepFace", pointOnFace=pt(4, 1.5, 0.5), body=NS(name=body))])
+    wall = _wall((4, 1.5, .5), (1, 0, 0))
+    wall.body = NS(name=body)
+    return obj("DraftFeature", draftType=0,
+               plane=NS(geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1))),
+               draftDefinition=obj("AngleExtentDefinition", angle=fakes.param(math.pi / 60)),
+               inputFaces=[wall], faces=[_leaning(3)])
 
 
 def test_draft_after_a_copied_body_names_its_body():

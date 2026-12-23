@@ -337,6 +337,18 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 moved = entry.pop("_moved_faces", None)
                 if moved:
                     features.check_moved_faces(finished("where it moved the faces"), moved)
+                if "_fill" in entry:
+                    features.settle_boundary_fill(finished("the body it makes"), entry)
+                if "_emboss" in entry:
+                    features.settle_emboss(finished("where the emboss landed"), entry)
+                if "_shell" in entry:
+                    features.settle_shell(finished("the box of the shelled body"), entry)
+                if "_split_face" in entry:
+                    features.settle_split_face(finished("the pieces it made"), entry)
+                if "_scale" in entry:
+                    features.settle_scale(finished("the bodies it scaled"), entry)
+                if "_draft" in entry:
+                    features.settle_draft(finished("which way its faces lean"), entry)
                 if "_thread" in entry:
                     rows = features.settle_thread(finished("the size of its cylinder"), entry)
                     # What a pattern or mirror of this thread repeats.
@@ -562,6 +574,8 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull
+_FEATURES["ScaleFeature"] = features.extract_scale
+_FEATURES["BoundaryFillFeature"] = features.extract_boundary_fill
 
 _FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=features.refuse_cut_paste_body)
 

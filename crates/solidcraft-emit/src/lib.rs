@@ -3309,6 +3309,59 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     }
                     commands.push(cmd("solid.split_face", Value::Object(params)));
                 }
+                "scale" => {
+                    let p = need_val(item, "parameters", "scale")?;
+                    let bodies = arr_of(p, "bodies");
+                    if bodies.is_empty()
+                        || bodies
+                            .iter()
+                            .any(|b| b.as_str().map_or(true, |n| !named_bodies.contains(n)))
+                    {
+                        return Err(format!(
+                            "{name}: every scaled body needs the name an exported step gave it"
+                        ));
+                    }
+                    need_val(p, "origin", "scale")?;
+                    if p.get("factor").is_none() && p.get("factors").is_none() {
+                        return Err(format!("{name}: missing factor"));
+                    }
+                    commands.push(cmd("solid.scale", p.clone()));
+                }
+                "boundary_fill" => {
+                    let p = need_val(item, "parameters", "boundary_fill")?;
+                    let tools = arr_of(p, "tools");
+                    if tools.is_empty()
+                        || tools
+                            .iter()
+                            .any(|t| t.as_str().map_or(true, |n| !named_bodies.contains(n)))
+                    {
+                        return Err(format!(
+                            "{name}: every tool body needs the name an exported step gave it"
+                        ));
+                    }
+                    let mut planes = Vec::new();
+                    for (number, plane) in arr_of(p, "planes").iter().enumerate() {
+                        let base = need_str(plane, "base", "boundary_fill plane")?;
+                        let offset = need_num(plane, "offset_mm", "boundary_fill plane")?;
+                        if offset == 0.0 {
+                            planes.push(base.to_string());
+                            continue;
+                        }
+                        let made = format!("{name} plane {}", number + 1);
+                        commands.push(cmd(
+                            "construct.plane.offset",
+                            json!({"base": base, "offset": offset, "name": made}),
+                        ));
+                        planes.push(made);
+                    }
+                    let mut params = json!({"name": name, "tools": tools, "planes": planes,
+                        "cells": need_val(p, "cells", "boundary_fill")?, "operation": "new",
+                        "remove_tools": p.get("remove_tools").and_then(Value::as_bool).unwrap_or(false)});
+                    if let Some(body) = str_of(item, "body_name") {
+                        params["body_name"] = json!(body);
+                    }
+                    commands.push(cmd("solid.boundary_fill", params));
+                }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "coil" => emit_coil(item, &sketches, &mut commands)?,
                 "coil_native" | "thread" | "emboss" | "draft" => {

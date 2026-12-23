@@ -16,6 +16,14 @@ All notable changes to this project are listed here.
 - Export a rectangular pattern whose second direction has a count above one and a distance of zero, with no line for that direction, as a pattern in the first direction alone. This covers patterns that only join or cut, and only when the instances prove it.
 - Export a paste of several bodies as one copy step for each body, when each copy's geometry fits only one source. Bodies that can't be told apart stay as stored shape.
 - Export a chamfer with several equal-distance edge sets as one step for each set, when the edges prove that no set changes another. Sets that meet, or lie close together, stay as stored shape.
+- Export boundary fills as editable steps when they make a new body from bodies and planes square to an axis.
+- Export embosses and debosses on one flat face. Fusion was asked for the faces the step made instead of the face it wraps onto, so they were skipped as wrapping across several faces. Text, offsets, and rotations stay stored shapes.
+- Export shells to both sides as editable steps, when the two thicknesses are equal. With different thicknesses they stay stored shapes.
+- Export split faces as editable steps, when the tool is a plane, a flat face, or a straight line that cuts right across. Other splitting tools stay stored shapes.
+- Export scaled bodies as editable steps, when the bodies afterward are where their factors put them.
+- Export patterns along a straight line as editable steps, when their instances show where they run. Every pattern on a path was skipped, because the add-in asked for a property Fusion doesn't have. Patterns along a curve stay stored shapes.
+- Export loft steps with free ends, guided ones too, as editable steps. Every loft was skipped, because the add-in asked Fusion for properties it doesn't have.
+- Export draft steps about a fixed plane on flat faces, as editable steps. Every draft was skipped, because the add-in asked Fusion for a property it doesn't have. A draft that splits a face at the plane, follows a parting line, or turns a curved face stays a stored shape.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
 - Give a body that is rebuilt from its steps the color it has in the design. It came over in SolidCraft's blue-gray.
