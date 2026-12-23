@@ -5613,7 +5613,8 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
     read_only = getattr(ctx, "read_only", False)
     faces = _picked_faces(feature)
     if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
-        raise Unsupported("Offset Face: Fusion doesn't give the picked faces")
+        from . import unpicked_offset
+        return unpicked_offset.read(feature, tid, name, suppressed, ctx)
     faces = [native(face) for face in faces]  # a part is written in its own space
     distance = param_value(getattr(feature, "distance", None))
     if distance is None or not math.isfinite(distance):

@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, primitive_operation, surfaces
+from . import face_moves, features, primitive_operation, surfaces, unpicked_offset
 from . import places, region
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -383,10 +383,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                 changed, operand = None, entry.pop("_operand", None)
-                if "_face_move" in entry:
-                    state = entry.pop("_face_move")
-                    finished("which faces it moved")
-                    changed = face_moves.settle_face_move(entry, state)
+                if "_face_move" in entry or "_unpicked" in entry:
+                    settle = (unpicked_offset.settle if "_unpicked" in entry
+                              else face_moves.settle_face_move)
+                    state = entry.pop("_unpicked" if "_unpicked" in entry else "_face_move")
+                    after = finished("which faces it moved")
+                    changed = settle(entry, state, after)
                     if not _roll(tl, tobj, True, marker):
                         raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
                                                    "this feature")
