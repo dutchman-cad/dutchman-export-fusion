@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep curves in a sketch that come from projecting or intersecting other shapes. Fusion lists them apart from drawn splines, so profiles that used them were refused.
 - Refuse a thickened surface with rounded corners where its faces meet, by name. It came over with sharp corners.
 - Refuse a chamfer with a mitered or blended corner where its edges meet, by name. It came over with the default corner.
 - Refuse a fillet with a tangency weight other than 1, by name. It came over as a plain round of the same radius.

@@ -263,3 +263,19 @@ def test_text_splines_take_their_weights_the_way_fusion_gives_them(weights, expo
         assert model['timeline'][1]['splines'][0]['weights'] == weights
     else:
         assert 'an outline spline has no exact SolidCraft form' in refusal(model)
+
+
+def test_a_projected_curve_in_a_profile_is_kept_as_its_spline():
+    fixed = obj("SketchFixedSpline", isConstruction=False, geometry=nurbs(
+        isPeriodic=False, degree=2, knots=[0, 0, 0, 1, 1, 1], isRational=False,
+        controlPoints=[pt(0, 0), pt(1, 1), pt(2, 0)]))
+    sketch = fakes.fake_sketch("s", lines=[fakes.sketch_line((0, 0), (2, 0), "l")])
+    sketch.sketchCurves.sketchFixedSplines = [fixed]
+    profile = obj("Profile", parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=[
+        NS(sketchEntity=sketch.sketchCurves.sketchLines[0]), NS(sketchEntity=fixed)])])
+    extrude = obj("ExtrudeFeature", profile=profile, operation=3, hasTwoExtents=False, taperAngle=fakes.param(0),
+                  extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1)))
+    model = extract_design(fakes.fake_app(), fakes.fake_design([
+        fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Extrude1")]))
+    assert model["timeline"][0]["splines"][0]["points"] == [[0, 0], [10, 10], [20, 0]]
+    assert model["timeline"][1]["profiles"][0]["loops"][0]["curves"] == ["l1", "s1"]
