@@ -371,10 +371,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             entry = _unsupported(tid, name, suppressed, ftype)
             # Most refusals already start with "<type> <name>: "; never repeat it.
             reason, lead = str(why), f"{ftype} {name}: "
+            if isinstance(why, features.LostInput) and not read_only and _roll(tl, tobj, False, marker):
+                # Fusion states a feature's health where it is computed, not before it.
+                problem = _fusion_problem(tobj)
+                if problem:
+                    reason += f"; {problem}. Repair it in Fusion and export again to keep this step"
             entry["reason"] = reason if reason.startswith(lead) else lead + reason
             timeline.append(entry)
             refused = refused or not suppressed
-            ctx.warn(f"{name}: {ftype} skipped: {why}")
+            ctx.warn(f"{name}: {ftype} skipped: {reason}")
         except Exception as exc:  # one bad feature must not lose the rest
             entry = _unsupported(tid, name, suppressed, ftype)
             problem = _fusion_problem(tobj)

@@ -265,6 +265,46 @@ def test_a_linked_design_is_refused():
         extract_fillet(fillet, "t1", "Round", False, ctx)
 
 
+def lost_edges(**health):
+    fillet = obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet", radius=fakes.param(R), edges=[])])
+    entry = fakes.timeline_object(fillet, "Round")
+    design, _ = box_design([entry])
+    # Before the step, Fusion says only that it isn't computed there.
+    marker = design.timeline
+
+    class Item(NS):
+        @property
+        def healthState(self):
+            return health.get("state", 0) if marker.markerPosition == 3 else 4
+    marker._items[2] = Item(**vars(entry), errorOrWarningMessage=health.get("said", ""))
+    model = extract_design(fakes.fake_app(), design)
+    assert marker.markerPosition == marker.count
+    return model
+
+
+def test_edges_that_are_gone_in_fusion_come_with_its_warning():
+    model = lost_edges(state=1, said="<b>1 Reference Failures</b>The edge is lost.")
+    reason = model["timeline"][-1]["reason"]
+    assert reason.startswith("FilletFeature Round: a fillet with no readable edges; Fusion marks it with a warning")
+    assert "The edge is lost" in reason and "Repair it in Fusion" in reason
+    assert any("The edge is lost" in note for note in model["warnings"])
+
+
+def test_edges_that_fusion_says_nothing_about():
+    assert lost_edges()["timeline"][-1]["reason"] == "FilletFeature Round: a fillet with no readable edges"
+
+
+@pytest.mark.parametrize("read_only, suppressed, why", [
+    (True, False, "a linked design can only be read at its end"), (False, True, "the step is suppressed")])
+def test_edges_read_away_from_the_step_say_why(read_only, suppressed, why):
+    from extract.features import Unsupported, extract_fillet
+    ctx = Context()
+    ctx.read_only = read_only
+    fillet = obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet", radius=fakes.param(R), edges=[])])
+    with pytest.raises(Unsupported, match="no readable edges: " + why):
+        extract_fillet(fillet, "t1", "Round", suppressed, ctx)
+
+
 def test_the_body_of_a_picked_feature_is_the_one_of_its_faces():
     from extract.start_shape import used_bodies
     block = Block()

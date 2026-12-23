@@ -14,6 +14,10 @@ class Unsupported(Exception):
     pass
 
 
+class LostInput(Unsupported):
+    """A selection that is empty where it should be readable. Fusion may say what became of it."""
+
+
 # adsk.fusion.FeatureOperations
 _OPERATIONS = {0: "join", 1: "cut", 2: "intersect", 3: "new", 4: "new"}
 # adsk.fusion.HoleTypes
@@ -1278,7 +1282,14 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                 picked_faces = True
                 edges.append(None)
         if not edges:
-            raise Unsupported("a fillet with no readable edges")
+            # The timeline reader is just before the step here, except in these two cases. With the
+            # marker there, a set without edges has lost them in the design itself.
+            why = ("a linked design can only be read at its end, where the fillet has used them up"
+                   if getattr(ctx, "read_only", False)
+                   else "the step is suppressed, so it isn't read where they are" if suppressed else "")
+            if why:
+                raise Unsupported("a fillet with no readable edges: " + why)
+            raise LostInput("a fillet with no readable edges")
         sets.append({"radius_mm": units.cm_to_mm(param_value(es.startRadius if variable else es.radius)), "edges": edges})
         separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
     if not sets:
