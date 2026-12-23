@@ -155,6 +155,67 @@ class Timeline:
         return self._items[index]
 
 
+class GroupedTimeline(Timeline):
+    """A timeline with one group around its items `first` to `last`. As in Fusion, a closed group is
+    all that the timeline shows of its items: they have no position, and can't be rolled to."""
+
+    __slots__ = ("group",)
+
+    def __init__(self, items, first, last, stuck=False):
+        members = list(items)[first:last + 1]
+        timeline = self
+
+        class Group:
+            isGroup, isSuppressed, name, count = True, False, "Group1", len(members)
+            closed = False
+
+            def item(self, index):
+                return members[index]
+
+            @property
+            def isCollapsed(self):
+                return self.closed
+
+            @isCollapsed.setter
+            def isCollapsed(self, value):
+                if stuck:
+                    raise RuntimeError("3 : the group can't be changed")
+                timeline.close(value)
+
+        self.group = Group()
+        super().__init__([*items[:first], self.group, *items[first:]])
+        for entry in members:
+            def roll(before, roll=entry.rollTo):
+                if self.group.closed:
+                    raise RuntimeError("3 : the item is in a collapsed group")
+                return roll(before)
+            entry.rollTo = roll
+        self.close(True)
+
+    @property
+    def timelineGroups(self):
+        return [self.group]
+
+    def close(self, value):
+        first = self._items.index(self.group) + 1
+        if value and not self.group.closed and self.markerPosition > first:
+            self.markerPosition = max(first, self.markerPosition - self.group.count)
+        if not value and self.group.closed and self.markerPosition >= first:
+            self.markerPosition += self.group.count
+        type(self.group).closed = value
+
+    def _shown(self):
+        first = self._items.index(self.group) + 1
+        return self._items[:first] + self._items[first + self.group.count:] if self.group.closed else self._items
+
+    @property
+    def count(self):
+        return len(self._shown())
+
+    def item(self, index):
+        return self._shown()[index]
+
+
 def fake_design(timeline_objects, bodies=(), user_params=(), all_params=()):
     comp = NS(bRepBodies=list(bodies))
     return NS(

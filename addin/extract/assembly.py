@@ -3,7 +3,7 @@ import math
 from types import SimpleNamespace
 
 from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, native, no_shape_notes,
-                     timeline_of, type_name)
+                     refuse_collapsed, timeline_entries, timeline_of, type_name)
 from .start_shape import _NO_BODY
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
@@ -91,6 +91,8 @@ def extract_assembly(app, design, later=None):
     warnings = []
     timeline = timeline_of(design)
     entries = [timeline.item(i) for i in range(timeline.count)]
+    for entry in entries:
+        refuse_collapsed(entry)
     # Component maps cross document boundaries; sketch and entity token maps in
     # each extracted part remain local to that document and still use token().
     owned = {}
@@ -173,7 +175,7 @@ def extract_assembly(app, design, later=None):
             if key not in external_designs:
                 external_designs[key] = None
                 tl = timeline_of(source)
-                linked_entries = [tl.item(i) for i in range(tl.count)]
+                linked_entries = timeline_entries(tl)
                 said = ([], [], [])
                 collect(linked_entries, source.rootComponent, owned, *said)
                 for all_said, new in zip((notes, warnings, refusals), said):
@@ -731,7 +733,10 @@ def extract_assembly(app, design, later=None):
         tl = timeline_of(source)
         marker = tl.markerPosition
         linked_owned, linked_given, said = {}, {}, ([], [], [])
-        collect([tl.item(i) for i in range(marker)], source.rootComponent, linked_owned, *said, linked_given)
+        linked_entries = [tl.item(i) for i in range(marker)]
+        for entry in linked_entries:
+            refuse_collapsed(entry)
+        collect(linked_entries, source.rootComponent, linked_owned, *said, linked_given)
 
         def read(component):
             entries = linked_owned.get(component_key(component), [])

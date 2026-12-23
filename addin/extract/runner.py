@@ -575,12 +575,56 @@ UNRESTORED = "The export moved these joints or components and could not put them
 UNRESTORED_MARKER = "The export moved the timeline marker and could not put it back."
 
 
+def expand_groups(timeline):
+    """Open the closed groups of the timeline, whose steps Fusion doesn't list. Returns those it
+    opened. One that stays closed is refused by name where the timeline is read."""
+    from .common import items
+    opened = []
+    for group in items(getattr(timeline, "timelineGroups", None)):
+        try:
+            if group.isCollapsed:
+                group.isCollapsed = False
+                opened.append(group)
+        except (AttributeError, RuntimeError):
+            continue
+    return opened
+
+
+def collapse_groups(opened):
+    """Close the groups again. Returns the names of those that stay open."""
+    stuck = []
+    for group in reversed(opened):
+        try:
+            group.isCollapsed = True
+        except (AttributeError, RuntimeError):
+            stuck.append(str(getattr(group, "name", "a group")))
+    return sorted(stuck)
+
+
 def extract_preserving_design(app, design, extractor=None, open_linked=False):
     """ROG and the UI share this guard; errors and cancellation also run it.
 
     `open_linked` then opens linked designs for their steps, after the assembly has been read and
     found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
     """
+    from .common import timeline_of
+    timeline = timeline_of(design)
+    was_modified = _modified(app)
+    # Positions in the timeline count the steps of open groups only, so the groups are open for the
+    # whole export: every position below means the same.
+    opened = expand_groups(timeline)
+    stuck = []
+    try:
+        model = _extract_guarded(app, design, extractor, open_linked, was_modified)
+    finally:
+        stuck = collapse_groups(opened)
+    if stuck and isinstance(model, dict):
+        model.setdefault("warnings", []).append(
+            f"Info: the export opened these timeline groups and couldn't close them again: {', '.join(stuck)}")
+    return model
+
+
+def _extract_guarded(app, design, extractor, open_linked, was_modified):
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
@@ -589,7 +633,6 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     timeline = timeline_of(design)
     marker, count = timeline.markerPosition, timeline.count
     poses, places = joint_poses(design), placements(design)
-    was_modified = _modified(app)
     before = None
     error = None
     try:

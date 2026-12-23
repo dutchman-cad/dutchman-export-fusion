@@ -6,7 +6,7 @@ import re
 from . import features, primitive_operation
 from .bodies import extract_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
-                     timeline_of, type_name)
+                     refuse_collapsed, timeline_of, type_name)
 from .parameters import extract_parameters
 from .sketch import extract_sketch
 from .start_shape import SKIP, StartShapes
@@ -201,6 +201,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
         tobj = tl.item(i)
         # A group is a folder in the timeline; its features are listed as items of their own.
         if bool(getattr(tobj, "isGroup", False)):
+            refuse_collapsed(tobj)
             continue
         if i >= marker:
             rolled_back += 1
