@@ -3676,7 +3676,7 @@ def test_symmetric_pattern_refuses_what_is_not_exact(changes, reason):
 
 def _styled(rgb, extra=''):
     return ("#1=MANIFOLD_SOLID_BREP('Body1',#2);\n#3=STYLED_ITEM('',(#4),#1);\n#4=PRESENTATION_STYLE_ASSIGNMENT((#5));\n"
-            f"#5=SURFACE_STYLE_USAGE(.BOTH.,#6);\n#6=COLOUR_RGB('',{rgb});\n#7=COLOUR_RGB('',0.6,0.6,0.6);\n{extra}")
+            f"#5=SURFACE_STYLE_USAGE(.BOTH.,#6);\n#6=COLOUR_RGB('Opaque(27,34,82)',{rgb});\n#7=COLOUR_RGB('',0.6,0.6,0.6);\n{extra}")
 
 
 def test_a_copied_body_takes_the_color_fusion_shows():

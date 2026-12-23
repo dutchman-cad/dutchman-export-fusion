@@ -1260,11 +1260,13 @@ def _styles(text):
 def _with_color(text, colored):
     """`text` with the color of the one shape in `colored`, or as it is when that isn't clear."""
     import re
-    theirs = {re.sub(r"\s", "", record.split(",", 1)[1]) for _, record in _styles(colored)}
+    # The color's name can hold commas and brackets, as in 'Opaque(48,59,150)'.
+    named = r"COLOUR_RGB\(\s*'(?:[^']|'')*'\s*,"
+    theirs = {re.sub(r"\s", "", re.sub(named, "", record, count=1)) for _, record in _styles(colored)}
     ours = {number for number, _ in _styles(text)}
     if len(theirs) != 1 or len(ours) != 1:
         return text
-    return re.sub(rf"^(#{ours.pop()}\s*=\s*COLOUR_RGB\('[^']*',)[^;]*;", lambda m: m[1] + next(iter(theirs)) + ";",
+    return re.sub(rf"^(#{ours.pop()}\s*=\s*{named})[^;]*;", lambda m: m[1] + next(iter(theirs)) + ";",
                   text, count=1, flags=re.M)
 
 
