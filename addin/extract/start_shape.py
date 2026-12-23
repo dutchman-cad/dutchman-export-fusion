@@ -11,7 +11,7 @@ they are just after it, and only the steps after it are exported, on top of thos
 
 from types import SimpleNamespace
 
-from . import features
+from . import features, stray
 from .common import component_key, items, native, token, type_name
 from .joints import occurrence_path
 from .surfaces import ON_BODIES
@@ -307,6 +307,9 @@ class StartShapes:
                                            "components can't be split between their parts")
             if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_CUTS:
                 raise features.Unsupported(f"{lead}, and this kind of step can't be split")
+            if ftype in _SHARED_CUTS and self.key in share.strayed and not moved:
+                raise features.Unsupported(f"{lead}, and this component or the one it stands in was "
+                                           f"{stray.WHY}")
             if ftype in _SHARED_CUTS and self.key not in share.same_space and not moved:
                 others = sorted(name for key, name in share.names.items() if key != self.key)
                 also = f"; it changes bodies of {', '.join(others)} too" if others and mine else ""

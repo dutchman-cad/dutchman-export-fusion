@@ -91,6 +91,11 @@ components come over as parts. You can't edit them as a pattern or mirror. Rigid
 links don't come over, and a warning names each. A design without a timeline (direct modeling)
 comes over as finished shape.
 
+A step can use a sketch, face, or body of another component. It's read with both where they stood at
+that step, so a captured position, a joint, or a move later in the timeline doesn't change it. When
+a component was moved, or a joint turned, without a captured position, that isn't known, and the
+step is refused by name. Capture or revert the position, and export again.
+
 ## Linked designs
 
 A linked part is read at the end of its own design's timeline. When that isn't enough for a step,

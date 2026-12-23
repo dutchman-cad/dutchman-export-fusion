@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import geometry, units
+from . import geometry, stray, units
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
 
@@ -193,7 +193,8 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
 
     `raw` is the selection as the definition gives it: only then does it still say through which
     occurrence it was picked. The placements are the occurrences' own at the marker, which is just
-    before the feature.
+    before the feature. They aren't taken for the step's when the two components stood otherwise on
+    screen than the timeline has them.
     """
     there, here = _owner_component(native(raw)), _owner_component(profile)
     if strict and there is None:
@@ -230,7 +231,14 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
                 refuse(f"component {getattr(component, 'name', 'unnamed')} is placed as a mirror image")
             return matrix
         # A step of another component that this part gets says through which occurrence.
-        relative = compose(inverse(placement(here, getattr(profile, "home_at", None))), placement(there, picked))
+        home_at = getattr(profile, "home_at", None)
+        relative = compose(inverse(placement(here, home_at)), placement(there, picked))
+        if stray.apart(root, component_key(here), component_key(there),
+                       *(None if each is None else occurrence_path(each) for each in (home_at, picked))):
+            # The top component itself can't be moved.
+            names = " or ".join(str(getattr(each, "name", "unnamed")) for each in (there, here)
+                                if component_key(each) != component_key(root))
+            refuse(f"component {names} was {stray.WHY}")
     except (AttributeError, RuntimeError, TypeError, ValueError):
         refuse("the occurrences' placements can't be read")
     if all(abs(a - b) <= 1e-9 for a, b in zip(relative, _IDENTITY)):

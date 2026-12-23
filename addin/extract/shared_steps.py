@@ -8,6 +8,7 @@ timeline. Each part whose body a step changed gets the step too.
 
 from types import SimpleNamespace
 
+from . import stray
 from .common import component_key, items, native, type_name
 
 # Items that make and change no shape of a body that is already there.
@@ -71,7 +72,8 @@ def _changed(before, after):
 
 def _same_space(design):
     """A test for whether two components' own coordinates are the same place in the design: each
-    stands there once, or is the root, and both at the same transform."""
+    stands there once, or is the root, and both at the same transform. The places are those at the
+    timeline's position."""
     from .assembly import matrix_mm
     root = component_key(design.rootComponent)
     places = {root: [_IDENTITY]}
@@ -129,7 +131,6 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
     owners = {component_key(owner) for _, _, owner in steps if owner is not None}
     if not steps or len(at_end) < 2 or not with_bodies or len(with_bodies | owners) < 2:
         return {}
-    same_space = _same_space(design)  # before the timeline moves: that puts posed joints back to rest
     position = {id(entry): index for index, entry in enumerate(entries)}
     # Parts that are built from steps of their own. Any other part keeps its finished shape anyway.
     built = {component_key(owner) for _, _, owner in steps if owner is not None} & with_bodies
@@ -187,13 +188,18 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
             others = {key for key in changes if key != here}
             if not others or others == {given.get(id(entry))}:
                 continue
+            receivers = [key for key in others if key in built]
+            # The marker is just after the step, so these are the places it was made with. After a
+            # step that couldn't be rolled to, they can be a later step's, and aren't used.
+            same_space = _same_space(design) if receivers and not late else None
             info = SimpleNamespace(owner=here, where=str(getattr(owner, "name", "unnamed")), changed=changes,
                                    unsure=late or bool(unsure),
                                    gained={names_of[key] for key in gained if key not in changes},
                                    blind={names_of[key] for key in blind},
                                    names={key: names_of[key] for key in changes},
-                                   same_space={key for key in others if same_space(here, key)})
-            receivers = [key for key in others if key in built]
+                                   same_space={key for key in others if same_space and same_space(here, key)},
+                                   strayed={key for key in others
+                                            if stray.apart(design.rootComponent, here, key)})
             shared[id(entry)] = info
             for key in receivers:
                 if all(other is not entry for other in owned.setdefault(key, [])):

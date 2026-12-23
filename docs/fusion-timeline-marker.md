@@ -91,7 +91,9 @@ The part is kept as its finished shape, with the reason, when:
   another component that changes this part's bodies is exported here. That
   includes an extrude from a component that stands elsewhere, when it changes no
   other component's bodies: its sketch and target are moved into the part's own
-  frame by the placements at that step. A part placed several times is exported
+  frame by the placements at that step. When one of the two components was moved,
+  or a joint turned, without a captured position, the placements at that step
+  aren't known, and the step is refused. A part placed several times is exported
   once, and Fusion has to say through which placement the extrude reaches it.
 
 A linked design's timeline is never rolled, so there the part is refused.

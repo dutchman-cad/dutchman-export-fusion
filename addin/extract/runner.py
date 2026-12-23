@@ -632,9 +632,11 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     `open_linked` then opens linked designs for their steps, after the assembly has been read and
     found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
     """
+    from . import stray
     from .common import timeline_of
     timeline = timeline_of(design)
     was_modified = _modified(app)
+    stray.forget()
     # Positions in the timeline count the steps of open groups only, so the groups are open for the
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
@@ -643,6 +645,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         model = _extract_guarded(app, design, extractor, open_linked, was_modified)
     finally:
         stuck = collapse_groups(opened)
+        stray.forget()
         opened = timeline = None
         let_go(sys.exc_info()[1])
     if stuck and isinstance(model, dict):
@@ -652,6 +655,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
 
 
 def _extract_guarded(app, design, extractor, open_linked, was_modified):
+    from . import stray
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
@@ -667,6 +671,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified):
         # thread's area moved 1.6e-6) the first time the timeline rolls after opening, and the
         # export rolls it. Without this the guard called an unchanged design changed.
         recompute(design)
+        stray.note(design, places)  # what the roll left elsewhere than on screen
         # That roll also undoes a move that was never captured, and puts joints to rest. The
         # positions are read next, so put back what was on screen first.
         unmoved = sorted(set(restore_joint_poses(poses) + restore_placements(places)))

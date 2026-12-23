@@ -1189,3 +1189,163 @@ def test_a_cut_that_also_makes_a_body_elsewhere_is_refused():
     part = exported(design, 'Arm')
     assert kinds(part) == ['base_step']
     assert any('also makes a body in component Plate' in note for note in part['warnings']), part['warnings']
+
+
+# The places of a step are the ones at the step, not the ones at the end of the timeline.
+
+AT_END = [1, 0, 0, 9, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+
+class Placed:
+    """An occurrence's place by where the marker stands. `loose` is a move that was never captured,
+    or a turned joint: it shows until the timeline is rolled, and again once it is put back."""
+
+    def __init__(self, design, name, place, loose=None):
+        self.design, self.place, self.loose = design, place, loose
+        self.name, self.component = name + ':1', design.parts[name]
+        self.isLightBulbOn, self.isGrounded = True, False
+
+    @property
+    def transform2(self):
+        cells = self.loose or self.place(self.design.timeline.markerPosition)
+        return NS(asArray=lambda: list(cells))
+
+    @transform2.setter
+    def transform2(self, matrix):
+        self.loose = list(matrix.asArray())
+
+
+class Loosening(fakes.Timeline):
+    """A timeline that loses every move that was never captured when it's rolled."""
+
+    __slots__ = ('occurrences', '_marker')
+
+    @property
+    def markerPosition(self):
+        return self._marker
+
+    @markerPosition.setter
+    def markerPosition(self, value):
+        if hasattr(self, '_marker') and value != self._marker:
+            for occurrence in self.occurrences:
+                occurrence.loose = None
+        self._marker = value
+
+
+def stand(design, loose=None, **places):
+    """Give parts places that depend on the marker, and moves that no step of the timeline has."""
+    found = design.root.occurrences
+    for index, occurrence in enumerate(found):
+        name = occurrence.component.name
+        still = list(occurrence.transform2.asArray())
+        found[index] = Placed(design, name, places.get(name, lambda marker, still=still: still),
+                              (loose or {}).get(name))
+    design.root.allOccurrences = found
+    timeline = Loosening([design.timeline.item(i) for i in range(design.timeline.count)])
+    timeline.occurrences = found
+    for index in range(timeline.count):
+        entry = timeline.item(index)
+
+        def roll(before, index=index):
+            timeline.markerPosition = index if before else index + 1
+            return True
+        entry.rollTo = roll
+    design.timeline = timeline
+    return design
+
+
+def moved_after(step, before, after):
+    """A captured position that stands after `step` steps of the timeline."""
+    return lambda marker: after if marker > step else before
+
+
+def guarded(design, document='Plate'):
+    """The part called `document`, through the guard that the add-in exports with."""
+    app = NS(version='2.0.0', activeDocument=NS(name='assembly'))
+    model = extract_preserving_design(app, design)
+    validate(model)
+    assert 'error' not in model, model
+    documents = model['assembly']['documents'].values()
+    return next(part for part in documents if part['source']['document'] == document)
+
+
+def one_cut():
+    sketch = top_sketch()
+    return from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2.5}), sketch=sketch)[0]
+
+
+def moved_cut(design):
+    part = guarded(design, 'Arm')
+    assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude'], part['warnings']
+    return part['timeline']
+
+
+# The steps of from_top: four of the parts, the top sketch at 4, the cut at 5, and what comes after.
+CUT = 5
+STILL = [('Later', rounding('fillet', ('Plate', 1)), {'Plate': 3.9})]
+
+
+def with_later():
+    sketch = top_sketch()
+    return from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2.5}), *STILL, sketch=sketch)[0]
+
+
+def test_a_part_that_never_moved_gives_the_same_steps_as_before():
+    assert moved_cut(stand(one_cut())) == moved_cut(one_cut())
+
+
+def test_a_part_moved_by_a_captured_position_after_the_cut_takes_its_place_at_the_cut():
+    design = stand(with_later(), Arm=moved_after(CUT + 1, TURNED, AT_END))
+    timeline = moved_cut(design)
+    assert_moved_into_the_turned_part(timeline[2])
+    assert timeline == moved_cut(stand(with_later()))
+
+
+def test_a_part_moved_before_the_cut_only_takes_the_place_it_was_moved_to():
+    design = stand(one_cut(), Arm=moved_after(1, CELLS, TURNED))
+    assert_moved_into_the_turned_part(moved_cut(design)[2])
+
+
+@pytest.mark.parametrize('loose', [AT_END, CELLS])
+def test_a_part_moved_without_a_captured_position_is_refused_by_name(loose):
+    # A turned joint shows the same way: rolling the timeline puts it to rest.
+    design = stand(one_cut(), loose={'Arm': loose})
+    part = guarded(design, 'Arm')
+    assert kinds(part) == ['base_step']
+    assert any('Cut1' in note and 'component Arm' in note and 'without a captured position' in note
+               for note in part['warnings']), part['warnings']
+    assert design.root.occurrences[1].transform2.asArray() == loose  # left where it was on screen
+
+
+def test_parts_that_were_moved_together_keep_their_shared_cut():
+    design = stand(two_parts(through, 3.5, 2.5), loose={'Plate': AT_END, 'Arm': AT_END})
+    for document in ('Plate', 'Arm'):
+        part = guarded(design, document)
+        assert [row['kind'] for row in part['timeline'] if row['kind'] == 'extrude'] == ['extrude'] * 2, \
+            part['warnings']
+
+
+def test_parts_that_stand_apart_only_later_keep_their_shared_cut():
+    design = stand(two_parts(through, 3.5, 2.5, later=[
+        lambda body: ('Round2', rounding('fillet', ('Plate', 5))(body), 'Plate', {('Plate', 'Body1'): 3.4})]),
+        Arm=moved_after(5, CELLS, AT_END))
+    for document in ('Plate', 'Arm'):
+        part = guarded(design, document)
+        assert [row['kind'] for row in part['timeline'] if row['kind'] == 'extrude'] == ['extrude'] * 2, \
+            part['warnings']
+
+
+def test_parts_that_stand_together_only_later_do_not_share_a_cut():
+    apart = [1, 0, 0, 5, *CELLS[4:]]
+    design = stand(two_parts(through, 3.5, 2.5, later=[
+        lambda body: ('Round2', rounding('fillet', ('Plate', 5))(body), 'Plate', {('Plate', 'Body1'): 3.4})]),
+        Arm=moved_after(5, apart, CELLS))
+    part = guarded(design)
+    assert any('Step1' in note and 'same place' in note for note in part['warnings']), part['warnings']
+
+
+def test_a_shared_cut_of_a_part_moved_without_a_captured_position_is_refused():
+    design = stand(two_parts(through, 3.5, 2.5), loose={'Arm': AT_END})
+    part = guarded(design)
+    assert any('Step1' in note and 'without a captured position' in note for note in part['warnings']), \
+        part['warnings']
