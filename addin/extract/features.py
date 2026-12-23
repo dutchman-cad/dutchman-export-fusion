@@ -2685,22 +2685,36 @@ def _measured_check(params, measure, why, misfit):
             'needs_proof': True, 'what': why, 'misfit': misfit}
 
 
-def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False):
+def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False, faces_too=False):
     """What settle_pattern needs. A candidate is the parameters of one or more patterns and where
     they put the instances, in cm; the first one is what Fusion's own values say. A pattern of faces
-    always needs proof. `symmetric` names a symmetric direction, which does too."""
+    always needs proof. `symmetric` names a symmetric direction, which does too. `faces_too` lets
+    the instances' faces prove a candidate when their transforms fit none."""
     needs_proof = of_faces or symmetric or not stated and not all(
         _same_placements(c[1], candidates[0][1]) for c in candidates[1:])
     seed = None
-    if needs_proof:
+    if needs_proof or faces_too:
         try:
             seed = [face for entity in items(feature.inputEntities)
                     for face in _pattern_faces([entity] if type_name(entity) == 'BRepFace' else entity.faces)]
         except (AttributeError, RuntimeError, TypeError):
             pass  # the instances' transforms can still settle it
     return {'candidates': [([{**params, **own} for own in owns], placed) for owns, placed in candidates],
-            'needs_proof': needs_proof, 'seed': seed,
+            'needs_proof': needs_proof, 'seed': seed, 'faces_too': faces_too,
             'what': symmetric if symmetric else 'pattern of faces' if of_faces else 'pattern sense'}
+
+
+def _placement_numbers(candidates, placed):
+    """Where up to three instances were expected and where Fusion put them, for a warning."""
+    if not candidates or not placed:
+        return ''
+
+    def shown(placements):
+        moved = [p for p in placements if not _is_seed(p)][:3]
+        return ' '.join(str([[round(v, 4) + 0.0 for v in row] for row in p]) for p in moved)
+    expected = candidates[0][1]
+    return (f" (rows in cm; expected {len(expected)} instances, such as {shown(expected)}; "
+            f"read {len(placed)}, such as {shown(placed)})")
 
 
 def settle_pattern(feature, entry, check):
@@ -2713,7 +2727,7 @@ def settle_pattern(feature, entry, check):
         elements, hidden = [], False
     if hidden:
         raise Unsupported('pattern suppressed elements')
-    fits = None
+    fits, placed, candidates = None, [], check.get('candidates', [])
     try:
         placed = [[[float(e.transform.getCell(r, c)) for c in range(4)] for r in range(3)] for e in elements]
         # Instances that all sit on the seed say nothing about where the pattern runs.
@@ -2724,7 +2738,8 @@ def settle_pattern(feature, entry, check):
         candidates = check['measure'](placed) if 'measure' in check else check['candidates']
         times = sorted({1, check.get('repeats', 1)})
         fits = [c for c in candidates if any(_same_placements(placed, c[1] * n) for n in times)]
-    if fits is None and check['needs_proof'] and check.get('seed'):
+    unproven = fits is None and check['needs_proof'] or fits == [] and check.get('faces_too')
+    if unproven and check.get('seed'):
         try:
             found = [face for e in elements for face in _pattern_faces(e.faces)]
         except (AttributeError, RuntimeError, TypeError):
@@ -2737,7 +2752,8 @@ def settle_pattern(feature, entry, check):
         return []
     if not fits:
         raise Unsupported(check['what'] + ': ' + check.get(
-            'misfit', "the pattern's instances aren't where its distance and direction put them"))
+            'misfit', "the pattern's instances aren't where its distance and direction put them")
+            + _placement_numbers(candidates, placed))
     first, *others = fits[0][0]
     entry['parameters'] = first
     return [{**entry, 'id': entry['id'] + '_opposite', 'name': params['name'], 'parameters': params}
@@ -2900,7 +2916,8 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     entry['parameters'] = {**params, **candidates[0][0][0]}
     # Component patterns are never replayed: their occurrences are placed one by one.
     if not (stated and 'components' in params):
-        entry['_pattern'] = _pattern_check(feature, params, candidates, stated, of_faces=bool(seeds))
+        entry['_pattern'] = _pattern_check(feature, params, candidates, stated, of_faces=bool(seeds),
+                                           faces_too=True)
     return entry
 
 
