@@ -2768,10 +2768,10 @@ fn a_trim_by_sketch_curves_names_its_sketch() {
     let trims = commands_named(&emitted.script, "surface.trim");
     assert_eq!(trims.len(), 1, "{:?}", emitted.warnings);
     assert_eq!(
-        trims[0]["params"]["curves"],
+        trims[0]["curves"],
         json!({"sketch": "Sketch1", "curves": ["l1"]})
     );
-    assert!(trims[0]["params"].get("plane").is_none());
+    assert!(trims[0].get("plane").is_none());
 }
 
 fn hidden_sketch_box() -> Value {
