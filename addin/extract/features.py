@@ -3056,7 +3056,7 @@ def check_faces_unchanged(feature, name, now):
         raise Unsupported(f'pattern of faces: a later step changed the faces of {name}')
 
 
-def _pattern_selection(feature, ctx=None, allow_components=False, seeds=()):
+def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allow_suppressed=False):
     """`seeds` are the features that made the selected faces, when the pattern repeats faces."""
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
@@ -3088,10 +3088,15 @@ def _pattern_selection(feature, ctx=None, allow_components=False, seeds=()):
     if any(not getattr(e, 'name', None) for e in entities):
         raise Unsupported('pattern requires named seed selections')
     # Fusion's property is suppressedElementsIds.
-    if any(items(getattr(feature, key, None)) for key in ('suppressedElementsIds', 'suppressedElements')):
+    if not allow_suppressed and _suppressed_count(feature):
         raise Unsupported('pattern suppressed elements')
     names = _seed_names(entities, ctx) if key == 'features' else [str(e.name) for e in entities]
     return {key: names, 'join': key == 'features'}
+
+
+def _suppressed_count(feature):
+    """How many elements the pattern says are suppressed."""
+    return max(len(items(getattr(feature, key, None))) for key in ('suppressedElementsIds', 'suppressedElements'))
 
 
 def _pattern_count(value):
@@ -3240,6 +3245,152 @@ def _faces_fit(seed, found, placements):
     return not left
 
 
+def _seed_faces(feature):
+    """The faces of what the pattern repeats, or None when they can't be read."""
+    try:
+        return [face for entity in items(feature.inputEntities)
+                for face in _pattern_faces([entity] if type_name(entity) == 'BRepFace' else entity.faces)]
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+
+
+def _part_faces(feature):
+    """All faces of the bodies of the pattern's component, or None when they can't be read."""
+    try:
+        return [face for body in items(feature.parentComponent.bRepBodies) for face in _pattern_faces(body.faces)]
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+
+
+def _face_at(faces, kind, area, center):
+    """The index of the face of this surface type and area at `center`, or None."""
+    return next((i for i, (k, a, c) in enumerate(faces) if k == kind
+                 and abs(a - area) <= 1e-6 * area and geometry.close(center, c, 1e-4)), None)
+
+
+def _moved(placement, point):
+    return [geometry.dot(row[:3], point) + row[3] for row in placement]
+
+
+def _new_faces(after, before):
+    """The faces of `after` that `before` doesn't have."""
+    left = list(after)
+    for face in before:
+        match = _face_at(left, *face)
+        if match is not None:
+            del left[match]
+    return left
+
+
+def _copies_missing(seed, found, placements, part):
+    """Which copies `found` lacks, when it holds exactly the seed's faces at all the others, or None
+    when it doesn't. The first placement is the seed's own. `part` says that `found` holds the part's
+    new faces, which also include faces the pattern changed, and not the seed's own."""
+    left, missing = list(found), []
+    for index, placement in enumerate(placements):
+        if part and not index:
+            continue
+        hits = 0
+        for kind, area, center in seed:
+            match = _face_at(left, kind, area, _moved(placement, center))
+            if match is not None:
+                del left[match]
+                hits += 1
+        if index and hits != len(seed):
+            if hits:
+                return None
+            missing.append(index)
+    if part:
+        extra = any(k == kind and abs(a - area) <= 1e-6 * area for k, a, _ in left for kind, area, _ in seed)
+    else:
+        extra = bool(left)
+    return None if extra else missing
+
+
+def _face_numbers(seed, placements, found):
+    """Where up to three faces of copies were expected and where faces are, for a warning."""
+    def shown(points):
+        return ' '.join(str([round(v, 4) + 0.0 for v in p]) for p in points[:3])
+    expected = [_moved(p, center) for p in placements[1:] for _, _, center in seed]
+    return (f' (face centers in cm; expected {len(expected)}, such as {shown(expected)}; '
+            f'read {len(found)}, such as {shown([c for _, _, c in found])})')
+
+
+def _settle_turns(feature, entry, check):
+    """Prove a circular pattern by the faces after it. The `transform` of a pattern element gives a
+    turn that isn't where the copy is, so it never places one; it only shows an unreadable axis."""
+    try:
+        elements = items(getattr(feature, 'patternElements', None))
+        live = [e for e in elements if getattr(e, 'isSuppressed', False) is not True]
+    except (AttributeError, RuntimeError, TypeError):
+        elements, live = [], []
+    declared, hidden = check['skips'], len(elements) - len(live)
+    if declared and hidden and declared != hidden:
+        raise Unsupported(f'circular pattern suppressed elements: the pattern lists {declared} '
+                          f'and its elements show {hidden}')
+    skips = declared or hidden
+    params = entry['parameters']
+    if skips and 'components' in params:
+        raise Unsupported("circular pattern of components: suppressed elements, and SolidCraft can't skip "
+                          "copies of components")
+    needs_proof = check['needs_proof'] or bool(skips)
+    candidates = check.get('candidates')
+    if candidates is None:
+        try:
+            placed = [[[float(e.transform.getCell(r, c)) for c in range(4)] for r in range(3)] for e in elements]
+        except (AttributeError, RuntimeError, TypeError):
+            placed = []
+        if not any(not _is_seed(p) for p in placed):
+            raise Unsupported(check['what'] + ": Fusion doesn't give the positions of the pattern's instances")
+        candidates = check['measure'](placed)
+    seed, fits, read = check['seed'], [], []
+    if seed:
+        try:
+            read = [face for e in live for face in _pattern_faces(e.faces)]
+        except (AttributeError, RuntimeError, TypeError):
+            read = []
+        sources = [(read, False)] if read else []
+        after = None if check['faces_before'] is None else _part_faces(feature)
+        new = [] if after is None else _new_faces(after, check['faces_before'])
+        if new:
+            sources.append((new, True))
+        for found, part in sources:
+            for own, placements in candidates:
+                missing = _copies_missing(seed, found, placements, part)
+                if missing is not None and len(missing) == skips:
+                    fits.append((own, placements, missing))
+            if fits:
+                break
+        read = read or new
+    if not fits:
+        if read:
+            raise Unsupported(check['what'] + ": the faces of the pattern's copies aren't where its angle and "
+                              "count put them" + _face_numbers(seed, candidates[0][1], read))
+        if needs_proof:
+            raise Unsupported(check['what'] + ": Fusion doesn't give the faces that show where the pattern's "
+                              "copies are")
+        own, placements = candidates[0]
+        fits = [(own, placements, [])]
+
+    def occupied(fit):
+        return [p for i, p in enumerate(fit[1]) if i not in fit[2]]
+    if not all(_same_placements(occupied(fit), occupied(fits[0])) for fit in fits[1:]):
+        raise Unsupported(check['what'] + ": the copies' faces fit more than one direction, so it can't be told")
+    own, placements, missing = fits[0]
+    params = entry['parameters'] = {**params, **own}
+    if missing:
+        params['skip'] = [i + 1 for i in missing]  # instance 1 is the original
+    if 'before' in check:
+        _name_pattern_copies(feature, check['before'], ([params], occupied(fits[0])))
+        names = params.get('body_names')
+        if names and missing:
+            # SolidCraft keeps a name for every copy, also a skipped one.
+            made = iter(names)
+            params['body_names'] = ['' if i in missing else next(made)
+                                    for _ in params['bodies'] for i in range(1, len(placements))]
+    return []
+
+
 def _measured_check(params, measure, why, misfit):
     """What settle_pattern needs when the pattern's line can't be read, for the reason `why`.
     `measure` gives the candidates that the placements of the instances allow."""
@@ -3247,22 +3398,17 @@ def _measured_check(params, measure, why, misfit):
             'needs_proof': True, 'what': why, 'misfit': misfit}
 
 
-def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False, faces_too=False):
+def _pattern_check(feature, params, candidates, stated, symmetric=False, of_faces=False):
     """What settle_pattern needs. A candidate is the parameters of one or more patterns and where
     they put the instances, in cm; the first one is what Fusion's own values say. A pattern of faces
-    always needs proof. `symmetric` names a symmetric direction, which does too. `faces_too` lets
-    the instances' faces prove a candidate when their transforms fit none."""
+    always needs proof. `symmetric` names a symmetric direction, which does too."""
     needs_proof = of_faces or symmetric or not stated and not all(
         _same_placements(c[1], candidates[0][1]) for c in candidates[1:])
     seed = None
-    if needs_proof or faces_too:
-        try:
-            seed = [face for entity in items(feature.inputEntities)
-                    for face in _pattern_faces([entity] if type_name(entity) == 'BRepFace' else entity.faces)]
-        except (AttributeError, RuntimeError, TypeError):
-            pass  # the instances' transforms can still settle it
+    if needs_proof:
+        seed = _seed_faces(feature)
     return {'candidates': [([{**params, **own} for own in owns], placed) for owns, placed in candidates],
-            'needs_proof': needs_proof, 'seed': seed, 'faces_too': faces_too,
+            'needs_proof': needs_proof, 'seed': seed,
             'what': symmetric if symmetric else 'pattern of faces' if of_faces else 'pattern sense'}
 
 
@@ -3283,6 +3429,8 @@ def settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
     # Never read patternElements with the marker before the pattern: that ends Fusion 2707.
+    if check.get('turns'):
+        return _settle_turns(feature, entry, check)
     try:
         elements = items(getattr(feature, 'patternElements', None))
         hidden = any(getattr(e, 'isSuppressed', False) is True for e in elements)
@@ -3301,7 +3449,7 @@ def settle_pattern(feature, entry, check):
         candidates = check['measure'](placed) if 'measure' in check else check['candidates']
         times = sorted({1, check.get('repeats', 1)})
         fits = [c for c in candidates if any(_same_placements(placed, c[1] * n) for n in times)]
-    unproven = fits is None and check['needs_proof'] or fits == [] and check.get('faces_too')
+    unproven = fits is None and check['needs_proof']
     if unproven and check.get('seed'):
         try:
             found = [face for e in elements for face in _pattern_faces(e.faces)]
@@ -3450,42 +3598,75 @@ def _pattern_ways(index, count, distance, distance_type, symmetric):
     return steps, two_sided
 
 
+def _pattern_turns(count, angle, symmetric):
+    """The ways a circular pattern can place its copies: SolidCraft's parameters beside the axis, and
+    the angle of each copy about the axis, the original's first, in the order of SolidCraft's numbers."""
+    size, stated = abs(angle), 1 if angle > 0 else -1
+    # A full turn has no instance at its end, which is the seed again, and nothing beside it.
+    full = abs(size - 2 * math.pi) <= 1e-9
+    if full or not symmetric or count == 1:
+        step = size / (count if full else max(count - 1, 1))
+        return [({'reversed': way < 0}, [way * i * step for i in range(count)]) for way in (stated, -stated)]
+    # SolidCraft's `center` alignment puts the copies one step ahead, one behind, two ahead, and so on.
+    # Fusion doesn't say whether the angle covers both sides or each one, so both are tried, and both
+    # directions, which decide the side of the odd copy of an even count.
+    places = [(i + 1) // 2 if i % 2 else -(i // 2) for i in range(count)]
+    ways = []
+    for step in dict.fromkeys([size / (count - 1), size / (count // 2)]):
+        span = step * (count - 1)
+        if span < 2 * math.pi - 1e-9:
+            ways += [({'angle': units.rad_to_deg(span), 'alignment': 'center', 'reversed': way < 0},
+                      [way * place * step for place in places]) for way in (stated, -stated)]
+    return ways
+
+
 def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
-    params = _pattern_selection(feature, ctx, allow_components=True, seeds=seeds)
-    if bool(getattr(feature, 'isSymmetric', False)):
-        raise Unsupported('circular pattern symmetric distribution')
+    params = _pattern_selection(feature, ctx, allow_components=True, seeds=seeds, allow_suppressed=True)
+    of_components = 'components' in params
+    symmetric = bool(getattr(feature, 'isSymmetric', False))
+    skips = _suppressed_count(feature)
+    if of_components and symmetric:
+        raise Unsupported('circular pattern of components: symmetric distribution')
+    if of_components and skips:
+        raise Unsupported("circular pattern of components: suppressed elements, and SolidCraft can't skip "
+                          "copies of components")
     line, why = _read_pattern_axis(feature, 'axis', circular=True)
     angle = param_value(feature.totalAngle)
     if not math.isfinite(angle) or angle == 0 or abs(angle) > 2 * math.pi + 1e-9:
         raise Unsupported('circular pattern total angle must be nonzero and at most one turn')
     count = _pattern_count(feature.quantity)
     params.update({'count': count, 'angle': units.rad_to_deg(abs(angle)), 'name': name})
-    # A full turn has no instance at its end, which is the seed again.
-    full = abs(abs(angle) - 2 * math.pi) <= 1e-9
-    step = angle / (count if full else max(count - 1, 1))
 
     def turns(direction, origin):
         axis = {'origin': [units.cm_to_mm(v) for v in origin], 'dir': direction}
-        return [([{'axis': axis, 'reversed': sense * angle < 0}],
-                 [_pattern_turn(origin, direction, sense * i * step) for i in range(count)])
-                for sense in (1, -1)]
+        return [({'axis': axis, **own}, [_pattern_turn(origin, direction, a) for a in angles])
+                for own, angles in _pattern_turns(count, angle, symmetric)]
     entry = {'id': tid, 'name': name, 'kind': 'circular_pattern', 'suppressed': suppressed, 'parameters': params}
+    reasons = [reason for reason, holds in (('circular pattern symmetric distribution', symmetric),
+                                            ('circular pattern suppressed elements', skips),
+                                            ('pattern of faces', seeds)) if holds]
+    check = {'turns': True, 'skips': skips}
+    needs_proof = bool(reasons)
     if line is None:
         def measure(placed):
             found = _measured_axis(placed)
             if found is None:
                 raise Unsupported(why + ": the pattern's instances are moved without being turned, so they show no axis")
             return turns(*found)
-        entry['_pattern'] = _measured_check(
-            params, measure, why, "the pattern's instances aren't all turned about one axis by its angle")
-        return entry
-    direction, origin, stated = line
-    candidates = turns(direction, units.vector3(origin))
-    entry['parameters'] = {**params, **candidates[0][0][0]}
-    # Component patterns are never replayed: their occurrences are placed one by one.
-    if not (stated and 'components' in params):
-        entry['_pattern'] = _pattern_check(feature, params, candidates, stated, of_faces=bool(seeds),
-                                           faces_too=True)
+        check['measure'], needs_proof = measure, True
+        reasons.append(why)
+    else:
+        direction, origin, stated = line
+        candidates = check['candidates'] = turns(direction, units.vector3(origin))
+        entry['parameters'] = {**params, **candidates[0][0]}
+        # Component patterns are never replayed: their occurrences are placed one by one.
+        if stated and of_components:
+            return entry
+        needs_proof = needs_proof or not stated and not all(
+            _same_placements(c[1], candidates[0][1]) for c in candidates[1:])
+    check.update(needs_proof=needs_proof, what='; '.join(reasons) or 'pattern sense', seed=_seed_faces(feature),
+                 faces_before=None if getattr(ctx, 'read_only', False) else _part_faces(feature))
+    entry['_pattern'] = check
     return entry
 
 

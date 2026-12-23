@@ -228,11 +228,27 @@ BACK = fakes.matrix([[0, 1, 0, 3], [-1, 0, 0, 3], [0, 0, 1, 0]])
 HALF = fakes.matrix([[-1, 0, 0, 6], [0, -1, 0, 0], [0, 0, 1, 0]])
 
 
+RING_FACE = (4, 1, 0)
+
+
+def moved(matrix, point):
+    return [sum(matrix.getCell(r, c) * point[c] for c in range(3)) + matrix.getCell(r, 3) for r in range(3)]
+
+
 def ring_of(transforms, angle, **changes):
+    """A pattern whose elements have their transforms and, as Fusion's do, faces where the copies are."""
     elements = transforms if transforms is None else fakes.pattern_elements(transforms)
-    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')], axis=None, quantity=fakes.param(len(transforms or 'abc')),
+    seed = obj('ExtrudeFeature', name='Seed', faces=[fakes.face('Plane', 1, RING_FACE)])
+    values = dict(inputEntities=[seed], axis=None, quantity=fakes.param(len(transforms or 'abc')),
                   totalAngle=fakes.param(angle), suppressedElementsIds=[], patternElements=elements)
-    return obj('CircularPatternFeature', **{**values, **changes})
+    values.update(changes)
+    picked = values['inputEntities'][0]
+    kind, center = ('Plane', RING_FACE)
+    if hasattr(picked, 'centroid'):
+        kind, center = 'Cylinder', (picked.centroid.x, picked.centroid.y, picked.centroid.z)
+    for element, matrix in zip(elements or [], transforms or []):
+        element.faces = [fakes.face(kind, math.pi * 0.4 if kind == 'Cylinder' else 1, moved(matrix, center))]
+    return obj('CircularPatternFeature', **values)
 
 
 @pytest.mark.parametrize('axis', [None, CYLINDER, NO_ORIGIN, Refused()], ids=['none', 'cylinder', 'no origin', 'refused'])
@@ -265,9 +281,9 @@ def test_an_axis_from_half_a_turn_and_a_slanted_axis():
     (None, math.pi, "doesn't give the positions"),
     ([SEED] * 3, math.pi, "doesn't give the positions"),
     ([SEED, fakes.shift(3, -3), fakes.shift(6)], math.pi, 'moved without being turned'),
-    ([SEED, QUARTER, HALF], math.pi / 2, "aren't all turned about one axis by its angle"),
-    ([SEED, QUARTER, fakes.matrix([[-1, 0, 0, 6.001], [0, -1, 0, 0], [0, 0, 1, 0]])], math.pi, "aren't all turned about one axis"),
-    ([SEED, fakes.matrix([[0, -1, 0, 3], [1, 0, 0, -3], [0, 0, 1, 0.5]]), HALF], math.pi, "aren't all turned about one axis"),
+    ([SEED, QUARTER, HALF], math.pi / 2, "aren't where its angle and count put them"),
+    ([SEED, QUARTER, fakes.matrix([[-1, 0, 0, 6.001], [0, -1, 0, 0], [0, 0, 1, 0]])], math.pi, "aren't where its angle and count put them"),
+    ([SEED, fakes.matrix([[0, -1, 0, 3], [1, 0, 0, -3], [0, 0, 1, 0.5]]), HALF], math.pi, "aren't where its angle and count put them"),
 ])
 def test_an_unproven_axis_is_refused_with_both_reasons(transforms, angle, reason):
     why = refusal(ring_of(transforms, angle, axis=CYLINDER))
@@ -387,8 +403,8 @@ def test_faces_prove_a_turn_that_the_transforms_do_not():
 @pytest.mark.parametrize('angles', [[0, 90, 180, 260], [0, 90, 180]])
 def test_a_turn_that_neither_shows_is_refused_with_the_numbers(angles):
     why = refusal(body_ring(angles))
-    assert "aren't where its distance and direction put them (rows in cm; expected 4 instances, such as " in why
-    assert f'read {len(angles)}, such as [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]' in why
+    assert "aren't where its angle and count put them (face centers in cm; expected 3, such as [0.0, " in why
+    assert f'read {len(angles)}, such as [2.0, 0.0, 0.0]' in why
 
 
 def body(name, center):
@@ -465,3 +481,203 @@ def test_a_mirrored_body_states_the_name_of_its_image():
     step.timeline = component.timeline = design.timeline
     row, = extract_timeline(design, Context())
     assert (row['bodies'], row['body_names']) == (['Body1'], ['Body2']), row
+
+
+def about_z(angle, radius=2, z=0):
+    a = math.radians(angle)
+    return (radius * math.cos(a), radius * math.sin(a), z)
+
+
+class PartFaces:
+    """A component with one body, whose faces are those the timeline has made by its marker."""
+
+    def __init__(self, before, made):
+        self.before, self.made, self.timeline = before, made, None
+
+    @property
+    def bRepBodies(self):
+        return [NS(name='Plate', faces=self.before + (self.made if self.timeline.markerPosition else []))]
+
+
+def turn_rows(feature_changes, made=(), elements=None, angle=360, quantity=4, **changes):
+    """The row of a pattern, about z, of a boss whose flat face is 2 cm out along x. `made` holds the
+    angles where the part has a new face after the pattern, and `elements` those of each element."""
+    seed = fakes.face('Plane', 1, about_z(0))
+    component = PartFaces([seed], [fakes.face('Plane', 1, about_z(a)) for a in made])
+    listed = [NS(isSuppressed=a is None, faces=[] if a is None else [fakes.face('Plane', 1, about_z(a))],
+                 transform=fakes.shift(9 * i)) for i, a in enumerate(elements or [None] * 0)]
+    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed', faces=[seed])], axis=AXIS,
+                  quantity=fakes.param(quantity), totalAngle=fakes.param(math.radians(angle)),
+                  suppressedElementsIds=[], patternElements=listed, parentComponent=component)
+    values.update(changes)
+    step = Step(obj('CircularPatternFeature', **{**values, **feature_changes}), 'Copies')
+    design = fakes.fake_design([step])
+    step.timeline = component.timeline = design.timeline
+    row, = extract_timeline(design, Context())
+    jsonschema = pytest.importorskip('jsonschema')
+    jsonschema.validate(row, {'$ref': '#/$defs/timelineItem', '$defs': SCHEMA['$defs']})
+    return row
+
+
+PLAIN = {'features': ['Seed'], 'join': True, 'name': 'Copies',
+         'axis': {'origin': [0, 0, 0], 'dir': [0, 0, 1]}}
+
+
+def places(params):
+    """The angles SolidCraft puts the copies at, by its number and alignment rules."""
+    count, total, skip = params['count'], params['angle'], params.get('skip', [])
+    step = total / count if total == 360 else total / (count - 1)
+    center = params.get('alignment') == 'center'
+    out = []
+    for i in range(1, count):
+        place = ((i + 1) // 2 if i % 2 else -(i // 2)) if center else i
+        if i + 1 not in skip:
+            out.append(round(place * step * (-1 if params['reversed'] else 1), 6) % 360)
+    return sorted(out)
+
+
+# Fusion's angle, quantity, and where the copies are: over both sides or each one, for an odd count,
+# and with the odd copy of an even count on either side.
+@pytest.mark.parametrize('angle, quantity, copies, total', [
+    (90, 3, [45, -45], 90),
+    (60, 3, [60, -60], 120),
+    (90, 4, [30, -30, 60], 90),
+    (90, 4, [30, -30, -60], 90),
+    (60, 4, [30, -30, 60], 90),
+    (80, 5, [20, -20, 40, -40], 80),
+    (80, 5, [40, -40, 80, -80], 160),
+    (90, 2, [90], 90),
+    (90, 2, [-90], 90),
+])
+@pytest.mark.parametrize('evidence', ['part', 'elements'])
+def test_a_symmetric_turn_is_one_centered_pattern_that_the_faces_prove(angle, quantity, copies, total, evidence):
+    given = {'made': copies} if evidence == 'part' else {'elements': [0, *copies]}
+    row = turn_rows({'isSymmetric': True}, angle=angle, quantity=quantity, **given)
+    assert row['kind'] == 'circular_pattern', row
+    params = row['parameters']
+    assert places(params) == sorted(a % 360 for a in copies)
+    assert params == {**PLAIN, 'count': quantity, 'angle': pytest.approx(total), 'alignment': 'center',
+                      'reversed': params['reversed']}
+
+
+def test_a_symmetric_full_turn_is_a_plain_one():
+    row = turn_rows({'isSymmetric': True}, made=[90, 180, 270])
+    assert row['parameters'] == {**PLAIN, 'count': 4, 'angle': 360, 'reversed': False}
+
+
+@pytest.mark.parametrize('given, reason', [
+    ({}, "Fusion doesn't give the faces"),
+    ({'made': [30, 60]}, "aren't where its angle and count put them"),
+    ({'made': [45, -45, 135]}, "aren't where its angle and count put them"),
+])
+def test_a_symmetric_turn_that_the_faces_do_not_prove_is_refused(given, reason):
+    row = turn_rows({'isSymmetric': True}, angle=90, quantity=3, **given)
+    assert row['kind'] == 'unsupported', row
+    assert row['reason'].startswith('CircularPatternFeature Copies: circular pattern symmetric distribution: ')
+    assert reason in row['reason']
+
+
+@pytest.mark.parametrize('angle, quantity, made, hidden, skip, reverse', [
+    (360, 4, [90, 270], 1, [3], None),
+    (360, 6, [60, 120, 300], 2, [4, 5], None),
+    (360, 6, [300, 240, 60], 2, [4, 5], None),
+    (180, 4, [60, 180], 1, [3], False),
+    (-180, 4, [-60, -180], 1, [3], True),
+])
+@pytest.mark.parametrize('listed', ['ids', 'elements', 'both'])
+def test_suppressed_copies_are_the_ones_without_faces(angle, quantity, made, hidden, skip, reverse, listed):
+    changes = {'suppressedElementsIds': list(range(1, hidden + 1))} if listed != 'elements' else {}
+    elements = [0, *made, *[None] * hidden] if listed != 'ids' else None
+    row = turn_rows(changes, made=made, elements=elements, angle=angle, quantity=quantity)
+    assert row['kind'] == 'circular_pattern', row
+    params = row['parameters']
+    assert places(params) == sorted(a % 360 for a in made)
+    assert len(params['skip']) == hidden
+    if reverse is not None:  # a full turn may number the same copies either way round
+        assert (params['skip'], params['reversed']) == (skip, reverse)
+
+
+def test_suppressed_copies_of_a_symmetric_turn():
+    row = turn_rows({'isSymmetric': True, 'suppressedElementsIds': [2]}, made=[30, 60], angle=90, quantity=4)
+    params = row['parameters']
+    assert places(params) == [30, 60]
+    assert (params['skip'], params['alignment']) == ([3], 'center')
+
+
+@pytest.mark.parametrize('changes, given, reason', [
+    ({'suppressedElementsIds': [1]}, {}, "Fusion doesn't give the faces"),
+    ({'suppressedElementsIds': [1]}, {'made': [90, 180, 270]}, "aren't where"),
+    ({'suppressedElementsIds': [1]}, {'made': [90]}, "aren't where"),
+    ({'suppressedElementsIds': [1, 2]}, {'elements': [0, 90, 180, None]}, 'the pattern lists 2 and its elements show 1'),
+    # Which half of the turn about the edge of a part ring isn't told by a copy that is missing.
+    ({'suppressedElementsIds': [1, 2], 'totalAngle': fakes.param(math.pi), 'quantity': fakes.param(3)},
+     {'made': [90]}, "aren't where"),
+])
+def test_suppressed_copies_that_the_faces_do_not_show_are_refused(changes, given, reason):
+    row = turn_rows(changes, **given)
+    assert row['kind'] == 'unsupported' and reason in row['reason'], row
+
+
+@pytest.mark.parametrize('way', [1, -1])
+@pytest.mark.parametrize('transforms', [None, [0, 180, -90, 360]], ids=['unread', 'turns'])
+def test_a_part_turn_takes_its_direction_from_the_faces_not_the_transforms(way, transforms):
+    elements = [NS(isSuppressed=False, faces=[]) for _ in range(4)]
+    for element, angle in zip(elements, transforms or []):
+        a = math.radians(angle)
+        element.transform = fakes.matrix([[math.cos(a), -math.sin(a), 0, 0], [math.sin(a), math.cos(a), 0, 0],
+                                          [0, 0, 1, 0]])
+    edge_axis = obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(0, 0, 0), endPoint=pt(0, 0, 1)))
+    row = turn_rows({'axis': edge_axis, 'patternElements': elements},
+                    made=[30 * way, 60 * way, 90 * way], angle=90)
+    assert places(row['parameters']) == sorted(a * way % 360 for a in (30, 60, 90))
+
+
+def test_faces_that_fit_two_directions_are_refused():
+    # The seed is two faces, one the mirror of the other, so a copy either way has its faces in the
+    # same places as one of the two.
+    seed = [fakes.face('Plane', 1, about_z(a)) for a in (15, -15)]
+    elements = [NS(isSuppressed=False, faces=[fakes.face('Plane', 1, about_z(a)) for a in (75, 45, -45, -75)])]
+    row = turn_rows({'isSymmetric': False, 'patternElements': elements,
+                     'inputEntities': [obj('ExtrudeFeature', name='Seed', faces=seed)]},
+                    angle=60, quantity=2)
+    assert row['kind'] == 'unsupported', row
+
+
+def test_a_seed_on_the_axis_shows_no_direction():
+    seed = [fakes.face('Plane', 1, (0, 0, 1))]
+    elements = [NS(isSuppressed=False, faces=[fakes.face('Plane', 1, (0, 0, 1))]) for _ in range(4)]
+    row = turn_rows({'isSymmetric': True, 'patternElements': elements,
+                     'inputEntities': [obj('ExtrudeFeature', name='Seed', faces=seed)]}, angle=90, quantity=4)
+    assert row['kind'] == 'unsupported' and 'more than one direction' in row['reason'], row
+
+
+@pytest.mark.parametrize('changes, reason', [
+    ({'isSymmetric': True}, 'circular pattern of components: symmetric distribution'),
+    ({'suppressedElementsIds': [1]}, 'circular pattern of components: suppressed elements'),
+])
+def test_copies_of_components_stay_plain(changes, reason):
+    occurrence = obj('Occurrence', name='Pin:1')
+    row = turn_rows({**changes, 'inputEntities': [occurrence]})
+    assert row['kind'] == 'unsupported' and reason in row['reason'], row
+
+
+@pytest.mark.parametrize('hidden, names', [([], ['Body3', 'Body4', 'Body5']), ([2], ['Body3', '', 'Body5'])])
+def test_a_body_pattern_names_its_copies_around_the_suppressed_ones(hidden, names):
+    at = {'Body3': (0, 2, 0), 'Body4': (-2, 0, 0), 'Body5': (0, -2, 0)}
+    made = [n for i, n in enumerate(at) if i + 1 not in hidden]
+    source = body('Body2', (2, 0, 0))
+    source.faces = [fakes.face('Plane', 1, (2, 0, 0))]
+    new = [body(n, at[n]) for n in made]
+    for one in new:
+        c = one.physicalProperties.centerOfMass
+        one.faces = [fakes.face('Plane', 1, (c.x, c.y, c.z))]
+    component = Grows([source], new)
+    feature = obj('CircularPatternFeature', inputEntities=[source], axis=AXIS, quantity=fakes.param(4),
+                  totalAngle=fakes.param(2 * math.pi), suppressedElementsIds=hidden, patternElements=[],
+                  parentComponent=component)
+    step = Step(feature, 'Copies')
+    design = fakes.fake_design([step])
+    step.timeline = component.timeline = design.timeline
+    row, = extract_timeline(design, Context())
+    assert row['parameters']['body_names'] == names, row
+    assert row['parameters'].get('skip', []) == [i + 1 for i in hidden]
