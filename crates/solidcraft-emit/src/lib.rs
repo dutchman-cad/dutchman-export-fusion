@@ -4,6 +4,8 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod step_file;
+
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -50,8 +52,8 @@ pub struct Sidecar {
     pub path: String,
     pub text: String,
     pub body_name: String,
-    /// The names of all bodies in the file, `body_name` first. A Fusion body of separate
-    /// lumps has one for each.
+    /// The names of all bodies in the file, `body_name` first: those of several Fusion bodies when
+    /// their files were put together. A Fusion body of separate lumps has one for each.
     pub pieces: Vec<String>,
 }
 
@@ -123,14 +125,20 @@ pub fn fine_accuracy(text: String) -> String {
 
 // Only explicitly named shapes can be mapped without guessing the importer's
 // generated names. Wires, assemblies and shapes with another name refuse.
-fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
+fn base_steps(
+    item: &Value,
+    index: usize,
+    see_through: &HashSet<&str>,
+) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
     let bodies = arr_of(item, "step_bodies");
     if bodies.is_empty() {
         return Err("base STEP has no payloads".into());
     }
-    let mut commands = Vec::new();
-    let mut sidecars = Vec::new();
-    for (j, body) in bodies.iter().enumerate() {
+    let mut names = Vec::new();
+    let mut texts = Vec::new();
+    let mut alone = Vec::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    for body in bodies {
         let name = need_str(body, "name", "base STEP")?;
         let text = need_str(body, "step_text", name)?;
         // Fusion keeps separate lumps as one body; SolidCraft reads a body for each.
@@ -149,22 +157,37 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
             .and_then(|_| relabel(text, &had, &pieces))
             .map(fine_accuracy)
             .ok_or_else(|| format!("base STEP body {name:?}: requires shapes with the Fusion body name; root body identity cannot be certified"))?;
+        // Two bodies of one name can't be told apart in one file. A see-through body is painted
+        // with the color its file states.
+        let known = pieces.iter().any(|piece| taken.contains(piece));
+        alone.push(known || see_through.contains(name));
+        taken.extend(pieces.iter().cloned());
+        names.push(pieces);
+        texts.push(text);
+    }
+    let mut commands = Vec::new();
+    let mut sidecars = Vec::new();
+    for (members, text) in step_file::together(texts, &alone) {
+        let j = members[0];
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");
         commands.push(cmd(
             "file.insert_step",
             json!({"path":path,"name":component,"link":false,"names":"solid","up":"z"}),
         ));
-        commands.push(cmd(
-            "component.move_bodies",
-            json!({"bodies":pieces,"component":"root"}),
-        ));
+        // One move for each Fusion body: the names in a move are the lumps of one body.
+        for member in &members {
+            commands.push(cmd(
+                "component.move_bodies",
+                json!({"bodies":names[*member],"component":"root"}),
+            ));
+        }
         commands.push(cmd("component.activate", json!({"component":"root"})));
         sidecars.push(Sidecar {
             path,
             text,
-            body_name: name.into(),
-            pieces,
+            body_name: names[j][0].clone(),
+            pieces: members.iter().flat_map(|n| names[*n].clone()).collect(),
         });
     }
     Ok((commands, sidecars))
@@ -2990,6 +3013,11 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
 
     let mut sidecars = Vec::new();
+    let see_through: HashSet<&str> = arr_of(model, "bodies")
+        .iter()
+        .filter(|body| opacity_of(body).is_some())
+        .filter_map(|body| str_of(body, "name"))
+        .collect();
     let timeline = arr_of(model, "timeline");
     let renamed = renamed_sketches(timeline);
     for (index, item) in timeline.iter().enumerate() {
@@ -3501,7 +3529,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     named_bodies.insert(body.into());
                 }
                 "base_step" => {
-                    let (steps, files) = base_steps(item, index)?;
+                    let (steps, files) = base_steps(item, index, &see_through)?;
                     for file in &files {
                         named_bodies.extend(file.pieces.iter().cloned());
                     }
@@ -3611,6 +3639,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
 /// The color of a body without any that has to be see-through.
 const PLAIN_COLOR: [u8; 3] = [160, 160, 160];
 
+/// How see-through a body is: `None` for a solid look.
+fn opacity_of(body: &Value) -> Option<f64> {
+    body["opacity"]
+        .as_f64()
+        .filter(|opacity| (0.0..1.0).contains(opacity))
+}
+
 /// Color and see-through bodies. A stored shape brings its color in its STEP text, but no
 /// transparency; a body rebuilt from steps brings neither, so it takes the color of its
 /// stored shape.
@@ -3629,10 +3664,15 @@ fn paint_bodies(
         if str_of(body, "kind") == Some("mesh") || !painted.insert(name) {
             continue;
         }
-        let opacity = body["opacity"]
-            .as_f64()
-            .filter(|opacity| (0.0..1.0).contains(opacity));
-        let imported = sidecars.iter().find(|sidecar| sidecar.body_name == name);
+        let opacity = opacity_of(body);
+        let imported = sidecars
+            .iter()
+            .find(|sidecar| sidecar.body_name == name)
+            .or_else(|| {
+                sidecars
+                    .iter()
+                    .find(|sidecar| sidecar.pieces.iter().any(|piece| piece == name))
+            });
         let (bodies, color) = if let Some(sidecar) = imported {
             if opacity.is_none() {
                 continue;

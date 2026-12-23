@@ -677,6 +677,62 @@ fn a_stored_body_of_separate_lumps_and_a_surface_body_keep_their_neighbors() {
 }
 
 #[test]
+fn stored_bodies_that_differ_only_in_shape_and_color_share_a_file() {
+    let file = |name: &str| {
+        format!(
+            "ISO-10303-21;\nDATA;\n\
+             #1=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#3),#6);\n\
+             #2=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#4),#6);\n\
+             #3=STYLED_ITEM('',(#5),#4);\n#4=MANIFOLD_SOLID_BREP('{name}',#7);\n\
+             #5=COLOUR_RGB('',1.,0.,0.);\n#6=REPRESENTATION_CONTEXT('','3D');\n\
+             #7=CLOSED_SHELL('',());\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
+    };
+    let body = |name: &str| json!({"name": name, "step_text": file(name)});
+    let part = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "source": {"document": "Plug"},
+        "timeline": [{"kind": "base_step", "name": "Base",
+            "step_bodies": [body("Case"), body("Window"), body("Pin")]}],
+        "bodies": [{"name": "Case"}, {"name": "Window", "opacity": 0.3}, {"name": "Pin"}]});
+    let identity = json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+    let assembly = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "assembly": {"documents": {"plug": part.clone()},
+        "joints": [], "refusals": [], "occurrences": [{"name": "Plug:1", "document": "plug", "matrix_mm": identity,
+            "suppressed": false, "visible": true, "grounded": false}]}});
+    for (model, end) in [(part, ""), (assembly, " (Plug)")] {
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let name = |name: &str| format!("{name}{end}");
+        let pieces: Vec<_> = emitted.sidecars.iter().map(|s| s.pieces.clone()).collect();
+        // The see-through body is painted with the color of its own file.
+        assert_eq!(
+            pieces,
+            [vec![name("Case"), name("Pin")], vec![name("Window")]]
+        );
+        for solid in &pieces[0] {
+            let label = format!("MANIFOLD_SOLID_BREP('{solid}',");
+            assert!(emitted.sidecars[0].text.contains(&label));
+        }
+        // Each Fusion body has a move of its own: names in one move are the lumps of one body.
+        let moved: Vec<_> = commands_named(&emitted.script, "component.move_bodies")
+            .iter()
+            .map(|params| params["bodies"].clone())
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                json!([name("Case")]),
+                json!([name("Pin")]),
+                json!([name("Window")])
+            ]
+        );
+        assert_eq!(commands_named(&emitted.script, "file.insert_step").len(), 2);
+        let painted = commands_named(&emitted.script, "appearance.assign");
+        assert_eq!(painted.len(), 1);
+        assert_eq!(painted[0]["bodies"], json!([name("Window")]));
+        assert_eq!(painted[0]["color"], json!([255.0, 0.0, 0.0]));
+    }
+}
+
+#[test]
 fn a_stored_shape_states_an_accuracy_finer_than_its_small_faces() {
     let file = |accuracy: &str, unit: &str| {
         format!("#1=MANIFOLD_SOLID_BREP('Pin',#2);\n#3=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({accuracy}),#4,\n'','');\n#4=(LENGTH_UNIT()NAMED_UNIT(*){unit});")

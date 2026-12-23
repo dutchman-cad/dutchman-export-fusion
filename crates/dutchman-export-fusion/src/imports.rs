@@ -19,6 +19,8 @@ static READ: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 const WORTH_IT: u64 = 2_000_000;
 /// One run reads files of up to this many bytes together, or one larger file.
 const GROUP: u64 = 1_000_000;
+/// SolidCraft keeps the last 500 files it read. The build adds what isn't read here.
+const KEPT: usize = 450;
 /// Each run can take more than a gigabyte of memory.
 const MOST_RUNS: usize = 4;
 
@@ -40,12 +42,18 @@ fn imports(script: &Value, size: impl Fn(&str) -> Option<u64>) -> Vec<(u64, Valu
 }
 
 /// The scripts that read them, the one with the most to read first. Empty when it isn't worth it.
+/// Of more files than SolidCraft keeps, only the largest are read, and those last: the build then
+/// pushes out the oldest, which are the quickest to read again.
 fn groups(mut imports: Vec<(u64, Value)>) -> Vec<Value> {
     let total: u64 = imports.iter().map(|(bytes, _)| bytes).sum();
     if total < WORTH_IT || imports.len() < 2 {
         return Vec::new();
     }
     imports.sort_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
+    if imports.len() > KEPT {
+        imports.truncate(KEPT);
+        imports.reverse();
+    }
     let mut groups: Vec<(u64, Vec<Value>)> = Vec::new();
     for (bytes, command) in imports {
         match groups.last_mut() {
@@ -145,6 +153,16 @@ mod tests {
                 json!({"commands": [import("middle"), import("small")]}),
             ]
         );
+    }
+
+    #[test]
+    fn of_too_many_shapes_the_largest_are_read_last() {
+        let many = (0..KEPT as u64 + 50).map(|n| (2 * GROUP + n, import(&n.to_string())));
+        let found = groups(many.collect());
+        assert_eq!(found.len(), KEPT);
+        assert_eq!(found[0], json!({"commands": [import("50")]}));
+        let last = (KEPT + 49).to_string();
+        assert_eq!(found[KEPT - 1], json!({"commands": [import(&last)]}));
     }
 
     #[test]
