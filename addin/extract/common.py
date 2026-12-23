@@ -179,6 +179,8 @@ class Context:
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}
+        # timeline id of a sketch -> its curves by id, to find the one under a piece of a region
+        self.curve_rows = {}
         # Base-feature BRepEdge token -> (generated sketch id, curve id).
         self.base_edge_refs = {}
         # Exported base flange entries, in timeline order.

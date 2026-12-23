@@ -1,0 +1,172 @@
+"""Checks a region's curve list against the pieces of it that Fusion states.
+
+A piece is a `ProfileCurve`: its `geometry` is the used part of a sketch curve, in sketch
+coordinates. The curve list that is written has to hold a curve under every piece, the pieces of a
+loop have to close, and the loops have to enclose the area that Fusion states for the region.
+"""
+
+import math
+
+from . import units
+from .common import type_name
+
+# SolidCraft joins curve ends this far apart into one corner (ENDPOINT_JOIN_TOL), in mm.
+JOIN_MM = 1e-4
+
+_CLOSED = ("Circle3D", "Ellipse3D")
+
+
+def _xy(point):
+    return (units.cm_to_mm(point.x), units.cm_to_mm(point.y))
+
+
+def _ends(geometry):
+    """The two ends of a piece in mm, () for a whole circle or ellipse, or None."""
+    if type_name(geometry) in _CLOSED:
+        return ()
+    start, end = getattr(geometry, "startPoint", None), getattr(geometry, "endPoint", None)
+    if start is None or end is None:
+        ok, start, end = geometry.evaluator.getEndPoints()
+        if not ok:
+            return None
+    return _xy(start), _xy(end)
+
+
+def _stroke(geometry):
+    """Points along a piece in mm, from one end to the other, or None."""
+    if type_name(geometry) == "Line3D":
+        return [_xy(geometry.startPoint), _xy(geometry.endPoint)]
+    evaluator = geometry.evaluator
+    ok, low, high = evaluator.getParameterExtents()
+    if not ok:
+        return None
+    ok, points = evaluator.getStrokes(low, high, 1e-5)  # cm
+    return [_xy(p) for p in points] if ok and len(points) > 1 else None
+
+
+def piece_points(piece):
+    """Points that the exported curve under a piece has to hold: its ends and, where Fusion can
+    evaluate it, its middle. Empty when they can't be read."""
+    try:
+        geometry = piece.geometry
+        ends = _ends(geometry)
+        points = list(ends or ())
+    except Exception:  # check_closed says when a piece can't be read
+        return []
+    try:
+        evaluator = geometry.evaluator
+        ok, low, high = evaluator.getParameterExtents()
+        ok2, middle = evaluator.getPointAtParameter((low + high) / 2)
+        if ok and ok2:
+            points.append(_xy(middle))
+    except Exception:  # The middle only tells an arc from the rest of its circle.
+        pass
+    return points
+
+
+def _pair(ends):
+    """Join the ends of pieces that lie within the tolerance, the nearest first. Returns the
+    partner of each (piece, end), the ends left open, and whether more than two ends meet
+    somewhere."""
+    order = sorted((point[0], point[1], i, at) for i, pair in enumerate(ends) for at, point in enumerate(pair))
+    near = []
+    for n, (x, y, i, at) in enumerate(order):
+        for x2, y2, j, at2 in order[n + 1:]:
+            if x2 - x > JOIN_MM:
+                break
+            apart = math.hypot(x2 - x, y2 - y)
+            if i != j and apart <= JOIN_MM:
+                near.append((apart, (i, at), (j, at2)))
+    partner = {}
+    for _apart, one, other in sorted(near):
+        if one not in partner and other not in partner:
+            partner[one], partner[other] = other, one
+    left = [(x, y, i, at) for x, y, i, at in order if (i, at) not in partner]
+    return partner, left, len(near) > len(partner) // 2
+
+
+def _at(point):
+    return f"({point[0]:.6g}, {point[1]:.6g})"
+
+
+def check_loop(pieces, sketch_name):
+    """Look at one loop. Returns (what is wrong or None, the closed chain's points or None,
+    a note when the loop couldn't be looked at or None)."""
+    ends, long = [], []
+    try:
+        for piece in pieces:
+            if not hasattr(piece, "geometry"):
+                return None, None, None
+            found = _ends(piece.geometry)
+            if found is None:
+                raise ValueError("no ends")
+            if found and math.dist(*found) <= JOIN_MM:
+                # A piece shorter than a corner is wide is part of the corner: the curves beside
+                # it have to meet without it. A closed spline or a full arc ends where it starts.
+                if type_name(piece.geometry) == "Line3D":
+                    continue
+                found = ()
+            ends.append(found)
+            long.append(piece)
+    except Exception:
+        return None, None, (f"Info: sketch {sketch_name}: Fusion couldn't give the ends of a curve of a "
+                            "region, so it isn't checked that its curves close")
+    if not long:
+        return f"sketch {sketch_name}: an outline of a region is shorter than a corner is wide", None, None
+    partner, left, crowded = _pair(ends)
+    if left:
+        gap, here, there = max(
+            (min(((math.hypot(x - u, y - v), (x, y), (u, v)) for u, v, j, at2 in left if (j, at2) != (i, at)),
+                 default=(math.dist(ends[i][0], ends[i][1]), ends[i][0], ends[i][1]))
+             for x, y, i, at in left), key=lambda found: found[0])
+        return (f"sketch {sketch_name}: the curves that Fusion lists for a region don't close: there is a "
+                f"gap of {gap:.3g} mm between {_at(here)} and {_at(there)} mm, so a curve is missing"), None, None
+    # Where an outline touches itself, the joined ends don't say which way round it goes.
+    return None, None if crowded else _chain(long, ends, partner), None
+
+
+def _chain(pieces, ends, partner):
+    """The points of a loop that is one simple chain, else None."""
+    try:
+        strokes = [_stroke(piece.geometry) for piece in pieces]
+    except Exception:  # Fusion can't always evaluate a curve.
+        return None
+    if any(stroke is None for stroke in strokes):
+        return None
+    if len(pieces) == 1:
+        return strokes[0]
+    if any(not pair for pair in ends):
+        return None
+    polygon, used, i, at = [], set(), 0, 0
+    while i not in used:
+        used.add(i)
+        stroke = strokes[i]
+        if math.dist(stroke[0], ends[i][at]) > math.dist(stroke[-1], ends[i][at]):
+            stroke = stroke[::-1]
+        polygon.extend(stroke)
+        i, at = partner[i, 1 - at]
+    return polygon if len(used) == len(pieces) else None
+
+
+def check_area(profile, chains, sketch_name):
+    """What is wrong when the loops don't enclose the area Fusion states, else None.
+
+    `chains` holds (whether the loop is the outer one, its points) for every loop.
+    """
+    if not chains or any(points is None for _outer, points in chains):
+        return None
+    try:
+        stated = float(profile.areaProperties().area) * units.CM2_TO_MM2
+    except Exception:  # Fusion can't state it while some profiles are rolled back.
+        return None
+    area, around = 0.0, 0.0
+    for outer, points in chains:
+        closed = list(zip(points, points[1:] + points[:1]))
+        inside = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in closed)) / 2
+        area += inside if outer else -inside
+        around += sum(math.dist(a, b) for a, b in closed)
+    # Fusion's quick area and the strokes are both approximate.
+    if abs(area - stated) <= max(0.01 * stated, 0.002 * around, 1e-4):
+        return None
+    return (f"sketch {sketch_name}: the curves that Fusion lists for a region enclose {area:.6g} mm2, and "
+            f"Fusion states {stated:.6g} mm2 for it, so the curve list is incomplete or wrong")

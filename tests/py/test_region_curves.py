@@ -1,0 +1,197 @@
+"""The curve list of a region is complete, or the step says why it isn't written."""
+import math
+
+import pytest
+from fakes import NS, obj, pt
+import fakes
+from extract import extract_design
+
+
+def seg(a, b):
+    return fakes.curve3d('Line3D', startPoint=pt(*a), endPoint=pt(*b))
+
+
+def line(a, b, token, **changes):
+    made = fakes.sketch_line(a, b, token)
+    made.geometry = seg(a, b)
+    for key, value in changes.items():
+        setattr(made, key, value)
+    return made
+
+
+def square(extra=()):
+    corners = [(0, 0), (4, 0), (4, 3), (0, 3)]
+    lines = [line(a, b, f'q{n}') for n, (a, b) in enumerate(zip(corners, corners[1:] + corners[:1]))]
+    sketch = fakes.fake_sketch('s', lines + list(extra))
+    sketch.name = 'Outline'
+    sketch.profiles = []
+    return sketch
+
+
+def piece(curve, a=None, b=None):
+    """The part of a line that a region uses."""
+    geometry = curve.geometry if a is None else seg(a, b)
+    return NS(sketchEntity=curve, geometry=geometry)
+
+
+def region(sketch, pieces, area=None, holes=()):
+    loops = [NS(isOuter=True, profileCurves=list(pieces))]
+    loops += [NS(isOuter=False, profileCurves=list(hole)) for hole in holes]
+    made = obj('Profile', parentSketch=sketch, profileLoops=loops)
+    if area is not None:
+        made.areaProperties = lambda: NS(area=area, centroid=pt(2, 1.5))
+    sketch.profiles = [made]
+    return made
+
+
+def model(sketch, profile, **changes):
+    values = dict(profile=profile, operation=3, hasTwoExtents=False, taperAngle=fakes.param(0),
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)))
+    values.update(changes)
+    return extract_design(fakes.fake_app(), fakes.fake_design([
+        fakes.timeline_object(sketch, 'Outline'),
+        fakes.timeline_object(obj('ExtrudeFeature', **values), 'Extrude1')]))
+
+
+def outline(result):
+    return result['timeline'][1]['profiles'][0]['loops'][0]['curves']
+
+
+def refused(result):
+    entry = result['timeline'][1]
+    assert entry['kind'] == 'unsupported'
+    assert any(w.startswith('Extrude1: ExtrudeFeature skipped') for w in result['warnings'])
+    return entry['reason']
+
+
+def test_a_closed_region_with_its_area_is_written():
+    sketch = square()
+    lines = sketch.sketchCurves.sketchLines
+    result = model(sketch, region(sketch, [piece(c) for c in lines], area=12))
+    assert outline(result) == ['l1', 'l2', 'l3', 'l4']
+    assert result['warnings'] == []
+
+
+def test_a_region_that_misses_a_curve_is_refused_with_the_gap():
+    sketch = square()
+    lines = sketch.sketchCurves.sketchLines
+    reason = refused(model(sketch, region(sketch, [piece(c) for c in lines[:3]], area=12)))
+    assert "sketch Outline: the curves that Fusion lists for a region don't close" in reason
+    assert 'a gap of 30 mm' in reason
+
+
+@pytest.mark.parametrize('short,closes', [(5e-6, True), (5e-4, False)])
+def test_a_gap_is_measured_against_the_corner_tolerance(short, closes):
+    sketch = square()
+    lines = sketch.sketchCurves.sketchLines
+    pieces = [piece(c) for c in lines[:3]] + [piece(lines[3], (0, 3), (0, short / 10))]
+    result = model(sketch, region(sketch, pieces))
+    assert (result['timeline'][1]['kind'] == 'extrude') is closes
+
+
+def test_pieces_in_any_order_and_direction_close():
+    sketch = square()
+    a, b, c, d = sketch.sketchCurves.sketchLines
+    pieces = [piece(c), piece(a, (4, 0), (0, 0)), piece(d), piece(b)]
+    assert outline(model(sketch, region(sketch, pieces, area=12))) == ['l3', 'l1', 'l4', 'l2']
+
+
+def test_a_region_with_another_area_is_refused():
+    sketch = square()
+    lines = sketch.sketchCurves.sketchLines
+    reason = refused(model(sketch, region(sketch, [piece(c) for c in lines], area=10)))
+    assert 'enclose 1200 mm2, and Fusion states 1000 mm2' in reason
+
+
+def test_a_hole_that_is_missing_from_the_loops_shows_in_the_area():
+    sketch = square()
+    lines = sketch.sketchCurves.sketchLines
+    reason = refused(model(sketch, region(sketch, [piece(c) for c in lines], area=12 - math.pi)))
+    assert 'incomplete or wrong' in reason
+
+
+def test_a_curve_used_in_part_is_listed_whole():
+    across = line((2, -1), (2, 4), 'across')
+    sketch = square([across])
+    a, b, c, d = sketch.sketchCurves.sketchLines[:4]
+    pieces = [piece(a, (0, 0), (2, 0)), piece(across, (2, 0), (2, 3)), piece(c, (2, 3), (0, 3)), piece(d)]
+    assert outline(model(sketch, region(sketch, pieces, area=6))) == ['l1', 'l5', 'l3', 'l4']
+
+
+def test_an_arc_named_for_a_piece_of_another_arc_is_replaced():
+    # Two arcs of one circle; Fusion names the first for the piece of the second.
+    def arc(start, end, token):
+        return obj('SketchArc', token=token, centerSketchPoint=NS(geometry=pt(0, 0)),
+                   startSketchPoint=NS(geometry=pt(*start)), endSketchPoint=NS(geometry=pt(*end)),
+                   radius=1, isConstruction=False, geometry=NS(normal=pt(0, 0, 1)))
+    upper, lower = arc((1, 0), (-1, 0), 'up'), arc((-1, 0), (1, 0), 'down')
+    across = line((-1, 0), (1, 0), 'across')
+    sketch = fakes.fake_sketch('s', [across], arcs=[upper, lower])
+    sketch.name = 'Outline'
+    # Both halves have the same ends: only the middle of the piece tells them apart.
+    lower_half = NS(getParameterExtents=lambda: (True, 0.0, 2.0), getPointAtParameter=lambda t: (True, pt(0, -1)),
+                    getStrokes=lambda low, high, tolerance: (True, [pt(math.cos(math.pi * (1 + n / 90)),
+                                                                       math.sin(math.pi * (1 + n / 90)))
+                                                                    for n in range(91)]))
+    half = fakes.curve3d('Arc3D', startPoint=pt(-1, 0), endPoint=pt(1, 0), evaluator=lower_half)
+    pieces = [NS(sketchEntity=upper, geometry=half), piece(across)]
+    assert outline(model(sketch, region(sketch, pieces))) == ['a2', 'l1']
+
+
+def test_a_piece_that_no_exported_curve_holds_is_refused():
+    sketch = square()
+    a, b, c, d = sketch.sketchCurves.sketchLines
+    pieces = [piece(a), piece(b), piece(c), piece(d, (0, 3), (-1, 1)), piece(d, (-1, 1), (0, 0))]
+    reason = refused(model(sketch, region(sketch, pieces)))
+    assert 'lies on none of the curves' in reason
+
+
+def test_a_construction_line_named_for_a_piece_is_replaced_by_the_line_that_bounds():
+    guide = line((-1, 0), (5, 0), 'guide', isConstruction=True)
+    sketch = square([guide])
+    a, b, c, d = sketch.sketchCurves.sketchLines[:4]
+    pieces = [NS(sketchEntity=guide, geometry=a.geometry), piece(b), piece(c), piece(d)]
+    assert outline(model(sketch, region(sketch, pieces, area=12))) == ['l1', 'l2', 'l3', 'l4']
+
+
+def test_a_piece_on_construction_geometry_alone_is_refused():
+    guide = line((0, 0), (4, 0), 'guide', isConstruction=True)
+    sketch = square()
+    lines = sketch.sketchCurves.sketchLines
+    lines[0] = guide
+    reason = refused(model(sketch, region(sketch, [piece(c) for c in lines])))
+    assert 'lies on none of the curves' in reason
+
+
+def test_a_region_without_curves_is_refused():
+    sketch = square()
+    assert 'Fusion lists no curves' in refused(model(sketch, region(sketch, [])))
+    empty = obj('Profile', parentSketch=sketch, profileLoops=[])
+    assert 'Fusion lists no outline' in refused(model(sketch, empty))
+
+
+def test_a_piece_without_a_sketch_curve_is_refused():
+    class Lost:
+        geometry = seg((0, 0), (1, 0))
+
+        @property
+        def sketchEntity(self):
+            raise RuntimeError('3 : object is invalid')
+
+    sketch = square()
+    assert "doesn't say which curve" in refused(model(sketch, region(sketch, [Lost()])))
+
+
+def test_a_curve_that_cant_be_read_is_said():
+    class Dim:
+        def __init__(self, curve):
+            self.sketchEntity = curve
+
+        @property
+        def geometry(self):
+            raise RuntimeError('2 : InternalValidationError')
+
+    sketch = square()
+    result = model(sketch, region(sketch, [Dim(c) for c in sketch.sketchCurves.sketchLines]))
+    assert outline(result) == ['l1', 'l2', 'l3', 'l4']
+    assert any("isn't checked that its curves close" in w for w in result['warnings'])

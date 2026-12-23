@@ -9,6 +9,7 @@ import math
 from types import SimpleNamespace
 
 from . import geometry, places, stray, units
+from . import region as outline_check
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
 
@@ -744,7 +745,61 @@ def _curve_id(piece, sketch, ctx):
     eid = ctx.resolve(ctx.entity_ids, piece.sketchEntity)
     if eid is None:
         eid = ctx.entity_ids.get(token(getattr(piece.sketchEntity, "nativeObject", None)))
-    return None if eid is None else _line_under(piece, sketch, eid, ctx)
+    if eid is None:
+        return None
+    eid = _line_under(piece, sketch, eid, ctx)
+    return _curve_under(piece, sketch, eid, ctx)
+
+
+def _rows(sketch, ctx):
+    """A sketch's exported curves by id: those that can bound a region, with their kinds, and the
+    ids of the construction curves, which can't."""
+    sid = None if sketch is None else ctx.resolve(ctx.sketch_ids, sketch)
+    entry = ctx.sketch_entries.get(sid)
+    if entry is None:
+        return {}, set()
+    found = ctx.curve_rows.get(sid)
+    if found is None or found[0] is not entry:
+        every = [(kind, row) for kind in ("lines", "arcs", "circles", "splines") for row in entry.get(kind, [])]
+        found = ctx.curve_rows[sid] = (
+            entry, {row["id"]: (kind, row) for kind, row in every if not row.get("construction")},
+            {row["id"] for _kind, row in every if row.get("construction")})
+    return found[1], found[2]
+
+
+def _holds_points(row, points):
+    from .text import _on_curve
+    return all(_on_curve(point, *row) for point in points)
+
+
+def _curve_under(piece, sketch, eid, ctx):
+    """The id of the exported curve that the piece really lies on.
+
+    Where curves run along one another, Fusion can name one that doesn't reach the piece, or a
+    construction curve, and the list would be without the one that does bound the region. `eid`
+    stays when it holds the piece, or when no curve does.
+    """
+    rows, built = _rows(sketch, ctx)
+    if eid not in rows and eid not in built:
+        return eid
+    points = outline_check.piece_points(piece)
+    if not points or eid in rows and _holds_points(rows[eid], points):
+        return eid
+    return next((other for other, row in rows.items() if _holds_points(row, points)), eid)
+
+
+def _missing_curve(piece, sketch, eid, ctx):
+    """What to say when the curve written for a piece can't bound the region there, else None."""
+    rows, built = _rows(sketch, ctx)
+    if eid not in rows and eid not in built:
+        return None
+    points = outline_check.piece_points(piece)
+    if eid in rows and (not points or _holds_points(rows[eid], points)):
+        return None
+    ends = " to ".join(f"({x:.6g}, {y:.6g})" for x, y in points[:2])
+    where = f" from {ends} mm" if ends else ""
+    return (f"sketch {getattr(sketch, 'name', '')}: the piece of a region's outline{where} lies on none of the curves "
+            "that are exported to bound it, so the curve list would be incomplete")
 
 
 def _doubled_lines(sketch, ctx):
@@ -886,11 +941,22 @@ def _profile_refs(profile_or_collection, ctx):
         if sketch_id not in (None, sid):
             raise Unsupported("profiles from more than one sketch")
         sketch_id = sid
-        loops = []
-        for loop in items(prof.profileLoops):
+        loops, chains = [], []
+        sketch_name = str(getattr(parent, "name", "") or ctx.sketch_entries.get(sid, {}).get("name", sid))
+        found = items(prof.profileLoops)
+        if not found:
+            raise Unsupported(f"sketch {sketch_name}: Fusion lists no outline for a region")
+        for loop in found:
             curves = []
-            for pc in items(loop.profileCurves):
-                eid = _curve_id(pc, parent, ctx)
+            pieces = items(loop.profileCurves)
+            if not pieces:
+                raise Unsupported(f"sketch {sketch_name}: Fusion lists no curves for an outline of a region")
+            for pc in pieces:
+                try:
+                    eid = _curve_id(pc, parent, ctx)
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    raise Unsupported(f"sketch {sketch_name}: Fusion doesn't say which curve bounds "
+                                      "a part of a region") from None
                 if eid is None:
                     curve = pc.sketchEntity
                     kind = type_name(curve) or "Unknown"
@@ -899,8 +965,20 @@ def _profile_refs(profile_or_collection, ctx):
                     raise Unsupported(
                         f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available"
                         + (f"; {why}" if why else ""))
+                missing = _missing_curve(pc, parent, eid, ctx)
+                if missing:
+                    raise Unsupported(missing)
                 curves.append(eid)
+            open_loop, chain, note = outline_check.check_loop(pieces, sketch_name)
+            if open_loop:
+                raise Unsupported(open_loop)
+            if note:
+                ctx.warn(note)
+            chains.append((bool(loop.isOuter), chain))
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
+        wrong_area = outline_check.check_area(prof, chains, sketch_name)
+        if wrong_area:
+            raise Unsupported(wrong_area)
         ref = {"loops": loops}
         # A centroid is an exact region pick only when it is inside that profile.
         # Fusion provides the centroid in sketch coordinates. Keep loop picks for
