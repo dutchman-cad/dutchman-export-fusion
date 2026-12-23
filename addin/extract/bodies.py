@@ -1,7 +1,7 @@
 """Reads each solid body's mass properties from Fusion's physicalProperties."""
 
 from . import units
-from .appearance import body_look
+from .appearance import body_look, colored_faces
 from .common import items
 
 
@@ -57,6 +57,9 @@ def extract_bodies(design, ctx):
                 if bounds:
                     row["bounds_mm"] = bounds
                 out.append(row)
+                if colored_faces(body):
+                    ctx.warn(f"Info: {body.name}: some of its faces have an appearance of their own; "
+                             "a body rebuilt from its steps gets one color")
             except Exception as exc:
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
         if uneven:

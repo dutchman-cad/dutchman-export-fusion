@@ -6,6 +6,7 @@ sentence the caller turns into an "unsupported" entry plus a warning.
 
 import itertools
 import math
+from types import SimpleNamespace
 
 from . import geometry, units
 from .common import component_key, is_direct, items, native, param_value, token, type_name
@@ -1346,6 +1347,47 @@ def _faces_picked(pick):
     return faces
 
 
+def _rule_fillet_picks(settings):
+    """The faces and features of a rule fillet, or for the rule "between" the edges between its two sides."""
+    if settings is None:
+        raise Unsupported("rule fillet: Fusion doesn't give its settings")
+    if settings.isConstantRadius is not True:
+        raise Unsupported("rule fillet with two different offsets: only a constant radius can be exported")
+    if int(settings.topologyType) != 0:
+        raise Unsupported("rule fillet of only the edges that stick out or only those that go in isn't supported")
+    if int(settings.ruleType) == 0:
+        return items(settings.facesOrFeatures)
+    first, second = ([face for pick in items(side) for face in _faces_picked(pick)]
+                     for side in (settings.facesOrFeaturesOne, settings.facesOrFeaturesTwo))
+    edges = []
+    for face in first:
+        for edge in items(getattr(face, "edges", None)):
+            others = [other for other in items(edge.faces) if not _same_entity(other, face)]
+            if (any(_same_entity(other, known) for other in others for known in second)
+                    and not any(_same_entity(edge, known) for known in edges)):
+                edges.append(edge)
+    return edges
+
+
+def _rule_fillet(feature, suppressed, ctx):
+    """A rule fillet as the edges it rounds. It holds faces and no edge sets; `settle_fillet` proves
+    from its result that exactly these edges were rounded."""
+    picks, radius = [], 1.0
+    if not suppressed and not getattr(ctx, "read_only", False):  # refused below with the reason
+        settings = getattr(feature, "ruleFilletSettings", None)
+        picks = _rule_fillet_picks(settings)
+        radius = units.cm_to_mm(param_value(settings.radius))
+        if not picks:
+            raise LostInput("rule fillet: it has no readable faces, or no edge lies between them")
+        if getattr(ctx, "own_part", None) is not None:
+            picks = own_picks(picks, ctx)
+            if not picks:
+                raise NothingHere("it rounds no edge of this part")
+    # The rule itself names every face, so no tangent chain is followed.
+    selection = SimpleNamespace(edges=picks, isTangentChain=False)
+    return _fillet_of_faces(feature, [(selection, {"edge_sets": [{"radius_mm": radius}]})], suppressed, ctx)
+
+
 def _fillet_of_faces(feature, separate, suppressed, ctx):
     """The sets of a fillet that rounds whole faces or features, as their edges.
 
@@ -1477,7 +1519,7 @@ def _rounding(feature, kind):
     if not sets or any(type_name(es) != wanted for es in sets) or (kind == "fillet" and (
             getattr(feature, "isG2", False) or getattr(feature, "isRollingBallCorner", True) is False
             or any(getattr(es, "isChordLength", False) or int(getattr(es, "continuity", 1) or 1) != 1
-                   for es in sets))):
+                   or abs((param_value(getattr(es, "tangencyWeight", None)) or 1) - 1) > 1e-9 for es in sets))):
         raise Unsupported(why + "only a plain constant radius or equal distance can be")
     sizes = [param_value(es.radius if kind == "fillet" else es.distance) for es in sets]
     if not all(size and size > 0 and abs(size - sizes[0]) <= 1e-9 for size in sizes):
@@ -1536,6 +1578,7 @@ def find_rounding(feature, tid, name, kind, bodies):
     why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
     try:
         size = _rounding(feature, kind)
+        corner = kind == "chamfer" and int(getattr(feature, "cornerType", 0) or 0)
         found = []
         for body in bodies:
             edges = []
@@ -1545,7 +1588,8 @@ def find_rounding(feature, tid, name, kind, bodies):
                 except Unsupported:
                     middles = []  # nothing can prove this one
                 if middles is not None:
-                    edges.append((units.point3_mm(edge.pointOnEdge), _edge_line(edge)[1], middles))
+                    ends = [units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] if corner else []
+                    edges.append((units.point3_mm(edge.pointOnEdge), _edge_line(edge)[1], middles, ends))
             found.append((str(body.name), edges, len(_blends(body, kind, size))))
     except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
         raise Unsupported(f"{why}the bodies just before it can't be read: {exc}") from exc
@@ -1570,15 +1614,17 @@ def settle_rounding(entry, bodies):
             if name not in after:
                 raise Unsupported(f"{why}{name} is gone after it")
             lines = [_edge_line(edge)[0] for edge in items(after[name].edges)]
-            gone = [(point, middles) for point, middle, middles in edges
+            gone = [(point, middles, ends) for point, middle, middles, ends in edges
                     if not any(_on_line(middle, line) for line in lines)]
+            if any(geometry.close(p, q) for (*_, a), (*_, b) in itertools.combinations(gone, 2) for p in a for q in b):
+                raise Unsupported(why + "where they meet, only Fusion's default corner can be exported")
             faces = _blends(after[name], kind, size)
             hits = [{i for i, face in enumerate(faces) for middle, normal in middles
-                     if _on_face(face, middle, normal)} for _, middles in gone]
+                     if _on_face(face, middle, normal)} for _, middles, _ in gone]
             if (not gone or len(faces) - before != len(gone) or any(len(hit) != 1 for hit in hits)
                     or len(set().union(*hits)) != len(gone)):
                 raise Unsupported(f"{why}the faces of {name} after it don't prove them")
-            points += [point for point, _ in gone]
+            points += [point for point, _, _ in gone]
     except ImportError:
         raise Unsupported(why + "Fusion's geometry module is unavailable") from None
     except (AttributeError, RuntimeError, TypeError) as exc:
@@ -1587,6 +1633,12 @@ def settle_rounding(entry, bodies):
         entry["edge_sets"][0]["edges"] = [{"point": point} for point in points]
     else:
         entry["edges"] = points
+
+
+_OTHER_FILLETS = {
+    "AsymmetricFilletEdgeSet": "fillet with a different radius on each side: only one radius is supported",
+    "ChordLengthFilletEdgeSet": "chord length fillet: it has a width instead of a radius, which isn't supported",
+}
 
 
 def extract_fillet(feature, tid, name, suppressed, ctx):
@@ -1598,11 +1650,19 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                  "(straight edges between planar faces only); Fusion blend shape has no exact SolidCraft quintic mapping")
     if bool(getattr(feature, "isG2", False)):
         raise Unsupported(g2_reason)
+    fillet_type = int(getattr(feature, "filletFeatureType", 0) or 0)
+    if fillet_type == 2:
+        raise Unsupported("full round fillet: a round that replaces a whole face isn't supported")
+    if fillet_type == 1:
+        return {"id": tid, "name": name, "kind": "fillet", "suppressed": suppressed,
+                **_rule_fillet(feature, suppressed, ctx)}
     for edge_set in items(feature.edgeSets):
         if int(getattr(edge_set, "continuity", 1) or 1) != 1:
             raise Unsupported(g2_reason)
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
+        if getattr(feature, "setbackVertices", None) is None:
+            raise Unsupported("setback fillet: Fusion doesn't give the setback distances of its corners")
         corners = items(_required(feature, "setbackVertices"))
         if getattr(ctx, "own_part", None) is not None:
             raise Unsupported("setback fillet: its corners can't be split between the parts")
@@ -1619,9 +1679,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     sets, separate, picked_faces = [], [], False
     for es in items(feature.edgeSets):
         fields = {}
+        weight = param_value(getattr(es, "tangencyWeight", None))
+        if weight is not None and abs(weight - 1) > 1e-9:
+            raise Unsupported(f"fillet with a tangency weight of {weight:g}: only a weight of 1 gives a round of the radius")
         variable = type_name(es) == "VariableRadiusFilletEdgeSet"
         if type_name(es) not in ("ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"):
-            raise Unsupported(f"{type_name(es)}: unresolved edge selection")
+            raise Unsupported(_OTHER_FILLETS.get(type_name(es)) or f"{type_name(es)}: unknown kind of fillet")
         if variable:
             if options:
                 raise Unsupported("VariableRadiusFilletEdgeSet: setback corner")
@@ -2425,10 +2488,16 @@ def _split_plane(tool):
 
 def extract_split(feature, tid, name, suppressed, ctx):
     origin, normal = _split_plane(native(getattr(feature, "splittingTool", None)))
-    body = getattr(feature, "splitBody", None)
-    if body is None:
-        bodies = items(getattr(feature, "bodies", None))
-        body = bodies[0] if bodies else None
+    try:
+        # Fusion gives the bodies it splits as a collection, and only just before the step.
+        bodies = items(getattr(feature, "splitBodies", None)) or items(getattr(feature, "splitBody", None))
+    except RuntimeError:
+        bodies = []
+    if len(bodies) > 1:
+        raise Unsupported(f"split of {len(bodies)} bodies at once ({', '.join(str(body.name) for body in bodies)}): "
+                          "only a split of one body can be exported")
+    # At the end of a linked design only the pieces are left; the first one keeps the body's name.
+    body = next(iter(bodies or items(getattr(feature, "bodies", None))), None)
     if body is None:
         raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the body")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
@@ -2671,12 +2740,35 @@ def _chamfer_set_edges(edge_set, label, ctx=None):
     return edges
 
 
+def _check_chamfer_corners(feature, sets, ctx=None):
+    """Fusion can miter or blend the corner where chamfered edges meet. The model has only the default
+    corner, so another one is refused where two edges share a vertex."""
+    corner = int(getattr(feature, "cornerType", 0) or 0)
+    if not corner:
+        return
+    what = {1: "mitered", 2: "blended"}.get(corner, "special")
+    ends = []
+    for number, edge_set in enumerate(sets, 1):
+        label = f"chamfer set {number} with a {what} corner"
+        edges = _chamfer_set_edges(edge_set, label, ctx)
+        if all(type_name(edge) == "BRepEdge" for edge in items(edge_set.edges)):
+            edges = _fillet_set_edges(edge_set, feature, label, ctx)
+        try:
+            ends += [[units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] for edge in edges]
+        except (AttributeError, RuntimeError):
+            raise Unsupported(f"{label}: the vertices of its edges can't be read") from None
+    if any(geometry.close(p, q) for a, b in itertools.combinations(ends, 2) for p in a for q in b):
+        raise Unsupported(f"chamfer with a {what} corner: only Fusion's default corner can be exported "
+                          "where chamfered edges meet")
+
+
 def extract_chamfer(feature, tid, name, suppressed, ctx):
     sets = items(getattr(feature, "edgeSets", None))
     if sets and getattr(ctx, "own_part", None) is not None:
         sets = [es for es in sets if own_picks(items(getattr(es, "edges", None)), ctx)]
         if not sets:
             raise NothingHere("it cuts no edge of this part")
+    _check_chamfer_corners(feature, sets, ctx)
     if len(sets) > 1 and all(type_name(es) == "EqualDistanceChamferEdgeSet" for es in sets):
         return _split_chamfer_sets(feature, sets,
                                    {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)
@@ -3344,6 +3436,10 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
         raise Unsupported("ThickenFeature tangent face chain: resolved inputFaces required")
     if int(feature.operation) == 4:
         raise Unsupported("ThickenFeature new component placement")
+    if int(getattr(feature, "thickenType", 0) or 0) != 0 and any(
+            type_name(entity) == "BRepBody" and len(items(getattr(entity, "faces", None))) != 1 for entity in inputs):
+        raise Unsupported("ThickenFeature with rounded corners: only sharp corners can be exported "
+                          "where faces of the surface meet")
     return {"id": tid, "name": name, "kind": "thicken", "suppressed": suppressed,
             "surface_bodies": bodies, "source_faces": source_faces, "thickness_mm": units.cm_to_mm(thickness),
             "symmetric": bool(feature.isSymmetric), "operation": _operation(feature, ctx, name),
@@ -3630,7 +3726,7 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         # Fusion lists only the picked faces but can move their tangent neighbors with them. The
         # timeline reader takes this out again and compares the body after the step.
         try:
-            rows = [(str(f.body.name), _xyz(f.pointOnFace), _outward(f, f.pointOnFace)) for f in faces + tangent]
+            rows = [(str(f.body.name), _xyz(f.pointOnFace), _offset_normal(f, f.pointOnFace)) for f in faces + tangent]
         except (AttributeError, RuntimeError):
             raise Unsupported(_NO_TANGENT) from None
         # The way a picked flat face goes. A rounded corner beside it can travel along unchanged.
@@ -3647,7 +3743,7 @@ def _xyz(point):
     return (float(point.x), float(point.y), float(point.z))
 
 
-def _outward(face, point):
+def _offset_normal(face, point):
     ok, normal = face.evaluator.getNormalAtPoint(point)
     if not ok:
         raise Unsupported(_NO_TANGENT)
@@ -3664,7 +3760,7 @@ def _tangent_faces(picked):
                 for other in items(edge.faces):
                     if any(_same_entity(other, known) for known in seen):
                         continue
-                    here, there = (_outward(f, edge.pointOnEdge) for f in (face, other))
+                    here, there = (_offset_normal(f, edge.pointOnEdge) for f in (face, other))
                     if geometry.dot(here, there) > 1 - 1e-6:
                         seen.append(other)
                         queue.append(other)
@@ -4398,6 +4494,12 @@ def extract_sheet_contour(feature, tid, name, suppressed, ctx):
     definition = getattr(feature, 'definition', None)
     if definition is None:
         raise Unsupported(prefix + 'definition unavailable')
+    if type_name(definition) == 'ContourFlangeFeatureDefinition':
+        # What Fusion gives: profiles, a direction, one or two distances, and an orientation.
+        side = {0: 'to one side', 1: 'to two sides', 2: 'symmetric'}.get(getattr(definition, 'direction', None),
+                                                                        'in an unknown direction')
+        raise Unsupported(prefix + f'{side}: which side of its profile the sheet goes to, and which way it '
+                          "runs, isn't proven yet, so it can't be exported")
     attached = getattr(definition, 'isEdgeAttached', None)
     if attached is True:
         raise Unsupported(prefix + 'edge-attached contour flange is not mapped')
@@ -4970,9 +5072,20 @@ def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
     raise Unsupported(f'{kind} {name}: ' + SHEET_METAL_REFUSALS.get(kind, 'sheet metal feature is not mapped'))
 
 
+# HemFeatureDefinitionTypes
+_HEM_NAMES = {1: 'flat hem', 2: 'open hem', 3: 'rolled hem', 4: 'teardrop hem', 5: 'rope hem', 6: 'double hem'}
+
+
 def extract_sheet_hem(feature, tid, name, suppressed, ctx):
     """Convert Fusion's outer-apex dimension to the return leg's flat length."""
     prefix = f'HemFeature {name}: '
+    try:
+        kind = _HEM_NAMES.get(int(feature.definitionType), 'hem of an unknown kind')
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        kind = None
+    if kind:
+        raise Unsupported(prefix + f"{kind}: how its size and bend position map onto SolidCraft's hem "
+                          "isn't proven yet, so it can't be exported")
     # A missing/failed API read is not a hem kind. In particular, length and
     # gap on the definition do not prove that this is a single hem.
     try:
@@ -5018,14 +5131,22 @@ def extract_sheet_hem(feature, tid, name, suppressed, ctx):
                         dict(name=name, edges=points, length=length, gap=gap, flip=bool(flip)))
 
 
+def _mesh_triangles(body):
+    """A mesh body's points and the indices of its triangles. Fusion keeps triangles, quads, and
+    polygons in lists of their own; the mesh it draws holds triangles only."""
+    mesh = body.mesh
+    if not (items(mesh.quadNodeIndices) or items(mesh.polygonNodeIndices)):
+        return items(mesh.nodeCoordinates), list(mesh.triangleNodeIndices)
+    shown = body.displayMesh
+    return items(shown.nodeCoordinates), list(shown.nodeIndices)
+
+
 def extract_meshes(component, ctx):
     """Keep each mesh independently addressable, including hidden meshes."""
     out = []
     for index, body in enumerate(items(getattr(component, "meshBodies", None))):
         try:
-            mesh = body.mesh
-            vertices = items(mesh.nodeCoordinates)
-            indices = list(mesh.nodeIndices)
+            vertices, indices = _mesh_triangles(body)
             if not vertices or not indices or len(indices) % 3:
                 raise Unsupported("mesh has no complete triangles")
             lines = []

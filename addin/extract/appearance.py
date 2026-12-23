@@ -165,6 +165,13 @@ def _shown_color(body, view, occurrence, component, faces, known):
     return None if material is None else _appearance_color(material, known)
 
 
+def colored_faces(body):
+    """Whether some faces of the body have an appearance of their own. The model has one color for a body."""
+    names = {str(_get(look, "name")) for face in _list(_get(body, "faces"))[:_FACES_READ]
+             for look in [_get(face, "appearance")] if look is not None}
+    return len(names) > 1
+
+
 def _display_opacity(body, component):
     """The opacity set on the body and its component, apart from the material."""
     design = _get(component, "parentDesign")

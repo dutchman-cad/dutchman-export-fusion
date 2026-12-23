@@ -33,6 +33,32 @@ def timeline_of(design):
     return NoTimeline() if is_direct(design) else design.timeline
 
 
+def collapsed(entry):
+    """Whether a timeline item is a closed group. Fusion lists its steps nowhere else then."""
+    return bool(getattr(entry, "isGroup", False)) and bool(getattr(entry, "isCollapsed", False))
+
+
+def timeline_entries(timeline):
+    """Every item of a timeline that is only read, with the steps of closed groups in their place."""
+    found = []
+
+    def add(entry):
+        found.append(entry)
+        if collapsed(entry):
+            for index in range(entry.count):
+                add(entry.item(index))
+    for index in range(timeline.count):
+        add(timeline.item(index))
+    return found
+
+
+def refuse_collapsed(entry):
+    """Stop where a closed group would lose its steps: Fusion can't roll to a step inside one."""
+    if collapsed(entry):
+        raise ValueError(f"the timeline group {entry.name} is collapsed, so its steps can't be read. "
+                         "Expand it in Fusion's timeline and export again")
+
+
 def token(obj):
     """A stable key for an entity: its entityToken, else its identity."""
     t = getattr(obj, "entityToken", None)

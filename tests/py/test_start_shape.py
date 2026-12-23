@@ -14,7 +14,7 @@ from extract import extract_design, features, shared_steps
 from extract.runner import extract_preserving_design
 from fakes import NS, obj, pt
 from test_extract import validate
-from test_fillet_faces import LEFT, RIGHT, SIZE, TOP, Block, evaluator, xyz
+from test_fillet_faces import FRONT, LEFT, RIGHT, SIZE, TOP, Block, evaluator, xyz
 
 CELLS = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
@@ -968,6 +968,34 @@ def test_edges_that_the_new_faces_do_not_prove_keep_the_finished_shape():
     assert kinds(part) == ['base_step']
     assert any("don't prove them" in note and 'Step1' in note and 'component Arm' in note
                for note in part['warnings'])
+
+
+def with_on(step, **attrs):
+    def make(body):
+        feature = step(body)
+        for name, value in attrs.items():
+            setattr(feature, name, value)
+        return feature
+    return make
+
+
+@pytest.mark.parametrize('sides, kept', [([LEFT, RIGHT], True), ([LEFT, FRONT], False)])
+def test_worked_out_chamfer_edges_that_meet_need_the_default_corner(sides, kept):
+    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=1))
+    shaped(design, 4, 'chamfer', *sides)
+    part = exported(design)
+    assert kinds(part) == (['sketch', 'extrude', 'chamfer'] if kept else ['base_step'])
+    assert any("default corner" in note for note in part['warnings']) is not kept
+
+
+def test_a_rule_fillet_of_the_other_part_only_gives_this_part_no_empty_fillet():
+    def rule(body):
+        return Late('FilletFeature', filletFeatureType=1, edgeSets=None, ruleFilletSettings=lambda: NS(
+            isConstantRadius=True, topologyType=0, ruleType=0, radius=fakes.param(.25),
+            facesOrFeatures=[obj('BRepFace', body=body('Arm'), edges=[])]))
+    part = exported(two_parts(rule))
+    assert kinds(part) == ['base_step']
+    assert any('Step1' in note and "can't be worked out" in note for note in part['warnings'])
 
 
 def test_a_cut_that_lists_one_part_goes_to_every_part_it_changes():

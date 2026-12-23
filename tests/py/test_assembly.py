@@ -638,8 +638,8 @@ def test_timeline_ownership_exception_refuses_only_named_item(failure):
                 return self
             raise AttributeError(attr)
 
-    marker = design.timeline.markerPosition
     design.timeline._items.append(Broken())
+    marker = design.timeline.markerPosition = design.timeline.count
     model = extract_design(fakes.fake_app(), design)
     validate(model)
     assert model['assembly']['refusals'] == []
@@ -2640,3 +2640,59 @@ def test_steps_after_a_step_that_cannot_be_exported_stay_in_an_opened_design(mon
     assert [(s['kind'], s['name']) for s in part['timeline']] == [('base_step', 'Odd1 start'),
                                                                  ('offset_faces', 'Offset2')]
     assert any(REASON in note and 'stays editable' in note for note in part['warnings'])
+
+
+def test_a_rigid_as_built_joint_holds_the_parts_where_they_stand():
+    # Fusion gives no geometry for a rigid as-built joint.
+    design = top_joint(NS(jointType=0), as_built=True, second=TURN_Z)
+    design.rootComponent.asBuiltJoints[0].geometry = None
+    joints, notes = exported(design)
+    assert notes == []
+    frame = dict(point=[TURN_Z[3] * 10, TURN_Z[7] * 10, TURN_Z[11] * 10], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints == [dict(name='Travel', type='rigid', as_built=True, a=dict(frame, occurrence='Block:2'),
+                           b=dict(frame, occurrence='Block:1'))]
+
+
+@pytest.mark.parametrize('seen', [True, False])
+def test_a_rigid_as_built_joint_in_a_component_placed_twice(seen):
+    design, _, frame, hinge = frame_with_hinge(as_built=True)
+    frame.occurrences[1].transform2 = NS(asArray=lambda: shifted(STILL, x=2))
+    hinge.jointMotion, hinge.geometry = NS(jointType=0), None
+    placed = [at('Frame:1', frame, TURN_X), at('Frame:2', frame, TURN_Z)]
+    design.rootComponent.occurrences = placed if seen else placed[1:]
+    if seen:
+        seen_through(hinge, placed[0])
+    joints, notes = exported(design)
+    assert notes == []
+    ends = {joint['name']: joint['a']['point'] for joint in joints}
+    # Block:2 stands 20 mm along X of its frame: X stays X in the first one, and is Y in the second.
+    turned = {'Frame:2/Hinge': [TURN_Z[3]*10, TURN_Z[7]*10 + 20, TURN_Z[11]*10]}
+    if seen:
+        turned['Frame:1/Hinge'] = [TURN_X[3]*10 + 20, TURN_X[7]*10, TURN_X[11]*10]
+    assert ends == turned
+    assert all('values' not in joint and joint['type'] == 'rigid' for joint in joints)
+
+
+def test_another_as_built_joint_without_geometry_is_refused():
+    design = top_joint(turn(bounds()), as_built=True)
+    design.rootComponent.asBuiltJoints[0].geometry = None
+    joints, notes = exported(design)
+    assert joints == [] and 'joint API member geometry is unavailable' in notes[0]
+
+
+@pytest.mark.parametrize('member, words', [('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y')])
+def test_a_joint_moved_across_its_axis_says_so(member, words):
+    design = top_joint(turn(bounds()), moved=(.3, 0, 0))
+    joint = design.rootComponent.joints[0]
+    setattr(joint, member, NS(value=.3))
+    joints, notes = exported(design)
+    assert joints == []
+    assert f'joint position does not match where the parts stand; the joint sets {words}' in notes[0]
+
+
+def test_a_rigid_joint_with_a_tilt_still_holds_parts_that_meet():
+    design = top_joint(NS(jointType=0))
+    design.rootComponent.joints[0].angleX = NS(value=.4)
+    joints, notes = exported(design)
+    assert notes == [] and [joint['type'] for joint in joints] == ['rigid']
+    assert not [key for key in joints[0] if key.startswith('_')]

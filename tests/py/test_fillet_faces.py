@@ -311,3 +311,9 @@ def test_the_body_of_a_picked_feature_is_the_one_of_its_faces():
     fillet = obj("FilletFeature", edgeSets=[obj("ConstantRadiusFilletEdgeSet", edges=[
         obj("ExtrudeFeature", faces=[block.faces[TOP]])])])
     assert used_bodies(fillet, {"kind": "fillet"}) == [block.body]
+
+
+def test_a_face_without_a_normal_is_refused_as_a_fillet():
+    block = Block()
+    block.faces[LEFT].evaluator.getNormalAtPoint = lambda p: (False, None)
+    assert "Fusion doesn't give the normal of a face beside an edge" in refused([block.faces[TOP]], [])

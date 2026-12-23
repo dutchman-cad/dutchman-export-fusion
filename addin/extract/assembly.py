@@ -3,7 +3,7 @@ import math
 from types import SimpleNamespace
 
 from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, native, no_shape_notes,
-                     timeline_of, type_name)
+                     refuse_collapsed, timeline_entries, timeline_of, type_name)
 from .start_shape import _NO_BODY
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
@@ -91,7 +91,16 @@ def extract_assembly(app, design, later=None):
     notes = []
     warnings = []
     timeline = timeline_of(design)
-    entries = [timeline.item(i) for i in range(timeline.count)]
+    # Steps behind the marker have no effect on what Fusion shows, so no part gets them. A part's own
+    # list of steps has other positions than the timeline, so it can't tell this itself.
+    marker = timeline.markerPosition
+    entries = [timeline.item(i) for i in range(min(marker, timeline.count))]
+    for index in range(marker, timeline.count):
+        entry = timeline.item(index)
+        if not getattr(entry, 'isGroup', False):
+            warnings.append(f"{root.name}/{entry.name}: rolled back past the timeline marker; not part of the design as shown")
+    for entry in entries:
+        refuse_collapsed(entry)
     # Component maps cross document boundaries; sketch and entity token maps in
     # each extracted part remain local to that document and still use token().
     owned = {}
@@ -174,7 +183,7 @@ def extract_assembly(app, design, later=None):
             if key not in external_designs:
                 external_designs[key] = None
                 tl = timeline_of(source)
-                linked_entries = [tl.item(i) for i in range(tl.count)]
+                linked_entries = timeline_entries(tl)
                 said = ([], [], [])
                 collect(linked_entries, source.rootComponent, owned, *said)
                 for all_said, new in zip((notes, warnings, refusals), said):
@@ -576,12 +585,13 @@ def extract_assembly(app, design, later=None):
                                  for candidate in candidates for axis in axes):
                 raise ValueError(reason)
             return primary
+        resolve.placement = placement
         return resolve
 
     def read_through(key, joint, as_built, sides):
         """The joint in the top design's space, the placement it was read through, and its sides
         named from there."""
-        from .joints import inverse, only_joint_origins, place, read_joint
+        from .joints import holds_only, inverse, only_joint_origins, place, read_joint
 
         left_out = []
 
@@ -603,7 +613,8 @@ def extract_assembly(app, design, later=None):
             standing(places[0])
             world = stands[places[0]][0]
             row = read(places[0], inverse(world))
-            prove_component_space(key, row, sides)
+            if not holds_only(joint, as_built):  # its frame was taken from where the part stands
+                prove_component_space(key, row, sides)
             return dict(row, **{side: place(row[side], world) for side in sides}), places[0], sides, left_out
         standing(path)
         world = stands[path][0]
@@ -746,6 +757,8 @@ def extract_assembly(app, design, later=None):
         marker = tl.markerPosition
         linked_owned, linked_given, said = {}, {}, ([], [], [])
         entries_read = [tl.item(i) for i in range(marker)]
+        for entry in entries_read:
+            refuse_collapsed(entry)
         collect(entries_read, source.rootComponent, linked_owned, *said, linked_given)
         linked_shared = share_steps(source, tl, entries_read, linked_owned, linked_given,
                                     lambda item, before: _roll(tl, item, before, marker), said[1].append)

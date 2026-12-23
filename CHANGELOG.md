@@ -22,6 +22,22 @@ All notable changes to this project are listed here.
 - Export trims as editable steps, when a plane, a flat face, or a straight sketch line cuts one surface body, or a sketch circle cuts a flat one.
 - Export natural extensions of straight edges of flat surfaces, and of the round ends of cylinders, as editable steps. Other extensions are refused by name.
 - Say in the warning that a coil can't be exported because Fusion's API gives none of its settings.
+- Say why a fillet with a different radius on each side, a chord length, or setback corners stays out. The notes spoke of an unresolved edge selection or a missing property.
+- Say when some faces of a body have an appearance of their own. A body that is rebuilt from its steps gets one color, and the others were lost without a note.
+- Keep the user parameters of a design that also has a text parameter; all of them were lost. A parameter that is an area or a mass is left out by name. Its number was off by the difference between Fusion's units and ours.
+- Say in the note when a joint is skipped because it is moved or tilted across its axis. The note only said that the joint doesn't match its parts.
+- Export rigid as-built joints. Fusion gives no position for them, so every one was skipped; they now hold the two parts where they stand.
+- Name the kind of a hem, and the direction of a contour flange, when it can't be exported. The notes said that Fusion didn't give them.
+- Keep curves in a sketch that come from projecting or intersecting other shapes. Fusion lists them apart from drawn splines, so profiles that used them were refused.
+- Refuse a thickened surface with rounded corners where its faces meet, by name. It came over with sharp corners.
+- Refuse a chamfer with a mitered or blended corner where its edges meet, by name. It came over with the default corner.
+- Refuse a fillet with a tangency weight other than 1, by name. It came over as a plain round of the same radius.
+- Say that a fillet couldn't be read when Fusion doesn't give the direction of a face beside its edge. The note spoke of a face offset.
+- Export rule fillets with one radius, once the faces they made show which edges they round. Refuse other rule fillets and full round fillets with the real reason; they were all called fillets without edge sets.
+- Export mesh bodies. A mesh with larger faces comes over as triangles. Every mesh was left out, because the add-in asked Fusion for a property it doesn't have.
+- Read which body a split divides from the property Fusion has for it, just before the step. Splits of several bodies at once are refused by name; only the first one was split.
+- Leave out the steps behind the timeline marker when an assembly is exported, and name them. A part could get steps that the design doesn't show.
+- Export the steps inside a closed timeline group. Fusion doesn't list them while the group is closed, so they were lost without a note. The export now opens the groups, reads the steps, and closes the groups again. It stops with the group's name when one can't be opened.
 - Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
 - Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain. A rounded corner that travels along with a moved flat edge keeps the step editable.
 - Join a mirrored body to its source when the design does. The join was lost without a note, so the part was rebuilt as two halves. A mirror whose join can't be read is now refused by name.

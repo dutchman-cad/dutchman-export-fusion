@@ -129,7 +129,8 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
 
     splines = []
     for collection in ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
-                       "sketchControlPointSplines", "sketchConicCurves"):
+                       "sketchControlPointSplines", "sketchConicCurves",
+                       "sketchFixedSplines"):  # what projecting or intersecting other curves makes
         for curve in items(getattr(sketch.sketchCurves, collection, None)):
             eid = f"s{len(splines)+1}"
             spline = _resolved_spline(curve, eid)

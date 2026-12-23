@@ -36,7 +36,7 @@ _PICKS = {
     "draft": ("inputFaces",), "scale": ("inputEntities",), "split_face": ("facesToSplit",), "emboss": ("inputFaces",), "sheet_hem": ("edges",),
     "mirror": ("inputEntities",), "rectangular_pattern": ("inputEntities",),
     "circular_pattern": ("inputEntities",), "move": ("inputEntities",),
-    "remove": ("bodies", "entity"), "split": ("splitBody", "bodies"), "hole": ("participantBodies",),
+    "remove": ("bodies", "entity"), "split": ("splitBodies", "splitBody", "bodies"), "hole": ("participantBodies",),
 }
 
 
@@ -105,6 +105,11 @@ def used_bodies(feature, entry):
             picks = picks + (_read(feature, "participantBodies") or [])
     elif kind in _PICKS:
         picks = next((found for found in (_read(feature, key) for key in _PICKS[kind]) if found), None)
+        rule = getattr(feature, "ruleFilletSettings", None) if kind == "fillet" and not picks else None
+        if rule is not None:
+            sides = _read(rule, "facesOrFeatures") or (_read(rule, "facesOrFeaturesOne") or []) + (
+                _read(rule, "facesOrFeaturesTwo") or [])
+            picks = [SimpleNamespace(objectType="FilletEdgeSet", edges=sides)] if sides else None
         if kind in ("split", "hole"):
             return picks  # these are the bodies themselves
     elif _operation(entry) is not None:
