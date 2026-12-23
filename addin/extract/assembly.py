@@ -944,7 +944,8 @@ def extract_assembly(app, design, later=None):
                 hidden = row.get('hidden_sketches')
                 if hidden is not None:
                     for item in value['timeline']:
-                        if item.get('kind') == 'sketch':
+                        # A profile taken from a face is no sketch of the design and stays hidden.
+                        if item.get('kind') == 'sketch' and not str(item.get('id')).endswith('_profile'):
                             item.pop('visible', None)
                             if item['name'] in hidden:
                                 item['visible'] = False

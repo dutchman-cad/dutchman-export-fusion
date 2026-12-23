@@ -2277,8 +2277,10 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         sidecars: Vec<Sidecar>,
         infos: Vec<String>,
         next: u64,
-        /// Parts, by [`part_key`], with a visible placement.
+        /// Parts, by [`part_key`], with a visible placement and a visible body.
         shown: HashSet<String>,
+        /// Parts, by [`part_key`], with a visible placement.
+        placed_in_view: HashSet<String>,
         /// Parts to hide by their features.
         hidden_parts: BTreeSet<String>,
         /// Commands that hide bodies. They run after every placement, because a
@@ -2556,10 +2558,19 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                             }
                         }
                         // A sketch belongs to the component, which its copies share, so
-                        // one command hides it in every placement.
-                        if !emitted.hidden_sketches.is_empty() {
-                            let sketches: Vec<String> =
-                                emitted.hidden_sketches.iter().map(qualified).collect();
+                        // one command hides it in every placement. A part that shows in no
+                        // placement shows none of its sketches either.
+                        let sketches: Vec<String> = if self.placed_in_view.contains(key) {
+                            emitted.hidden_sketches.iter().map(qualified).collect()
+                        } else {
+                            source_commands
+                                .iter()
+                                .filter(|command| command["command"] == "sketch.create")
+                                .filter_map(|command| command["params"]["name"].as_str())
+                                .map(|name| qualified(&name.to_owned()))
+                                .collect()
+                        };
+                        if !sketches.is_empty() {
                             self.hides.push(cmd(
                                 "browser.visibility",
                                 json!({"items": sketches, "visible": false}),
@@ -2717,6 +2728,11 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         infos: Vec::new(),
         next: 0,
         shown: shown_documents(&leaves, &assembly["documents"]),
+        placed_in_view: leaves
+            .iter()
+            .filter(|leaf| leaf["visible"].as_bool() != Some(false))
+            .filter_map(part_key)
+            .collect(),
         hidden_parts: BTreeSet::new(),
         hides: Vec::new(),
         hidden_placements: Vec::new(),

@@ -651,7 +651,8 @@ def _face_profile(face, tid, frame=None, sketch=None):
             raise Unsupported("model face profile boundary leaves its plane")
         return [geometry.dot(delta, axis) for axis in (x, y)]
     sketch = sketch if sketch is not None else dict(kind="sketch", id=tid + "_profile", name="Model face profile",
-                  suppressed=False, plane=dict(origin=o, x_dir=x, y_dir=y),
+                  suppressed=False, visible=False,  # Fusion has no sketch here
+                  plane=dict(origin=o, x_dir=x, y_dir=y),
                   lines=[], arcs=[], circles=[], points=[])
     loops = []
     for loop in items(face.loops):

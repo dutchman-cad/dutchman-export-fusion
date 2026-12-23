@@ -1256,6 +1256,8 @@ fn visibility_commands(script: &Value) -> Vec<&Value> {
 fn hidden_features(script: &Value) -> Vec<Vec<String>> {
     visibility_commands(script)
         .iter()
+        // The others hide the sketches of a hidden part.
+        .filter(|command| !command["params"]["features"].is_null())
         .map(|command| {
             assert_eq!(command["params"]["visible"], false);
             arr(&command["params"]["features"])
@@ -1323,7 +1325,10 @@ fn hidden_parent_hides_every_part_below_it() {
         .iter()
         .flat_map(|c| c["params"]["items"].as_array().unwrap().clone())
         .collect();
-    assert_eq!(names.len(), 2);
+    assert_eq!(
+        names,
+        ["Sketch1 (box)", "Plate (box)", "Plate (box) (box:2)"].map(|name| json!(name))
+    );
 }
 
 #[test]
@@ -2653,6 +2658,27 @@ fn a_hidden_sketch_of_a_part_is_hidden_once_for_all_its_placements() {
         [&json!({"command":"browser.visibility",
             "params":{"items":["Sketch1 (box)"],"visible":false}})]
     );
+}
+
+#[test]
+fn a_part_hidden_in_every_placement_shows_no_sketch() {
+    let placed = |name: &str, visible: bool| {
+        json!({"name":name, "document":"box", "visible":visible, "grounded":false,
+            "matrix_mm":[1,0,0,0, 0,1,0,0, 0,0,1,0]})
+    };
+    let sketches = |second: bool| {
+        let model = json!({"schema":solidcraft_emit::MODEL_SCHEMA,"assembly":{
+            "documents":{"box":read(repo_root().join("tests/models/box.json"))},
+            "occurrences":[placed("box:1", false), placed("box:2", second)]
+        }});
+        visibility_commands(&emit(&model).unwrap().script)
+            .iter()
+            .filter(|command| command["params"]["items"] == json!(["Sketch1 (box)"]))
+            .count()
+    };
+    assert_eq!(sketches(false), 1);
+    // The copies share the sketch, so one that shows keeps it.
+    assert_eq!(sketches(true), 0);
 }
 
 #[test]
