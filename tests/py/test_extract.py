@@ -1183,7 +1183,7 @@ def test_loft_sections_and_named_guide_refusal():
     for loop in profile.profileLoops:
         for pc in loop.profileCurves:
             ctx.entity_ids[token(pc.sketchEntity)] = 'edge'
-    feature = obj('LoftFeature', loftSections=[NS(profile=profile, continuity=0)] * 2,
+    feature = obj('LoftFeature', loftSections=[NS(entity=profile, endCondition=obj('LoftFreeEndCondition'))] * 2,
                   centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
     entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
     assert len(entry['sections']) == 2
@@ -1192,28 +1192,52 @@ def test_loft_sections_and_named_guide_refusal():
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
-@pytest.mark.parametrize('position', [0, 1, 2])
-@pytest.mark.parametrize('condition', [None, 1, 2, 3, 99])
+def test_loft_reads_a_rail_from_its_entity():
+    from extract.common import Context
+    from extract.features import extract_loft
+    rail = [fakes.sketch_line((0, 0), (1, 0), 'rail')]
+    ctx = Context()
+    ctx.sketch_ids['guide'], ctx.entity_ids['rail'] = 'g', 'l9'
+    rail[0].parentSketch = NS(entityToken='guide')
+    free = obj('LoftFreeEndCondition')
+    feature = obj('LoftFeature', loftSections=[NS(entity=NS(), endCondition=free)] * 2,
+                  centerLineOrRails=NS(count=1, isCenterLine=False, item=lambda i: NS(entity=rail[0])),
+                  isClosed=False, isSolid=True, operation=3)
+    from unittest.mock import patch
+    with patch('extract.features._profile_refs', return_value=('section', [])):
+        entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
+    assert entry['rails'] == [{'sketch': 'g', 'curves': ['l9']}]
+
+
+@pytest.mark.parametrize('position', [0, 1])
+@pytest.mark.parametrize('condition', [None, 'LoftTangentEndCondition', 'LoftSmoothEndCondition',
+                                       'LoftDirectionEndCondition'])
 def test_loft_nonfree_or_unavailable_conditions_are_named(position, condition):
     from extract.common import Context
     from extract.features import extract_loft, Unsupported
-    # Empty profiles are sufficient: the non-free condition must be refused
-    # before any attempt to approximate it or resolve its geometry.
-    sections = [NS(continuity=0, profile=None) for _ in range(3)]
-    if condition is None:
-        del sections[position].continuity
-    else:
-        sections[position].continuity = condition
+    # The condition must be refused before any attempt to resolve the section's geometry.
+    free = obj('LoftFreeEndCondition')
+    sections = [NS(endCondition=free, entity=NS()) for _ in range(2)]
+    sections[position].endCondition = None if condition is None else obj(condition)
     feature = obj('LoftFeature', loftSections=sections,
                   centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
-    # Supply valid earlier sections without depending on Fusion geometry.
     from unittest.mock import patch
     with patch('extract.features._profile_refs', return_value=('section', [])):
-        location = ['start', 'interior', 'end'][position]
-        reason = ('condition unavailable' if condition is None else
-                  f'condition {condition}: non-free continuity/direction is not supported')
+        location = ['start', 'end'][position]
+        reason = 'condition unavailable' if condition is None else f'condition {condition}'
         with pytest.raises(Unsupported, match=f'LoftFeature {location} {reason}'):
             extract_loft(feature, 'loft', 'Loft', False, Context())
+
+
+def test_loft_passes_through_a_middle_section_without_a_condition():
+    from extract.common import Context
+    from extract.features import extract_loft
+    free = obj('LoftFreeEndCondition')
+    feature = obj('LoftFeature', loftSections=[NS(endCondition=c, entity=NS()) for c in (free, None, free)],
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    from unittest.mock import patch
+    with patch('extract.features._profile_refs', return_value=('section', [])):
+        assert len(extract_loft(feature, 'loft', 'Loft', False, Context())['sections']) == 3
 
 
 @pytest.mark.parametrize('kind', ['rib', 'web'])

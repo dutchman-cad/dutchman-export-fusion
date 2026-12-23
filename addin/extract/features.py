@@ -2727,7 +2727,7 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     if guides.count:
         if not hasattr(guides, 'item') and not hasattr(guides, '__iter__'):
             raise Unsupported('LoftFeature rails/centerline: collection unavailable')
-        chains = [_loft_chain(_required(g, 'entities'), ctx) for g in items(guides)]
+        chains = [_loft_chain(_required(g, 'entity'), ctx) for g in items(guides)]
         center = bool(_required(guides, 'isCenterLine'))
         if center and len(chains) != 1:
             raise Unsupported('LoftFeature centerline: expected one chain')
@@ -2749,23 +2749,23 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     sections = []
     ends = items(feature.loftSections)
     for index, section in enumerate(ends):
-        location = ('start' if index == 0 else
-                    'end' if index == len(ends) - 1 else 'interior')
-        continuity = getattr(section, 'continuity', None)
-        if continuity is None:
-            raise Unsupported(f'LoftFeature {location} condition unavailable: '
-                              'LoftSection.continuity is not exposed; '
-                              'cannot establish a free end')
-        # SolidCraft g1/g2 are relative to an extrusion normal to the
-        # section plane. A Fusion enum alone does not establish that reference
-        # or its direction/weight; passing its integer through would change
-        # the shape. Only the free (0) condition has an exact mapping here.
-        if continuity != 0:
-            raise Unsupported(f'LoftFeature {location} condition {continuity}: '
-                              'non-free continuity/direction is not supported; '
-                              'requires evaluated reference geometry, direction, '
-                              'and weight for solid.loft continuity or leave')
-        sid, refs = _profile_refs(section.profile, ctx)
+        # Fusion states an end condition on the first and last section only; every
+        # section between them is just passed through.
+        if index in (0, len(ends) - 1):
+            location = 'start' if index == 0 else 'end'
+            condition = type_name(getattr(section, 'endCondition', None))
+            if condition in (None, '', 'NoneType'):
+                raise Unsupported(f'LoftFeature {location} condition unavailable: '
+                                  'LoftSection.endCondition is not exposed; '
+                                  'cannot establish a free end')
+            # SolidCraft's end continuity is relative to an extrusion normal to the
+            # section plane. A tangent, smooth, or direction condition doesn't state
+            # that direction and weight, so only a free end has an exact mapping.
+            if condition != 'LoftFreeEndCondition':
+                raise Unsupported(f'LoftFeature {location} condition {condition}: '
+                                  'only a free end is supported; SolidCraft needs the '
+                                  'evaluated direction and weight of any other')
+        sid, refs = _profile_refs(_required(section, 'entity'), ctx)
         sections.append({'sketch': sid, 'profiles': refs})
     if connectors and any(len(c) != len(sections) for c in connectors):
         raise Unsupported('LoftFeature connector must select every section')
