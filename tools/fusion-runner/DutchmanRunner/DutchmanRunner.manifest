@@ -1,0 +1,13 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "addin",
+  "id": "2f6d3b1c-8e4a-4f07-9a35-c1d07e5b6a92",
+  "author": "Dutchman contributors",
+  "description": {
+    "": "Runs export jobs from a folder, so a design can be exported without a click."
+  },
+  "version": "0.1.0",
+  "runOnStartup": true,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}
