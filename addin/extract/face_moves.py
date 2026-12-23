@@ -5,6 +5,11 @@ picked faces of a press or pull that took tangent faces along. The faces of each
 by the surface they lie on and by their neighbors. A step is exported only when every face
 corresponds to one face, the faces keep their neighbors, and one move explains every surface that
 differs. The body's volume and box, and the faces away from the move, then have to agree with it.
+
+A cone that moves along its axis, as a chamfer does, is offset by less than a flat face that moves
+the same way, and faces that need different distances take one offset each. The solid between two
+offsets has to exist, so faces that need different distances must be apart: lowering the top of a
+post by 4 mm before its 0.3 mm chamfer would remove the chamfer.
 """
 
 import math
@@ -330,10 +335,15 @@ def _translation(changed):
     """The one straight move, the smallest that does it, that puts every changed surface where it is."""
     rows = []
     for c in changed:
-        rows += [(c.a.normal, c.motion[1])] if c.a.kind == "Plane" else (
-            c.motion[1] if c.motion[0] == "shift" else [(None, None)])
-    if any(u is None for u, _ in rows):
-        return None
+        if c.a.kind == "Plane":
+            rows.append((c.a.normal, c.motion[1]))
+        elif c.motion[0] == "shift":
+            rows += c.motion[1]
+        elif c.a.kind == "Cone":
+            # It slid along its axis, so its apex shows the whole move.
+            rows += zip(([1, 0, 0], [0, 1, 0], [0, 0, 1]), _sub(c.b.apex, c.a.apex))
+        else:
+            return None
     move, basis = [0.0, 0.0, 0.0], []
     for direction, value in rows:
         rest = list(direction)
@@ -426,7 +436,44 @@ def _turn_row(c):
             "angle_deg": math.degrees(math.atan2(sine, cosine))}
 
 
-def _rows(changed):
+def _apart(one, other):
+    """Whether the boxes around two changed faces, each before and after the step, leave a gap."""
+    (low, high), (least, most) = [([min(v) for v in zip(c.a.box[0], c.b.box[0])],
+                                   [max(v) for v in zip(c.a.box[1], c.b.box[1])]) for c in (one, other)]
+    return any(a - d > _LENGTH or c - b > _LENGTH for a, b, c, d in zip(low, high, least, most))
+
+
+def _spaced_offsets(before, changed, move, refusal):
+    """The move as one offset for each body and distance, where the faces of different distances
+    are apart. Raises `refusal` when the move isn't made of offsets alone."""
+    if any(c.a.kind not in ("Plane", "Cone") or c.motion[0] != "offset" for c in changed):
+        raise Unsupported(refusal)
+    groups = []  # (body, distance, faces)
+    for c in changed:
+        for body, distance, faces in groups:
+            if body == c.body and abs(distance - c.motion[1]) <= _LENGTH:
+                faces.append(c)
+                break
+        else:
+            groups.append((c.body, c.motion[1], [c]))
+    if any(one[0] == other[0] and not _apart(a, b)
+           for i, one in enumerate(groups) for other in groups[i + 1:] for a in one[2] for b in other[2]):
+        raise Unsupported("its faces move by different distances and meet or pass each other, and SolidCraft "
+                          "moves one face at a time or offsets faces by one distance, so no order of steps "
+                          "is proven to give the same solid")
+    # Each offset stays within the boxes of its faces only beside flat faces and cylinders along the move.
+    moved = {(c.body, c.index) for c in changed}
+    beside = (before[c.body].faces[n] for c in changed for n in c.a.beside if (c.body, n) not in moved)
+    along = geometry.normalize(move)
+    if len(groups) > 1 and any(
+            f.kind != "Plane" and not (f.kind == "Cylinder" and _parallel(f.axis, along)) for f in beside):
+        raise Unsupported("its faces move by different distances beside a curved face, so the solid between "
+                          "two offsets isn't proven")
+    return [(_offset_row(distance, faces), body)
+            for body, distance, faces in sorted(groups, key=lambda g: -g[1])]
+
+
+def _rows(before, changed):
     """(rows, body of each) for the one move that explains every changed face."""
     offset = _as_offset(changed)
     if offset:
@@ -443,9 +490,12 @@ def _rows(changed):
     if move is None:
         raise Unsupported("its faces moved in different ways that no single offset or straight move explains")
     moved = {(c.body, c.index) for c in changed}
-    if any((c.body, n) in moved for c in changed for n in c.a.beside):
-        raise Unsupported(f"{len(changed)} faces that touch each other moved together, and SolidCraft "
-                          "moves one face at a time")
+    touching = any((c.body, n) in moved for c in changed for n in c.a.beside)
+    # A cone that slid along its axis is an offset, not a face to move on its own.
+    if touching or any(c.a.kind == "Cone" and c.motion[0] == "offset" for c in changed):
+        return _spaced_offsets(before, changed, move, (
+            f"{len(changed)} faces that touch each other moved together, and SolidCraft moves one face at a time"
+            if touching else "its faces moved in different ways that no single offset or straight move explains"))
     rows = []
     # Faces that grow the body go first, so that none is pushed past one that has yet to move.
     for c in sorted(changed, key=lambda c: -c.motion[1] if c.motion[0] == "offset" else 0.0):
@@ -524,7 +574,7 @@ def settle_face_move(entry, state):
         changed, matched = _changes(before, after)
         if not changed:
             raise NothingHere(_PLAIN + "no face of this part differs after it")
-        rows = _rows(changed)
+        rows = _rows(before, changed)
         _prove(before, after, changed, matched)
     except NothingHere:
         raise
