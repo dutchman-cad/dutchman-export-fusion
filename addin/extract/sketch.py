@@ -3,7 +3,7 @@
 import math
 
 from . import geometry, units
-from .common import items, token, type_name
+from .common import curve_weights, items, token, type_name
 
 _CONSTRAINT_REFS = (
     "line", "lineOne", "lineTwo", "curve", "curveOne", "curveTwo",
@@ -62,7 +62,7 @@ def _resolved_spline(curve, eid):
     result = dict(id=eid, points=[units.point2_mm(p) for p in points],
                   degree=degree, knots=knots)
     if g.isRational:
-        weights = list(g.weights)
+        weights = curve_weights(g)
         if (degree != 2 or len(weights) != len(points)
                 or any(not math.isfinite(w) or w <= 0 for w in weights)):
             return None

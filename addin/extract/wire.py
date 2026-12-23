@@ -1,7 +1,7 @@
 """Exact planar base-feature edges; never approximate a spatial path."""
 import math
 from . import geometry, units
-from .common import items, token, type_name
+from .common import curve_weights, items, token, type_name
 from .features import Unsupported
 
 
@@ -51,7 +51,7 @@ def extract_wires(bodies, tid, name, suppressed, ctx):
                 if curve.isRational:
                     if degree != 2:
                         raise Unsupported("base-feature rational path requires degree 2")
-                    weights = list(curve.weights)
+                    weights = curve_weights(curve)
                     if len(weights) != len(points) or any(not math.isfinite(w) or w <= 0 for w in weights):
                         raise Unsupported("invalid base-feature spline weights")
                     spline["weights"] = weights

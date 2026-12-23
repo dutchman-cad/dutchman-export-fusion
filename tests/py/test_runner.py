@@ -760,3 +760,25 @@ def test_a_design_without_a_timeline_is_exported():
 
     app = NS(activeDocument=NS(isModified=False, name='d'), version='2')
     assert runner.extract_preserving_design(app, Direct(), lambda a, d: {'warnings': []}) == {'warnings': []}
+
+
+def test_a_refused_step_brings_only_its_part_over_as_a_finished_shape(tmp_path):
+    paths = {'dutchman-export-fusion': '/bin/dxf', 'solidcraft-cli': '/bin/scc'}
+    for code, validated, said in ((0, True, 'kept as stored geometry'),
+                                  (1, False, 'does not match the Fusion bodies'),
+                                  (2, False, 'does not match the Fusion bodies')):
+        ran = []
+
+        def fake_run(args, code=code, ran=ran, **kwargs):
+            ran.append(args[1])
+            if args[1] == 'validate':
+                return NS(returncode=1, stdout='{"ok": false, "failed_step": 3}', stderr='')
+            if args[1] == 'complete':
+                return NS(returncode=code, stdout='', stderr='warning: Bed: kept as stored geometry\n')
+            return NS(returncode=0, stdout='', stderr='')
+
+        result = runner.export_files({}, str(tmp_path / 'a.solidcraft.json'), runner=fake_run, environ={}, which=paths.get)
+        assert result['validated'] is validated
+        assert any(said in line for line in result['messages'])
+        # A failed try leaves the plain script behind, not a half-made one.
+        assert ran == ['emit', '--version', 'validate', 'complete'] + (['emit'] if code == 2 else [])

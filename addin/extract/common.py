@@ -169,3 +169,10 @@ class Context:
 
     def warn(self, text):
         self.warnings.append(text)
+
+
+def curve_weights(curve):
+    """A rational curve's weights. Fusion gives them only through `getData`: whether it worked,
+    then the control points, degree, knots, whether it is rational, weights, and whether periodic."""
+    data = curve.getData()
+    return list(data[5]) if data and data[0] else []

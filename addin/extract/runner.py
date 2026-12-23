@@ -225,6 +225,26 @@ def _run(args, runner, cwd=None):
     return runner(args, **kwargs)
 
 
+def _complete(result, program, cli, model, runner, folder):
+    """Bring the parts SolidCraft builds wrong, or stops at, over as their finished shape.
+
+    One step that SolidCraft refuses would otherwise cost the whole design.
+    """
+    done = _run([program, "complete", result["model_path"], "-o", result["script_path"],
+                 "--solidcraft-cli", cli], runner, folder)
+    if done.returncode not in (0, 1):
+        # The script of the last try may be half done: write the plain one again.
+        _run([program, "emit", result["model_path"], "-o", result["script_path"]], runner)
+    with open(result["model_path"], encoding="utf-8") as source:
+        model.update(json.load(source))
+    for line in (done.stderr or "").splitlines():
+        if line.strip() and line.strip() not in result["messages"]:
+            result["messages"].append(line.strip())
+    result["validated"] = done.returncode == 0
+    if done.returncode != 0:
+        result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
+
+
 def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which):
     """Write model.json, then emit and (when solidcraft-cli is found) validate.
 
@@ -280,7 +300,7 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
             result["validated"] = None
             result["messages"].append("The model lists no bodies, so there was nothing to compare in SolidCraft.")
         else:
-            result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
+            _complete(result, program, cli, model, runner, folder)
     return result
 
 

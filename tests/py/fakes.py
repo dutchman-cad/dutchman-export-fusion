@@ -205,3 +205,12 @@ class ChangingFeature(NS):
     @property
     def faces(self):
         return self.faces_at(self.timeline.markerPosition)
+
+
+def nurbs(**values):
+    """A curve that gives its weights the way Fusion does: only through `getData`."""
+    weights = values.pop("weights", [])
+    curve = obj("NurbsCurve3D", **values)
+    curve.getData = lambda: (True, curve.controlPoints, curve.degree, curve.knots, curve.isRational,
+                             weights, curve.isPeriodic)
+    return curve
