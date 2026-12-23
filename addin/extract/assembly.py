@@ -48,6 +48,18 @@ def _suppressed(occurrence):
         return False
 
 
+def _offset_home(feature, owner):
+    """The one component whose faces a face offset moved, when that isn't the component it was made
+    in, else None. Only a component of the same design can take the step."""
+    try:
+        homes = {component_key(native(face.body).parentComponent) for face in items(getattr(feature, 'faces', None))}
+    except (AttributeError, RuntimeError):
+        return None
+    here = component_key(owner)
+    home = homes.pop() if len(homes) == 1 else here
+    return home if home != here and home[0] == here[0] else None
+
+
 class ComponentTimeline:
     """Filter the design timeline while forwarding rollback to Fusion's real marker."""
     def __init__(self, timeline, entries):
@@ -81,8 +93,9 @@ def extract_assembly(app, design, later=None):
     # Component maps cross document boundaries; sketch and entity token maps in
     # each extracted part remain local to that document and still use token().
     owned = {}
+    given = {}  # id of a face offset's timeline entry -> the other component whose part gets the step
 
-    def collect(entries, owner_root, owned, notes, warnings, refusals):
+    def collect(entries, owner_root, owned, notes, warnings, refusals, given=None):
         for entry in entries:
             if getattr(entry, 'isGroup', False):
                 notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
@@ -131,10 +144,18 @@ def extract_assembly(app, design, later=None):
                     refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
                     continue
                 owned.setdefault(component_key(owner), []).append(entry)
+                if given is not None and kind == 'OffsetFacesFeature' and not getattr(entry, 'isSuppressed', False):
+                    # Fusion lets a step of one component move the faces of another one's body. It
+                    # belongs to the part with that body. The part it was made in checks that it
+                    # loses nothing by leaving it out.
+                    home = _offset_home(entity, owner)
+                    if home is not None:
+                        owned.setdefault(home, []).append(entry)
+                        given[id(entry)] = home
             except Exception as exc:
                 warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
 
-    collect(entries, root, owned, notes, warnings, refusals)
+    collect(entries, root, owned, notes, warnings, refusals, given)
     external_designs = {}
     unreadable = set()
     said_by_file = {}  # linked design's file id -> what collecting its timeline said
@@ -170,13 +191,14 @@ def extract_assembly(app, design, later=None):
             unreadable.add(component_key(component))
         return design, timeline, True
 
-    def part_proxy(source, source_timeline, entries, component):
+    def part_proxy(source, source_timeline, entries, component, given=None):
         """The design as one component's part is read from it."""
         proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, entries),
                                 allComponents=[component],
                                 # Fusion raises for the parameters of a design without a timeline, too.
                                 userParameters=[] if is_direct(source) else getattr(source, 'userParameters', []),
                                 allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
+        proxy.given = given or {}
         proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
         return proxy
 
@@ -217,7 +239,7 @@ def extract_assembly(app, design, later=None):
         did = f"c{len(definitions) + 1}"
         definitions[key] = did
         source, source_timeline, read_only = source_design(component)
-        proxy = part_proxy(source, source_timeline, owned.get(key, []), component)
+        proxy = part_proxy(source, source_timeline, owned.get(key, []), component, given)
         try:
             documents[did] = _extract_part(app, proxy, read_only=read_only, host=design)
         except Exception as exc:
@@ -703,12 +725,12 @@ def extract_assembly(app, design, later=None):
     def reader(source):
         tl = timeline_of(source)
         marker = tl.markerPosition
-        linked_owned, said = {}, ([], [], [])
-        collect([tl.item(i) for i in range(marker)], source.rootComponent, linked_owned, *said)
+        linked_owned, linked_given, said = {}, {}, ([], [], [])
+        collect([tl.item(i) for i in range(marker)], source.rootComponent, linked_owned, *said, linked_given)
 
         def read(component):
             entries = linked_owned.get(component_key(component), [])
-            part = _extract_part(app, part_proxy(source, tl, entries, component))
+            part = _extract_part(app, part_proxy(source, tl, entries, component, linked_given))
             if tl.count > marker:
                 part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             return part

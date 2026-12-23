@@ -15,6 +15,10 @@ class Unsupported(Exception):
     pass
 
 
+class LostInput(Unsupported):
+    """A selection that is empty where it should be readable. Fusion may say what became of it."""
+
+
 # adsk.fusion.FeatureOperations
 _OPERATIONS = {0: "join", 1: "cut", 2: "intersect", 3: "new", 4: "new"}
 # adsk.fusion.HoleTypes
@@ -1184,6 +1188,178 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     return _split_steps(entry, steps, ctx)
 
 
+# How far (mm) the middle of a round may be from where its radius puts it, and how much the normals of
+# an edge's two faces may differ for the edge to be a smooth one, with nothing to round.
+_ROUND_TOLERANCE_MM = 1e-3
+_SMOOTH = 1e-3
+
+
+def _outward(face, point):
+    ok, normal = face.evaluator.getNormalAtPoint(point)
+    if not ok:
+        raise Unsupported("fillet of picked faces: Fusion doesn't give the normal of a face beside an edge")
+    return geometry.normalize(units.vector3(normal))
+
+
+def _round_middles(edge, radius):
+    """Where the round of this edge has its middle, at the edge's sample point, and the direction it
+    faces there: [(point in mm, normal)] for an edge that sticks out and for one that goes in. None
+    for a smooth edge, which has nothing to round.
+
+    A ball of the radius that touches both faces is at C = P -/+ r (a + b) / (1 + a.b), and its
+    nearest point to P is the middle of the round. This is exact where the two faces run straight
+    away from the edge, such as planes and the walls of round holes and bosses. For other faces the
+    round isn't there, and the edge stays unproven.
+    """
+    point = units.point3_mm(edge.pointOnEdge)
+    faces = items(getattr(edge, "faces", None))
+    if len(faces) == 1:
+        return None  # the seam of a closed face, or the rim of an open surface
+    if len(faces) != 2:
+        raise Unsupported("fillet of picked faces: an edge doesn't lie between two faces")
+    a, b = (_outward(face, edge.pointOnEdge) for face in faces)
+    both = [p + q for p, q in zip(a, b)]
+    if math.dist(a, b) < _SMOOTH:
+        return None
+    length = math.sqrt(geometry.dot(both, both))
+    if length < _SMOOTH:
+        raise Unsupported("fillet of picked faces: two faces fold back on each other at an edge")
+    away = radius * (2 / length - 1)  # 2 / length = 1 / cos(half the angle between the normals)
+    unit = [v / length for v in both]
+    return [([p - way * away * u for p, u in zip(point, unit)], unit) for way in (1, -1)]
+
+
+def _faces_picked(pick):
+    """The faces of a picked face or feature. The marker is just before the fillet."""
+    kind = type_name(pick)
+    if kind == "BRepFace":
+        return [pick]
+    faces = _feature_faces(pick) if kind.endswith("Feature") else None
+    if not faces:
+        raise Unsupported(f"fillet of a picked {kind or 'selection of unknown type'}: Fusion doesn't give its faces")
+    return faces
+
+
+def _fillet_of_faces(feature, separate, suppressed, ctx):
+    """The sets of a fillet that rounds whole faces or features, as their edges.
+
+    The marker is just before the fillet, where a face still has the edges that are rounded. Which
+    of them Fusion rounded shows only in its result, so `settle_fillet` proves each one there.
+    """
+    if suppressed:
+        raise Unsupported("fillet of picked faces: the step is suppressed, so no result shows which edges it rounds")
+    if getattr(ctx, "read_only", False):
+        raise Unsupported("fillet of picked faces: a linked design can only be read at its end, "
+                          "where those edges are gone")
+    sets, checks, known, rounded = [], [], [], []
+    for number, (es, fields) in enumerate(separate, 1):
+        radius = fields["edge_sets"][0]["radius_mm"]
+        chain = getattr(es, "isTangentChain", None)
+        if chain is None:
+            chain = getattr(feature, "isTangentChain", None)
+        found = []
+        for pick in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
+            found += [pick] if hasattr(pick, "pointOnEdge") else [
+                edge for face in _faces_picked(pick) for edge in items(getattr(face, "edges", None))]
+        edges = []
+        for edge in found:  # grows with the edges of the tangent chain
+            point = units.point3_mm(edge.pointOnEdge)
+            if any(geometry.close(point, other) for other in known):
+                continue
+            known.append(point)
+            middles = _round_middles(edge, radius)
+            if middles is None:
+                continue
+            edges.append({"point": point})
+            checks.append((point, middles))
+            rounded.append((edge, radius))
+            if chain is False:
+                continue
+            connected = getattr(edge, "tangentiallyConnectedEdges", None)
+            if connected is None:
+                raise Unsupported("fillet of picked faces: the tangent chain of an edge can't be read")
+            found += items(connected)
+        if not edges:
+            raise Unsupported(f"fillet of picked faces: set {number} has no sharp edge of its own")
+        sets.append({"radius_mm": radius, "edges": edges})
+    return {"edge_sets": sets, "tangent_chain": False,
+            "_rounded": (checks, _middles_beside(rounded, known))}
+
+
+def _middles_beside(rounded, known):
+    """Where the rounds of the other edges at the ends of the rounded ones would be, as
+    [(distance from the edge, middles)], or None when those edges can't be read."""
+    known, found = list(known), []
+    try:
+        for edge, radius in rounded:
+            for vertex in (edge.startVertex, edge.endVertex):
+                for other in items(vertex.edges) if vertex is not None else []:
+                    point = units.point3_mm(other.pointOnEdge)
+                    if any(geometry.close(point, seen) for seen in known):
+                        continue
+                    known.append(point)
+                    middles = _round_middles(other, radius)
+                    if middles is not None:
+                        found.append((math.dist(point, middles[0][0]), middles))
+    except (AttributeError, RuntimeError, Unsupported):
+        return None
+    return found
+
+
+def _on_face(face, point, normal, reach=_ROUND_TOLERANCE_MM, turn=1e-4):
+    """Whether the face passes through `point` (mm), inside its edges, and faces along `normal` there."""
+    import adsk.core
+    evaluator = face.evaluator
+    target = adsk.core.Point3D.create(*[v / units.CM_TO_MM for v in point])
+    ok, parameter = evaluator.getParameterAtPoint(target)
+    if not ok or not evaluator.isParameterOnFace(parameter):
+        return False
+    # Off the surface, Fusion gives the parameter of the nearest point on it.
+    ok, nearest = evaluator.getPointAtParameter(parameter)
+    if not ok or math.dist(units.point3_mm(nearest), point) > reach:
+        return False
+    ok, facing = evaluator.getNormalAtPoint(nearest)
+    return ok and geometry.dot(geometry.normalize(units.vector3(facing)), normal) > 1 - turn
+
+
+def settle_fillet(feature, entry):
+    """Prove that the fillet rounded exactly the edges of `entry`, from the faces it made. The marker
+    is just after the step.
+
+    Every edge must have a face of the fillet where its round belongs. Every face of the fillet must
+    be such a round, or the corner between two or more of them; another one would be the round of an
+    edge that isn't listed.
+    """
+    checks, others = entry.pop("_rounded")
+    try:
+        faces = _feature_faces(feature)
+        if not faces:
+            raise Unsupported("fillet of picked faces: Fusion doesn't give the faces the fillet made")
+        explained = set()
+        for point, middles in checks:
+            hits = {i for i, face in enumerate(faces) for middle, normal in middles if _on_face(face, middle, normal)}
+            if len(hits) != 1:
+                raise Unsupported("fillet of picked faces: no face of the result shows that the edge at "
+                                  f"({', '.join(f'{v:g}' for v in point)}) mm was rounded")
+            explained |= hits
+        for i, face in enumerate(faces):
+            if i in explained:
+                continue
+            beside = {j for edge in items(getattr(face, "edges", None)) for other in items(getattr(edge, "faces", None))
+                      for j in explained if _same_entity(other, faces[j])}
+            # The round of an edge that isn't listed can also lie between two others. That edge then
+            # ends where they do. The test is a loose one, so a curved round is seen too.
+            if len(beside) < 2 or others is None or any(
+                    _on_face(face, middle, normal, max(away / 2, _ROUND_TOLERANCE_MM), .1)
+                    for away, middles in others for middle, normal in middles):
+                raise Unsupported("fillet of picked faces: the fillet also made a face that none of the "
+                                  "edges of the picked faces explains")
+    except ImportError:
+        raise Unsupported("fillet of picked faces: Fusion's geometry module is unavailable") from None
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        raise Unsupported(f"fillet of picked faces: the faces the fillet made can't be read: {exc}") from exc
+
+
 def extract_fillet(feature, tid, name, suppressed, ctx):
     # SolidCraft's curvature section is restricted to straight edges between
     # planar faces, with an equivalent circular setback. Fusion section/radius
@@ -1209,7 +1385,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             raise Unsupported("setback fillet: no evaluated setback vertices")
     if options and len(items(feature.edgeSets)) != 1:
         raise Unsupported("setback fillet: multiple radius sets require per-edge radius emission")
-    sets, separate = [], []
+    sets, separate, picked_faces = [], [], False
     for es in items(feature.edgeSets):
         fields = {}
         variable = type_name(es) == "VariableRadiusFilletEdgeSet"
@@ -1231,16 +1407,34 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
         for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
-            if not hasattr(edge, "pointOnEdge"):
-                raise Unsupported("fillet face or feature selections are not edge selections")
-            edges.append({"point": units.point3_mm(edge.pointOnEdge)})
+            if hasattr(edge, "pointOnEdge"):
+                edges.append({"point": units.point3_mm(edge.pointOnEdge)})
+            elif variable or options or bool(getattr(es, "isChordLength", False)):
+                raise Unsupported("fillet face or feature selections are not edge selections; "
+                                  "they are only read for a plain constant radius")
+            else:
+                picked_faces = True
+                edges.append(None)
         if not edges:
-            raise Unsupported("a fillet with no readable edges")
+            # The timeline reader is just before the step here, except in these two cases. With the
+            # marker there, a set without edges has lost them in the design itself.
+            why = ("a linked design can only be read at its end, where the fillet has used them up"
+                   if getattr(ctx, "read_only", False)
+                   else "the step is suppressed, so it isn't read where they are" if suppressed else "")
+            if why:
+                raise Unsupported("a fillet with no readable edges: " + why)
+            raise LostInput("a fillet with no readable edges")
         sets.append({"radius_mm": units.cm_to_mm(param_value(es.startRadius if variable else es.radius)), "edges": edges})
         separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
     if not sets:
         raise Unsupported("a fillet with no edge sets")
     entry = {"id": tid, "name": name, "kind": "fillet", "suppressed": suppressed}
+    if picked_faces:
+        if any(fields.keys() - {"edge_sets"} for _es, fields in separate) or any(
+                getattr(es, "isChordLength", False) for es, _fields in separate):
+            raise Unsupported("fillet face or feature selections are not edge selections; "
+                              "they are only read for a plain constant radius")
+        return {**entry, **_fillet_of_faces(feature, separate, suppressed, ctx)}
     if len(sets) > 1 and any("fillet_type" in fields for _es, fields in separate):
         # One step holds several constant sets, but only one variable set.
         return _split_fillet_sets(feature, separate, entry, ctx)
@@ -1887,20 +2081,39 @@ def settle_split_face(feature, entry):
             raise Unsupported(f'SplitFaceFeature {name}: the result is not cut along the whole plane of its tool')
 
 
+def _split_plane(tool):
+    """The origin (mm) and normal of a splitting tool, or a refusal that names what the tool is.
+
+    Fusion also splits with a solid, a surface, a curved face, or a sketch curve. A circle has a
+    normal too, but no origin, so the kind of the shape decides and not one of its members.
+    """
+    if tool is None:
+        raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the splitting tool")
+    try:
+        plane = getattr(tool, "geometry", None)
+        if plane is None and hasattr(tool, "normal"):
+            plane = tool
+        kind = type_name(plane)
+        origin, normal = getattr(plane, "origin", None), getattr(plane, "normal", None)
+    except RuntimeError as exc:
+        raise Unsupported(f"split: the shape of its {type_name(tool) or 'unknown'} tool can't be read: {exc}") from exc
+    if kind not in ("", "Plane") or origin is None or normal is None:
+        shape = f" ({kind})" if kind and plane is not tool else ""
+        raise Unsupported(f"split requires an evaluated plane and a named body; its tool is a "
+                          f"{type_name(tool) or 'tool of unknown type'}{shape}, not a plane or a flat face")
+    return units.point3_mm(origin), geometry.normalize(units.vector3(normal))
+
+
 def extract_split(feature, tid, name, suppressed, ctx):
-    tool = native(getattr(feature, "splittingTool", None))
-    plane = getattr(tool, "geometry", None)
+    origin, normal = _split_plane(native(getattr(feature, "splittingTool", None)))
     body = getattr(feature, "splitBody", None)
-    if plane is None and hasattr(tool, "normal"):
-        plane = tool
     if body is None:
         bodies = items(getattr(feature, "bodies", None))
         body = bodies[0] if bodies else None
-    if body is None or plane is None or not hasattr(plane, "normal"):
-        raise Unsupported("split requires an evaluated plane and a named body")
+    if body is None:
+        raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the body")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
-            "body": str(body.name), "plane": {"origin": units.point3_mm(plane.origin),
-            "normal": [-v for v in geometry.normalize(units.vector3(plane.normal))]}}
+            "body": str(body.name), "plane": {"origin": origin, "normal": [-v for v in normal]}}
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):

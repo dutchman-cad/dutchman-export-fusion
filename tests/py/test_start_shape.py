@@ -324,6 +324,46 @@ def test_a_step_on_a_body_of_another_component_keeps_the_finished_shape():
     assert any('works on a body of another component: Body1' in note for note in part['warnings'])
 
 
+def offset_there(holder, *picks, seen=None):
+    """A face offset made in Plate. Just before it Fusion gives the picked faces, and at the end
+    of the timeline only the faces it made, `seen`."""
+    faces = lambda chosen: lambda: [obj('BRepFace', body=holder[0].body(*pick), pointOnFace=pt(1, 1, 1))
+                                    for pick in chosen]
+    return Late('OffsetFacesFeature', distance=fakes.param(.1), inputFaces=faces(picks),
+                faces=faces(picks if seen is None else seen))
+
+
+def with_offset_there(*picks, seen=None):
+    holder = []
+    first = ('Extrude1', elsewhere(), None, {('Arm', 'Body1'): 1, ('Plate', 'Body1'): 4})
+    changes = {pick: 9 for pick in picks}
+    holder.append(plate(lambda body: ('Offset1', offset_there(holder, *picks, seen=seen), 'Plate', changes), first=first))
+    return holder[0]
+
+
+def test_a_face_offset_goes_to_the_part_whose_body_it_moves():
+    part = exported(with_offset_there(('Arm', 'Body1')), 'Arm')
+    assert kinds(part) == ['base_step', 'offset_faces']
+    assert volumes(part['timeline'][0]) == [('Body1', '1')]
+    assert part['timeline'][1]['faces'] == [[10, 10, 10]]
+    # The part it was made in keeps its own body and says where the step went.
+    part = exported(with_offset_there(('Arm', 'Body1')))
+    assert kinds(part) == ['base_step']
+    assert volumes(part['timeline'][0]) == [('Body1', '4')]
+    assert not any(row['kind'] == 'unsupported' for row in part['timeline'])
+    assert any('the step is exported with that part' in note for note in part['warnings'])
+
+
+def test_a_face_offset_on_two_components_is_refused_in_both():
+    # At the end only one of the two bodies still shows a face the step made.
+    picks = ('Arm', 'Body1'), ('Plate', 'Body1')
+    for document, other in (('Plate', 'Arm'), ('Arm', 'Plate')):
+        part = exported(with_offset_there(*picks, seen=picks[:1]), document)
+        assert kinds(part) == ['base_step']
+        assert volumes(part['timeline'][0]) == [('Body1', '9')]
+        assert any('works on a body of another component: Body1' in note for note in part['warnings'])
+
+
 def cut(*bodies, operation=1, sketch=None):
     return Late('ExtrudeFeature', profile=fakes.profile_for(sketch), operation=operation, hasTwoExtents=False,
                 participantBodies=lambda: [body() for body in bodies], taperAngle=fakes.param(0),
