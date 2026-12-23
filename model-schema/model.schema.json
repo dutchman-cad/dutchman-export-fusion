@@ -130,6 +130,13 @@
         "$ref": "#/$defs/body"
       }
     },
+    "surface_bodies": {
+      "description": "The part's final surface bodies, apart from the solid ones in bodies. A model that has this list names every surface body of the part; a model without it says nothing about them.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/surfaceBody"
+      }
+    },
     "warnings": {
       "type": "array",
       "items": {
@@ -321,6 +328,40 @@
           "type": "string"
         }
       }
+    },
+    "surfaceBody": {
+      "type": "object",
+      "required": [
+        "name",
+        "visible",
+        "area_mm2"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "area_mm2": {
+          "type": "number"
+        },
+        "bounds_mm": {
+          "type": "array",
+          "description": "The box around the body in its part's own space, as [min, max].",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false
     },
     "body": {
       "type": "object",

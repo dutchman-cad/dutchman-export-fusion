@@ -10,8 +10,8 @@ whole part comes over as finished shape.
 
 Every step also has these limits:
 
-- With SolidCraft installed, the export builds each part to compare it with Fusion. A part that
-  comes out different comes over as finished shape.
+- With SolidCraft installed, the export builds each part to compare it with Fusion: its solid
+  bodies and its surface bodies. A part that comes out different comes over as finished shape.
 - A suppressed step doesn't change the shape in SolidCraft.
 - "Open linked designs" in the last column is the question the add-in asks when a design has
   linked parts. Answer Yes to read those steps.
