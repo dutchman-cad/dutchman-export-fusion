@@ -517,8 +517,10 @@ def _profile_refs(profile_or_collection, ctx):
                     curve = pc.sketchEntity
                     kind = type_name(curve) or "Unknown"
                     label = str(getattr(curve, "name", "") or kind)
+                    why = ctx.resolve(ctx.curve_refusals, curve)
                     raise Unsupported(
-                        f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available")
+                        f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available"
+                        + (f"; {why}" if why else ""))
                 curves.append(_line_under(pc, parent, eid, ctx))
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
         ref = {"loops": loops}

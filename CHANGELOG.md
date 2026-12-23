@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a profile with a fixed spline, such as a projected curve, when a SolidCraft sketch can hold the exact curve. A refused spline now says what is missing.
 - Export a blind counterbore hole that ends in a drill tip. It was refused.
 - Skip a fillet or chamfer that Fusion shows as failed and that selects only smooth edges, such as the line of a split face. It changes no shape, but SolidCraft refused it, so the part stayed as stored shape.
 - Refuse a loft with one guide rail by name, and keep the steps before it. SolidCraft grows every side of such a loft with the rail, so it gave another shape than in Fusion.
