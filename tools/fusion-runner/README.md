@@ -73,7 +73,7 @@ Each design writes `NAME.model.json`, `NAME.solidcraft.json`, and `NAME.sc`, as 
 
 After a crash: start Fusion again, and an `export` job goes on by itself. Every other job is `failed` with "Fusion ended during this job": send it again. The design that was open is noted as `ended Fusion` and left out. What the job did before the crash isn't done again, even with `again`. `run` in each line of `designs.jsonl` tells which run of a job wrote it.
 
-A file that can't be looked at, such as a link that leads out of the source folder, or a design that the data panel doesn't give, is named in `unread` of the answer. The others are exported. A linked subfolder is skipped and not named.
+A file that can't be looked at, such as a link that leads out of the source folder, or a design that the data panel doesn't give, is named in `unread` of the answer. The others are exported. A linked subfolder isn't read, and it is named there too.
 
 `.f3z` files are skipped with a reason: the linked designs in them need Fusion's data panel. Upload them there and use `project`.
 

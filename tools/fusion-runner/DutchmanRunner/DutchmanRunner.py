@@ -354,8 +354,15 @@ def _from_folder(runner, given, unread=None):
     top = runner.inside(runner.source, given)
     if not os.path.isdir(top):
         raise Refused("the source folder has no such folder")
+    def is_link(path):
+        return os.path.islink(path) or getattr(os.path, "isjunction", lambda path: False)(path)
+
     for folder, folders, files in os.walk(top):
-        folders.sort()
+        for name in sorted(folders):
+            path = os.path.join(folder, name)
+            if is_link(path):
+                unread.append("%s: this folder is a link, so nothing in it was read" % os.path.relpath(path, runner.source))
+        folders[:] = sorted(name for name in folders if not is_link(os.path.join(folder, name)))
         for name in sorted(files):
             if name.lower().endswith((".f3d", ".f3z")):
                 path = os.path.join(folder, name)
@@ -438,7 +445,10 @@ def _open(runner, job, answer):
     if "file" in job:
         open_it = _file(runner, job["file"])[3]
     else:
-        found = [each for each in _from_project(runner, job.get("project")) if each[2] == job.get("design")]
+        unread = []
+        found = [each for each in _from_project(runner, job.get("project"), unread) if each[2] == job.get("design")]
+        if unread:  # the design may be one of these, or a second one of the same name
+            answer["unread"] = unread
         if len(found) != 1:
             raise Refused("%d designs of the project have this name" % len(found))
         open_it = found[0][3]
@@ -505,6 +515,7 @@ def _export(runner, job, answer):
     os.makedirs(output, exist_ok=True)
     record = runner.inside(runner.base, os.path.join(output, "designs.jsonl"))
     last = _last_lines(record)
+    _end_last_line(record)
 
     def write(line):
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S")}, **line)
@@ -573,6 +584,22 @@ def _last_lines(record):
                     if line["state"]:
                         last[line["key"]] = line
     return last
+
+
+def _end_last_line(record):
+    """End a last line that has no line break yet, so that the next one doesn't become a part of it. When a
+    crash cut it off, it is taken out: no one can read it, and its design is done again or has an earlier line."""
+    with contextlib.suppress(FileNotFoundError):
+        with open(record, "rb+") as f:
+            whole = f.read()
+            start = whole.rfind(b"\n") + 1
+            if start == len(whole):
+                return
+            try:
+                json.loads(whole[start:])
+                f.write(b"\n")
+            except ValueError:
+                f.truncate(start)
 
 
 def _export_one(runner, tools, name, open_it, output, most, minutes, line):

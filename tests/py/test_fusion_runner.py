@@ -146,7 +146,10 @@ def test_a_file_that_the_data_panel_does_not_give_is_named(fusion, monkeypatch):
     fusion.app.documents.open = lambda each: fusion.app.importManager.importToNewDocument(each.name)
     got = fusion.ask("e", action="export", project="P")
     assert (got["state"], got["exported"]) == ("done", 3)
-    assert got["unread"] == ["number 2 in the folder sub: 2 : InternalValidationError : item"]
+    named = ["number 2 in the folder sub: 2 : InternalValidationError : item"]
+    assert got["unread"] == named
+    assert (got := fusion.ask("o", action="open", project="P", design="a"))["state"] == "done" and got["unread"] == named
+    assert (got := fusion.ask("n", action="open", project="P", design="c"))["state"] == "failed" and got["unread"] == named
 
 
 def test_a_count_limit_ends_the_job(fusion):
@@ -164,15 +167,24 @@ def test_after_a_crash_the_job_goes_on_without_that_design(fusion):
     (fusion.base / "running" / "e.json").write_text(json.dumps({"action": "export", "folder": "."}))
     record = fusion.base / "exports" / "designs.jsonl"
     assert lines(fusion)[-1]["state"] == "started"
-    record.write_text(record.read_text() + '{"key": "file:z')
+    record.write_text(record.read_text() + '{"key": "file:z')  # the crash cut this line off
     answer = json.loads((fusion.base / "results" / "e.json").read_text())
     answer["state"] = "running"
     (fusion.base / "results" / "e.json").write_text(json.dumps(answer))
     fusion.runner.tick()
     answer = json.loads((fusion.base / "results" / "e.json").read_text())
     assert (answer["state"], answer["exported"]) == ("done", 2)
-    assert '"ended Fusion"' in record.read_text()
+    assert [line["state"] for line in lines(fusion)] == ["started", "exported", "started", "ended Fusion", "started", "exported"]
     assert fusion.app.opened == ["a.f3d", "crash.f3d", "z.f3d"]
+
+
+def test_a_last_line_without_a_line_break_is_kept_when_it_is_whole(fusion):
+    (fusion.source / "a.f3d").write_text("x")
+    (fusion.base / "exports").mkdir()
+    (fusion.base / "exports" / "designs.jsonl").write_text('{"key": "file:b.f3d", "state": "skipped"}')
+    fusion.ask("e", action="export", folder=".")
+    assert [(line["key"], line["state"]) for line in lines(fusion)] == [
+        ("file:b.f3d", "skipped"), ("file:a.f3d", "started"), ("file:a.f3d", "exported")]
 
 
 def test_another_job_that_ended_fusion_is_not_done_again(fusion):
@@ -388,9 +400,10 @@ def test_a_link_that_leads_out_or_nowhere_does_not_stop_the_other_designs(fusion
         (fusion.source / (name + ".f3d")).write_text("x")
     os.symlink(tmp_path / "secret.f3d", fusion.source / "out.f3d")
     os.symlink("nowhere.f3d", fusion.source / "sub" / "broken.f3d")
+    os.symlink(tmp_path, fusion.source / "elsewhere", target_is_directory=True)
     got = fusion.ask("e", action="export", folder=".")
     assert (got["state"], got["exported"]) == ("done", 2)
-    assert [text.split(": ")[0] for text in got["unread"]] == ["out.f3d", os.path.join("sub", "broken.f3d")]
+    assert [text.split(": ")[0] for text in got["unread"]] == ["elsewhere", "out.f3d", os.path.join("sub", "broken.f3d")]
     assert fusion.app.opened == ["a.f3d", "z.f3d"]
 
 
