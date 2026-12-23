@@ -1402,6 +1402,51 @@ def test_offset_faces_with_unproven_tangent_faces_is_refused(monkeypatch, on_aft
     assert 'which faces tangent to the selected ones it moved' in entry['reason']
 
 
+def _pushed_edge(monkeypatch, on_after):
+    """Offset Faces by 80 mm on the flat edge of a plate whose corner is rounded."""
+    import sys
+    import types
+    core, fusion = types.ModuleType('adsk.core'), types.ModuleType('adsk.fusion')
+    core.Point3D = NS(create=lambda x, y, z: (round(x, 6), round(y, 6), round(z, 6)))
+    fusion.PointContainment = NS(PointOnPointContainment=1)
+    adsk = types.ModuleType('adsk')
+    adsk.core, adsk.fusion = core, fusion
+    for name, module in (('adsk', adsk), ('adsk.core', core), ('adsk.fusion', fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    def face(point, normal, surface):
+        return obj('BRepFace', pointOnFace=pt(*point), body=NS(name='Body1'), edges=[], geometry=obj(surface),
+                   evaluator=NS(getNormalAtPoint=lambda at: (True, pt(*normal(at)))))
+
+    first, second = pt(4.5, 3, 0), pt(5, 2.5, 0)
+    flat = face((2, 3, 0), lambda at: (0, 1, 0), 'Plane')
+    corner = face((4.8, 2.9, 0), lambda at: (0, 1, 0) if at is first else (1, 0, 0) if at is second else (.6, .8, 0),
+                  'Cylinder')
+    side = face((5, 1, 0), lambda at: (1, 0, 0), 'Plane')
+    for one, other, at in ((flat, corner, first), (corner, side, second)):
+        edge = NS(pointOnEdge=at, faces=[one, other])
+        one.edges.append(edge)
+        other.edges.append(edge)
+    feature = obj('OffsetFacesFeature', distance=fakes.param(8), inputFaces=[flat])
+    feature.parentComponent = NS(bRepBodies=[NS(name='Body1', pointContainment=lambda at: 1 if at in on_after else 0)])
+    design, _ = box_design([fakes.timeline_object(feature, 'Offset')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['timeline'][-1]
+
+
+def test_a_rounded_corner_travels_with_the_flat_face_beside_it(monkeypatch):
+    # The corner's point (4.8, 2.9) stands 8 cm further along y afterwards, and the side stays.
+    entry = _pushed_edge(monkeypatch, [(2, 11, 0), (4.8, 10.9, 0), (5, 1, 0)])
+    assert (entry['kind'], entry['faces'], entry['distance_mm']) == ('offset_faces', [[20, 30, 0]], 80)
+
+
+def test_a_corner_that_went_anywhere_else_is_refused(monkeypatch):
+    entry = _pushed_edge(monkeypatch, [(2, 11, 0), (5, 1, 0)])
+    assert entry['kind'] == 'unsupported'
+    assert 'which faces tangent to the selected ones it moved' in entry['reason']
+
+
 def test_tapped_hole_in_the_timeline_reads_its_cut_face():
     feature = obj('HoleFeature', name='Tap', holeType=0, holeTapType=2, isModeled=False,
                   tappedHoleInfo=NS(threadType='ISO Metric profile', threadDesignation='M10x1.5',

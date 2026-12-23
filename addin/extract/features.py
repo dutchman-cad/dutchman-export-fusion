@@ -3350,7 +3350,10 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
             rows = [(str(f.body.name), _xyz(f.pointOnFace), _outward(f, f.pointOnFace)) for f in faces + tangent]
         except (AttributeError, RuntimeError):
             raise Unsupported(_NO_TANGENT) from None
-        entry["_tangent"] = {"distance": distance, "picked": len(faces), "rows": rows}
+        # The way a picked flat face goes. A rounded corner beside it can travel along unchanged.
+        flat = [normal for face, (_, _, normal) in zip(faces, rows)
+                if type_name(getattr(face, "geometry", None)) == "Plane"]
+        entry["_tangent"] = {"distance": distance, "picked": len(faces), "rows": rows, "flat": flat}
     return entry
 
 
@@ -3390,7 +3393,9 @@ def _tangent_faces(picked):
 def settle_offset_faces(feature, entry, state, read_only):
     """Add the tangent neighbors that the step moved to its faces. `feature` is read with the
     marker just after it. A face moved when its point, pushed out by the distance, is on the body
-    and the point itself no longer is; it stayed when that is the other way around."""
+    and the point itself no longer is; it stayed when that is the other way around. A neighbor that
+    did neither, but stands one distance further along a picked flat face's normal, traveled with
+    that face: moving the flat face alone does the same, so it isn't listed."""
     if read_only:
         raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
     try:
@@ -3404,11 +3409,16 @@ def settle_offset_faces(feature, entry, state, read_only):
 
         moved = []
         for index, (name, point, normal) in enumerate(state["rows"]):
-            pushed = tuple(p + state["distance"] * n for p, n in zip(point, normal))
+            def along(way):
+                return tuple(p + state["distance"] * n for p, n in zip(point, way))
+
+            pushed = along(normal)
             was, now = on(name, point), on(name, pushed)
             if now and not was:
                 if index >= state["picked"]:
                     moved.append([units.cm_to_mm(v) for v in point])
+            elif index >= state["picked"] and not was and any(on(name, along(way)) for way in state["flat"]):
+                continue
             elif index < state["picked"] or not was or now:
                 raise Unsupported(_NO_TANGENT)
     except Unsupported:
