@@ -279,6 +279,37 @@ pub fn drop_face_color(script: &mut Value, step: usize, problem: &str) -> Option
     ))
 }
 
+fn remove_thread(command: &mut Value) {
+    if let Some(params) = command["params"].as_object_mut() {
+        for name in ["thread", "thread_class", "hand"] {
+            params.remove(name);
+        }
+    }
+}
+
+/// Without SolidCraft nobody has tried the cosmetic threads, and one that it refuses would stop
+/// the script later. Leaves them all out. Gives what to say about it, or nothing without a thread.
+pub fn drop_untried_threads(script: &mut Value) -> Option<String> {
+    let mut holes = Vec::new();
+    for command in script.get_mut("commands")?.as_array_mut()?.iter_mut() {
+        if command["command"] == "solid.hole" && command["params"]["thread"].is_string() {
+            holes.push(
+                command["params"]["name"]
+                    .as_str()
+                    .unwrap_or("a hole")
+                    .to_string(),
+            );
+            remove_thread(command);
+        }
+    }
+    (!holes.is_empty()).then(|| {
+        format!(
+            "{}: the cosmetic thread is left out, because SolidCraft wasn't there to try it; the hole has the diameter Fusion cut",
+            holes.join(", ")
+        )
+    })
+}
+
 /// A cosmetic thread that SolidCraft doesn't take stops the script too, and says nothing about the
 /// shape: leave it out of every hole that has the same one. Gives what to say about it, or nothing
 /// when the step failed for another reason.
@@ -297,9 +328,11 @@ pub fn drop_hole_thread(script: &mut Value, step: usize, problem: &str) -> Optio
     {
         return None;
     }
+    // A diameter that doesn't fit the thread is a fault of this one hole.
+    let only = problem.contains("diameter").then(|| step - 1);
     let mut holes = Vec::new();
-    for command in commands.iter_mut() {
-        if key(command).as_ref() != Some(&wanted) {
+    for (index, command) in commands.iter_mut().enumerate() {
+        if key(command).as_ref() != Some(&wanted) || only.is_some_and(|only| only != index) {
             continue;
         }
         holes.push(
@@ -308,11 +341,7 @@ pub fn drop_hole_thread(script: &mut Value, step: usize, problem: &str) -> Optio
                 .unwrap_or("a hole")
                 .to_string(),
         );
-        if let Some(params) = command["params"].as_object_mut() {
-            for name in ["thread", "thread_class", "hand"] {
-                params.remove(name);
-            }
-        }
+        remove_thread(command);
     }
     Some(format!(
         "{}: the cosmetic thread {} couldn't be kept; the hole has the diameter Fusion cut: {problem}",
@@ -978,6 +1007,21 @@ mod tests {
             script,
             json!({"commands": [plain("A"), given[1], plain("C"), plain("D")]})
         );
+    }
+
+    #[test]
+    fn a_wrong_diameter_costs_only_its_own_hole_the_thread() {
+        let hole = |name: &str| json!({"command": "solid.hole", "params": {"name": name, "diameter": 5, "thread": "M6x1"}});
+        let plain =
+            |name: &str| json!({"command": "solid.hole", "params": {"name": name, "diameter": 5}});
+        let mut script = json!({"commands": [hole("A"), hole("B")]});
+        let note = drop_hole_thread(&mut script, 2, "the drill diameter doesn't fit thread M6x1");
+        assert!(note.unwrap().starts_with("B: "));
+        assert_eq!(script, json!({"commands": [hole("A"), plain("B")]}));
+        let note = drop_untried_threads(&mut script).unwrap();
+        assert!(note.starts_with("A: "), "{note}");
+        assert_eq!(script, json!({"commands": [plain("A"), plain("B")]}));
+        assert_eq!(drop_untried_threads(&mut script), None);
     }
 
     #[test]
