@@ -12,6 +12,12 @@ Every step also has these limits:
 
 - With SolidCraft installed, the export builds each part to compare it with Fusion: its solid
   bodies and its surface bodies. A part that comes out different comes over as finished shape.
+- A part that comes over as finished shape this way keeps its sketches. When SolidCraft stopped at
+  one of its steps, it keeps the steps before that one too. They're in the timeline before the
+  finished shape, which replaces what they made: changing them doesn't change the part. The export
+  list names them. You can delete the replacing steps and go on from there by hand. These steps
+  aren't compared with Fusion one by one. A part that only comes out different keeps its sketches,
+  because it isn't known at which step. A mirrored copy of a part keeps neither.
 - A suppressed step doesn't change the shape in SolidCraft.
 - "Open linked designs" in the last column is the question the add-in asks when a design has
   linked parts. Answer Yes to read those steps.

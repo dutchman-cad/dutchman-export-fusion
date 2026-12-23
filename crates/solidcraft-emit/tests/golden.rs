@@ -2822,3 +2822,136 @@ fn a_hidden_sketch_gives_up_the_name_of_a_body() {
         json!({"items":["Body1 2"],"visible":false})
     );
 }
+
+/// A block that is extruded, rounded, and drawn on again, with its finished shape beside it.
+/// `stop` is the step the part keeps its history up to.
+fn block_with_history(stop: &str) -> Value {
+    let stored = read(repo_root().join("tests/models/base_step.json"))["timeline"][0].clone();
+    json!({"schema": "dutchman-export.model/1", "source": {"document": "Block"},
+        "bodies": [{"name": "Seed"}], "stored": stored, "keep_before": stop, "timeline": [
+        {"kind":"sketch", "id":"s", "name":"Outline", "plane":{"standard":"XY"}},
+        {"kind":"extrude", "name":"Raise", "sketch":"s", "body_name":"Seed",
+         "extent":{"type":"distance", "distance_mm":7}},
+        {"kind":"fillet", "name":"Round",
+         "edge_sets":[{"radius_mm":2, "edges":[{"point":[0,0,3]}]}]},
+        {"kind":"sketch", "id":"t", "name":"Later", "plane":{"standard":"XY"}}
+    ]})
+}
+
+fn ids(script: &Value) -> Vec<&str> {
+    script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|command| command["command"].as_str())
+        .filter(|id| !id.starts_with("component.") && *id != "appearance.assign")
+        .collect()
+}
+
+fn as_stored(model: &Value) -> solidcraft_emit::Emitted {
+    let forced = [(
+        solidcraft_emit::SINGLE_PART.to_string(),
+        "no round".to_string(),
+    )];
+    solidcraft_emit::emit_with(model, &forced.into_iter().collect()).unwrap()
+}
+
+#[test]
+fn a_stored_part_keeps_its_sketches_and_the_steps_before_the_stop() {
+    let emitted = as_stored(&block_with_history("Round"));
+    assert_eq!(
+        ids(&emitted.script),
+        [
+            "sketch.create",
+            "sketch.finish",
+            "solid.extrude",
+            "sketch.create",
+            "sketch.finish",
+            "solid.remove",
+            "file.insert_step"
+        ]
+    );
+    assert_eq!(
+        commands_named(&emitted.script, "solid.remove")[0]["bodies"],
+        json!(["Seed"])
+    );
+    assert_eq!(emitted.sidecars.len(), 1);
+    assert_eq!(emitted.stored[0].reason, "no round");
+    let note = &emitted.warnings[0];
+    assert!(note.contains("Its sketches (2)"), "{note}");
+    assert!(note.contains("these steps: Raise."), "{note}");
+    assert!(note.contains("replaces what they made"), "{note}");
+}
+
+#[test]
+fn a_stored_part_without_a_known_step_keeps_its_sketches_only() {
+    // Nothing is known about where it differs, or the steps before the stop can't be written.
+    let mut unreadable = block_with_history("Round");
+    unreadable["timeline"][1] = json!({"kind":"unsupported", "name":"Raise"});
+    for model in [
+        block_with_history(""),
+        block_with_history("Nowhere"),
+        unreadable,
+    ] {
+        let emitted = as_stored(&model);
+        assert_eq!(
+            ids(&emitted.script),
+            [
+                "sketch.create",
+                "sketch.finish",
+                "sketch.create",
+                "sketch.finish",
+                "file.insert_step"
+            ]
+        );
+        assert!(
+            !emitted.warnings[0].contains("these steps"),
+            "{:?}",
+            emitted.warnings
+        );
+    }
+    // Without the mark, the part is its stored shape alone, as before.
+    let mut plain = block_with_history("");
+    plain.as_object_mut().unwrap().remove("keep_before");
+    assert_eq!(ids(&as_stored(&plain).script), ["file.insert_step"]);
+}
+
+#[test]
+fn a_kept_step_is_found_by_the_name_an_assembly_gives_it() {
+    let emitted = as_stored(&block_with_history("Round (Block)"));
+    assert_eq!(commands_named(&emitted.script, "solid.extrude").len(), 1);
+    assert!(commands_named(&emitted.script, "solid.fillet").is_empty());
+}
+
+#[test]
+fn a_mirrored_stored_part_keeps_no_history() {
+    let mut model = mirrored_instances(UPRIGHT, MIRRORED);
+    let mut part = block_with_history("Round");
+    part["bodies"] = model["assembly"]["documents"]["block"]["bodies"].clone();
+    model["assembly"]["documents"]["block"] = part;
+    let forced = [("block".to_string(), "no round".to_string())];
+    let emitted = solidcraft_emit::emit_with(&model, &forced.into_iter().collect()).unwrap();
+    // The upright part keeps its history, and its mirror image is the stored shape alone.
+    assert_eq!(commands_named(&emitted.script, "solid.extrude").len(), 1);
+    assert_eq!(commands_named(&emitted.script, "solid.mirror").len(), 1);
+    assert_eq!(commands_named(&emitted.script, "file.insert_step").len(), 2);
+}
+
+#[test]
+fn regions_that_share_their_outer_curves_are_picked_by_their_points() {
+    // One other region has holes and no point, so the rest go by their curves.
+    let ring =
+        |points: [i32; 2]| json!({"loops":[{"curves":["a","b"], "outer":true}], "point": points});
+    let model = json!({"schema": "dutchman-export.model/1", "timeline": [
+        {"kind":"sketch", "id":"s", "name":"Sketch", "plane":{"standard":"XY"}},
+        {"kind":"extrude", "name":"Halves", "sketch":"s",
+         "profiles":[ring([1,3]), {"loops":[{"curves":["b","a"], "outer":true}], "point":[1,-3]},
+                     {"loops":[{"curves":["c"], "outer":true}, {"curves":["d"], "outer":false}]}],
+         "extent":{"type":"distance", "distance_mm":4}}
+    ]});
+    let params = &emit(&model).unwrap().script["commands"][2]["params"];
+    assert_eq!(params["profiles"][0], json!({"point":[1,3]}));
+    assert_eq!(params["profiles"][1], json!({"point":[1,-3]}));
+    assert!(params["profiles"][2].get("loops").is_some());
+    assert_eq!(params["exact_regions"], true);
+}

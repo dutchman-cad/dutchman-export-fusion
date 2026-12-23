@@ -242,9 +242,12 @@ fn run_complete(
     let mut model = read_json(model_path)?;
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
     let mut written: Vec<PathBuf> = Vec::new();
-    // Every round switches at least one more part, so this ends.
+    // The switched parts that keep sketches and steps before their stored shape, each with the
+    // name of the step that stopped, or nothing.
+    let mut history: BTreeMap<String, String> = BTreeMap::new();
+    // Every round switches at least one more part or gives up a kept history, so this ends.
     let (mut emitted, report) = loop {
-        let mut emitted = solidcraft_emit::emit_with(&model, &forced)?;
+        let mut emitted = solidcraft_emit::emit_with(&with_history(&model, &history), &forced)?;
         let files = write_script(&mut emitted, output)?;
         for old in written {
             if !files.contains(&old) {
@@ -273,11 +276,30 @@ fn run_complete(
         if report.ok {
             break (emitted, report);
         }
+        // A part that is wrong with its history kept goes back to its stored shape alone.
+        let kept = history.len();
+        if let Some(wrong) = report.json["parts"].as_array() {
+            history.retain(|key, _| !wrong.iter().any(|part| part == key));
+        }
+        if history.len() < kept {
+            continue;
+        }
         let switch = switchable(&model, &emitted, &forced, &report.json);
         if switch.is_empty() {
-            break (emitted, report);
+            if history.is_empty() {
+                break (emitted, report);
+            }
+            // A kept step may still be what spoils another part.
+            history.clear();
+            continue;
         }
         let stopped = report.json.get("failed_step").is_some();
+        let stopped_at = report.json["failed_step"]
+            .as_u64()
+            .and_then(|step| usize::try_from(step).ok()?.checked_sub(1))
+            .and_then(|at| emitted.script["commands"][at]["params"]["name"].as_str())
+            .unwrap_or("")
+            .to_string();
         let mut found = validate::differences(&report.json).parts;
         for key in switch {
             let reason = match found.remove(&key) {
@@ -291,6 +313,7 @@ fn run_complete(
                     last_problem(&report.json)
                 ),
             };
+            history.insert(key.clone(), stopped_at.clone());
             forced.insert(key, reason);
         }
     };
@@ -306,6 +329,25 @@ fn run_complete(
     let text = summary(&model, &emitted, &report.json);
     save_notes(model_path, &mut model, &emitted)?;
     Ok((outcome, text))
+}
+
+/// `model` with the parts in `history` marked to keep what they can before their stored shape.
+fn with_history(model: &Value, history: &BTreeMap<String, String>) -> Value {
+    let mut model = model.clone();
+    for (key, step) in history {
+        let document = if model.get("assembly").is_some() {
+            model
+                .get_mut("assembly")
+                .and_then(|assembly| assembly.get_mut("documents"))
+                .and_then(|documents| documents.get_mut(key))
+        } else {
+            Some(&mut model)
+        };
+        if let Some(document) = document.and_then(Value::as_object_mut) {
+            document.insert(solidcraft_emit::KEEP_BEFORE.into(), json!(step));
+        }
+    }
+    model
 }
 
 fn last_problem(report: &Value) -> &str {
@@ -638,5 +680,74 @@ fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Run `complete` on a block whose fillet a stand-in SolidCraft refuses. It measures the
+    /// finished shape right, and `spoiled` wrong. Gives the script's command names and the notes.
+    fn completed(spoiled: &str) -> (Vec<String>, Value) {
+        let folder = tempfile::tempdir().unwrap();
+        let cli = folder.path().join("cli");
+        let body = |volume: u32| {
+            format!(
+                "echo '{{\"bodies\":[{{\"name\":\"Seed\",\"volume_mm3\":{volume},\"area_mm2\":600}}]}}'"
+            )
+        };
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\nif grep -q solid.fillet \"$2\"; then\n echo 'error: step 4 (solid.fillet): no' >&2; exit 1\nfi\nif grep -q {spoiled} \"$2\"; then {}; else {}; fi\n",
+                body(900),
+                body(1000)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let seed: Value =
+            serde_json::from_str(include_str!("../../../tests/models/base_step.json")).unwrap();
+        let model = json!({"schema": "dutchman-export.model/1", "source": {"document": "Block"},
+            "bodies": [{"name": "Seed", "volume_mm3": 1000, "area_mm2": 600}],
+            "stored": seed["timeline"][0], "timeline": [
+            {"kind":"sketch", "id":"s", "name":"Outline", "plane":{"standard":"XY"}},
+            {"kind":"extrude", "name":"Raise", "sketch":"s", "body_name":"Seed",
+             "extent":{"type":"distance", "distance_mm":7}},
+            {"kind":"fillet", "name":"Round",
+             "edge_sets":[{"radius_mm":2, "edges":[{"point":[0,0,3]}]}]}
+        ]});
+        let path = folder.path().join("model.json");
+        std::fs::write(&path, model.to_string()).unwrap();
+        let output = folder.path().join("s.json");
+        let (outcome, _) = run_complete(&path, &output, Some(&cli), BTreeMap::new()).unwrap();
+        assert!(outcome == Outcome::Matches);
+        let names = read_json(&output).unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|command| command["command"].as_str().map(str::to_string))
+            .collect();
+        (names, read_json(&path).unwrap())
+    }
+
+    #[test]
+    fn a_refused_step_leaves_the_steps_before_it() {
+        let (commands, model) = completed("no-such-command");
+        assert!(commands.iter().any(|id| id == "solid.extrude"));
+        assert!(commands.iter().any(|id| id == "solid.remove"));
+        let notes = model["warnings"].to_string();
+        assert!(notes.contains("these steps: Raise."), "{notes}");
+        // The mark is the check's own; the saved model doesn't get it.
+        assert!(model.get("keep_before").is_none());
+    }
+
+    #[test]
+    fn a_kept_history_that_spoils_the_shape_is_given_up() {
+        let (commands, _) = completed("solid.remove");
+        assert!(!commands.iter().any(|id| id == "solid.extrude"));
+        assert!(!commands.iter().any(|id| id == "solid.remove"));
     }
 }

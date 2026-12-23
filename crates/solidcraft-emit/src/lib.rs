@@ -749,7 +749,8 @@ fn profiles_param(item: &Value) -> Option<Value> {
             out.push(json!({"point": point}));
             continue;
         }
-        if let (true, Some(point)) = (points, prof.get("point")) {
+        let shared = shares_outline(profiles, prof);
+        if let (true, Some(point)) = (points || shared, prof.get("point")) {
             out.push(json!({"point": point}));
             continue;
         }
@@ -795,10 +796,30 @@ fn validate_region_selection(item: &Value) -> Result<(), String> {
 
 /// Whether any profile is written as a point, which must then take exactly its region.
 fn picks_points(item: &Value) -> bool {
+    let profiles = arr_of(item, "profiles");
     uses_points(item)
-        || arr_of(item, "profiles")
+        || profiles.iter().any(|p| {
+            p.get("pick_point").is_some()
+                || (p.get("point").is_some() && shares_outline(profiles, p))
+        })
+}
+
+/// Whether another chosen region has the same outer curves, so curves can't tell them apart.
+fn shares_outline(profiles: &[Value], profile: &Value) -> bool {
+    let outline = |profile: &Value| -> Vec<String> {
+        let mut curves: Vec<String> = arr_of(profile, "loops")
             .iter()
-            .any(|p| p.get("pick_point").is_some())
+            .filter(|l| l.get("outer").and_then(Value::as_bool) == Some(true))
+            .flat_map(|l| arr_of(l, "curves"))
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        curves.sort();
+        curves.dedup();
+        curves
+    };
+    let own = outline(profile);
+    !own.is_empty() && profiles.iter().filter(|p| outline(p) == own).count() > 1
 }
 
 /// Whether every profile of the feature is picked by an interior point.
@@ -2050,6 +2071,22 @@ fn mirrorable(
             Some("base_step" | "empty_base" | "base_wire")
         )
     });
+    // Kept steps come before a stored shape of the same names, which a mirror can't tell apart.
+    let (emitted, kept) = match kept {
+        Some(Kept {
+            reason,
+            history: true,
+            ..
+        }) => {
+            let mut plain = model.clone();
+            if let Some(fields) = plain.as_object_mut() {
+                fields.remove(KEEP_BEFORE);
+            }
+            let (emitted, kept) = stored_part(&plain, &reason)?;
+            (emitted, Some(kept))
+        }
+        kept => (emitted, kept),
+    };
     if kept.is_some() || stored_only {
         let bodies = pieces(&emitted);
         return Ok((emitted, kept, bodies));
@@ -3282,9 +3319,62 @@ pub fn resolve_part(model: &Value, selector: &str) -> Result<String, String> {
 struct Kept {
     reason: String,
     note: String,
+    /// Whether sketches or steps of the part are kept before the stored shape.
+    history: bool,
 }
 
-/// A part's `stored` shape in place of its steps. Meshes are not in it, so they stay.
+/// A document's key for keeping its sketches, and its steps before the one of this name, ahead of
+/// its stored shape. An empty name keeps the sketches only. Set it where the whole design is
+/// compared with its source afterwards: a kept step isn't checked on its own.
+pub const KEEP_BEFORE: &str = "keep_before";
+
+/// The sketches of `timeline`, and its steps before the one that the command name `step` stands
+/// for. Empty where there is nothing to keep. The names are those of the kept steps.
+fn history_before(timeline: &[Value], step: &str) -> (Vec<Value>, Vec<String>) {
+    let sketch = |item: &Value| matches!(str_of(item, "kind"), Some("sketch" | "base_wire"));
+    // A part's commands carry its component's name, as in `Fillet1 (Block)`.
+    let stop = timeline
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !sketch(item))
+        .filter_map(|(at, item)| Some((at, str_of(item, "name")?)))
+        .filter(|(_, name)| {
+            step.strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+        })
+        .max_by_key(|(_, name)| name.len())
+        .map_or(0, |(at, _)| at);
+    let mut kept = Vec::new();
+    let mut steps = Vec::new();
+    let mut open = true;
+    for (at, item) in timeline.iter().enumerate() {
+        if item.get("suppressed").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if sketch(item) {
+            kept.push(item.clone());
+            continue;
+        }
+        let kind = str_of(item, "kind").unwrap_or("");
+        // Extra surfaces aren't compared, and nothing after an unreadable step can be built.
+        open &= at < stop && kind != "unsupported" && !kind.starts_with("surface_");
+        if !open || matches!(kind, "base_mesh" | "empty_base") {
+            continue;
+        }
+        if kind != "base_step" {
+            steps.push(str_of(item, "name").unwrap_or("?").to_string());
+        }
+        kept.push(item.clone());
+    }
+    if steps.is_empty() {
+        // A start shape that no step works on is of no use.
+        kept.retain(|item| sketch(item));
+    }
+    (kept, steps)
+}
+
+/// A part's `stored` shape in place of its steps, after what can be kept of them (see
+/// [`KEEP_BEFORE`]). Meshes are not in the stored shape, so they stay.
 fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
     let mut item = model.get("stored").ok_or("no stored shape")?.clone();
     if str_of(&item, "kind") != Some("base_step") {
@@ -3298,26 +3388,65 @@ fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
         .cloned()
         .collect();
     item["step_bodies"] = Value::Array(shapes);
-    let mut timeline = vec![item];
-    timeline.extend(
-        arr_of(model, "timeline")
-            .iter()
-            .filter(|step| str_of(step, "kind") == Some("base_mesh"))
-            .cloned(),
-    );
-    let mut part = model.clone();
-    part["timeline"] = Value::Array(timeline);
-    let (mut emitted, loss) = emit_steps(&part)?;
-    if let Some(loss) = loss {
-        return Err(loss);
+    let timeline = arr_of(model, "timeline");
+    let build = |mut history: Vec<Value>| -> Result<Emitted, String> {
+        if !history.is_empty() {
+            history.push(json!({"kind": "replace_bodies"}));
+        }
+        history.push(item.clone());
+        history.extend(
+            timeline
+                .iter()
+                .filter(|step| str_of(step, "kind") == Some("base_mesh"))
+                .cloned(),
+        );
+        let mut part = model.clone();
+        part["timeline"] = Value::Array(history);
+        let (emitted, loss) = emit_steps(&part)?;
+        loss.map_or(Ok(emitted), Err)
+    };
+    // First with the steps before the one that stopped, then with the sketches alone.
+    let mut kept = None;
+    if let Some(step) = str_of(model, KEEP_BEFORE) {
+        for step in [step, ""] {
+            let (history, steps) = history_before(timeline, step);
+            let sketches = history
+                .iter()
+                .filter(|item| str_of(item, "kind") == Some("sketch"))
+                .count();
+            if history.is_empty() {
+                continue;
+            }
+            if let Ok(emitted) = build(history) {
+                kept = Some((emitted, sketches, steps));
+                break;
+            }
+        }
     }
-    let note = format!("{}: kept as stored shape: {reason}", part_name(model));
+    let mut note = format!("{}: kept as stored shape: {reason}", part_name(model));
+    let history = kept.is_some();
+    let mut emitted = match kept {
+        Some((emitted, sketches, steps)) => {
+            note.push_str(&format!(
+                ". Its sketches ({sketches}) are still in the timeline, before the stored shape"
+            ));
+            if !steps.is_empty() {
+                note.push_str(&format!(
+                    ", and so are these steps: {}. The stored shape replaces what they made, so changing them doesn't change the part",
+                    steps.join(", ")
+                ));
+            }
+            emitted
+        }
+        None => build(Vec::new())?,
+    };
     emitted.warnings.push(note.clone());
     Ok((
         emitted,
         Kept {
             reason: reason.to_string(),
             note,
+            history,
         },
     ))
 }
@@ -3484,6 +3613,8 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
 
     let mut sidecars = Vec::new();
     let mut stored_files = Vec::new();
+    // The stored files that a later `replace_bodies` doesn't take away again.
+    let mut replaced = 0;
     let see_through: HashSet<&str> = arr_of(model, "bodies")
         .iter()
         .filter(|body| opacity_of(body).is_some())
@@ -4053,6 +4184,15 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     stored_files.push(start..sidecars.len());
                 }
                 "empty_base" => {}
+                // What the steps so far made gives way to the stored shape that follows.
+                "replace_bodies" => {
+                    let mut bodies: Vec<String> = named_bodies.drain().collect();
+                    bodies.sort();
+                    if !bodies.is_empty() {
+                        commands.push(cmd("solid.remove", json!({ "bodies": bodies })));
+                    }
+                    replaced = sidecars.len();
+                }
                 "unsupported" => {
                     let ty = str_of(item, "source_type")
                         .or_else(|| str_of(item, "fusion_type"))
@@ -4151,8 +4291,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         ));
     }
     let all_bodies_named = named.len() == solids.len();
-    paint_bodies(model, &mut sidecars, &named_bodies, &mut commands);
-    paint_faces(model, &sidecars, &named_bodies, &mut commands, &mut infos);
+    let shown = sidecars.get_mut(replaced..).unwrap_or_default();
+    paint_bodies(model, shown, &named_bodies, &mut commands);
+    paint_faces(model, shown, &named_bodies, &mut commands, &mut infos);
     share_files(&mut commands, &mut sidecars, &stored_files, &see_through);
 
     let emitted = Emitted {
