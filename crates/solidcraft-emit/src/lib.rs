@@ -106,6 +106,21 @@ fn relabel(text: &str, old: &[String], names: &[String]) -> Option<String> {
     Some(out)
 }
 
+/// The text with a stated accuracy of 0.001 mm where Fusion states 0.01 mm. Fusion writes 0.01 mm
+/// into every file, whatever the shape needs, and SolidCraft then reads a face of that size as
+/// having no area: the body came over as an open surface, without that face.
+pub fn fine_accuracy(text: String) -> String {
+    let stated = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),";
+    if text.contains(stated) && text.contains("SI_UNIT(.MILLI.,.METRE.)") {
+        text.replace(
+            stated,
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.001),",
+        )
+    } else {
+        text
+    }
+}
+
 // Only explicitly named shapes can be mapped without guessing the importer's
 // generated names. Wires, assemblies and shapes with another name refuse.
 fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
@@ -132,6 +147,7 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
         let text = Some(name)
             .filter(|name| !name.is_empty())
             .and_then(|_| relabel(text, &had, &pieces))
+            .map(fine_accuracy)
             .ok_or_else(|| format!("base STEP body {name:?}: requires shapes with the Fusion body name; root body identity cannot be certified"))?;
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");

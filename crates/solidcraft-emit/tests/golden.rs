@@ -677,6 +677,25 @@ fn a_stored_body_of_separate_lumps_and_a_surface_body_keep_their_neighbors() {
 }
 
 #[test]
+fn a_stored_shape_states_an_accuracy_finer_than_its_small_faces() {
+    let file = |accuracy: &str, unit: &str| {
+        format!("#1=MANIFOLD_SOLID_BREP('Pin',#2);\n#3=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({accuracy}),#4,\n'','');\n#4=(LENGTH_UNIT()NAMED_UNIT(*){unit});")
+    };
+    let millimeters = "SI_UNIT(.MILLI.,.METRE.)";
+    for (accuracy, unit, written) in [
+        ("0.01", millimeters, "0.001"),
+        ("0.0001", millimeters, "0.0001"),
+        ("0.01", "SI_UNIT($,.METRE.)", "0.01"),
+    ] {
+        let part = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "source": {"document": "Plug"}, "timeline": [{
+            "kind": "base_step", "name": "Base", "step_bodies": [
+                {"name": "Pin", "step_text": file(accuracy, unit)}]}]});
+        let emitted = emit(&part).unwrap();
+        assert_eq!(emitted.sidecars[0].text, file(written, unit));
+    }
+}
+
+#[test]
 fn split_names_match_geometry_not_collection_order() {
     check("split_names");
 }
