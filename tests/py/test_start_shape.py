@@ -213,12 +213,15 @@ def test_two_steps_on_one_body_store_one_shape():
 
 
 def test_two_removes_of_the_parts_own_bodies():
-    made = ('Extrude1', elsewhere(), 'Arm', {('Plate', 'Body1'): 1, ('Plate', 'Body2'): 5})
+    made = ('Extrude1', elsewhere(), 'Arm', {('Plate', 'Body1'): 1, ('Plate', 'Body2'): 5,
+                                          ('Plate', 'Body3'): 3})
     part = exported(plate(
         lambda body: ('Remove1', remove(body('Body1')), 'Plate', {('Plate', 'Body1'): None}),
         lambda body: ('Remove2', remove(body('Body2')), 'Plate', {('Plate', 'Body2'): None}), first=made))
-    assert kinds(part) == ['base_step', 'remove', 'base_step', 'remove']
+    # Body3 stays, and nothing the part exports makes it, so its shape is added last.
+    assert kinds(part) == ['base_step', 'remove', 'base_step', 'remove', 'base_step']
     assert volumes(part['timeline'][2]) == [('Body2', '5')]
+    assert volumes(part['timeline'][4]) == [('Body3', '3')]
 
 
 def test_a_sketch_before_the_step_makes_no_body():
