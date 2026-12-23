@@ -224,3 +224,74 @@ def test_a_curve_of_an_unknown_kind_is_named():
     result = model(sketch, region(sketch, [piece(c) for c in every.sketchLines]))
     assert any("the curve Helix isn't written: the exporter doesn't know this kind" in w
                for w in result['warnings'])
+
+
+def speck(length_mm, at=(4, 0), token='speck'):
+    x, y = at
+    return line((x, y), (x + length_mm / 10, y), token)
+
+
+def ids(result):
+    return [row['id'] for row in result['timeline'][0]['lines']]
+
+
+def rectangle_region(sketch):
+    return region(sketch, [piece(c) for c in sketch.sketchCurves.sketchLines[:4]], area=12)
+
+
+def test_a_speck_on_a_corner_that_nothing_uses_is_left_out():
+    sketch = square([speck(5e-5)])
+    result = model(sketch, rectangle_region(sketch))
+    assert ids(result) == ['l1', 'l2', 'l3', 'l4']
+    assert outline(result) == ['l1', 'l2', 'l3', 'l4']
+    [note] = result['warnings']
+    assert note.startswith('Info: sketch Outline: the line of 5e-05 mm at (40, 0) mm is left out')
+    assert len(sketch.sketchCurves.sketchLines) == 5  # the design is as it was
+
+
+@pytest.mark.parametrize('extra', [
+    speck(5e-4),            # longer than the tolerance
+    speck(5e-5, (6, 1)),    # on no other point
+])
+def test_a_line_that_may_mean_something_is_kept(extra):
+    sketch = square([extra])
+    result = model(sketch, rectangle_region(sketch))
+    assert ids(result) == ['l1', 'l2', 'l3', 'l4', 'l5']
+    assert result['warnings'] == []
+
+
+def test_a_speck_on_a_corner_in_a_region_still_closes():
+    # The region goes round by the speck, which is part of the corner.
+    bit = speck(5e-5)
+    sketch = square([bit])
+    pieces = [piece(c) for c in sketch.sketchCurves.sketchLines]
+    result = model(sketch, region(sketch, pieces, area=12))
+    assert outline(result) == ['l1', 'l2', 'l3', 'l4', 'l5']
+    assert ids(result) == ['l1', 'l2', 'l3', 'l4', 'l5']
+
+
+def test_a_speck_that_a_region_uses_is_kept():
+    bit = speck(5e-5)
+    sketch = square([bit])
+    profile = rectangle_region(sketch)
+    other = obj('Profile', parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=[piece(bit)])])
+    sketch.profiles = [profile, other]
+    assert ids(model(sketch, profile)) == ['l1', 'l2', 'l3', 'l4', 'l5']
+
+
+def test_a_line_too_short_to_draw_is_left_out_wherever_it_is():
+    sketch = square([speck(5e-7, (6, 1))])
+    result = model(sketch, rectangle_region(sketch))
+    assert ids(result) == ['l1', 'l2', 'l3', 'l4']
+    assert 'shorter than SolidCraft can draw' in result['warnings'][0]
+
+
+def test_a_step_that_lists_a_line_too_short_to_draw_is_written_without_it():
+    bit = speck(5e-7)
+    sketch = square([bit])
+    pieces = [piece(c) for c in sketch.sketchCurves.sketchLines]
+    result = model(sketch, region(sketch, pieces, area=12))
+    assert ids(result) == ['l1', 'l2', 'l3', 'l4']
+    assert outline(result) == ['l1', 'l2', 'l3', 'l4']
+    [warning] = result['warnings']
+    assert warning.startswith('sketch Outline:') and 'a step listed it' in warning

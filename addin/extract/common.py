@@ -179,6 +179,9 @@ class Context:
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}
+        # (timeline id, curve id) of a line shorter than a corner is wide -> (its length in mm,
+        # whether both ends are on one other point, whether a region of the sketch uses it)
+        self.tiny_lines = {}
         # timeline id of a sketch -> its curves by id, to find the one under a piece of a region
         self.curve_rows = {}
         # Base-feature BRepEdge token -> (generated sketch id, curve id).

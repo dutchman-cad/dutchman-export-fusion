@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Leave a line that's too short to mean anything out of the exported sketch, with a note, when both of its ends are on one point and no region or step uses it, or when it's shorter than SolidCraft can draw. The design in Fusion isn't changed.
 - Name each sketch curve that isn't written, with the reason. A curve that no step used could be left out without a word.
 - Refuse a step when Fusion's list of curves for a sketch region is incomplete, instead of exporting it that way without a warning. The curves have to close and enclose the area that Fusion states, and the warning names the sketch and the size of the gap. Where curves run along one another, the one under each part of the outline is now listed.
 - Export a revolve of a flat model face as an editable step. The face's outline becomes a sketch of its own, as for an extrude.

@@ -8,10 +8,12 @@ loop have to close, and the loops have to enclose the area that Fusion states fo
 import math
 
 from . import units
-from .common import type_name
+from .common import items, type_name
 
 # SolidCraft joins curve ends this far apart into one corner (ENDPOINT_JOIN_TOL), in mm.
 JOIN_MM = 1e-4
+# SolidCraft refuses to draw a line whose ends are nearer than this (CONNECT_TOL), in mm.
+DRAW_MM = 1e-6
 
 _CLOSED = ("Circle3D", "Ellipse3D")
 
@@ -170,3 +172,86 @@ def check_area(profile, chains, sketch_name):
         return None
     return (f"sketch {sketch_name}: the curves that Fusion lists for a region enclose {area:.6g} mm2, and "
             f"Fusion states {stated:.6g} mm2 for it, so the curve list is incomplete or wrong")
+
+
+def drop_tiny_lines(timeline, ctx):
+    """Leave out of the exported sketches the lines that are too short to mean anything.
+
+    A line that SolidCraft can draw is left out only when both of its ends are on one other point
+    and no region or step uses it. A shorter one can't be drawn at all. The design in Fusion
+    isn't touched.
+    """
+    rows = {entry["id"]: entry for entry in timeline if entry.get("kind") == "sketch"}
+    for (tid, eid), (length, on_point, in_region) in ctx.tiny_lines.items():
+        sketch = rows.get(tid)
+        line = next((ln for ln in (sketch or {}).get("lines", []) if ln["id"] == eid), None)
+        if line is None:
+            continue
+        users = [entry for entry in timeline if entry is not sketch and _holds(entry, tid) and _holds(entry, eid)]
+        drawable = length >= DRAW_MM
+        if drawable and (not on_point or in_region or users):
+            continue
+        sketch["lines"].remove(line)
+        for key in ("constraints", "dimensions"):
+            for row in sketch.get(key, []):
+                row["entities"] = [ref for ref in row["entities"] if ref != eid]
+        for entry in users:
+            _unlist(entry, tid, eid)
+        where = f"the line of {length:.2g} mm at {_at(line['start'])} mm"
+        why = ("both of its ends are on one point, and no region or step uses it" if drawable and on_point
+               else "it is shorter than SolidCraft can draw")
+        used = "; a step listed it, and is written without it" if users else ""
+        kind = "" if users else "Info: "
+        ctx.warn(f"{kind}sketch {sketch['name']}: {where} is left out: {why}{used}")
+
+
+def _holds(value, text):
+    if isinstance(value, dict):
+        return any(_holds(v, text) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_holds(v, text) for v in value)
+    return value == text
+
+
+def _unlist(value, tid, eid):
+    """Take the line out of the curve lists that a step has for this sketch."""
+    if isinstance(value, dict):
+        if value.get("sketch") == tid:
+            _strip(value, eid)
+        else:
+            for child in value.values():
+                _unlist(child, tid, eid)
+    elif isinstance(value, list):
+        for child in value:
+            _unlist(child, tid, eid)
+
+
+def _strip(value, eid):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key == "curves" and isinstance(child, list):
+                value[key] = [c for c in child if c != eid]
+            else:
+                _strip(child, eid)
+    elif isinstance(value, list):
+        for child in value:
+            _strip(child, eid)
+
+
+def lines_of_profiles(sketch, lines, ctx):
+    """Which of these sketch lines a region of the sketch uses, or None when Fusion can't say."""
+    try:
+        used = set()
+        for profile in items(sketch.profiles):
+            for loop in items(profile.profileLoops):
+                for piece in items(loop.profileCurves):
+                    for eid, line in lines:
+                        if ctx.resolve({_key(line): eid}, piece.sketchEntity):
+                            used.add(eid)
+        return used
+    except Exception:
+        return None
+
+
+def _key(entity):
+    return getattr(entity, "entityToken", None) or id(entity)
