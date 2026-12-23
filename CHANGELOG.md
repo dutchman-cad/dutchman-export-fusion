@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Name the kind of a hem, and the direction of a contour flange, when it can't be exported. The notes said that Fusion didn't give them.
 - Keep curves in a sketch that come from projecting or intersecting other shapes. Fusion lists them apart from drawn splines, so profiles that used them were refused.
 - Refuse a thickened surface with rounded corners where its faces meet, by name. It came over with sharp corners.
 - Refuse a chamfer with a mitered or blended corner where its edges meet, by name. It came over with the default corner.

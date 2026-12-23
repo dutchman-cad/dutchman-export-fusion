@@ -4088,6 +4088,12 @@ def extract_sheet_contour(feature, tid, name, suppressed, ctx):
     definition = getattr(feature, 'definition', None)
     if definition is None:
         raise Unsupported(prefix + 'definition unavailable')
+    if type_name(definition) == 'ContourFlangeFeatureDefinition':
+        # What Fusion gives: profiles, a direction, one or two distances, and an orientation.
+        side = {0: 'to one side', 1: 'to two sides', 2: 'symmetric'}.get(getattr(definition, 'direction', None),
+                                                                        'in an unknown direction')
+        raise Unsupported(prefix + f'{side}: which side of its profile the sheet goes to, and which way it '
+                          "runs, isn't proven yet, so it can't be exported")
     attached = getattr(definition, 'isEdgeAttached', None)
     if attached is True:
         raise Unsupported(prefix + 'edge-attached contour flange is not mapped')
@@ -4660,9 +4666,20 @@ def refuse_sheet_metal(feature, tid, name, suppressed, ctx):
     raise Unsupported(f'{kind} {name}: ' + SHEET_METAL_REFUSALS.get(kind, 'sheet metal feature is not mapped'))
 
 
+# HemFeatureDefinitionTypes
+_HEM_NAMES = {1: 'flat hem', 2: 'open hem', 3: 'rolled hem', 4: 'teardrop hem', 5: 'rope hem', 6: 'double hem'}
+
+
 def extract_sheet_hem(feature, tid, name, suppressed, ctx):
     """Convert Fusion's outer-apex dimension to the return leg's flat length."""
     prefix = f'HemFeature {name}: '
+    try:
+        kind = _HEM_NAMES.get(int(feature.definitionType), 'hem of an unknown kind')
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        kind = None
+    if kind:
+        raise Unsupported(prefix + f"{kind}: how its size and bend position map onto SolidCraft's hem "
+                          "isn't proven yet, so it can't be exported")
     # A missing/failed API read is not a hem kind. In particular, length and
     # gap on the definition do not prove that this is a single hem.
     try:
