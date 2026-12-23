@@ -1500,6 +1500,17 @@ def _axis_line(line):
     return None if origin is None or direction is None else (origin, direction)
 
 
+def _row_line(sketch, line_id):
+    """(a point in mm, the direction) of a line of an exported sketch, in the part's space, or None."""
+    row = next((row for row in (sketch or {}).get("lines", []) if row["id"] == line_id), None)
+    if row is None or row["start"] == row["end"]:
+        return None
+    plane = sketch["plane"]
+    start, end = ([o + a * x + b * y for o, x, y in zip(plane["origin"], plane["x_dir"], plane["y_dir"])]
+                  for a, b in (row["start"], row["end"]))
+    return start, geometry.normalize(_sub(end, start))
+
+
 def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
     operation = _operation(feature, ctx, name)
     axis = native(feature.axis)
@@ -1514,6 +1525,7 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
             from_face or ctx.resolve(ctx.entity_ids, axis) is None):
         elsewhere = _reference(feature.axis, feature, ctx, "revolve axis", suppressed)
     drawn = type_name(axis) == "SketchLine" and (from_face or elsewhere is not None)
+    axis_row = None
     if type_name(axis) == "SketchLine" and not drawn:
         if moved and ctx.resolve(ctx.sketch_ids, getattr(axis, "parentSketch", None)) != sketch_id:
             owner = getattr(_owner_component(axis), "name", "unnamed")
@@ -1523,17 +1535,26 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
         if axis_sketch not in (None, sketch_id):
             check_copied_sketches(feature, {axis_sketch}, ctx, suppressed)
         axis_id = ctx.entity_ids.get(token(axis))
-        if axis_id is None:
+        if axis_id is None or (axis_sketch is None and getattr(axis, "parentSketch", None) is not None):
             raise Unsupported("the revolve axis is not in an earlier sketch")
-        axis_model = {"type": "sketch_line", "entity": axis_id}
-    else:
+        if axis_sketch in (None, sketch_id):
+            axis_model = {"type": "sketch_line", "entity": axis_id}
+        else:
+            # The program looks the id up in the profile's sketch, where another line can have it.
+            axis_row = _row_line(ctx.sketch_entries.get(axis_sketch), axis_id)
+            if axis_row is None:
+                raise Unsupported("the revolve axis is a line of another sketch, and its ends can't be read")
+    if axis_model is None:
         # A sketch line's worldGeometry is in the space of its sketch's component.
-        line = _axis_line(getattr(axis, "worldGeometry", None) if drawn else getattr(axis, "geometry", None))
+        line = axis_row or _axis_line(getattr(axis, "worldGeometry", None) if drawn
+                                      else getattr(axis, "geometry", None))
         if line is None:
             raise Unsupported("revolve axis is not an evaluated linear axis or edge")
-        point, direction = units.point3_mm(line[0]), geometry.normalize(units.vector3(line[1]))
+        point, direction = axis_row or (units.point3_mm(line[0]), geometry.normalize(units.vector3(line[1])))
         relative = elsewhere
-        if relative is None and moved:
+        if axis_row:
+            relative = None  # the row of its sketch is in this part's space already
+        elif relative is None and moved:
             carried = _from_other_component(feature.axis, feature, not getattr(ctx, "read_only", False),
                                             "revolve axis", strict=True)
             relative = carried[0] if carried else None
@@ -5911,16 +5932,19 @@ def extract_loft(feature, tid, name, suppressed, ctx):
         options['centerline' if center else 'rails'] = chains[0] if center else chains
     if int(feature.operation) == 4:
         raise Unsupported(name + ': LoftFeature new component ownership')
-    connectors = []
+    connectors, connector_sketches = [], []
     for connector in items(getattr(feature, 'connectors', None)):
-        points = []
+        points, sids = [], []
         for point in items(connector):
-            curve = ctx.resolve(ctx.entity_ids, _required(point, 'curve'))
+            picked = _required(point, 'curve')
+            curve = ctx.resolve(ctx.entity_ids, picked)
+            sids.append(ctx.resolve(ctx.sketch_ids, getattr(picked, 'parentSketch', None)))
             at = param_value(_required(point, 'parameter'))
             if curve is None or not 0 <= at <= 1:
                 raise Unsupported(name + ': LoftFeature connector curve/normalized parameter')
             points.append(dict(curve=curve, at=at))
         connectors.append(points)
+        connector_sketches.append(sids)
     if connectors:
         options['connectors'] = connectors
     sections = []
@@ -5946,6 +5970,9 @@ def extract_loft(feature, tid, name, suppressed, ctx):
         sections.append({'sketch': sid, 'profiles': refs})
     if connectors and any(len(c) != len(sections) for c in connectors):
         raise Unsupported('LoftFeature connector must select every section')
+    # A connector names a curve by its id alone, which is looked up in the section's own sketch.
+    if any(sid != section['sketch'] for sids in connector_sketches for sid, section in zip(sids, sections)):
+        raise Unsupported('LoftFeature connector names a curve that is not in the sketch of its section')
     if len(sections) < 2:
         raise Unsupported('LoftFeature needs at least two sections')
     if not hasattr(feature, 'isSolid') or not feature.isSolid:

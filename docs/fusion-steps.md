@@ -19,6 +19,8 @@ Every step also has these limits:
   aren't compared with Fusion one by one. A part that only comes out different keeps its sketches,
   because it isn't known at which step. A mirrored copy of a part keeps neither.
 - A suppressed step doesn't change the shape in SolidCraft.
+- An extrude, revolve, sweep, or loft that lost one of its profiles in Fusion is refused. Repair it in
+  Fusion and export again.
 - "Open linked designs" in the last column is the question the add-in asks when a design has
   linked parts. Answer Yes to read those steps.
 

@@ -1779,6 +1779,30 @@ def test_loft_nonfree_or_unavailable_conditions_are_named(position, condition):
             extract_loft(feature, 'loft', 'Loft', False, Context())
 
 
+@pytest.mark.parametrize('sketches, kept', [(('a', 'b'), True), (('b', 'a'), False), (('a', 'other'), False)])
+def test_a_loft_connector_names_curves_of_its_own_sections(sketches, kept):
+    # An id such as l1 is in every sketch, so the sketch has to be the one of the section.
+    from unittest.mock import patch
+    from extract.common import Context
+    from extract.features import extract_loft, Unsupported
+    ctx, points = Context(), []
+    for index, sketch in enumerate(sketches):
+        ctx.sketch_ids[f'token-{sketch}'], ctx.entity_ids[f'line{index}'] = sketch, 'l1'
+        line = fakes.sketch_line((0, 0), (1, 0), f'line{index}')
+        line.parentSketch = NS(entityToken=f'token-{sketch}')
+        points.append(NS(curve=line, parameter=fakes.param(0.5)))
+    free = obj('LoftFreeEndCondition')
+    feature = obj('LoftFeature', loftSections=[NS(entity=NS(), endCondition=free)] * 2, connectors=[points],
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    with patch('extract.features._profile_refs', side_effect=[('a', []), ('b', [])]):
+        if kept:
+            entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
+            assert entry['connectors'] == [[dict(curve='l1', at=0.5)] * 2]
+        else:
+            with pytest.raises(Unsupported, match='not in the sketch of its section'):
+                extract_loft(feature, 'loft', 'Loft', False, ctx)
+
+
 def test_loft_passes_through_a_middle_section_without_a_condition():
     from extract.common import Context
     from extract.features import extract_loft
@@ -3409,6 +3433,46 @@ def test_a_model_face_boundary_lies_in_its_plane_as_closely_as_fusion_states(awa
     assert entry['kind'] == ('extrude' if kept else 'unsupported')
     if not kept:
         assert f"leaves its plane by {away * 10:.2g} mm" in entry['reason']
+
+
+def axis_beside(origin, x, y, start=(0, 0), end=(0, 2)):
+    """The box's profile, revolved about the first line of a second sketch: both sketches have an l1."""
+    line = fakes.sketch_line(start, end, "guide")
+    guide = fakes.fake_sketch("skg", lines=[line])
+    guide.transform = fakes.transform(origin, x, y, geometry_cross(x, y))
+    line.parentSketch = guide
+    design, own = box_design()
+    turn = obj("RevolveFeature", profile=fakes.profile_for(own), operation=3, axis=line,
+               angleOne=fakes.param(math.pi))
+    design.timeline = fakes.Timeline([fakes.timeline_object(own, "Sketch1"), fakes.timeline_object(guide, "Guide"),
+                                      fakes.timeline_object(turn, "Revolve1")])
+    return extract_design(fakes.fake_app(), design)
+
+
+def geometry_cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+@pytest.mark.parametrize("x, y, direction", [
+    ((1, 0, 0), (0, 1, 0), [0, 1, 0]),
+    ((0, 0, 1), (1, 0, 0), [1, 0, 0]),  # a sketch square to the profile's that meets it in the line
+])
+def test_a_revolve_axis_in_another_sketch_is_not_taken_for_a_line_of_the_profile(x, y, direction):
+    model = axis_beside((-1, 0.5, 0), x, y)
+    own, _guide, entry = model["timeline"]
+    assert entry["kind"] == "revolve", entry
+    assert entry["axis"]["entity"] != "l1"
+    line = next(row for row in own["lines"] if row["id"] == entry["axis"]["entity"])
+    assert line["construction"] and line["start"] == pytest.approx([-10, 5])
+    assert entry["axis"]["point"] == pytest.approx([-10, 5, 0])
+    assert entry["axis"]["direction"] == pytest.approx(direction)
+    validate(model)
+
+
+@pytest.mark.parametrize("origin, x, y", [((-1, 0, 1), (1, 0, 0), (0, 1, 0)), ((-1, 0, 0), (1, 0, 0), (0, 0, 1))])
+def test_a_revolve_axis_in_another_sketch_must_lie_in_the_profile_plane(origin, x, y):
+    entry = axis_beside(origin, x, y)["timeline"][-1]
+    assert entry["kind"] == "unsupported" and "does not lie in the profile plane" in entry["reason"]
 
 
 def test_nonplanar_model_face_extrude_refuses():
