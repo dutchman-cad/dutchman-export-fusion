@@ -102,7 +102,8 @@ def stepped(step, before, after):
         @property
         def bRepBodies(self):
             marker = design.timeline.markerPosition  # the extrude at index 1 makes the body
-            return [] if marker < 2 else [after if marker > 2 else before]
+            found = after if marker > 2 else before
+            return [] if marker < 2 else found if isinstance(found, list) else [found]
 
     design.allComponents = [Component()]
     if step.objectType.endswith('::OffsetFacesFeature'):
@@ -276,3 +277,74 @@ def test_a_refused_press_or_pull_names_the_first_face_that_does_not_fit(after, f
 def test_a_round_that_does_not_run_on_from_the_pushed_face_is_named():
     entry = pressed(apart(rounded(), 4, 5), apart(rounded(depth=3.5), 4, 5))
     assert "a Cylinder face moved 5 mm and doesn't run on from a pushed flat face" in entry['reason']
+
+
+def sunk(drop=0.0, side=None):
+    """A 40 x 20 x 5 mm plate with a countersunk hole. `drop` (cm) takes the bottom face and the
+    countersink that far down. `side` puts another surface in place of one side face."""
+    low, high = (0, 0, -drop), (4, 2, .5)
+    wide, slant = .35 + drop, math.sqrt(.5)
+    deep = wide - .2
+    middle = (wide + .2) / 2
+    hole = math.pi * .2 * .2
+    tall = .5 + drop
+    volume = 8 * tall - hole * (tall - deep) - math.pi * deep / 3 * (wide * wide + wide * .2 + .2 * .2)
+    faces = [plane(0, 2, -drop, -1, low, high, 8 - hole), plane(1, 2, .5, 1, low, high, 8 - math.pi * wide * wide),
+             plane(2, 1, 0, -1, low, high, 4 * tall), plane(3, 1, 2, 1, low, high, 4 * tall),
+             plane(4, 0, 0, -1, low, high, 2 * tall), plane(5, 0, 4, 1, low, high, 2 * tall),
+             face(6, 'Cylinder', (1.2, 1, .1), (-1, 0, 0), 2 * math.pi * .2 * (tall - deep),
+                  (.8, .8, -drop), (1.2, 1.2, .5 - deep), dict(origin=(1, 1, 0), axis=(0, 0, 1), radius=.2)),
+             face(7, 'Cone', (1 + middle, 1, .5 - wide + middle), (-slant, 0, slant),
+                  math.pi * (wide + .2) * deep * slant * 2, (1 - wide, 1 - wide, .5 - deep),
+                  (1 + wide, 1 + wide, .5), dict(origin=(1, 1, .5 - wide), axis=(0, 0, 1)))]
+    if side:
+        kind, shape = side
+        faces[5] = face(5, kind, (4, 1, .2), (1, 0, 0), 1, (4, 0, 0), (4, 2, .5), shape)
+    pairs = [(end, s) for end in (0, 1) for s in (2, 3, 4, 5)] + [(2, 4), (2, 5), (3, 4), (3, 5)]
+    pairs += [(0, 6), (6, 7), (7, 1)]
+    return body(faces, pairs, volume)
+
+
+def test_a_countersink_and_a_far_face_moved_alike_take_an_offset_each():
+    # SolidCraft builds these two offsets on the countersunk plate to the volume of the moved one.
+    rows = moved(sunk(), sunk(drop=.1))
+    assert [(row['id'], row['kind'], row['faces']) for row in rows] == [
+        ('t3', 'offset_faces', [[20, 10, 0]]), ('t3_2', 'offset_faces', [[pytest.approx(12.75), 10, 4.25]])]
+    assert [row['distance_mm'] for row in rows] == [pytest.approx(1), pytest.approx(-math.sqrt(.5))]
+
+
+def test_different_distances_beside_a_curved_face_are_refused():
+    side = 'Sphere', dict(origin=(3, 1, .2), radius=1.0)
+    assert 'different distances beside a curved face' in refusal(sunk(side=side), sunk(drop=.1, side=side))
+
+
+def test_faces_that_touch_take_one_offset_when_other_distances_are_apart():
+    # Two sides that meet on one body move out by 5 mm, and a face of another body moves in by 5 mm.
+    other = dict(x0=10.0, x1=14.0)
+    second = block(**other)
+    second.name = 'Body2'
+    after = block(x0=10.5, x1=14.0)
+    after.name = 'Body2'
+    rows = moved([block(), second], [block(x1=4.5, y1=3.5), after])
+    assert [(row['kind'], row['distance_mm'], row['faces']) for row in rows] == [
+        ('offset_faces', 5.0, [[20, 30, 5], [40, 15, 5]]), ('offset_faces', -5.0, [[100, 15, 5]])]
+
+
+def post(drop=0.0):
+    """A post of radius 1.954 mm with a 0.3 mm chamfer on its top, as measured in Fusion before
+    and after the top and the chamfer moved `drop` (cm) down."""
+    radius, chamfer, top, slant = .1954, .03, 1.6 - drop, math.sqrt(.5)
+    foot, narrow = top - chamfer, radius - chamfer
+    low, high = (-radius, -radius, 0), (radius, radius, top)
+    volume = math.pi * (radius * radius * foot + chamfer / 3 * (radius * radius + radius * narrow + narrow * narrow))
+    faces = [plane(0, 2, 0, -1, low, high, math.pi * radius * radius),
+             face(1, 'Cylinder', (radius, 0, foot / 2), (1, 0, 0), 2 * math.pi * radius * foot,
+                  low, (radius, radius, foot), dict(origin=(0, 0, 0), axis=(0, 0, 1), radius=radius)),
+             face(2, 'Cone', (radius - chamfer / 2, 0, top - chamfer / 2), (slant, 0, slant), .0480898,
+                  (-radius, -radius, foot), high, dict(origin=(0, 0, foot), axis=(0, 0, 1))),
+             plane(3, 2, top, 1, (-narrow, -narrow, 0), (narrow, narrow, top), .0859451)]
+    return body(faces, [(0, 1), (1, 2), (2, 3)], volume)
+
+
+def test_a_lowered_post_top_and_chamfer_are_refused_because_neither_offset_can_go_first():
+    assert 'different distances and meet or pass each other' in refusal(post(), post(drop=.4))
