@@ -518,8 +518,10 @@ def _profile_refs(profile_or_collection, ctx):
                     curve = pc.sketchEntity
                     kind = type_name(curve) or "Unknown"
                     label = str(getattr(curve, "name", "") or kind)
+                    why = ctx.resolve(ctx.curve_refusals, curve)
                     raise Unsupported(
-                        f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available")
+                        f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available"
+                        + (f"; {why}" if why else ""))
                 curves.append(_line_under(pc, parent, eid, ctx))
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
         ref = {"loops": loops}
@@ -1899,14 +1901,10 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     tip = getattr(feature, "tipAngle", None)
     if tip is not None:
         angle = units.rad_to_deg(param_value(tip))
-        if hole_type != "counterbore" or angle > 180 - 1e-9:
-            item["tip_angle_deg"] = angle
-        elif extents[0][0]["type"] == "through_all":
-            # solid.hole takes no conical bottom on a counterbore. A through hole has no bottom.
+        if hole_type == "counterbore" and angle <= 180 - 1e-9 and extents[0][0]["type"] == "through_all":
             ctx.warn(f"Info: {name}: the {angle:g} degree drill tip is left out; a through hole has no bottom")
         else:
-            raise Unsupported(f"HoleFeature {name}: counterbore with a {angle:g} degree drill tip; "
-                              "solid.hole only makes a flat bottom under a counterbore")
+            item["tip_angle_deg"] = angle
     if hole_type == "counterbore":
         item["counterbore_diameter_mm"] = units.cm_to_mm(param_value(feature.counterboreDiameter))
         item["counterbore_depth_mm"] = units.cm_to_mm(param_value(feature.counterboreDepth))

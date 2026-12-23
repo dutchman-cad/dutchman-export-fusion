@@ -279,3 +279,54 @@ def test_a_projected_curve_in_a_profile_is_kept_as_its_spline():
         fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Extrude1")]))
     assert model["timeline"][0]["splines"][0]["points"] == [[0, 0], [10, 10], [20, 0]]
     assert model["timeline"][1]["profiles"][0]["loops"][0]["curves"] == ["l1", "s1"]
+
+
+def fixed_curve(start=(0, 0), end=(2, 0), **changes):
+    values = dict(isPeriodic=False, degree=3, knots=[0, 0, 0, 0, 1, 1, 1, 1],
+                  controlPoints=[pt(0, 0), pt(0, 1), pt(2, 1), pt(2, 0)], isRational=False)
+    values.update(changes)
+    return obj('SketchFixedSpline', name='Projected', isConstruction=False, geometry=nurbs(**values),
+               startSketchPoint=NS(geometry=pt(*start)), endSketchPoint=NS(geometry=pt(*end)))
+
+
+def fixed_model(c):
+    sketch = fakes.fake_sketch('s', lines=[fakes.sketch_line((2, 0), (0, 0), 'base')])
+    sketch.sketchCurves.sketchFixedSplines = [c]
+    profile = obj('Profile', parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=[
+        NS(sketchEntity=c), NS(sketchEntity=sketch.sketchCurves.sketchLines[0])])])
+    extrude = obj('ExtrudeFeature', profile=profile, operation=3, hasTwoExtents=False,
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)),
+                  taperAngle=fakes.param(0))
+    return extract_design(fakes.fake_app(), fakes.fake_design([
+        fakes.timeline_object(sketch, 'Sketch'), fakes.timeline_object(extrude, 'Extrude')]))
+
+
+@pytest.mark.parametrize('ends', [dict(), dict(start=(2, 0), end=(0, 0))])
+def test_a_fixed_spline_is_exported_as_fusion_states_it(ends):
+    sketch, extrude = fixed_model(fixed_curve(**ends))['timeline']
+    assert sketch['splines'] == [dict(id='s1', degree=3, knots=[0, 0, 0, 0, 1, 1, 1, 1],
+                                      points=[[0, 0], [0, 10], [20, 10], [20, 0]])]
+    assert extrude['profiles'][0]['loops'][0]['curves'] == ['s1', 'l1']
+
+
+def test_equal_weights_above_degree_two_are_the_same_curve_without_them():
+    sketch, extrude = fixed_model(fixed_curve(isRational=True, weights=[2, 2, 2, 2]))['timeline']
+    assert extrude['kind'] == 'extrude'
+    assert 'weights' not in sketch['splines'][0]
+
+
+@pytest.mark.parametrize('changes,missing', [
+    (dict(isPeriodic=True), 'it is periodic'),
+    (dict(knots=[0, 1, 2, 3, 4, 5, 6, 7]), 'its knot vector is not clamped'),
+    (dict(degree=10), 'its degree is 10'),
+    (dict(isRational=True, weights=[1, 2, 2, 1]), 'its weights differ at degree 3'),
+    (dict(isRational=True, weights=[]), "doesn't give one positive weight"),
+    (dict(controlPoints=[pt(0, 0), pt(0, 1, 1), pt(2, 1), pt(2, 0)]), 'off the sketch plane'),
+    (dict(end=(1, .75)), 'it is a part of that curve'),
+])
+def test_a_refused_fixed_spline_says_what_is_missing(changes, missing):
+    sketch, extrude = fixed_model(fixed_curve(**changes))['timeline']
+    assert 'splines' not in sketch
+    assert extrude['kind'] == 'unsupported'
+    assert 'Projected (SketchFixedSpline): no exact SolidCraft' in extrude['reason']
+    assert missing in extrude['reason']

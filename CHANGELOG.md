@@ -7,6 +7,8 @@ All notable changes to this project are listed here.
 - Export a Move Face step or another plain feature of Fusion when its faces show one offset, one straight move, or one turned flat face. Until now such a step left every step before it as stored shape. The volume, box, and unchanged faces of the body have to agree, and a step they don't prove is refused with what didn't match.
 - Keep a press or pull that took tangent faces along when the faces of the body before and after it show which ones moved. Points on the faces did not always show it, and then every step before it stayed as stored shape.
 - Give a face offset to the one component whose bodies it changes, also when its faces are gone at the end of the timeline. An offset that changes several components is still refused, and the warning says why.
+- Export a profile with a fixed spline, such as a projected curve, when a SolidCraft sketch can hold the exact curve. A refused spline now says what is missing.
+- Export a blind counterbore hole that ends in a drill tip. It was refused.
 - Skip a fillet or chamfer that Fusion shows as failed and that selects only smooth edges, such as the line of a split face. It changes no shape, but SolidCraft refused it, so the part stayed as stored shape.
 - Refuse a loft with one guide rail by name, and keep the steps before it. SolidCraft grows every side of such a loft with the rail, so it gave another shape than in Fusion.
 - Keep the steps of a part that works on the copies of a patterned or mirrored body, such as combining them with a plate. SolidCraft gave the copies other names than Fusion, so the later step found no body. Each pattern or mirror now states the names that Fusion gave.

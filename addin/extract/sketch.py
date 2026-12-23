@@ -42,32 +42,71 @@ def _refs(obj, names, ids):
 
 def _resolved_spline(curve, eid):
     """Use Fusion's exact NURBS, never fit sampled points or fit points."""
+    return _exact_spline(curve, eid)[0]
+
+
+def _exact_spline(curve, eid):
+    """(spline, None) for a curve that sketch.spline.control_knots holds exactly, else
+    (None, what stands in the way)."""
+    def no(why):
+        return None, why
+
+    takes = "sketch.spline.control_knots takes"
     g = curve.geometry
     if type_name(g) != "NurbsCurve3D":
         g = getattr(g, "asNurbsCurve", None)
-    if g is None or g.isPeriodic or bool(curve.isConstruction):
-        return None
+    if g is None:
+        return no("Fusion gives no NURBS curve for it")
+    if bool(curve.isConstruction):
+        return no("it is construction geometry")
+    if g.isPeriodic:
+        return no(f"it is periodic, and {takes} only a clamped knot vector")
     points = list(items(g.controlPoints))
     degree, knots = int(g.degree), list(g.knots)
-    if (not 2 <= len(points) <= 500 or not 1 <= degree <= 9
-            or len(knots) != len(points) + degree + 1
+    if not 1 <= degree <= 9:
+        return no(f"its degree is {degree}, and {takes} 1 to 9")
+    if not 2 <= len(points) <= 500:
+        return no(f"it has {len(points)} control points, and {takes} 2 to 500")
+    if (len(knots) != len(points) + degree + 1
             or not all(math.isfinite(k) for k in knots)
             or knots != sorted(knots) or knots[0] == knots[-1]
             or len(set(knots[:degree+1])) != 1
-            or len(set(knots[-degree-1:])) != 1
-            or any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1]))
-            or any(not all(math.isfinite(v) for v in (p.x, p.y, p.z))
-                   or abs(p.z) > 1e-8 for p in points)):
-        return None
+            or len(set(knots[-degree-1:])) != 1):
+        return no(f"its knot vector is not clamped, and {takes} only a clamped one")
+    if any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1])):
+        return no(f"an inner knot repeats more often than the degree, which sketch.spline.control_knots doesn't take")
+    if any(not all(math.isfinite(v) for v in (p.x, p.y, p.z)) or abs(p.z) > 1e-8 for p in points):
+        return no("a control point is off the sketch plane, and a sketch spline is flat")
+    if type_name(curve) == "SketchFixedSpline" and not _ends_match(curve, points):
+        return no("its ends are not the ends of the NURBS curve that Fusion gives, so it is a part of "
+                  "that curve, and where it is cut isn't stated")
     result = dict(id=eid, points=[units.point2_mm(p) for p in points],
                   degree=degree, knots=knots)
     if g.isRational:
         weights = curve_weights(g)
-        if (degree != 2 or len(weights) != len(points)
-                or any(not math.isfinite(w) or w <= 0 for w in weights)):
-            return None
-        result["weights"] = weights
-    return result
+        if len(weights) != len(points) or any(not math.isfinite(w) or w <= 0 for w in weights):
+            return no("Fusion doesn't give one positive weight for each control point")
+        if degree == 2:
+            result["weights"] = weights
+        elif any(w != weights[0] for w in weights):
+            # Equal weights say the same curve as none.
+            return no(f"its weights differ at degree {degree}, and {takes} unequal weights only at degree 2")
+    return result, None
+
+
+def _ends_match(curve, points):
+    """Whether the sketch curve's end points are the ends of the NURBS curve. A clamped one ends
+    on its first and last control points. A curve without end points has nothing to compare."""
+    ends = [getattr(getattr(curve, name, None), "geometry", None)
+            for name in ("startSketchPoint", "endSketchPoint")]
+    if any(end is None for end in ends):
+        return True
+
+    def near(end, point):
+        return math.hypot(end.x - point.x, end.y - point.y) <= 1e-6  # cm
+
+    (a, b), first, last = ends, points[0], points[-1]
+    return near(a, first) and near(b, last) or near(a, last) and near(b, first)
 
 
 def extract_sketch(sketch, tid, name, suppressed, ctx):
@@ -129,15 +168,18 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
 
     splines = []
     for collection in ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
-                       "sketchControlPointSplines", "sketchConicCurves",
-                       "sketchFixedSplines"):  # what projecting or intersecting other curves makes
+                       "sketchControlPointSplines", "sketchConicCurves", "sketchFixedSplines"):
         for curve in items(getattr(sketch.sketchCurves, collection, None)):
             eid = f"s{len(splines)+1}"
-            spline = _resolved_spline(curve, eid)
-            if spline is not None:
-                splines.append(spline)
-                ids[token(curve)] = eid
-                occupied.extend(spline["points"])
+            spline, why = _exact_spline(curve, eid)
+            if spline is None:
+                ctx.curve_refusals[token(curve)] = why
+                continue
+            splines.append(spline)
+            ids[token(curve)] = eid
+            # A fixed spline's inner control points are no sketch points, so one there is free.
+            points_of = spline["points"]
+            occupied.extend([points_of[0], points_of[-1]] if collection == "sketchFixedSplines" else points_of)
 
     candidates = []
     origin_pt = getattr(sketch, "originPoint", None)

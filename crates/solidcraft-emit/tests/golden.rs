@@ -1716,8 +1716,32 @@ fn countersink_conical_bottom_is_preserved() {
 }
 
 #[test]
+fn counterbore_conical_bottom_is_preserved() {
+    let model = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "timeline": [{
+        "kind": "hole", "name": "BlindHole", "positions": [[0,0,10], [20,0,10]],
+        "direction": [0,0,-1], "diameter_mm": 6, "hole_type": "counterbore",
+        "counterbore_diameter_mm": 10, "counterbore_depth_mm": 2,
+        "tip_angle_deg": 118, "extent": {"type": "distance", "distance_mm": 6}
+    }]});
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let holes = emitted.script["commands"].as_array().unwrap();
+    assert_eq!(holes.len(), 2);
+    for (i, hole) in holes.iter().enumerate() {
+        assert_eq!(hole["command"], "solid.hole");
+        assert_eq!(hole["params"]["name"], format!("BlindHole_{}", i + 1));
+        assert_eq!(hole["params"]["type"], "counterbore");
+        assert_eq!(hole["params"]["diameter"], json!(6.0));
+        assert_eq!(hole["params"]["depth"], json!(6.0));
+        assert_eq!(hole["params"]["cb_diameter"], json!(10.0));
+        assert_eq!(hole["params"]["cb_depth"], json!(2.0));
+        assert_eq!(hole["params"]["tip_angle"], json!(118.0));
+    }
+}
+
+#[test]
 fn unsupported_hole_bottoms_refuse_by_name() {
-    for (kind, angle) in [("counterbore", 118), ("simple", 0), ("simple", 181)] {
+    for (kind, angle) in [("counterbore", 181), ("simple", 0), ("simple", 181)] {
         let model = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "timeline": [{
             "kind": "hole", "name": "BlindHole", "positions": [[0,0,10]],
             "direction": [0,0,-1], "diameter_mm": 6, "hole_type": kind,
@@ -1727,12 +1751,7 @@ fn unsupported_hole_bottoms_refuse_by_name() {
         assert_eq!(emitted.warnings.len(), 1);
         let warning = &emitted.warnings[0];
         assert!(warning.contains("BlindHole"), "{warning}");
-        let reason = if kind == "counterbore" {
-            "conical bottom"
-        } else {
-            "invalid tip_angle_deg"
-        };
-        assert!(warning.contains(reason), "{warning}");
+        assert!(warning.contains("invalid tip_angle_deg"), "{warning}");
         assert!(emitted.script["commands"].as_array().unwrap().is_empty());
     }
 }
