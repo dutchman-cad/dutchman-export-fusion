@@ -4,6 +4,7 @@ Seen from inside an assembly, a linked design can't be rolled, so some of its fe
 read. Opened as a document of its own it reads like any other design.
 """
 
+from .assembly import IDENTITY, matrix_mm
 from .bodies import _properties
 from .common import component_key, is_direct, items
 from .runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, UNRESTORED, _same_bodies, changed_bodies,
@@ -17,7 +18,8 @@ class Unusable(Exception):
 class References:
     """The document references seen on the assembly's occurrences."""
 
-    def __init__(self):
+    def __init__(self, assembly=None):
+        self.assembly = assembly  # its document lists the references of every depth
         self.by_file, self.by_component, self.errors = {}, {}, {}
 
     def note(self, occurrence, component):
@@ -35,10 +37,34 @@ class References:
         key = component_key(component)
         kind, value = key[0]
         reference = (self.by_file.get(value) if kind == 'file' else None) or self.by_component.get(key)
+        if reference is None and kind == 'file':
+            # Fusion gives no reference on an occurrence inside another linked design.
+            reference = self._listed(component, key, value)
         if reference is None:
             why = self.errors.get(key)
             raise Unusable("Fusion gives no reference to the linked design" + (f": {why}" if why else ""))
         return reference
+
+    def _listed(self, component, key, file_id):
+        try:
+            every = items(self.assembly.allDocumentReferences)
+        except Exception as exc:
+            self.errors[key] = str(exc)
+            return None
+        found = {}  # version -> reference
+        for reference in every:
+            try:
+                if str(reference.dataFile.id) == file_id:
+                    found[int(reference.version)] = reference
+            except Exception as exc:
+                self.errors[key] = str(exc)
+        if len(found) > 1:
+            try:
+                return found[int(component.parentDesign.parentDocument.dataFile.versionNumber)]
+            except Exception:
+                raise Unusable("the assembly uses more than one version of it, and Fusion doesn't say "
+                               "which one this part comes from") from None
+        return next(iter(found.values()), None)
 
 
 def shape(component):
@@ -75,6 +101,42 @@ def identity(component):
     except Exception as exc:
         raise Unusable(f"the component has no stable id: {exc}") from None
     return stable, shape(component)
+
+
+def made_above(design, timeline, owned, component):
+    """The steps that made `component`'s bodies in the component above it, before the design moved
+    them into it (Create Components from Bodies). None when the steps aren't there to find."""
+    key = component_key(component)
+    above = [(parent, occurrence) for parent in items(design.allComponents)
+             for occurrence in items(getattr(parent, 'occurrences', None))
+             if component_key(occurrence.component) == key]
+    if len(above) != 1:
+        return None
+    parent, occurrence = above[0]
+    entries = owned.get(component_key(parent), [])
+    if (not entries or items(getattr(parent, 'bRepBodies', None))
+            or items(getattr(parent, 'meshBodies', None))):
+        return None
+    marker = timeline.markerPosition
+    place = {id(timeline.item(i)): i for i in range(marker)}
+    last = len(entries)
+    try:
+        while last:  # back to the last step after which the component above still had the bodies
+            timeline.markerPosition = place[id(entries[last - 1])] + 1
+            if items(getattr(parent, 'bRepBodies', None)):
+                break
+            last -= 1
+        there = shape(parent) if last else []
+    finally:
+        timeline.markerPosition = marker
+    if not last:
+        return None
+    name = str(parent.name)
+    if matrix_mm(occurrence.transform2) != IDENTITY:
+        raise Unusable(f"the steps of {name} made its bodies, and it has been moved away from them since")
+    if not same_shape(shape(component), there):
+        raise Unusable(f"the steps of {name} that made its bodies don't make exactly these bodies")
+    return parent, entries[:last]
 
 
 def _design_of(document):
@@ -172,9 +234,10 @@ def _open(app, reference, warnings):
 
 def _read_parts(app, design, wanted, reader):
     """Each part of `wanted` as read in the opened `design`, or why it isn't."""
-    results = {}
+    results, taken = {}, {}
     if is_direct(design):  # no timeline, so no steps to gain
-        return dict(warnings=[], results={row['did']: ('kept', None) for row in wanted}, said=None)
+        return dict(warnings=[], results={row['did']: ('kept', None) for row in wanted},
+                    said=None, taken=taken)
     home = component_key(design.rootComponent)[0]
     components = items(design.allComponents)
     read, said = reader(design)
@@ -188,15 +251,17 @@ def _read_parts(app, design, wanted, reader):
                                else "several of its components have the same id")
             if not same_shape(row['shape'], shape(matches[0])):
                 raise Unusable("its bodies differ from those of the linked component")
-            part = read(matches[0])
+            part, above = read(matches[0])
             if not part['timeline']:
                 raise Unusable("no step of its timeline makes this part")
             results[did] = ('part', part)
+            if above is not None:
+                taken[did] = str(getattr(above, 'id', None))
         except Unusable as why:
             results[did] = ('kept', str(why))
         except Exception as exc:
             results[did] = ('kept', f"reading it failed: {exc}")
-    return dict(warnings=[], results=results, said=said)
+    return dict(warnings=[], results=results, said=said, taken=taken)
 
 
 def _read_design(app, reference, wanted, reader, warnings):
@@ -255,9 +320,17 @@ def read_linked(app, rows, reader, warnings):
 
     `reader(design)` returns a function that reads one component's part, and what collecting the
     design's timeline said. Returns the results by document key, and what was said for each design
-    of which every part was read. The assembly is the active document again afterwards.
+    of which every part was read, and the parts whose steps come from the component above them, as
+    (file id, id of that component, document key). A design that can't be used is named in one
+    warning. The assembly is the active document again afterwards.
     """
-    results, said, designs = {}, [], {}
+    results, said, designs, taken = {}, [], {}, []
+    closed = {}  # (design name, why) -> its rows
+
+    def unusable(row, name, why):
+        closed.setdefault((name, str(why)), []).append(row)
+        results[row['did']] = ('closed', None)
+
     for row in rows:
         try:
             if 'why' in row:
@@ -268,22 +341,26 @@ def read_linked(app, rows, reader, warnings):
                 raise Unusable(f"Fusion can't say which design and version it is: {exc}") from None
             designs.setdefault(key, []).append(row)
         except Unusable as why:
-            results[row['did']] = ('kept', str(why))
-    if not designs:
-        return results, said
-    assembly = app.activeDocument
+            unusable(row, row['design'], why)
+    assembly = app.activeDocument if designs else None
     for (file_id, _), wanted in designs.items():
         try:
             model = _read_design(app, wanted[0]['reference'], wanted, reader, warnings)
             results.update(model['results'])
+            taken.extend((file_id, above, did) for did, above in model['taken'].items())
             if model['said'] and all(model['results'][row['did']][0] == 'part' for row in wanted):
                 said.append((file_id, model['said']))
         except Unusable as why:
-            results.update({row['did']: ('kept', str(why)) for row in wanted})
+            for row in wanted:
+                unusable(row, wanted[0]['design'], why)
         finally:
             if app.activeDocument != assembly and not _activate(app, assembly):
                 note = ("The export could not make the assembly the active document again; "
                         "switch back to it in Fusion")
                 if note not in warnings:
                     warnings.append(note)
-    return results, said
+    for (name, why), parts in closed.items():
+        info = '' if any(row['warning'] for row in parts) else 'Info: '
+        warnings.append(f"{info}The linked design {name} could not be used: {why}. These parts keep "
+                        f"what the assembly shows: {', '.join(row['name'] for row in parts)}")
+    return results, said, taken
