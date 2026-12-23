@@ -5770,7 +5770,7 @@ def extract_meshes(component, ctx):
                     raise Unsupported("mesh triangle index is out of range")
                 lines.append("f " + " ".join(str(i + 1) for i in face))
             out.append({"kind": "base_mesh", "name": str(body.name),
-                        "id": f"mesh{index}", "body_name": str(body.name),
+                        "id": f"mesh{index}", "body_name": str(body.name), "suppressed": False,
                         "visible": bool(getattr(body, "isLightBulbOn", True)),
                         "obj_text": "\n".join(lines) + "\n"})
         except Exception as exc:

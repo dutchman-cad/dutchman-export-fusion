@@ -2112,6 +2112,13 @@ def test_linked_part_with_an_unreadable_feature_keeps_its_shape(monkeypatch):
     assert written == [('host manager', 'Block')]
 
 
+def scan_mesh(name='Scan'):
+    """A mesh body of one triangle."""
+    drawn = NS(nodeCoordinates=[fakes.pt(0, 0, 0), fakes.pt(1, 0, 0), fakes.pt(0, 1, 0)], triangleNodeIndices=[0, 1, 2],
+               quadNodeIndices=[], polygonNodeIndices=[])
+    return NS(name=name, mesh=drawn, isLightBulbOn=True)
+
+
 def test_a_linked_part_left_without_steps_gets_its_finished_shape_and_look(monkeypatch):
     """The design's timeline can't be read, and a mesh beside the solid left no step to store it."""
     written = record_steps(monkeypatch)
@@ -2121,9 +2128,7 @@ def test_a_linked_part_left_without_steps_gets_its_finished_shape_and_look(monke
     overridden_in_assembly(host, leaf)
     # See-through, as Fusion shows it where the assembly places it.
     leaf.bRepBodies[0].createForAssemblyContext = lambda _: NS(appearance=None, faces=[], visibleOpacity=0.5)
-    mesh = dict(kind='base_mesh', name='Scan', id='mesh0', body_name='Scan', visible=True, suppressed=False,
-                obj_text='v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n')
-    monkeypatch.setattr(features, 'extract_meshes', lambda *_: [dict(mesh)])
+    leaf.meshBodies = [scan_mesh()]
 
     class Unloaded:
         @property
