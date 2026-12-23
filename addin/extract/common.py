@@ -144,6 +144,8 @@ class Context:
         self.base_edge_refs = {}
         # Exported base flange entries, in timeline order.
         self.sheet_bases = []
+        # The key of the part being read, for a step that changes several parts' bodies, else None.
+        self.own_part = None
         # Fusion feature name -> the names of the steps it was split into, or None when a
         # pattern can't name them.
         self.split_steps = {}

@@ -770,3 +770,110 @@ def test_a_box_cut_without_an_operation_starts_from_the_body_it_changed():
     assert volumes(part['timeline'][1]) == [('Body1', '64')]
     assert part['timeline'][-1]['operation'] == 'cut'
     assert part['timeline'][-1]['targets'] == ['Body1']
+
+
+# A step stands in one component but can change the bodies of others too. Each part gets its share.
+
+def two_parts(step, plate_after=3.9, arm_after=2.9, later=()):
+    """Plate (volume 4) and Arm (volume 3), each made by steps of its own, then `step`, which stands
+    in Arm and leaves them at the given volumes; None leaves a body as it was."""
+    holder = []
+    body = lambda part: holder[0].body(part, 'Body1')
+    made = own_box(volume=4)
+    other = fakes.box_sketch('sk2')
+    arm = Late('ExtrudeFeature', profile=fakes.profile_for(other), operation=3, hasTwoExtents=False,
+               bodies=lambda: [NS(name='Body1')], taperAngle=fakes.param(0),
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)))
+    changes = {(part, 'Body1'): volume for part, volume in (('Plate', plate_after), ('Arm', arm_after))
+               if volume is not None}
+    holder.append(Design(('Plate', 'Arm'), made + [
+        ('Sketch2', other, 'Arm', {}), ('Own2', arm, 'Arm', {('Arm', 'Body1'): 3}),
+        ('Step1', step(body), 'Arm', changes), *[make(body) for make in later]]))
+    return holder[0]
+
+
+def edge(body, part, x):
+    return obj('BRepEdge', body=body(part), pointOnEdge=pt(x, 0, 0))
+
+
+def rounding(kind, *picks):
+    """A fillet or chamfer with one edge set; `picks` are (component, x) of its edges."""
+    def make(body):
+        edges = lambda: [edge(body, part, x) for part, x in picks]
+        if kind == 'fillet':
+            return Late('FilletFeature', edgeSets=lambda: [obj(
+                'ConstantRadiusFilletEdgeSet', radius=fakes.param(.25), edges=edges(), isTangentChain=False)])
+        return Late('ChamferFeature', edgeSets=lambda: [obj(
+            'EqualDistanceChamferEdgeSet', distance=fakes.param(.25), edges=edges(), isTangentChain=False)])
+    return make
+
+
+def points(row):
+    edges = row['edge_sets'][0]['edges'] if row['kind'] == 'fillet' else row['edges']
+    return [(e['point'] if isinstance(e, dict) else e)[0] for e in edges]
+
+
+@pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
+def test_each_part_gets_its_own_edges_of_a_rounding(kind):
+    step = rounding(kind, ('Arm', 1), ('Plate', 2))
+    for document, x in (('Plate', 20), ('Arm', 10)):
+        part = exported(two_parts(step), document)
+        assert kinds(part) == ['sketch', 'extrude', kind]
+        assert points(part['timeline'][2]) == [x]
+
+
+def test_a_part_whose_edges_the_step_does_not_list_keeps_its_finished_shape_and_says_why():
+    design = two_parts(rounding('fillet', ('Arm', 1)))
+    part = exported(design)
+    assert kinds(part) == ['base_step']
+    assert volumes(part['timeline'][0]) == [('Body1', '3.9')]
+    assert any('Step1' in note and 'component Arm' in note for note in part['warnings'])
+    assert kinds(exported(design, 'Arm')) == ['sketch', 'extrude', 'fillet']
+
+
+def test_a_step_that_changes_one_part_stays_with_it():
+    design = two_parts(rounding('fillet', ('Arm', 1)), plate_after=None)
+    assert kinds(exported(design)) == ['sketch', 'extrude']
+    assert kinds(exported(design, 'Arm')) == ['sketch', 'extrude', 'fillet']
+
+
+def test_a_rounding_of_the_other_part_only_is_left_to_that_part():
+    design = two_parts(rounding('fillet', ('Plate', 2)), arm_after=None)
+    assert kinds(exported(design)) == ['sketch', 'extrude', 'fillet']
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch', 'extrude']
+    assert any('Step1' in note and 'exported with' in note for note in arm['warnings'])
+
+
+def through(body):
+    sketch = fakes.box_sketch('sk3')
+    sketch.name = 'Sketch3'
+    return cut(lambda: body('Arm'), lambda: body('Plate'), sketch=sketch)
+
+
+def test_a_cut_through_two_parts_cuts_each_in_its_own_part():
+    for document in ('Plate', 'Arm'):
+        part = exported(two_parts(through, 3.5, 2.5), document)
+        assert [row['kind'] for row in part['timeline'] if row['kind'] != 'sketch'] == ['extrude', 'extrude']
+        assert part['timeline'][-1]['operation'] == 'cut'
+        assert part['timeline'][-1]['targets'] == ['Body1']
+
+
+def test_a_cut_between_components_that_stand_apart_keeps_the_finished_shape():
+    design = two_parts(through, 3.5, 2.5)
+    apart = [1, 0, 0, 5, *CELLS[4:]]
+    design.root.occurrences[1].transform2 = NS(asArray=lambda: apart)
+    part = exported(design)
+    assert kinds(part) == ['base_step']
+    assert volumes(part['timeline'][0]) == [('Body1', '3.5')]
+    assert any('same place' in note and 'component Arm' in note for note in part['warnings'])
+
+
+def test_a_step_that_cannot_be_split_is_named_and_later_steps_stay():
+    shell = lambda body: Late('ShellFeature', inputEntities=lambda: [body('Arm')])
+    later = lambda body: ('Round2', rounding('fillet', ('Plate', 5))(body), 'Plate', {('Plate', 'Body1'): 3.4})
+    part = exported(two_parts(shell, later=[later]))
+    assert kinds(part) == ['base_step', 'fillet']
+    assert volumes(part['timeline'][0]) == [('Body1', '3.9')]
+    assert any('Step1' in note and "can't be split" in note and 'component Arm' in note
+               for note in part['warnings'])

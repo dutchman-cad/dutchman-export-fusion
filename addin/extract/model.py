@@ -233,6 +233,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 entity = native(tobj.entity)
             return entity
 
+        share = None if suppressed else starts.shared.get(id(tobj))
+        ctx.own_part = None
+
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
                 before = ftype not in _READ_AFTER
@@ -286,6 +289,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
                 ctx.named_bodies = starts.named_bodies(timeline)
+                if share is not None:
+                    ctx.own_part = starts.check_shared(share, tobj, ftype)
                 options = {}
                 if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
@@ -411,10 +416,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     ctx.split_patterns.add(name)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
-                entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
+                entry["reason"] = (f"{ftype}: no geometry-preserving timeline translation is available"
+                                   + starts.standing(share))
                 refuse(tobj, entry)
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
+            if isinstance(why, features.NothingHere) and share is not None and starts.key not in share.changed:
+                ctx.warn(f"Info: {name}: {why}; the step is exported with the parts it changes")
+                n -= 1
+                continue
             entry = _unsupported(tid, name, suppressed, ftype)
             # Most refusals already start with "<type> <name>: "; never repeat it.
             reason, lead = str(why), f"{ftype} {name}: "
@@ -423,7 +433,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 problem = _fusion_problem(tobj)
                 if problem:
                     reason += f"; {problem}. Repair it in Fusion and export again to keep this step"
-            entry["reason"] = reason if reason.startswith(lead) else lead + reason
+            entry["reason"] = (reason if reason.startswith(lead) else lead + reason) + starts.standing(share)
             refuse(tobj, entry)
             ctx.warn(f"{name}: {ftype} skipped: {reason}")
         except Exception as exc:  # one bad feature must not lose the rest
@@ -431,6 +441,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             problem = _fusion_problem(tobj)
             entry["reason"] = (f"{ftype}: {problem}. Repair it in Fusion and export again to keep this step" if problem
                                else f"{ftype}: Fusion could not provide the evaluated feature geometry")
+            entry["reason"] += starts.standing(share)
             refuse(tobj, entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}{_place(exc)}")
         if not suppressed:

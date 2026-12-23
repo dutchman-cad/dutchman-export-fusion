@@ -15,6 +15,29 @@ class Unsupported(Exception):
     pass
 
 
+class NothingHere(Unsupported):
+    """A step shared between components that selects nothing of this part."""
+
+
+def own_picks(picks, ctx):
+    """The selections on bodies of the part being read, for a step that changes several parts'
+    bodies. Each part gets the step with its own edges."""
+    part = getattr(ctx, "own_part", None)
+    if part is None:
+        return picks
+    found = []
+    for pick in picks:
+        if type_name(pick) not in ("BRepEdge", "BRepFace"):
+            raise Unsupported("it selects more than edges and faces, so it isn't known which of its "
+                              "edges are on this part")
+        owner = _owner_component(pick)
+        if owner is None:
+            raise Unsupported("an edge it selects doesn't say which component it is on")
+        if component_key(owner) == part:
+            found.append(pick)
+    return found
+
+
 class LostInput(Unsupported):
     """A selection that is empty where it should be readable. Fusion may say what became of it."""
 
@@ -1170,12 +1193,12 @@ def _seed_names(entities, ctx):
     return names
 
 
-def _fillet_set_edges(edge_set, feature, label):
+def _fillet_set_edges(edge_set, feature, label, ctx=None):
     """The edges one set rounds when it is made by itself, with its tangent chain."""
     chain = getattr(edge_set, "isTangentChain", None)
     if chain is None:
         chain = getattr(feature, "isTangentChain", None)
-    edges = items(getattr(edge_set, "edges", None) or getattr(edge_set, "entities", None))
+    edges = own_picks(items(getattr(edge_set, "edges", None) or getattr(edge_set, "entities", None)), ctx)
     if chain is False:
         return edges
     found = list(edges)
@@ -1204,7 +1227,7 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     steps, corners = [], []
     for number, (edge_set, fields) in enumerate(sets, 1):
         label = f"{type_name(edge_set)} {number}"
-        edges = _fillet_set_edges(edge_set, feature, label)
+        edges = _fillet_set_edges(edge_set, feature, label, ctx)
         if fields.get("fillet_type") == "variable" and len(edges) != 1:
             raise Unsupported(f"{label}: one oriented open edge required")
         ends = []
@@ -1296,7 +1319,7 @@ def _fillet_of_faces(feature, separate, suppressed, ctx):
         if chain is None:
             chain = getattr(feature, "isTangentChain", None)
         found = []
-        for pick in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
+        for pick in own_picks(items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx):
             found += [pick] if hasattr(pick, "pointOnEdge") else [
                 edge for face in _faces_picked(pick) for edge in items(getattr(face, "edges", None))]
         edges = []
@@ -1317,7 +1340,7 @@ def _fillet_of_faces(feature, separate, suppressed, ctx):
             if connected is None:
                 raise Unsupported("fillet of picked faces: the tangent chain of an edge can't be read")
             found += items(connected)
-        if not edges:
+        if not edges and not (found == [] and getattr(ctx, "own_part", None) is not None):
             raise Unsupported(f"fillet of picked faces: set {number} has no sharp edge of its own")
         sets.append({"radius_mm": radius, "edges": edges})
     return {"edge_sets": sets, "tangent_chain": False,
@@ -1413,6 +1436,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
         corners = items(_required(feature, "setbackVertices"))
+        if getattr(ctx, "own_part", None) is not None:
+            raise Unsupported("setback fillet: its corners can't be split between the parts")
         options.update(corner="g2", setbacks=[])
         for corner in corners:
             distances = [units.cm_to_mm(param_value(d)) for d in items(_required(corner, "distances"))]
@@ -1432,7 +1457,9 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if variable:
             if options:
                 raise Unsupported("VariableRadiusFilletEdgeSet: setback corner")
-            selected = items(getattr(es, "edges", None) or getattr(es, "entities", None))
+            selected = own_picks(items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx)
+            if not selected and getattr(ctx, "own_part", None) is not None:
+                continue  # the set is on another part
             if len(selected) != 1 or not getattr(selected[0], "startVertex", None):
                 raise Unsupported("VariableRadiusFilletEdgeSet: one oriented open edge required")
             if items(getattr(es, "midPositions", None)) or items(getattr(es, "midRadii", None)):
@@ -1444,7 +1471,11 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
-        for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None)):
+        picks = items(getattr(es, "edges", None) or getattr(es, "entities", None))
+        picked = own_picks(picks, ctx)
+        if picks and not picked:
+            continue  # the set is on another part
+        for edge in picked:
             if hasattr(edge, "pointOnEdge"):
                 edges.append({"point": units.point3_mm(edge.pointOnEdge)})
             elif variable or options or bool(getattr(es, "isChordLength", False)):
@@ -1465,6 +1496,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         sets.append({"radius_mm": units.cm_to_mm(param_value(es.startRadius if variable else es.radius)), "edges": edges})
         separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
     if not sets:
+        if getattr(ctx, "own_part", None) is not None and items(feature.edgeSets):
+            raise NothingHere("it rounds no edge of this part")
         raise Unsupported("a fillet with no edge sets")
     entry = {"id": tid, "name": name, "kind": "fillet", "suppressed": suppressed}
     if picked_faces:
@@ -2361,8 +2394,8 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
         distance = param_value(getattr(edge_set, "distance", None))
         if distance is None or not distance > 0:
             raise Unsupported(f"{label}: chamfer distance must be positive")
-        edges = _chamfer_set_edges(edge_set, label)
-        chain = _fillet_set_edges(edge_set, feature, label)
+        edges = _chamfer_set_edges(edge_set, label, ctx)
+        chain = _fillet_set_edges(edge_set, feature, label, ctx)
         if len(chain) != len(edges):
             raise Unsupported(f"{label}: its tangent chain has edges that the set doesn't list, "
                               "so the sets can't be made one by one")
@@ -2388,8 +2421,8 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
     return _split_steps(entry, steps, ctx)
 
 
-def _chamfer_set_edges(edge_set, label):
-    edges = items(getattr(edge_set, "edges", None))
+def _chamfer_set_edges(edge_set, label, ctx=None):
+    edges = own_picks(items(getattr(edge_set, "edges", None)), ctx)
     if not edges:
         raise Unsupported(f"{label} requires explicit edge selections; Fusion gave none")
     edges = _chamfer_face_edges(edge_set, edges)
@@ -2403,13 +2436,17 @@ def _chamfer_set_edges(edge_set, label):
 
 def extract_chamfer(feature, tid, name, suppressed, ctx):
     sets = items(getattr(feature, "edgeSets", None))
+    if sets and getattr(ctx, "own_part", None) is not None:
+        sets = [es for es in sets if own_picks(items(getattr(es, "edges", None)), ctx)]
+        if not sets:
+            raise NothingHere("it cuts no edge of this part")
     if len(sets) > 1 and all(type_name(es) == "EqualDistanceChamferEdgeSet" for es in sets):
         return _split_chamfer_sets(feature, sets,
                                    {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)
     if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
         raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one edge set, or several equal-distance sets; asymmetric reference-face ordering is unsupported")
     edge_set = sets[0]
-    edges = _chamfer_set_edges(edge_set, "chamfer")
+    edges = _chamfer_set_edges(edge_set, "chamfer", ctx)
     options = {}
     kind = type_name(edge_set)
     if kind != "EqualDistanceChamferEdgeSet":
