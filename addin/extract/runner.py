@@ -597,8 +597,14 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         # thread's area moved 1.6e-6) the first time the timeline rolls after opening, and the
         # export rolls it. Without this the guard called an unchanged design changed.
         recompute(design)
+        # That roll also undoes a move that was never captured, and puts joints to rest. The
+        # positions are read next, so put back what was on screen first.
+        unmoved = sorted(set(restore_joint_poses(poses) + restore_placements(places)))
         before = (marker,) + design_state(design)[1:]
         model = extractor(app, design, later=later) if open_linked else extractor(app, design)
+        if unmoved:
+            model["warnings"].append(f"Fusion moved these back when it recomputed, and they couldn't be "
+                                     f"put back: {', '.join(unmoved)}. Check where they stand.")
     except BaseException as exc:
         error = exc
     finally:
