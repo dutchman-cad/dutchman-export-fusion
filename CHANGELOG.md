@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Measure the center of mass on a mesh of the body when Fusion states one that can't be right: outside the body's box, or at the origin where the body isn't. A right body was then reported as different, or came over as finished shape. A note names the body, also when the mesh couldn't confirm the center.
 - Read the bodies before a fillet or chamfer on smooth edges from before that step. A stored start shape could already hold the step.
 - Name the parts and joints that an export left in another place when it also stopped with an error. They were only named when the export went through.
 - Store a body where a Move step of another component, or of the whole design, moved it to. The step was left out with a note that it does nothing, and the body arrived in its old place.
