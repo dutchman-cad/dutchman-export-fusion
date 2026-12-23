@@ -9,28 +9,27 @@ CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoin
 IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
-class MirroredPlacement(ValueError):
-    """An occurrence transform that reflects its component."""
-
-
 def matrix_mm(matrix):
     values = [float(v) for v in matrix.asArray()]
     if len(values) != 16 or not all(math.isfinite(v) for v in values):
         raise ValueError("occurrence transform is not a finite 4x4 matrix")
     if any(abs(values[i] - v) > 1e-9 for i, v in zip((12, 13, 14, 15), (0, 0, 0, 1))):
         raise ValueError("occurrence transform is not affine row-major")
-    # SolidCraft placements must be rigid, not scaled or reflected.
+    # Scale is refused. A reflection is kept: the converter places a mirrored part for it.
     for i in range(3):
         for j in range(3):
             dot = sum(values[k*4+i] * values[k*4+j] for k in range(3))
             if abs(dot - (1 if i == j else 0)) > 1e-7:
                 raise ValueError("occurrence transform is not rigid")
-    a, b, c, _, d, e, f, _, g, h, i = values[:11]
-    if abs(a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g)-1) > 1e-7:
-        raise MirroredPlacement("occurrence transform is reflected")
     for i in (3, 7, 11):
         values[i] *= 10
     return values[:12]
+
+
+def reflected(matrix):
+    """Whether a rigid row-major 3x4 placement shows the mirror image."""
+    a, b, c, _, d, e, f, _, g, h, i = matrix[:11]
+    return a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g) < 0
 
 
 def compose(parent, child):
@@ -349,6 +348,9 @@ def extract_assembly(app, design):
                 if real and any(abs(p - q) > 1e-6 for p, q in zip(real, stands[here][0])):
                     row['matrix_mm'] = compose(inverse(world), real)
                     stands[here] = (real, child)
+                if reflected(row['matrix_mm']):
+                    # The part comes over, but the frames of a joint on it aren't confirmed.
+                    refusal = refusal or 'mirrored placement'
                 nested = contents(child, ancestry | {key}, True, here, stands[here][0])
                 has_part = bool(owned.get(component_key(child))) or bool(items(getattr(child, 'bRepBodies', None))) or bool(items(getattr(child, 'meshBodies', None)))
                 if nested:
@@ -365,8 +367,7 @@ def extract_assembly(app, design):
             except Exception as exc:
                 rows.remove(row)
                 refusals.append(f"{component.name}/Occurrence {occurrence.name}: {exc}; left native")
-                refusal = ('mirrored placement' if isinstance(exc, MirroredPlacement)
-                           else f'placement was not exported ({exc})')
+                refusal = f'placement was not exported ({exc})'
                 del placements[mark:]
                 try:
                     unplaced(occurrence.component, here, ancestry | {key})

@@ -1554,9 +1554,125 @@ fn assembly_volume(assembly: &Value, items: &[Value], depth: usize) -> Result<f6
     Ok(total)
 }
 
+/// The determinant of a placement's rotation: negative when it shows the mirror image.
+fn handedness(m: &[f64; 12]) -> f64 {
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8])
+}
+
+/// The key of the script's component for a placed part. A mirrored placement can't be moved
+/// there, so it places a second component that holds the mirror image.
+fn part_key(leaf: &Value) -> Option<String> {
+    let doc = leaf["document"].as_str()?;
+    Some(if leaf["mirrored"] == true {
+        format!("{doc}\0mirrored")
+    } else {
+        doc.to_string()
+    })
+}
+
+/// Whether every body the part's steps end with has a name, so that all of them can be
+/// mirrored in SolidCraft and none is left as it was.
+fn steps_can_be_mirrored(emitted: &Emitted) -> bool {
+    let mut names = HashSet::new();
+    emitted.sidecars.is_empty()
+        && emitted.all_bodies_named
+        && !emitted.named_bodies.is_empty()
+        && emitted.named_bodies.iter().all(|name| names.insert(name))
+        && emitted
+            .warnings
+            .iter()
+            .all(|note| note.starts_with("Info:"))
+        && !arr_of(&emitted.script, "commands").iter().any(|command| {
+            command["command"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("surface."))
+        })
+}
+
+/// The script for a part that is placed mirrored, and the names of the bodies to mirror at its
+/// end. The steps are kept when they name every body; else the stored shape is mirrored.
+fn mirrorable(
+    model: &Value,
+    emitted: Emitted,
+    kept: Option<Kept>,
+) -> Result<(Emitted, Option<Kept>, Vec<String>), String> {
+    let has_mesh = |emitted: &Emitted| emitted.sidecars.iter().any(|s| s.path.ends_with(".obj"));
+    let pieces = |emitted: &Emitted| -> Vec<String> {
+        emitted
+            .sidecars
+            .iter()
+            .flat_map(|sidecar| sidecar.pieces.iter().cloned())
+            .collect()
+    };
+    if has_mesh(&emitted) {
+        return Err("it has a mesh body, which can't be mirrored".into());
+    }
+    // Stored geometry names every body it brings.
+    let stored_only = arr_of(model, "timeline").iter().all(|item| {
+        matches!(
+            str_of(item, "kind"),
+            Some("base_step" | "empty_base" | "base_wire")
+        )
+    });
+    if kept.is_some() || stored_only {
+        let bodies = pieces(&emitted);
+        return Ok((emitted, kept, bodies));
+    }
+    if steps_can_be_mirrored(&emitted) {
+        let bodies = emitted.named_bodies.clone();
+        return Ok((emitted, kept, bodies));
+    }
+    let makes_bodies = !emitted.sidecars.is_empty()
+        || arr_of(&emitted.script, "commands")
+            .iter()
+            .any(is_body_feature);
+    if !makes_bodies && arr_of(model, "bodies").is_empty() {
+        return Ok((emitted, kept, Vec::new()));
+    }
+    let (stored, kept) = stored_part(model, "its steps can't be mirrored safely")
+        .map_err(|why| format!("its steps can't be mirrored safely, and {why}"))?;
+    if has_mesh(&stored) {
+        return Err("it has a mesh body, which can't be mirrored".into());
+    }
+    let bodies = pieces(&stored);
+    Ok((stored, Some(kept), bodies))
+}
+
+/// The commands that turn `bodies` of the active component into their mirror image, under the
+/// same names. The plane is the part's own YZ plane, which the placement allows for.
+fn mirror_commands(bodies: &[String]) -> Vec<Value> {
+    if bodies.is_empty() {
+        return Vec::new();
+    }
+    let images: Vec<String> = bodies
+        .iter()
+        .map(|body| format!("{body} mirrored"))
+        .collect();
+    let mut commands = vec![
+        cmd(
+            "solid.mirror",
+            json!({"bodies":bodies,"plane":"YZ","combine":false,"body_names":images}),
+        ),
+        cmd("solid.remove", json!({"bodies":bodies})),
+    ];
+    commands.extend(
+        images
+            .iter()
+            .zip(bodies)
+            .map(|(image, body)| cmd("body.rename", json!({"body":image,"name":body}))),
+    );
+    commands
+}
+
 /// A name for a part in the assembly's tree: the part's own name, made unique.
 /// SolidCraft finds components by name, and `root` is the design itself.
-fn component_name(document: &str, occurrence: &str, used: &mut HashSet<String>) -> String {
+fn component_name(
+    document: &str,
+    occurrence: &str,
+    suffix: &str,
+    used: &mut HashSet<String>,
+) -> String {
     let file = document.trim();
     let stem = match file.rsplit_once('.') {
         Some((stem, end)) if end.eq_ignore_ascii_case("ipt") => stem.trim(),
@@ -1568,7 +1684,8 @@ fn component_name(document: &str, occurrence: &str, used: &mut HashSet<String>) 
         stem
     };
     let base = if base.is_empty() { "Part" } else { base };
-    let mut name = base.to_string();
+    let base = format!("{base}{suffix}");
+    let mut name = base.clone();
     let mut number = 1;
     while name.eq_ignore_ascii_case("root") || !used.insert(name.to_lowercase()) {
         number += 1;
@@ -1730,7 +1847,17 @@ fn flatten_placements_recover(
             if item["document"].as_str().is_some() {
                 let mut leaf = item.clone();
                 leaf["name"] = json!(name);
-                leaf["matrix_mm"] = json!(world);
+                // A reflected placement is a mirror of the part's own X axis, which the
+                // mirrored part holds, followed by a rigid placement. Two cancel out.
+                let mut rigid = world;
+                let mirrored = handedness(&world) < 0.0;
+                if mirrored {
+                    for row in 0..3 {
+                        rigid[row * 4] = -rigid[row * 4] + 0.0;
+                    }
+                }
+                leaf["mirrored"] = json!(mirrored);
+                leaf["matrix_mm"] = json!(rigid);
                 // Propagate ancestor visibility through every nesting level, including
                 // visible children of a hidden assembly occurrence.
                 leaf["visible"] = json!(shown);
@@ -1814,14 +1941,17 @@ fn name_body_features(commands: &mut [Value], suffix: &str) -> Vec<String> {
     features
 }
 
-/// The documents with a placement that shows in the design.
+/// The parts, by [`part_key`], with a placement that shows in the design.
 fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
     leaves
         .iter()
         .filter(|leaf| leaf["visible"].as_bool() != Some(false))
-        .filter_map(|leaf| leaf["document"].as_str())
-        .filter(|doc| !documents.get(doc).is_some_and(all_hidden))
-        .map(str::to_string)
+        .filter(|leaf| {
+            leaf["document"]
+                .as_str()
+                .is_some_and(|doc| !documents.get(doc).is_some_and(all_hidden))
+        })
+        .filter_map(part_key)
         .collect()
 }
 
@@ -1841,8 +1971,10 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         /// Documents to write as their stored shape, each with the reason.
         forced: &'a BTreeMap<String, String>,
         stored: Vec<StoredPart>,
+        /// Documents with a placement that isn't mirrored.
+        upright: HashSet<String>,
         definitions: HashMap<String, String>,
-        /// Per document: the definition's id and the part's body names, for
+        /// Per [`part_key`]: the definition's id and the part's body names, for
         /// naming bodies in each placement.
         parts: HashMap<String, PartBodies>,
         parameters: HashMap<String, Value>,
@@ -1852,9 +1984,9 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         sidecars: Vec<Sidecar>,
         infos: Vec<String>,
         next: u64,
-        /// Documents with a visible placement.
+        /// Parts, by [`part_key`], with a visible placement.
         shown: HashSet<String>,
-        /// Documents to hide by their features.
+        /// Parts to hide by their features.
         hidden_parts: BTreeSet<String>,
         /// Commands that hide bodies. They run after every placement, because a
         /// copy takes over what is hidden in the part it copies.
@@ -1871,8 +2003,8 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         /// by its name, or by the feature that made it. A feature name covers every
         /// placement of the part, so it only serves a part with no visible placement;
         /// stored geometry is hidden by the recorded occurrence path.
-        fn hide(&mut self, _name: &str, doc: &str, occurrence: &str, visible: bool) {
-            let Some(part) = self.parts.get(doc) else {
+        fn hide(&mut self, key: &str, doc: &str, occurrence: &str, visible: bool) {
+            let Some(part) = self.parts.get(key) else {
                 return;
             };
             let visible = visible && !self.documents.get(doc).is_some_and(all_hidden);
@@ -1880,7 +2012,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
             if !visible && !part.all_named {
                 if !part.features.is_empty() {
                     // Once for the part, after its last placement.
-                    self.hidden_parts.insert(doc.into());
+                    self.hidden_parts.insert(key.into());
                     return;
                 }
                 // The placement is recorded in occurrence_visibility even when
@@ -1945,18 +2077,21 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                     .and_then(|doc| documents.get(doc))
                     .and_then(|source| source["source"]["document"].as_str())
                     .unwrap_or("");
-                let known = item["document"]
-                    .as_str()
-                    .is_some_and(|doc| self.definitions.contains_key(doc));
+                let key = part_key(item);
+                let mirrored = item["mirrored"] == true;
+                let known = key
+                    .as_ref()
+                    .is_some_and(|key| self.definitions.contains_key(key));
                 let component = if known {
                     String::new()
                 } else {
-                    component_name(document, name, &mut self.used)
+                    let suffix = if mirrored { " (mirrored)" } else { "" };
+                    component_name(document, name, suffix, &mut self.used)
                 };
                 let mut occurrence = format!("{component}:1");
-                if let Some(doc) = item["document"].as_str() {
-                    if let Some(first) = self.definitions.get(doc) {
-                        let count = self.copies.entry(doc.into()).or_insert(1);
+                if let (Some(doc), Some(key)) = (item["document"].as_str(), key.as_deref()) {
+                    if let Some(first) = self.definitions.get(key) {
+                        let count = self.copies.entry(key.into()).or_insert(1);
                         *count += 1;
                         occurrence = format!("{first}:{count}");
                         self.commands.push(cmd(
@@ -2010,11 +2145,23 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                                 }
                             }
                         };
-                        if let Some(kept) = &kept {
-                            self.stored.push(StoredPart {
-                                key: doc.into(),
-                                reason: kept.reason.clone(),
-                            });
+                        let (emitted, kept, mirror) = if mirrored {
+                            mirrorable(source, emitted, kept)
+                                .map_err(|why| format!("mirrored placement: {why}"))?
+                        } else {
+                            (emitted, kept, Vec::new())
+                        };
+                        // A stored mirror image says nothing about the steps of the part itself.
+                        if let Some(kept) = kept
+                            .as_ref()
+                            .filter(|_| !mirrored || !self.upright.contains(doc))
+                        {
+                            if !self.stored.iter().any(|part| part.key == doc) {
+                                self.stored.push(StoredPart {
+                                    key: doc.into(),
+                                    reason: kept.reason.clone(),
+                                });
+                            }
                         }
                         for note in &emitted.warnings {
                             if note.starts_with("Info:") {
@@ -2034,11 +2181,6 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                         ));
                         let source_commands = arr_of(&emitted.script, "commands");
                         let mut commands = qualify_commands(source_commands, id, &component);
-                        let features = if self.shown.contains(doc) || emitted.all_bodies_named {
-                            Vec::new()
-                        } else {
-                            name_body_features(&mut commands, &format!(" ({component})"))
-                        };
                         // Bodies are hidden by the names the commands gave them.
                         let qualified = |body: &String| {
                             let shares_parameter = source_commands.iter().any(|command| {
@@ -2050,6 +2192,13 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                             } else {
                                 format!("{body} ({component})")
                             }
+                        };
+                        let bodies: Vec<String> = mirror.iter().map(qualified).collect();
+                        commands.extend(mirror_commands(&bodies));
+                        let features = if self.shown.contains(key) || emitted.all_bodies_named {
+                            Vec::new()
+                        } else {
+                            name_body_features(&mut commands, &format!(" ({component})"))
                         };
                         // Imported solids take their names from STEP, rather than a
                         // command parameter. Match the qualified references without
@@ -2133,9 +2282,14 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                             }
                             self.commands.push(command.clone());
                         }
-                        self.definitions.insert(doc.into(), component.clone());
+                        if mirrored {
+                            self.infos.push(format!(
+                                "{name}: mirrored placement; placed as the mirrored part {component}"
+                            ));
+                        }
+                        self.definitions.insert(key.into(), component.clone());
                         self.parts.insert(
-                            doc.into(),
+                            key.into(),
                             PartBodies {
                                 named: emitted.named_bodies.iter().map(qualified).collect(),
                                 hidden: emitted.hidden_bodies.iter().map(qualified).collect(),
@@ -2175,7 +2329,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                             self.documents.get(doc).is_some_and(all_hidden)
                                 && self
                                     .parts
-                                    .get(doc)
+                                    .get(key.as_deref().unwrap_or(doc))
                                     .is_some_and(|part| !part.all_named && part.features.is_empty())
                         });
                 // The placement command returns the actual occurrence id.
@@ -2186,11 +2340,11 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                 if !visible || hidden_stored_part {
                     self.hidden_placements.extend(placement);
                 }
-                if let Some(doc) = item["document"].as_str() {
+                if let (Some(doc), Some(key)) = (item["document"].as_str(), key.as_deref()) {
                     let start = self.hides.len();
-                    self.hide(name, doc, &occurrence, visible);
+                    self.hide(key, doc, &occurrence, visible);
                     if visible && self.hides.len() > start {
-                        let part = &self.parts[doc];
+                        let part = &self.parts[key];
                         let bodies = if self.documents.get(doc).is_some_and(all_hidden) {
                             &part.named
                         } else {
@@ -2240,6 +2394,11 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         documents: &assembly["documents"],
         forced,
         stored: Vec::new(),
+        upright: leaves
+            .iter()
+            .filter(|leaf| leaf["mirrored"] != true)
+            .filter_map(|leaf| leaf["document"].as_str().map(str::to_string))
+            .collect(),
         definitions: HashMap::new(),
         parts: HashMap::new(),
         parameters: HashMap::new(),
@@ -2274,15 +2433,14 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
     }
     let fallback_start = builder.commands.len();
     builder.commands.append(&mut builder.hides);
-    for doc in &builder.hidden_parts {
-        if let Some(part) = builder.parts.get(doc) {
+    for key in &builder.hidden_parts {
+        if let Some(part) = builder.parts.get(key) {
             let hide = cmd(
                 "browser.visibility",
                 json!({"features": part.features, "visible": false}),
             );
             if leaves.iter().any(|leaf| {
-                leaf["document"].as_str() == Some(doc.as_str())
-                    && leaf["visible"].as_bool() == Some(true)
+                part_key(leaf).as_ref() == Some(key) && leaf["visible"].as_bool() == Some(true)
             }) {
                 builder.body_hides.push(hide.clone());
             }

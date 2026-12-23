@@ -1026,6 +1026,144 @@ fn assembly_instances_matches_golden() {
     check("assembly_instances");
 }
 
+/// The assembly of instances with these two placements of its one part.
+fn mirrored_instances(first: [i32; 12], second: [i32; 12]) -> Value {
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    model["assembly"]["documents"]["block"]["timeline"][1]["body_name"] = json!("Body1");
+    model["assembly"]["occurrences"][0]["matrix_mm"] = json!(first);
+    model["assembly"]["occurrences"][1]["matrix_mm"] = json!(second);
+    model
+}
+
+fn commands_named(script: &Value, id: &str) -> Vec<Value> {
+    script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|command| command["command"] == id)
+        .map(|command| normalize_numbers(&command["params"]))
+        .collect()
+}
+
+const UPRIGHT: [i32; 12] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+const MIRRORED: [i32; 12] = [-1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 0];
+
+#[test]
+fn a_mirrored_placement_places_a_mirrored_part_that_keeps_its_steps() {
+    let emitted = emit(&mirrored_instances(UPRIGHT, MIRRORED)).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let script = &emitted.script;
+    let components = commands_named(script, "component.create");
+    assert_eq!(components[0]["name"], "box");
+    assert_eq!(components[1]["name"], "box (mirrored)");
+    assert_eq!(commands_named(script, "solid.extrude").len(), 2);
+    assert_eq!(
+        commands_named(script, "solid.mirror"),
+        [
+            json!({"bodies":["Body1 (box (mirrored))"], "plane":"YZ", "combine":false,
+            "body_names":["Body1 (box (mirrored)) mirrored"]})
+        ]
+    );
+    assert_eq!(
+        commands_named(script, "solid.remove"),
+        [json!({"bodies":["Body1 (box (mirrored))"]})]
+    );
+    assert_eq!(
+        commands_named(script, "body.rename"),
+        [json!({"body":"Body1 (box (mirrored)) mirrored", "name":"Body1 (box (mirrored))"})]
+    );
+    // The reflection is in the part, so the placement that is left is rigid.
+    let moves = commands_named(script, "occurrence.move");
+    assert_eq!(moves[1]["occurrence"], "box (mirrored):1");
+    assert_eq!(
+        moves[1]["to_matrix"],
+        normalize_numbers(&json!([1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 0]))
+    );
+}
+
+#[test]
+fn mirrored_placements_share_one_mirrored_part() {
+    let turned = [0, 1, 0, 40, 1, 0, 0, 0, 0, 0, 1, 0];
+    let mut model = mirrored_instances(MIRRORED, turned);
+    model["assembly"]["occurrences"][1]["visible"] = json!(false);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let script = &emitted.script;
+    assert_eq!(commands_named(script, "component.create").len(), 1);
+    assert_eq!(commands_named(script, "occurrence.copy").len(), 1);
+    assert_eq!(commands_named(script, "solid.mirror").len(), 1);
+    assert_eq!(
+        commands_named(script, "occurrence.move")[1]["to_matrix"],
+        normalize_numbers(&json!([0, 1, 0, 40, -1, 0, 0, 0, 0, 0, 1, 0]))
+    );
+    assert_eq!(
+        commands_named(script, "browser.visibility"),
+        [normalize_numbers(
+            &json!({"items":["Body1 (box (mirrored)) (box (mirrored):2)"], "visible":false})
+        )]
+    );
+}
+
+#[test]
+fn two_reflections_down_a_subassembly_cancel() {
+    let mut model = mirrored_instances(UPRIGHT, UPRIGHT);
+    let mut child = model["assembly"]["occurrences"][1].clone();
+    child["matrix_mm"] = json!(MIRRORED);
+    let mut upright = child.clone();
+    upright["name"] = json!("plain");
+    upright["matrix_mm"] = json!(UPRIGHT);
+    model["assembly"]["occurrences"] = json!([{"name":"Sub", "suppressed":false, "visible":true,
+        "grounded":false, "matrix_mm":MIRRORED, "children":[child, upright]}]);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let script = &emitted.script;
+    let components = commands_named(script, "component.create");
+    assert_eq!(components[0]["name"], "box");
+    assert_eq!(components[1]["name"], "box (mirrored)");
+    assert_eq!(commands_named(script, "solid.mirror").len(), 1);
+}
+
+#[test]
+fn a_mirrored_part_with_an_unnamed_body_mirrors_its_stored_shape() {
+    let stored = read(repo_root().join("tests/models/base_step.json"))["timeline"][0].clone();
+    let mut model = mirrored_instances(UPRIGHT, MIRRORED);
+    let part = &mut model["assembly"]["documents"]["block"];
+    part["bodies"][0]["name"] = json!("Unnamed");
+    part["stored"] = stored.clone();
+    let emitted = emit(&model).unwrap();
+    let script = &emitted.script;
+    // The part that isn't mirrored keeps its steps, and isn't counted as stored.
+    assert_eq!(commands_named(script, "solid.extrude").len(), 1);
+    assert!(emitted.stored.is_empty());
+    assert_eq!(commands_named(script, "file.insert_step").len(), 1);
+    let name = stored["step_bodies"][0]["name"].as_str().unwrap();
+    assert_eq!(
+        commands_named(script, "solid.mirror")[0]["bodies"],
+        json!([format!("{name} (box (mirrored))")])
+    );
+    assert!(
+        emitted
+            .warnings
+            .join("\n")
+            .contains("can't be mirrored safely"),
+        "{:?}",
+        emitted.warnings
+    );
+    // Without a stored shape the placement is left out by name.
+    model["assembly"]["documents"]["block"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stored");
+    let emitted = emit(&model).unwrap();
+    assert!(commands_named(&emitted.script, "solid.mirror").is_empty());
+    assert_eq!(commands_named(&emitted.script, "component.create").len(), 1);
+    let warnings = emitted.warnings.join("\n");
+    assert!(
+        warnings.contains("block2") && warnings.contains("mirrored placement"),
+        "{warnings}"
+    );
+}
+
 #[test]
 fn assembly_relationship_refuses_by_name() {
     let model = json!({"schema":"dutchman-export.model/1", "assembly":{

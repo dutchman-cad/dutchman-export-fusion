@@ -9,6 +9,24 @@ at the end of their own timeline; the exporter never changes an external marker.
 When an external timeline is unavailable the export keeps its bodies. A message
 names the component: open that design once and export again.
 
+## Mirrored placements
+
+An occurrence can show the mirror image of its component. SolidCraft moves parts without
+reflecting them, so the converter writes a second component, named with `(mirrored)`, and
+places that one with the rigid part of the transform. All mirrored placements of one
+component share it. Two reflections down a subassembly cancel, and the part is then
+placed as it is.
+
+The mirrored component has the steps of the part, followed by a mirror of all its bodies
+in its own YZ plane, the removal of the originals, and renames back to their names.
+The steps are kept only when they name every body of the part and nothing was skipped.
+Otherwise the stored shape is mirrored, with a warning. A part with a mesh body, or with
+neither usable steps nor a stored shape, is left out of its mirrored placements by name.
+
+Sketches in the mirrored component aren't mirrored. An edit to one of its steps changes
+the shape that is then mirrored, and doesn't change the component that isn't mirrored.
+Joints on a mirrored placement are skipped.
+
 ## Joints inside a component
 
 The model lists joints for the top design only, with each side naming one placed part
