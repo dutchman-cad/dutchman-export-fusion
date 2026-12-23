@@ -82,7 +82,7 @@ class ComponentTimeline:
 def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
-    from .linked import References, Unusable, identity, made_above, read_linked
+    from .linked import References, Unusable, identity, made_above, read_linked, steps_above
     from .shared_steps import share_steps
     from .bodies import apply_looks, placed_looks, uneven_note
     from .sketch import hidden_sketches
@@ -204,7 +204,7 @@ def extract_assembly(app, design, later=None):
             unreadable.add(component_key(component))
         return design, timeline, True
 
-    def part_proxy(source, source_timeline, entries, component, given=None, shared=None):
+    def part_proxy(source, source_timeline, entries, component, given=None, shared=None, above=None):
         """The design as one component's part is read from it."""
         proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, entries),
                                 allComponents=[component],
@@ -213,6 +213,7 @@ def extract_assembly(app, design, later=None):
                                 allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
         proxy.given = given or {}
         proxy.shared = shared or {}
+        proxy.above = above
         proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
         return proxy
 
@@ -273,6 +274,19 @@ def extract_assembly(app, design, later=None):
         if uneven:
             part['warnings'].append(uneven_note(component.name, uneven))
 
+    took = set()  # components whose steps went to a component under them, which now holds their bodies
+
+    def moved_in(component, key):
+        """(the steps the component takes from the one above it, as a Taken, or None; why it can't)"""
+        if not items(getattr(component, 'bRepBodies', None)):
+            return None, None
+        try:
+            return steps_above(design, ComponentTimeline(timeline, entries), owned, given, component), None
+        except Unusable as why:
+            return None, str(why)
+        except Exception as exc:
+            return None, f'the steps of the component above it could not be read: {exc}'
+
     def definition(component):
         key = component_key(component)
         if key in definitions:
@@ -281,11 +295,25 @@ def extract_assembly(app, design, later=None):
         definitions[key] = did
         source, source_timeline, read_only = source_design(component)
         documented[(key[0][1], str(getattr(component, 'id', None)))] = did
-        proxy = part_proxy(source, source_timeline, owned.get(key, []), component, given,
-                           None if read_only else shared)
-        proxy.placements = placements_of
+        def read_part(steps, above=None):
+            proxy = part_proxy(source, source_timeline, steps, component, given,
+                               None if read_only else shared, above)
+            proxy.placements = placements_of
+            return _extract_part(app, proxy, read_only=read_only, host=design)
+
+        # A body made in one component and moved into one under it keeps its steps there.
+        taken, not_taken = None, None
+        if source is design and not read_only and not is_direct(design):
+            taken, not_taken = moved_in(component, key)
         try:
-            documents[did] = _extract_part(app, proxy, read_only=read_only, host=design)
+            if taken:
+                part = read_part(taken.entries, taken.above)
+                not_taken = taken.finish(part)
+                if not not_taken:
+                    took.add(component_key(taken.above))
+            if not taken or not_taken:
+                part = read_part(owned.get(key, []))
+            documents[did] = part
         except Exception as exc:
             from .common import Context
             from .features import extract_base
@@ -322,6 +350,8 @@ def extract_assembly(app, design, later=None):
             except Exception as exc:
                 part['warnings'].append(f'{component.name}: no feature of its own makes its bodies, and their shape could not be exported: {exc}; it is left empty')
         part['source']['document'] = str(component.name)
+        if not_taken:
+            part['warnings'].append(f'Info: {component.name}: {not_taken}')
         if read_only:
             steps = part['timeline']
             stored = bool(steps) and all(item.get('kind') == 'base_step' for item in steps)
@@ -774,6 +804,12 @@ def extract_assembly(app, design, later=None):
     if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)) or items(getattr(root, 'meshBodies', None)):
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
+    # A component whose bodies were moved into another one has no shape of its own, so what was
+    # said about its steps has no use once that part has them.
+    for key in took:
+        above = documents.get(definitions.get(key))
+        if above:
+            above['warnings'][:] = [note for note in above['warnings'] if note.startswith('Info:')]
     note_stored_cost(warnings, stored_costs)
     model = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
                  document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
@@ -797,13 +833,18 @@ def extract_assembly(app, design, later=None):
         marked.count = marker
 
         def read(component):
-            entries, above = linked_owned.get(component_key(component), []), None
-            if not entries:
-                found = made_above(source, marked, linked_owned, component)
-                if found:
-                    above, entries = found
+            entries = linked_owned.get(component_key(component), [])
+            taken = steps_above(source, marked, linked_owned, linked_given, component)
+            if taken:
+                entries = taken.entries
+            elif not entries:
+                made_above(source, marked, linked_owned, component)  # says why there are none
+            above = taken.above if taken else None
             part = _extract_part(app, part_proxy(source, tl, entries, component, linked_given,
-                                                 linked_shared))
+                                                 linked_shared, above))
+            why = taken.finish(part) if taken else None
+            if why:
+                raise Unusable(why)
             if tl.count > marker:
                 part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             return part, above

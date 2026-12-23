@@ -3803,6 +3803,19 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         Value::Object(params),
                     ));
                 }
+                // A body that the design renamed when it moved it to another component.
+                "rename_body" => {
+                    let body = need_str(item, "body", name)?;
+                    let made = need_str(item, "body_name", name)?;
+                    if !named_bodies.contains(body) || named_bodies.contains(made) {
+                        return Err(format!(
+                            "{name}: body {body:?} can't be renamed to {made:?}"
+                        ));
+                    }
+                    named_bodies.remove(body);
+                    named_bodies.insert(made.to_string());
+                    commands.push(cmd("body.rename", json!({"body": body, "name": made})));
+                }
                 "base_wire" => {
                     for sketch in arr_of(item, "sketches") {
                         emit_sketch(sketch, &mut commands)?;
@@ -4965,6 +4978,20 @@ mod body_name_tests {
         assert!(!script.contains("solid.remove"), "{script}");
         let warnings = emitted.warnings.join("\n");
         assert!(warnings.contains("\"Body2\" was not named"), "{warnings}");
+    }
+
+    #[test]
+    fn a_renamed_body_is_known_by_its_new_name_only() {
+        let mut model = split_then_remove("Body1");
+        let timeline = model["timeline"].as_array_mut().expect("timeline");
+        let split = timeline.len() - 2;
+        timeline[split] = json!({"kind": "rename_body", "name": "Name Lid", "body": "Body1",
+            "body_name": "Lid"});
+        let emitted = emit(&model).expect("partial emission");
+        let script = emitted.script.to_string();
+        assert!(script.contains("body.rename"), "{script}");
+        assert!(!script.contains("solid.remove"), "{script}");
+        assert_eq!(emitted.warnings.len(), 1, "{:?}", emitted.warnings);
     }
 
     #[test]

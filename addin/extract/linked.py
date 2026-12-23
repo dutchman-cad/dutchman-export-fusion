@@ -6,9 +6,9 @@ read. Opened as a document of its own it reads like any other design.
 
 import sys
 
-from .assembly import IDENTITY, matrix_mm
 from .bodies import _properties
 from .common import component_key, is_direct, items
+from .features import named_bodies
 from .runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, UNRESTORED, _same_bodies, changed_bodies,
                      design_bodies, extract_preserving_design, let_go)
 
@@ -105,40 +105,139 @@ def identity(component):
     return stable, shape(component)
 
 
+def _bodies(component):
+    """(name, mass properties, box) of each body, in the component's own space."""
+    found = []
+    for body, measured in zip(items(getattr(component, 'bRepBodies', None)), shape(component)):
+        try:
+            box = body.boundingBox
+            box = tuple(float(v) for p in (box.minPoint, box.maxPoint) for v in (p.x, p.y, p.z))
+        except (AttributeError, RuntimeError):
+            box = None
+        found.append((str(getattr(body, 'name', '') or ''), measured, box))
+    return found
+
+
+def _same_body(mine, other):
+    boxes = mine[2], other[2]
+    return _same_bodies([mine[1]], [other[1]]) and (boxes[0] == boxes[1] or (
+        None not in boxes and all(abs(a - b) <= 1e-4 for a, b in zip(*boxes))))
+
+
+def _pick(mine, there):
+    """Which body of `there` each body of `mine` is, as a list of positions, or None when one of them
+    isn't there or can't be told from another. A body keeps its name where it can."""
+    picked = [None] * len(mine)
+    for named in (True, False):
+        for i, body in enumerate(mine):
+            if picked[i] is None:
+                found = [j for j, other in enumerate(there) if j not in picked and _same_body(body, other)
+                         and (other[0] == body[0] or not named)]
+                if len(found) == 1:
+                    picked[i] = found[0]
+    return None if None in picked else picked
+
+
+class Taken:
+    """The steps a component takes from the component above it, and what makes their bodies its own."""
+
+    def __init__(self, above, entries, mine, there, picked):
+        self.above, self.entries = above, entries
+        self.removed = [body[0] for j, body in enumerate(there) if j not in picked]
+        self.renamed = {there[j][0]: body[0] for body, j in zip(mine, picked) if there[j][0] != body[0]}
+
+    def finish(self, part):
+        """Remove the bodies of other components from the part's steps and give its own bodies their
+        names. Returns why that can't be done."""
+        steps = part['timeline']
+        if all(str(row.get('id', '')).startswith('stored') for row in steps):
+            return None  # its finished shape, which holds only its own bodies
+        unnamed = sorted({*self.removed, *self.renamed} - named_bodies(steps))
+        if unnamed:
+            return (f"no exported step of {self.above.name} names the body {', '.join(unnamed)}, so "
+                    "it can't be removed or renamed")
+        if self.removed:
+            steps.append(dict(id='moved_remove', name='Bodies of other components', kind='remove',
+                              suppressed=False, bodies=self.removed))
+        for number, (old, new) in enumerate(self.renamed.items(), 1):
+            steps.append(dict(id=f'moved_name{number}', name=f'Name {new}', kind='rename_body',
+                              suppressed=False, body=old, body_name=new))
+        return None
+
+
 def made_above(design, timeline, owned, component):
     """The steps that made `component`'s bodies in the component above it, before the design moved
-    them into it (Create Components from Bodies). None when the steps aren't there to find."""
+    them into it (Create Components from Bodies), as a Taken. None when the steps aren't there to
+    find.
+
+    Where the component stands doesn't matter: its bodies are compared in its own space, so the
+    steps make them there, and its placement moves them with everything else in it.
+    """
     key = component_key(component)
-    above = [(parent, occurrence) for parent in items(design.allComponents)
+    above = [parent for parent in items(design.allComponents)
              for occurrence in items(getattr(parent, 'occurrences', None))
              if component_key(occurrence.component) == key]
-    if len(above) != 1:
+    if len(above) != 1 or component_key(above[0])[0] != key[0]:
         return None
-    parent, occurrence = above[0]
+    parent = above[0]
     entries = owned.get(component_key(parent), [])
     if (not entries or items(getattr(parent, 'bRepBodies', None))
             or items(getattr(parent, 'meshBodies', None))):
         return None
+    mine = _bodies(component)
+    names = [body[0] for body in mine]
+    if not mine or len(set(names)) != len(names):
+        return None
     marker = timeline.markerPosition
     place = {id(timeline.item(i)): i for i in range(marker)}
-    last = len(entries)
+    found, seen, elsewhere = None, False, False
     try:
-        while last:  # back to the last step after which the component above still had the bodies
+        for last in range(len(entries), 0, -1):  # the latest step after which they were all above
             timeline.markerPosition = place[id(entries[last - 1])] + 1
-            if items(getattr(parent, 'bRepBodies', None)):
+            there = _bodies(parent)
+            if not there:
+                continue
+            seen = True
+            picked = _pick(mine, there)
+            apart = [body[0] for body in there]
+            if picked is not None and all(apart) and len(set(apart)) == len(apart):
+                found = Taken(parent, entries[:last], mine, there, picked)
                 break
-            last -= 1
-        there = shape(parent) if last else []
+            elsewhere = elsewhere or all(any(
+                _same_bodies([(*body[1][:2], (0, 0, 0))], [(*other[1][:2], (0, 0, 0))])
+                and not _same_body(body, other) for other in there) for body in mine)
     finally:
         timeline.markerPosition = marker
-    if not last:
+    if not seen:
         return None
     name = str(parent.name)
-    if matrix_mm(occurrence.transform2) != IDENTITY:
-        raise Unusable(f"the steps of {name} made its bodies, and it has been moved away from them since")
-    if not same_shape(shape(component), there):
+    if found is None:
+        if elsewhere:
+            raise Unusable(f"the steps of {name} make bodies of this size, but not where "
+                           f"{component.name} holds them, so they were moved on their own since")
         raise Unusable(f"the steps of {name} that made its bodies don't make exactly these bodies")
-    return parent, entries[:last]
+    if set(found.renamed) & set(found.renamed.values()):
+        raise Unusable(f"the bodies that the steps of {name} made have swapped names since")
+    return found
+
+
+def steps_above(design, timeline, owned, given, component):
+    """made_above() for a component that has no step of its own. A face offset of the component above
+    that moved faces of these bodies is no such step: it is among the steps taken from there. None
+    also when the component has steps and can't take the others."""
+    key = component_key(component)
+    own = owned.get(key, [])
+    if any(given.get(id(entry)) != key for entry in own):
+        return None
+    try:
+        taken = made_above(design, timeline, owned, component)
+    except Unusable:
+        if own:
+            return None
+        raise
+    if taken and any(all(entry is not other for other in taken.entries) for entry in own):
+        return None  # a face offset after the move would be lost
+    return taken
 
 
 def _design_of(document):

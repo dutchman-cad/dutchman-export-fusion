@@ -4012,6 +4012,8 @@ def named_bodies(timeline):
             names.discard(entry["body"])
         elif kind == "surface_stitch":
             names -= set(entry["bodies"])
+        elif kind == "rename_body":
+            names.discard(entry["body"])
         names |= {body["name"] for key in ("step_bodies", "result_bodies") for body in entry.get(key, [])}
         for owner in (entry, entry.get("parameters", {})):
             names |= set(owner.get("body_names", ()))

@@ -461,7 +461,8 @@
             "web",
             "sheet_unfold",
             "sheet_refold",
-            "base_mesh"
+            "base_mesh",
+            "rename_body"
           ]
         },
         "suppressed": {
@@ -578,6 +579,26 @@
                 "rectangular_pattern",
                 "circular_pattern"
               ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "body",
+            "body_name"
+          ],
+          "properties": {
+            "kind": {
+              "const": "rename_body"
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body_name": {
+              "type": "string",
+              "minLength": 1
             }
           }
         },
