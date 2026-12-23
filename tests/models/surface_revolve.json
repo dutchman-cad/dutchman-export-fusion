@@ -1,0 +1,89 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "surface_revolve"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            30,
+            0
+          ],
+          "end": [
+            30,
+            40
+          ],
+          "construction": false
+        },
+        {
+          "id": "l2",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            10
+          ],
+          "construction": true
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Revolve1",
+      "kind": "surface_revolve",
+      "suppressed": false,
+      "sketch": "t1",
+      "curves": [
+        "l1"
+      ],
+      "axis": {
+        "type": "sketch_line",
+        "entity": "l2"
+      },
+      "angle_deg": 90,
+      "angle2_deg": 0,
+      "symmetric": true,
+      "operation": "new",
+      "body_name": "Quarter"
+    }
+  ],
+  "bodies": [],
+  "warnings": []
+}

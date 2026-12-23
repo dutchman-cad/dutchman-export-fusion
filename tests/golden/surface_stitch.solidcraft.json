@@ -1,0 +1,106 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "surface.extrude",
+      "params": {
+        "sketch": "Sketch1",
+        "curves": [
+          "l1"
+        ],
+        "name": "Extrude1",
+        "body_name": "Body1",
+        "distance": 10,
+        "direction": "positive"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch2"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            40
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "surface.extrude",
+      "params": {
+        "sketch": "Sketch2",
+        "curves": [
+          "l1"
+        ],
+        "name": "Extrude2",
+        "body_name": "Body2",
+        "distance": 10,
+        "direction": "positive"
+      }
+    },
+    {
+      "command": "surface.stitch",
+      "params": {
+        "name": "Stitch1",
+        "bodies": [
+          "Body1",
+          "Body2"
+        ],
+        "tolerance": 0.1
+      }
+    },
+    {
+      "command": "body.rename",
+      "params": {
+        "body": "Body1",
+        "name": "Body3"
+      }
+    }
+  ]
+}
