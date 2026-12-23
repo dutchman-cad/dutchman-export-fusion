@@ -2405,8 +2405,31 @@ def _chamfer_set_edges(edge_set, label):
     return edges
 
 
+def _check_chamfer_corners(feature, sets):
+    """Fusion can miter or blend the corner where chamfered edges meet. The model has only the default
+    corner, so another one is refused where two edges share a vertex."""
+    corner = int(getattr(feature, "cornerType", 0) or 0)
+    if not corner:
+        return
+    what = {1: "mitered", 2: "blended"}.get(corner, "special")
+    ends = []
+    for number, edge_set in enumerate(sets, 1):
+        label = f"chamfer set {number} with a {what} corner"
+        edges = _chamfer_set_edges(edge_set, label)
+        if all(type_name(edge) == "BRepEdge" for edge in items(edge_set.edges)):
+            edges = _fillet_set_edges(edge_set, feature, label)
+        try:
+            ends += [[units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] for edge in edges]
+        except (AttributeError, RuntimeError):
+            raise Unsupported(f"{label}: the vertices of its edges can't be read") from None
+    if any(geometry.close(p, q) for a, b in itertools.combinations(ends, 2) for p in a for q in b):
+        raise Unsupported(f"chamfer with a {what} corner: only Fusion's default corner can be exported "
+                          "where chamfered edges meet")
+
+
 def extract_chamfer(feature, tid, name, suppressed, ctx):
     sets = items(getattr(feature, "edgeSets", None))
+    _check_chamfer_corners(feature, sets)
     if len(sets) > 1 and all(type_name(es) == "EqualDistanceChamferEdgeSet" for es in sets):
         return _split_chamfer_sets(feature, sets,
                                    {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)
