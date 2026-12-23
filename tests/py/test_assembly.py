@@ -868,6 +868,7 @@ def test_a_linked_part_that_keeps_bodies_removes_the_one_it_moved_down():
     extrude.bodies, leaf.bRepBodies = [moved], [kept]
     child = NS(name='Cap', entityToken='cap', occurrences=[], bRepBodies=[moved], parentDesign=linked)
     leaf.occurrences = [occurrence('Cap:1', child)]
+    linked.allComponents = [leaf, child]
     model = extract_design(fakes.fake_app(), host)
     part = by_name(model)['Block']
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude', 'remove']
@@ -2918,9 +2919,9 @@ def test_steps_from_above_that_work_on_the_moved_body_are_its_own(monkeypatch):
     assert own.timeline.markerPosition == own.timeline.count
 
 
-def moved_inside(monkeypatch, *children, above_bodies=None, kept=(), one_step=False):
+def moved_inside(monkeypatch, *children, above_bodies=None, kept=(), one_step=False, beside=False):
     """As moved_apart, with the move inside the top design: (name, occurrence x, body) under Holder,
-    which keeps the `kept` bodies."""
+    which keeps the `kept` bodies. With `beside`, they are moved to components next to it."""
     record_steps(monkeypatch)
     design, _ = box_design()
     bodies = [*(above_bodies or [body for _, _, body in children]), *kept]
@@ -2961,7 +2962,10 @@ def moved_inside(monkeypatch, *children, above_bodies=None, kept=(), one_step=Fa
         return Child()
     parts = [child(name, body) for name, _, body in children]
     above.occurrences = [occurrence(f'{name}:1', part, x) for part, (name, x, _) in zip(parts, children)]
-    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=[occurrence('Holder:1', above)])
+    placed = [occurrence('Holder:1', above)]
+    if beside:
+        placed, above.occurrences = placed + above.occurrences, []
+    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=placed)
     design.rootComponent = root
     design.allComponents = [root, above, *parts]
     design.exportManager = 'manager'
@@ -3084,6 +3088,33 @@ def test_a_copy_of_a_body_that_is_still_there_is_not_removed(monkeypatch):
     parts = by_name(model)
     assert 'remove' not in kinds(parts['Holder'])
     assert kinds(parts['Block']) == ['base_step']
+
+
+def test_a_body_moved_to_a_component_beside_the_one_that_made_it_arrives_once(monkeypatch):
+    design = moved_inside(monkeypatch, ('Block', 5, box_body('Body1', 1, 0)), kept=[box_body('Body2', 2, 5)],
+                          beside=True)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    assert kinds(parts['Holder']) == [*TWO_EXTRUDES, 'remove']
+    assert parts['Holder']['timeline'][-1]['bodies'] == ['Body1']
+    assert kinds(parts['Block']) == ['base_step']
+    assert [b['name'] for b in parts['Block']['bodies']] == ['Body1']
+    assert design.timeline.markerPosition == design.timeline.count
+
+
+def test_a_body_that_may_have_been_moved_leaves_the_part_a_finished_shape(monkeypatch):
+    """Another name in another place: only its volume and area are alike."""
+    design = moved_inside(monkeypatch, ('Block', 0, box_body('Lid', 1, 7)), above_bodies=[box_body('Body1', 1, 0)],
+                          kept=[box_body('Body2', 2, 5)], beside=True)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    assert kinds(parts['Holder']) == ['base_step']
+    assert [b['name'] for b in parts['Holder']['timeline'][0]['step_bodies']] == ['Body2']
+    assert kinds(parts['Block']) == ['base_step']
+    assert any("Holder: it isn't certain whether the body Body1 was moved to another component" in note
+               for note in parts['Holder']['warnings'] + model['warnings'])
 
 
 def test_an_opened_design_removes_the_body_it_moved_down_too(monkeypatch):

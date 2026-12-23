@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Fix a body that came over twice after it was moved to a component that isn't under its own, such as one beside it. Where it isn't certain that a body was moved, the part it came from is kept as a finished shape, with a note.
 - Keep the solid bodies of a component that has no steps and also holds a mesh, such as a mirrored copy of a component with a scan in it. Only the mesh arrived.
 - Give a linked part that loses its steps its finished shape in the color that Fusion shows. A transparent part stays transparent. Until now such a part could arrive empty, such as one with a mesh whose own design can't be read.
 - Fix a body that came over twice after it was moved into a component under its own, when that component kept other bodies. The steps now remove the moved body, and the component below gets the steps that made it, or its finished shape.

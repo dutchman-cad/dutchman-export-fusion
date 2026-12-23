@@ -290,30 +290,35 @@ def extract_assembly(app, design, later=None):
         except Exception as exc:
             return None, f'the steps of the component above it could not be read: {exc}'
 
-    def drop_moved_out(part, component, owned, marked=None, read=None, host=None):
-        """Take out of a part's result the bodies its steps make that now stand in a component under
-        it, which exports them. A part that keeps nothing of its own loses its steps instead."""
+    def drop_moved_out(source, part, component, owned, marked=None, read=None, host=None):
+        """Take out of a part's result the bodies its steps make that now stand in another component,
+        which exports them. A part that keeps nothing of its own loses its steps instead."""
         steps = part['timeline']
         if (all(item.get('kind') in STORED_ONLY for item in steps)
                 or not (items(getattr(component, 'bRepBodies', None))
                         or items(getattr(component, 'meshBodies', None)))):
             return
         try:
-            gone = moved_out(steps, component, owned, marked, read)
+            gone, unsure = moved_out(getattr(source, 'allComponents', None), steps, component, owned, marked, read)
             unnamed = sorted(set(gone) - named_bodies(steps))
         except Exception as exc:
-            part['warnings'].append(f'{component.name}: whether bodies were moved into a component under it '
+            part['warnings'].append(f'{component.name}: whether bodies were moved to another component '
                                     f'could not be checked: {exc}; they may be there twice')
             return
-        if not unnamed:
+        if unsure:
+            lead = (f"{component.name}: it isn't certain whether the body {', '.join(unsure)} was moved to "
+                    "another component")
+        elif unnamed:
+            lead = (f"{component.name}: no exported step names the body {', '.join(unnamed)}, which was moved "
+                    "to another component")
+        else:
             if gone:
                 steps.append(dict(id='moved_out', name='Bodies moved to other components', kind='remove',
                                   suppressed=False, bodies=gone))
             return
-        lead = (f"{component.name}: no exported step names the body {', '.join(unnamed)}, which was moved "
-                "into a component under it")
         try:
-            part['timeline'] = [finished_shape(component, host)]
+            part['timeline'] = [finished_shape(component, host),
+                                *(item for item in steps if item.get('kind') == 'base_mesh')]
             part['warnings'].append(f'{lead}; it is kept as stored geometry')
         except Exception as exc:
             part['warnings'].append(f'{lead}, and its shape could not be exported: {exc}; it may be there twice')
@@ -376,7 +381,7 @@ def extract_assembly(app, design, later=None):
             marked = None
             if not read_only:
                 marked = ComponentTimeline(timeline, entries)
-            drop_moved_out(part, component, owned, marked, read_at, design if read_only else None)
+            drop_moved_out(source, part, component, owned, marked, read_at, design if read_only else None)
         # A mesh is a finished shape of its own, not a step that makes a solid.
         without_steps = all(item.get('kind') == 'base_mesh' for item in part['timeline'])
         lost, again = None, False  # what to say for the assembly, and whether opening its design can help
@@ -907,7 +912,7 @@ def extract_assembly(app, design, later=None):
             why = taken.finish(part) if taken else None
             if why:
                 raise Unusable(why)
-            drop_moved_out(part, component, linked_owned, marked, linked_read_at)
+            drop_moved_out(source, part, component, linked_owned, marked, linked_read_at)
             if tl.count > marker:
                 part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             return part, above
