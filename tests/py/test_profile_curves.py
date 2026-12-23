@@ -57,3 +57,31 @@ def test_a_failed_read_says_where_it_happened():
         fakes.timeline_object(Broken(), 'Sketch')]))
     assert any('could not be read: 2 : InternalValidationError : res (sketch.py:' in w
                for w in result['warnings']), result['warnings']
+
+
+def test_a_piece_names_the_line_it_lies_on():
+    # A U shape: its two feet are separate lines along one straight line, and Fusion names the
+    # first of them for both pieces.
+    corners = [(0, 0), (1, 0), (1, 2), (3, 2), (3, 0), (4, 0), (4, 3), (0, 3)]
+    pairs = list(zip(corners, corners[1:] + corners[:1]))
+    lines = [obj('SketchLine', isConstruction=False, startSketchPoint=NS(geometry=pt(*a)), endSketchPoint=NS(geometry=pt(*b)),
+                 geometry=obj('Line3D', startPoint=pt(*a), endPoint=pt(*b))) for a, b in pairs]
+    sketch = fakes.fake_sketch('s', lines)
+    pieces = [NS(sketchEntity=line, geometry=line.geometry) for line in lines]
+    assert pairs[4] == ((3, 0), (4, 0))
+    pieces[4].sketchEntity = lines[0]
+    profile = obj('Profile', parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=pieces)])
+
+    def names():
+        extrude = obj('ExtrudeFeature', profile=profile, operation=3, hasTwoExtents=False,
+                      extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)),
+                      taperAngle=fakes.param(0))
+        result = extract_design(fakes.fake_app(), fakes.fake_design([
+            fakes.timeline_object(sketch, 'Sketch'), fakes.timeline_object(extrude, 'Extrude')]))
+        return result['timeline'][1]['profiles'][0]['loops'][0]['curves']
+
+    assert names() == ['l%d' % i for i in range(1, 9)]
+    # Two lines over the piece don't say which one it is: Fusion's name stays.
+    sketch.sketchCurves.sketchLines.append(obj('SketchLine', isConstruction=False,
+        startSketchPoint=lines[4].startSketchPoint, endSketchPoint=lines[4].endSketchPoint, geometry=lines[4].geometry))
+    assert names()[4] == 'l1'
