@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export mesh bodies. A mesh with larger faces comes over as triangles. Every mesh was left out, because the add-in asked Fusion for a property it doesn't have.
 - Read which body a split divides from the property Fusion has for it, just before the step. Splits of several bodies at once are refused by name; only the first one was split.
 - Leave out the steps behind the timeline marker when an assembly is exported, and name them. A part could get steps that the design doesn't show.
 - Export the steps inside a closed timeline group. Fusion doesn't list them while the group is closed, so they were lost without a note. The export now opens the groups, reads the steps, and closes the groups again. It stops with the group's name when one can't be opened.

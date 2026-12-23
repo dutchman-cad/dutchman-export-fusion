@@ -4634,14 +4634,22 @@ def extract_sheet_hem(feature, tid, name, suppressed, ctx):
                         dict(name=name, edges=points, length=length, gap=gap, flip=bool(flip)))
 
 
+def _mesh_triangles(body):
+    """A mesh body's points and the indices of its triangles. Fusion keeps triangles, quads, and
+    polygons in lists of their own; the mesh it draws holds triangles only."""
+    mesh = body.mesh
+    if not (items(mesh.quadNodeIndices) or items(mesh.polygonNodeIndices)):
+        return items(mesh.nodeCoordinates), list(mesh.triangleNodeIndices)
+    shown = body.displayMesh
+    return items(shown.nodeCoordinates), list(shown.nodeIndices)
+
+
 def extract_meshes(component, ctx):
     """Keep each mesh independently addressable, including hidden meshes."""
     out = []
     for index, body in enumerate(items(getattr(component, "meshBodies", None))):
         try:
-            mesh = body.mesh
-            vertices = items(mesh.nodeCoordinates)
-            indices = list(mesh.nodeIndices)
+            vertices, indices = _mesh_triangles(body)
             if not vertices or not indices or len(indices) % 3:
                 raise Unsupported("mesh has no complete triangles")
             lines = []
