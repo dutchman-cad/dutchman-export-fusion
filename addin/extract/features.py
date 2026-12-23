@@ -3331,7 +3331,7 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         # Fusion lists only the picked faces but can move their tangent neighbors with them. The
         # timeline reader takes this out again and compares the body after the step.
         try:
-            rows = [(str(f.body.name), _xyz(f.pointOnFace), _outward(f, f.pointOnFace)) for f in faces + tangent]
+            rows = [(str(f.body.name), _xyz(f.pointOnFace), _offset_normal(f, f.pointOnFace)) for f in faces + tangent]
         except (AttributeError, RuntimeError):
             raise Unsupported(_NO_TANGENT) from None
         entry["_tangent"] = {"distance": distance, "picked": len(faces), "rows": rows}
@@ -3345,7 +3345,7 @@ def _xyz(point):
     return (float(point.x), float(point.y), float(point.z))
 
 
-def _outward(face, point):
+def _offset_normal(face, point):
     ok, normal = face.evaluator.getNormalAtPoint(point)
     if not ok:
         raise Unsupported(_NO_TANGENT)
@@ -3362,7 +3362,7 @@ def _tangent_faces(picked):
                 for other in items(edge.faces):
                     if any(_same_entity(other, known) for known in seen):
                         continue
-                    here, there = (_outward(f, edge.pointOnEdge) for f in (face, other))
+                    here, there = (_offset_normal(f, edge.pointOnEdge) for f in (face, other))
                     if geometry.dot(here, there) > 1 - 1e-6:
                         seen.append(other)
                         queue.append(other)

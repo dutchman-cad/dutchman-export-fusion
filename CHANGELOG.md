@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Say that a fillet couldn't be read when Fusion doesn't give the direction of a face beside its edge. The note spoke of a face offset.
 - Export rule fillets with one radius, once the faces they made show which edges they round. Refuse other rule fillets and full round fillets with the real reason; they were all called fillets without edge sets.
 - Export mesh bodies. A mesh with larger faces comes over as triangles. Every mesh was left out, because the add-in asked Fusion for a property it doesn't have.
 - Read which body a split divides from the property Fusion has for it, just before the step. Splits of several bodies at once are refused by name; only the first one was split.
