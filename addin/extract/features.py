@@ -2793,6 +2793,7 @@ def _placement_numbers(candidates, placed):
 def settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
+    # Never read patternElements with the marker before the pattern: that ends Fusion 2707.
     try:
         elements = items(getattr(feature, 'patternElements', None))
         hidden = any(getattr(e, 'isSuppressed', False) is True for e in elements)
