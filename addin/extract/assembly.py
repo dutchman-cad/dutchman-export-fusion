@@ -88,7 +88,11 @@ def extract_assembly(app, design, later=None):
     from .sketch import hidden_sketches
     from .features import named_bodies
     from .model import STORED_ONLY, _extract_part, _roll, attach_stored, note_stored_cost, MODEL_SCHEMA
+    from .runner import joint_poses, placements as standing_now, restore_joint_poses, restore_placements
     root = design.rootComponent
+    # Rolling the timeline undoes a move that was never captured and puts joints to rest. What is
+    # read first may roll it, so where everything stands on screen is noted before.
+    poses, on_screen = joint_poses(design), standing_now(design)
     documents, refusals, definitions = {}, [], {}
     stored_costs = []  # (STEP files, seconds) for each part's stored shape
     notes = []
@@ -460,6 +464,12 @@ def extract_assembly(app, design, later=None):
         if lost:
             warnings.append(lost)
         return did
+
+    # Placements and joints are read below, both from what is on screen. Nothing there rolls the timeline.
+    unmoved = sorted(set(restore_joint_poses(poses) + restore_placements(on_screen)))
+    if unmoved:
+        warnings.append(f"Fusion moved these back while their steps were read, and they couldn't be put back: "
+                        f"{', '.join(unmoved)}. Check where they stand.")
 
     # Fusion gives a placed component's joints a position in each placement, so a part inside it can
     # stand differently in each one. Only the top design's own list has the matrix of every one.

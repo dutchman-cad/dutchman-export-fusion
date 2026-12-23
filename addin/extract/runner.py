@@ -312,6 +312,12 @@ def design_bodies(design, keep=lambda component: True):
     for component in filter(keep, items(design.allComponents)):
         for body in items(component.bRepBodies):
             try:
+                if getattr(body, "isSolid", True) is False:
+                    # Its mass properties didn't show a trim that was undone in a real Fusion. Its area does.
+                    bodies.append((str(getattr(component, "name", "a part")),
+                                   str(getattr(body, "name", "a body")),
+                                   (0.0, float(body.area), (0.0, 0.0, 0.0))))
+                    continue
                 props = _properties(body)
                 center = props.centerOfMass
                 measured = (float(props.volume), float(props.area),

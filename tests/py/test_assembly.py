@@ -579,6 +579,44 @@ def test_placements_are_read_before_any_part_rolls_the_timeline_back():
     assert a['occurrences'][1]['matrix_mm'][3] == 40
 
 
+@pytest.mark.parametrize('stays', [False, True])
+def test_a_part_moved_back_while_the_steps_are_sorted_is_put_back_before_it_is_read(monkeypatch, stays):
+    # Finding out which component a step changes rolls the timeline, and that undoes an uncaptured move.
+    from extract import assembly
+    design, _ = assembly_design()
+    second = design.rootComponent.occurrences[1]
+    on_screen, captured = [1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1], [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+
+    class Second:
+        cells = on_screen
+
+        @property
+        def transform2(self):
+            cells = list(self.cells)
+            return NS(asArray=lambda: cells)
+
+        @transform2.setter
+        def transform2(self, matrix):
+            if not stays:
+                self.cells = matrix.asArray()
+
+    kept = {name: value for name, value in vars(second).items() if name != 'transform2'}
+    second = Second()
+    vars(second).update(kept)
+    design.rootComponent.occurrences[1] = second
+    design.rootComponent.allOccurrences = list(design.rootComponent.occurrences)
+    refuse_collapsed = assembly.refuse_collapsed
+
+    def rolls(entry):
+        second.cells = captured
+        return refuse_collapsed(entry)
+    monkeypatch.setattr(assembly, 'refuse_collapsed', rolls)
+    model = extract_design(fakes.fake_app(), design)
+    assert model['assembly']['occurrences'][1]['matrix_mm'][3] == (0 if stays else 40)
+    said = [w for w in model['warnings'] if 'moved these back while their steps were read' in w]
+    assert [second.name in w for w in said] == ([True] if stays else [])
+
+
 def test_a_suppressed_occurrence_is_read_from_its_timeline_entry():
     design, _ = assembly_design()
     first = design.rootComponent.occurrences[0]

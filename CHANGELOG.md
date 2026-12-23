@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export parts where they stand on screen, also when a move was never captured in the timeline and
+  the export has to roll it to sort the steps.
+- Notice when an export would leave a surface body changed in the open design.
 - State the volume and center of a solid body for which Fusion gives a volume of zero at its highest accuracy, by asking at the next one. Such a part couldn't be compared with Fusion.
 - Fix a body that came over twice after it was moved to a component that isn't under its own, such as one beside it. Where it isn't certain that a body was moved, the part it came from is kept as a finished shape, with a note.
 - Keep the solid bodies of a component that has no steps and also holds a mesh, such as a mirrored copy of a component with a scan in it. Only the mesh arrived.

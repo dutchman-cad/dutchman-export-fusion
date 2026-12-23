@@ -195,6 +195,28 @@ def test_a_move_the_recompute_undoes_is_put_back_before_the_export_reads_it():
     assert runner.extract_preserving_design(fakes.fake_app(), design, export) == {'x': 6, 'warnings': []}
 
 
+def test_the_guard_sees_a_surface_body_that_changed():
+    # Reading the pieces of a trim left the whole surface: 1200 mm2 where 900 mm2 were.
+    import fakes
+
+    class Sheet:
+        name, isSolid, area = "Body1", False, 9.0
+
+        @property
+        def physicalProperties(self):
+            raise RuntimeError("3 : a surface body has no mass")
+
+    sheet = Sheet()
+    design = fakes.fake_design([])
+    design.allComponents = [NS(name="Part", bRepBodies=[sheet])]
+
+    def export(app, design):
+        sheet.area = 12.0
+        return {"warnings": []}
+
+    assert "Export changed the design" in runner.extract_preserving_design(fakes.fake_app(), design, export)["error"]
+
+
 def test_guard_marker_off_by_one():
     # A marker setter that fails to restore must still fail the exact guard.
     import fakes
