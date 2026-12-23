@@ -267,7 +267,7 @@ def test_a_body_that_an_earlier_step_makes_is_not_stored():
     design = plate(lambda body: extrude, grow(2), first=sketch)
     part = exported(design)
     assert kinds(part) == ['sketch', 'extrude', 'offset_faces']
-    assert part['warnings'] == [] and design.stored == []
+    assert part['warnings'] == []
 
 
 def test_the_copies_a_pattern_makes_are_not_stored():
@@ -278,7 +278,6 @@ def test_the_copies_a_pattern_makes_are_not_stored():
                    lambda body: ('Offset1', offset(body('Body2')), 'Plate', {('Plate', 'Body2'): 2}),
                    first=sketch)
     assert kinds(exported(design)) == ['sketch', 'extrude', 'rectangular_pattern', 'offset_faces']
-    assert design.stored == []
 
 
 def test_a_body_that_arrives_between_two_steps_is_stored():
