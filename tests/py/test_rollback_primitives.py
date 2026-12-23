@@ -462,7 +462,7 @@ def test_chamfer_edges_are_read_before_it_with_one_roll():
 
 @pytest.mark.parametrize('edges,reason', [
     ([], 'Fusion gave none'),
-    ([_edge(1), obj('BRepFace')], 'it also selects BRepFace'),
+    ([_edge(1), obj('ExtrudeFeature')], 'it also selects ExtrudeFeature'),
 ])
 def test_chamfer_refusal_says_what_the_selection_held(edges, reason):
     feature = obj('ChamferFeature', edgeSets=[obj('EqualDistanceChamferEdgeSet',
