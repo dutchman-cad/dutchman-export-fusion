@@ -15,6 +15,15 @@ def _properties(body):
         return body.physicalProperties
 
 
+def _bounds(body):
+    """The body's box in its component's own space, or None when Fusion doesn't give one."""
+    try:
+        box = body.boundingBox
+        return [units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)]
+    except Exception:
+        return None
+
+
 def extract_bodies(design, ctx):
     components = items(design.allComponents)
     if len(components) > 1:
@@ -26,14 +35,18 @@ def extract_bodies(design, ctx):
                 continue
             try:
                 props = _properties(body)
-                out.append({
+                measured = {
                     "name": str(body.name),
                     # A hidden body is still part of the design: it is written, then hidden.
                     "visible": bool(getattr(body, "isLightBulbOn", True)),
                     "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
                     "area_mm2": float(props.area) * units.CM2_TO_MM2,
                     "center_of_mass_mm": units.point3_mm(props.centerOfMass),
-                })
+                }
+                bounds = _bounds(body)
+                if bounds:
+                    measured["bounds_mm"] = bounds
+                out.append(measured)
             except Exception as exc:
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
     return out
