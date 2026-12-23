@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -342,3 +343,102 @@ def build(app, job, base):
     assert fusion.ask("b1", action="build", name="no")["why"] == "no such step"
     assert fusion.ask("b2", action="build", name="part")["file"] == "made/part.f3d"
     assert fusion.ask("c", action="close")["closed"] == 1
+
+
+def test_the_heartbeat_says_that_nothing_is_unsaved_only_during_a_job(fusion, monkeypatch):
+    during = []
+    monkeypatch.setitem(fusion.module.ACTIONS, "state", lambda runner, job, answer: during.append(dict(runner.beat)))
+    fusion.ask("s", action="state")
+    assert (during[0]["job"], during[0]["unsaved_before"]) == ("s", 0)
+    assert fusion.runner.beat["job"] is None and fusion.runner.beat["unsaved_before"] is None
+
+
+@pytest.mark.parametrize("change", [
+    lambda part: setattr(part.component, "name", "Lid"),
+    lambda part: setattr(part.component, "partNumber", "7"),
+    lambda part: setattr(part, "appearance", types.SimpleNamespace(name="Red")),
+    lambda part: setattr(part.component.bRepBodies[0], "appearance", types.SimpleNamespace(name="Red")),
+    lambda part: part.transform2.cells.__setitem__(3, 1.5),
+])
+def test_a_rename_a_color_or_a_moved_part_keeps_a_design_open_that_was_modified_before(fusion, change):
+    (fusion.source / "a.f3d").write_text("x")
+    fusion.ask("o", action="open", file="a.f3d")
+    document = fusion.app.documents[0]
+    design = document.products.itemByProductType("")
+    corner = types.SimpleNamespace(x=0, y=0, z=0)
+    body = types.SimpleNamespace(name="Body1", faces=Items([1]), volume=1.0, appearance=None,
+                                 boundingBox=types.SimpleNamespace(minPoint=corner, maxPoint=corner))
+    component = types.SimpleNamespace(name="Box", partNumber="1", description="", bRepBodies=Items([body]), sketches=Items())
+    cells = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
+    part = types.SimpleNamespace(fullPathName="Box:1", component=component, appearance=None, isSuppressed=False,
+                                 transform2=types.SimpleNamespace(cells=cells, asArray=lambda: tuple(cells)))
+    design.allComponents = Items([component])
+    design.rootComponent = types.SimpleNamespace(allOccurrences=Items([part]))
+    document.isModified = True  # as after an export of the runner's own
+    fusion.runner.opened(document)
+    assert fusion.ask("s", action="state")["unsaved"] == 0
+    change(part)
+    assert fusion.ask("s2", action="state")["unsaved"] == 1
+    assert "by hand" in fusion.ask("c", action="close")["why"] and fusion.app.documents == [document]
+
+
+def test_a_link_that_leads_out_or_nowhere_does_not_stop_the_other_designs(fusion, tmp_path):
+    (tmp_path / "secret.f3d").write_text("x")
+    for name in "az":
+        (fusion.source / (name + ".f3d")).write_text("x")
+    os.symlink(tmp_path / "secret.f3d", fusion.source / "out.f3d")
+    os.symlink("nowhere.f3d", fusion.source / "sub" / "broken.f3d")
+    got = fusion.ask("e", action="export", folder=".")
+    assert (got["state"], got["exported"]) == ("done", 2)
+    assert [text.split(": ")[0] for text in got["unread"]] == ["out.f3d", os.path.join("sub", "broken.f3d")]
+    assert fusion.app.opened == ["a.f3d", "z.f3d"]
+
+
+@pytest.mark.parametrize("path", [r"\\host\share\a.f3d", "//host/share/a.f3d", r"\/host\share", r"\\?\UNC\host\share"])
+def test_a_path_on_another_computer_is_refused_before_it_is_looked_at(fusion, monkeypatch, path):
+    real, asked = os.path.realpath, []
+    monkeypatch.setattr(fusion.module.os.path, "realpath", lambda given, **more: asked.append(str(given)) or real(given, **more))
+    for number, job in enumerate(({"action": "open", "file": path}, {"action": "export", "folder": path},
+                                  {"action": "export", "folder": ".", "output": path})):
+        assert "another computer" in fusion.ask("n%d" % number, **job)["why"]
+    assert not [given for given in asked if "host" in given]
+
+
+def test_a_source_folder_on_another_computer_still_works(fusion, monkeypatch):
+    monkeypatch.setattr(fusion.module.os.path, "realpath", lambda path, **more: str(path))
+    monkeypatch.setattr(fusion.module.os.path, "commonpath", os.path.commonprefix)  # elsewhere, // is no computer
+    folder = os.path.normpath("//nas/designs")
+    path = os.path.join(folder, "a.f3d")
+    assert fusion.runner.inside(folder, path) == path
+    with pytest.raises(fusion.module.Refused, match="another computer"):
+        fusion.runner.inside(folder, "//host/designs/a.f3d")
+
+
+@pytest.mark.parametrize("name", ["count", "max_steps", "solidcraft_minutes"])
+def test_a_limit_that_is_no_number_is_refused(fusion, name):
+    (fusion.source / "a.f3d").write_text("x")
+    assert "above 0" in fusion.ask("e", action="export", folder=".", **{name: float("nan")})["why"]
+
+
+README = (SOURCE.parents[1] / "README.md").read_text(encoding="utf-8")
+
+
+def test_no_block_of_the_readme_asks_fusion_to_end_and_then_ends_it_hard():
+    blocks = README.split("```")[1::2]
+    asks = [block for block in blocks if "CloseMainWindow" in block or "to quit" in block]
+    hard = [block for block in blocks if "Stop-Process" in block or "kill -9" in block]
+    assert len(asks) == len(hard) == 2 and not [block for block in asks if block in hard]
+    assert all("unsaved_before" in block and "job" in block and "1200" in block for block in hard)
+
+
+def test_the_zip_has_what_the_readme_names(tmp_path):
+    spec = importlib.util.spec_from_file_location("make_zip", SOURCE.parents[1] / "make_zip.py")
+    make_zip = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(make_zip)
+    make_zip.pack(tmp_path / "one.zip")
+    make_zip.pack(tmp_path / "two.zip")
+    assert (tmp_path / "one.zip").read_bytes() == (tmp_path / "two.zip").read_bytes()
+    with zipfile.ZipFile(tmp_path / "one.zip") as packed:
+        assert {name.split("/")[0] for name in packed.namelist()} == {"README.md", "check.py", "DutchmanRunner"}
+        there = {str(path.relative_to(SOURCE.parents[1]).as_posix()) for path in SOURCE.parent.glob("*") if path.is_file()}
+        assert there <= set(packed.namelist())  # a new file of the add-in has to be packed too

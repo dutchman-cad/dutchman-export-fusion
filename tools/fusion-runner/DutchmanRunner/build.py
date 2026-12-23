@@ -66,6 +66,8 @@ def target_path(job, base_folder):
     output = job.get("output", "made")
     if not isinstance(output, str) or not output:
         raise Refused("output has to be a folder below the base folder")
+    if output.replace("\\", "/").startswith("//"):  # Windows asks that computer as soon as the path is resolved
+        raise Refused("a job can't name another computer")
     base = os.path.realpath(base_folder)
     path = os.path.realpath(os.path.join(base, output.replace("\\", "/"), name + ".f3d"))
     try:

@@ -38,9 +38,9 @@ The settings are read again for each job.
 | `list-projects` | `{"action": "list-projects"}` | `{"projects": ["Default Project", "Printer"]}` |
 | `open` | `{"action": "open", "file": "small\\clip.f3d"}` or `{"action": "open", "project": "Printer", "design": "Clip"}` | `{"document": "clip", "steps": 12}`. It stays open until `close`. |
 | `export` | see below | see below |
-| `close` | `{"action": "close"}` | `{"closed": 1}`. Closes only what the runner opened or built, without saving. What someone has changed by hand since then stays open, and the answer is `failed` with its name. |
+| `close` | `{"action": "close"}` | `{"closed": 1}`. Closes only what the runner opened or built, without saving. What someone has changed by hand since then stays open, and the answer is `failed` with its name. That goes for steps, parameters, sketches, bodies, names, materials, appearances, and the places of parts. A change to only the view, or to what is shown, isn't noticed. |
 | `build` | see below | see below |
-| `quit` | `{"action": "quit"}` | `{"quit": true}` and Fusion ends (on a Mac, end it then with the line under "End Fusion"), or `failed` with the names of the documents that have unsaved changes. Changes made by hand in a document that the runner opened count, too. |
+| `quit` | `{"action": "quit"}` | `{"quit": true}` and Fusion ends (on a Mac, end it then as described under "End Fusion"), or `failed` with the names of the documents that have unsaved changes. Changes made by hand in a document that the runner opened count, too. |
 
 There is no reload action, because none is needed: each `export` loads the exporter from its folder again. After you change or replace `DutchmanExport`, just send the next job. (The button in Fusion keeps the old one until Fusion starts again.)
 
@@ -71,7 +71,9 @@ Each design writes `NAME.model.json`, `NAME.solidcraft.json`, and `NAME.sc`, as 
 
 `state` is `started`, `exported`, `skipped`, `failed`, or `ended Fusion`. The last line of a `key` counts. `matches`: the bodies in SolidCraft have Fusion's volume, area, and center (true or false), null when that wasn't compared. A design that was too large (`max_steps`) is looked at again by a later job; all others are left out when the `key` with the same `version` is there.
 
-After a crash: start Fusion again, and the job goes on by itself. The design that was open is noted as `ended Fusion` and left out. What the job did before the crash isn't done again, even with `again`. `run` in each line of `designs.jsonl` tells which run of a job wrote it.
+After a crash: start Fusion again, and an `export` job goes on by itself. Every other job is `failed` with "Fusion ended during this job": send it again. The design that was open is noted as `ended Fusion` and left out. What the job did before the crash isn't done again, even with `again`. `run` in each line of `designs.jsonl` tells which run of a job wrote it.
+
+A file or folder that can't be looked at, such as a link that leads out of the source folder, or a design that the data panel doesn't give, is named in `unread` of the answer. The others are exported.
 
 `.f3z` files are skipped with a reason: the linked designs in them need Fusion's data panel. Upload them there and use `project`.
 
@@ -111,9 +113,9 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 {"time": 1766512931.2, "answered": 1766512930.9, "pid": 4312, "job": "e1", "design": "clip", "since": 1766512900.0, "unsaved_before": 0}
 ```
 
-- `time`: the runner lives. `answered`: Fusion itself answered last. `since`: when the current design (or job) began. `unsaved_before`: how many documents with unsaved changes were open when the job began, not counting those that only the runner itself has changed.
+- `time`: the runner lives. `answered`: Fusion itself answered last. `since`: when the current design (or job) began. `unsaved_before`: how many documents with unsaved changes were open when the job began, not counting those that only the runner itself has changed. Without a job, it is null.
 - No job and `answered` older than 3 minutes, or `time` older than 3 minutes: Fusion hangs or shows a dialog. During a job `answered` stands still, that's normal. Then `since` counts: more than 20 minutes for one design is too long.
-- Then end Fusion the normal way (see "End Fusion" for your system below) and wait 2 minutes. Only if it is still there AND `unsaved_before` is 0: end it hard. Otherwise ask the person to look at Fusion.
+- Then end Fusion the normal way (see "End Fusion" for your system below) and wait 2 minutes. End it hard only if it is still there, `job` isn't null, AND `unsaved_before` is 0. In every other case ask the person to look at Fusion: it may be asking about unsaved work.
 - No `heartbeat.json` 5 minutes after the start: Fusion waits for the sign-in or shows a message. Ask the person.
 
 ## Windows (PowerShell)
@@ -193,11 +195,20 @@ Write job files like this, not with `>` or `Set-Content -Encoding ascii`: `>` wr
 
 ### End Fusion
 
+The normal way is the job `quit`. When the runner doesn't answer anymore, close the window. Fusion asks about unsaved work itself:
+
 ```powershell
-# The normal way (it asks about unsaved work itself) ...
 Get-Process Fusion360 -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
-# ... and hard, only under the condition under Heartbeat
-Get-Process Fusion360 -ErrorAction SilentlyContinue | Stop-Process -Force
+```
+
+Never send the next block together with this one: it would end Fusion while it asks. Wait 2 minutes first. The block ends Fusion hard, and it refuses unless a job has been at one design for 20 minutes and no unsaved work was open when that job began:
+
+```powershell
+$base = 'C:\fusion-round-1'
+$beat = Get-Content "$base\heartbeat.json" -Raw | ConvertFrom-Json
+$spent = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $beat.since
+if (-not $beat.job -or $beat.unsaved_before -ne 0 -or $spent -lt 1200) { throw 'not now: ask the person to look at Fusion' }
+Get-Process -Id $beat.pid | Where-Object ProcessName -eq 'Fusion360' | Stop-Process -Force
 ```
 
 ### Change or remove
@@ -250,10 +261,22 @@ cat "$base/results/s1.json"
 # Is Fusion running? Prints its process id. (Helpers with "Fusion" in their path may go on; they don't count.)
 pgrep -f 'Autodesk Fusion.app/Contents/MacOS/Autodesk Fusion'
 
-# End Fusion: the normal way, after the job "quit" said done (Fusion asks about unsaved work itself) ...
+```
+
+End Fusion: send the job `quit` first. When it says done, or when the runner doesn't answer anymore, ask Fusion to end. It asks about unsaved work itself:
+
+```bash
 osascript -e 'tell application id "com.autodesk.fusion360" to quit'
-# ... and hard, only under the condition under Heartbeat
-pkill -9 -f 'Autodesk Fusion.app/Contents/MacOS/Autodesk Fusion'
+```
+
+Never send the next block together with this one: it would end Fusion while it asks. Wait 2 minutes first. The block ends Fusion hard, and it refuses unless a job has been at one design for 20 minutes and no unsaved work was open when that job began:
+
+```bash
+base="$HOME/fusion-round-1"
+pid=$(python3 -c 'import json, sys, time
+beat = json.load(open(sys.argv[1]))
+if not beat["job"] or beat["unsaved_before"] != 0 or time.time() - beat["since"] < 1200: sys.exit("not now: ask the person to look at Fusion")
+print(beat["pid"])' "$base/heartbeat.json") && ps -p "$pid" -o comm= | grep -q 'Autodesk Fusion' && kill -9 "$pid"
 ```
 
 - The first `osascript` line can make macOS ask once whether the terminal may control Fusion. If the person says no, use `pkill -f` without `-9`: also a normal end.
@@ -278,10 +301,14 @@ check.py words EXPORTS FILE [FILE ...] [--repo CLONE]
 - `one` compares one design and names the first step of each part that didn't come over.
 - `results.csv`: `design, steps, blocked, bodies, matches (yes, no, not compared), first_problem`. `gaps.csv`: `feature, reason, steps, designs, example`, most frequent first. In a reason, `NAME` stands for a name from the design. A design that is wrong without any reason for it is the most serious kind and stands at the top of both.
 - PROGRAM for `--exporter`: `<AddIns>/DutchmanExport/bin/dutchman-export-fusion` (`.exe` on Windows), or your own build.
-- `words` refuses a text, a `git diff`, or a model.json that has a name from a design in EXPORTS (design, component, body, step, sketch, parameter), a folder or the user name of this computer, an e-mail address, or a private body. Exit 0: may be sent. Exit 1: must not, and it says why. Exit 2: not checked, so don't send either. `--repo` is the clone: words it already has are public. EXPORTS must hold ONLY the person's designs, never the made-up parts.
+- `words` refuses a text, a `git diff`, or a model.json that has a name from a design in EXPORTS (design, component, body, step, sketch, parameter), a folder or the user name of this computer, an e-mail address, or a private body. It also takes the names in `designs.jsonl`, so a design that failed or was skipped is known too. Upper and lower case, spaces, and signs make no difference. In a diff, it checks everything except the lines that are removed or only shown. Names that are one ordinary word, or very short, can't be told from other text: it lists them, and you look for them yourself. Exit 0: may be sent. Exit 1: must not, and it says why. Exit 2: not checked, so don't send either. `--repo` is the clone: words it already has are public. EXPORTS must hold ONLY the person's designs, never the made-up parts.
 
 `check.py --help` has the details.
 
 ## To add an action
 
 `ACTIONS` in `DutchmanRunner.py` is the table: name → function `(runner, job, answer)`. The function fills `answer`, and raises `Refused("why")` for a job it doesn't do. Paths only through `runner.inside(base_or_source, path)`; documents only through `runner.opened(document)`, so that `close` knows them.
+
+## Pack `runner.zip`
+
+For someone without a clone: `python3 tools/fusion-runner/make_zip.py runner.zip`

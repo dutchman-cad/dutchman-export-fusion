@@ -210,7 +210,7 @@ def test_a_private_name_is_not_sent(send, text):
 def test_what_may_be_sent(send):
     assert send("Extrude1 is refused: a taper on two sides is not supported yet. A plain housing shows it.") == 0
     assert send(model("two-holes"), "made.model.json") == 0
-    diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n-frobWidth = 1\n+{} = 1\n"
+    diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,2 @@ frobWidth\n the left plate\n-frobWidth = 1\n+{} = 1\n"
     assert send(diff.format("size"), "fix.diff") == 0
     assert send(diff.format("frobWidth"), "fix.diff") == 1
 
@@ -230,3 +230,95 @@ def test_not_checked_is_never_a_yes(loop):
     loop.export("a", model()).write_text("{", encoding="utf-8")
     assert check.main(["words", str(loop.folder / "exports"), str(text)]) == 2
     assert loop.capsys.readouterr().err.count("don't send anything") == 3
+
+
+HUNK = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-frobWidth = 1\n+size = 1\n"
+
+
+@pytest.mark.parametrize("text", [
+    "Fix the quibbler\n\n" + HUNK, HUNK + "Quibbler again.\n", "- the quibbler\n" + HUNK,
+    "diff --git a/x b/quibbler.py\nrename from x\nrename to quibbler.py\n",
+    HUNK.replace("@@ -1 +1 @@", "@@ -9,9 +9,9 @@") + "Now the quibbler",
+    "@@ -1,3 +1,3 @@\n the quibbler\n",  # not below the names of a file: this is prose
+])
+def test_only_old_lines_of_a_diff_are_left_out(send, text):
+    assert send(HUNK) == 0
+    assert send(text) == 1
+
+
+@pytest.fixture
+def named(loop, monkeypatch):
+    """Whether a text is refused when the private design has this name."""
+    monkeypatch.setattr(check.getpass, "getuser", lambda: "someone")
+
+    def go(name, text):
+        loop.export("a", model(name)).rename(loop.folder / "exports" / "part.model.json")
+        path = loop.folder / "issue.md"
+        path.write_text(text, encoding="utf-8")
+        clone = loop.folder / "clone"
+        clone.mkdir(exist_ok=True)
+        (clone / "README.md").write_text("A plate, a housing, an M10 thread, two parts, a design.", encoding="utf-8")
+        return check.main(["words", str(loop.folder / "exports"), str(path), "--repo", str(clone)]) == 1
+    return go
+
+
+@pytest.mark.parametrize("name, text", [
+    ("AB-1234", "It is AB-1234."), ("AB-1234", "It is ab1234."), ("AB-1234", "AB 1234"), ("4711-08", "Number 471108"),
+    ("Plate 40", "The plate 40 fails."), ("Plate 40", "The PLATE_40 fails."), ("housing plate", "The HousingPlate fails."),
+    ("支架", "支架"), ("支架", "这个支架不行"), ("板", "这个板不行"), ("Quibbler支架", "a quibbler"), ("Quibbler", "这个Quibbler不行"),
+    ("Zorblax", "Ｚｏｒｂｌａｘ"), ("Zorblax", "Zor\u00adblax"), ("Zorblax", "Zor\u200bblax"), ("Größe", "GRÖSSE"), ("Größe", "Gro\u0308ße"),
+    ("Zorblax", "myZorblaxCase"), ("Quibbler housing", "Q u i b b l e r housing"),
+])
+def test_a_name_is_found_however_it_is_written(named, name, text):
+    assert named(name, text)
+
+
+@pytest.mark.parametrize("name, text", [
+    ("AB-1234", "AB-12345 and CAB-1234"), ("Plate 40", "The plate is 40 wide."), ("Extrude12", "Extrude12 fails."),
+    ("R-Pattern1", "R-Pattern1 fails."), ("Sketch 3", "Sketch 3 fails."), ("M10", "An M10 thread."), ("12", "It is 12 wide."),
+])
+def test_an_ordinary_text_is_not_refused(named, name, text):
+    assert not named(name, text)
+
+
+def test_names_that_nothing_can_tell_apart_are_listed(named, loop):
+    assert not named("Plate", "The plate fails.")
+    assert "Not looked for" in (said := loop.capsys.readouterr().out) and "plate" in said
+
+
+def test_a_design_that_was_not_exported_is_private_too(loop):
+    exports, text = loop.folder / "exports", loop.folder / "issue.md"
+    exports.mkdir()
+    lines = [{"key": "file:Zorblax/quux one.f3d", "design": "quux one", "state": "failed"},
+             {"key": "cloud:1", "design": "Frobnitz", "project": "Wibblecorp", "state": "skipped", "too_large": True}]
+    (exports / "designs.jsonl").write_text("\n".join(map(json.dumps, lines)) + '\n{"key": "file:c', encoding="utf-8")
+    for said in ("zorblax", "Quux One", "frobnitz", "Wibblecorp"):
+        text.write_text(said, encoding="utf-8")
+        assert check.main(["words", str(exports), str(text)]) == 1, said
+    text.write_text("A plain plate.", encoding="utf-8")
+    assert check.main(["words", str(exports), str(text)]) == 0
+    (exports / "designs.jsonl").write_text('{"key": \n' + json.dumps(lines[0]) + "\n", encoding="utf-8")
+    assert check.main(["words", str(exports), str(text)]) == 2
+    (exports / "designs.jsonl").write_text("", encoding="utf-8")
+    assert check.main(["words", str(exports), str(text)]) == 2
+
+
+@pytest.mark.parametrize("text, private", [
+    (r"In D:\Customer\part", True), ("In D:/Customer/part", True), (r"In \\nas\designs\part", True), ("In /Volumes/Work/x", True),
+    (r"In C:\Program Files\SolidCraft\solidcraft-cli.exe", False), ("See https://example.org/a", False), ("A ratio of 1:2 / 3", False),
+])
+def test_a_folder_of_this_computer_is_not_sent(send, text, private):
+    assert send(text) == int(private)
+
+
+def test_the_keys_of_a_json_file_are_checked(send):
+    assert send({"parameters": {"frobWidth": 1}}, "part.json") == 1
+
+
+@needs_scripts
+def test_one_word_names_are_left_out_of_the_reasons_too(loop):
+    value = model(blocked=[("Hem1", "HemFeature", "the edge of Quibbler is on another body")])
+    value["components"] = [{"name": "Quibbler"}, {"name": "Body"}]
+    loop.export("a", value)
+    loop.run()
+    assert loop.table("gaps.csv")[0]["reason"] == "the edge of NAME is on another body"

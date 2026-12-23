@@ -101,6 +101,13 @@ def test_nothing_is_written_outside_of_the_base_folder(fusion, tmp_path, change)
     assert [path.name for path in tmp_path.rglob("*")] == ["base"]
 
 
+def test_an_output_on_another_computer_is_refused_before_it_is_looked_at(tmp_path, monkeypatch):
+    monkeypatch.setattr(build.os.path, "realpath", lambda path, **more: pytest.fail("looked at"))
+    for output in (r"\\host\share", "//host/share", r"/\host\share"):
+        with pytest.raises(build.Refused, match="another computer"):
+            build.target_path({"name": "part", "output": output}, str(tmp_path))
+
+
 def test_a_link_out_of_the_base_folder_and_a_file_that_is_there(fusion, tmp_path):
     base, other = tmp_path / "base", tmp_path / "other"
     base.mkdir(), other.mkdir()

@@ -132,6 +132,11 @@ class Runner:
             raise Refused("settings.json has no source folder")
         if not isinstance(path, str) or not path or "\0" in path:
             raise Refused("a path is missing")
+        # Windows asks the other computer as soon as such a path is resolved. A folder in settings.json
+        # may be on one.
+        if (path.replace("\\", "/").startswith("//")
+                and not os.path.normcase(path).startswith(os.path.normcase(folder).rstrip("\\/") + os.sep)):
+            raise Refused("a job can't name another computer")
         real = os.path.realpath(os.path.join(folder, path))
         try:
             within = os.path.commonpath([os.path.normcase(real), os.path.normcase(folder)]) == os.path.normcase(folder)
@@ -164,7 +169,7 @@ class Runner:
             self.log("runner error\n" + traceback.format_exc()[-1500:])
         finally:
             self.busy = False
-            self.beat.update(job=None, design=None, since=None)
+            self.beat.update(job=None, design=None, since=None, unsaved_before=None)
 
     def one(self):
         """The job that Fusion's end interrupted, else the oldest new one."""
@@ -288,7 +293,8 @@ def _design(document):
 
 
 def _looks(document):
-    """What a change by hand alters: the timeline, the parameters, the sketches, and the bodies."""
+    """What a change by hand alters: the timeline, the parameters, the sketches, the bodies, and the
+    names, places, and looks of the parts. What shows and the view aren't in it."""
     try:
         design = _design(document)
     except Exception:
@@ -301,6 +307,21 @@ def _looks(document):
         except Exception:  # such as the timeline of a design without one
             looks.append(None)
 
+    def of(each, *names):
+        """An attribute of an attribute, or None where this object has none."""
+        for name in names:
+            try:
+                each = getattr(each, name)
+            except Exception:
+                return None
+        return each
+
+    def place(each):
+        try:
+            return [round(v, 5) for v in each.transform2.asArray()]
+        except Exception:
+            return None
+
     def box(each):
         low, high = each.boundingBox.minPoint, each.boundingBox.maxPoint
         return [round(v, 5) for v in (low.x, low.y, low.z, high.x, high.y, high.z)]
@@ -310,6 +331,12 @@ def _looks(document):
                  for c in listed(design.allComponents)])
     add(lambda: [[(b.name, b.faces.count, "%.4g" % b.volume, box(b)) for b in listed(c.bRepBodies)]
                  for c in listed(design.allComponents)])
+    add(lambda: [[(of(b, "appearance", "name"), of(b, "material", "name")) for b in listed(c.bRepBodies)]
+                 for c in listed(design.allComponents)])
+    add(lambda: [(of(c, "name"), of(c, "partNumber"), of(c, "description"), of(c, "material", "name"))
+                 for c in listed(design.allComponents)])
+    add(lambda: [(of(o, "fullPathName"), of(o, "appearance", "name"), of(o, "isSuppressed"), place(o))
+                 for o in listed(design.rootComponent.allOccurrences)])
     return looks
 
 
@@ -322,7 +349,8 @@ def _steps(design):
 
 # ---- the designs to choose from: (key, version, name, how to open it)
 
-def _from_folder(runner, given):
+def _from_folder(runner, given, unread=None):
+    unread = [] if unread is None else unread
     top = runner.inside(runner.source, given)
     if not os.path.isdir(top):
         raise Refused("the source folder has no such folder")
@@ -330,7 +358,13 @@ def _from_folder(runner, given):
         folders.sort()
         for name in sorted(files):
             if name.lower().endswith((".f3d", ".f3z")):
-                yield _file(runner, os.path.join(folder, name))
+                path = os.path.join(folder, name)
+                try:
+                    found = _file(runner, path)
+                except (Refused, OSError) as why:  # such as a link that is broken or leads out of the folder
+                    unread.append("%s: %s" % (os.path.relpath(path, runner.source), _said(why)))
+                    continue
+                yield found
 
 
 def _file(runner, given):
@@ -456,7 +490,7 @@ def _end_fusion(runner):
 
 def _limit(job, name):
     value = job.get(name)
-    if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
+    if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0):  # NaN too
         raise Refused(name + " has to be a number above 0")
     return math.inf if value is None else value
 
@@ -474,6 +508,8 @@ def _export(runner, job, answer):
 
     def write(line):
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S")}, **line)
+        if ways[0] == "project":  # check.py keeps this name out of public texts
+            line["project"] = job["project"]
         with open(record, "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
         last[line["key"]] = line
@@ -488,11 +524,11 @@ def _export(runner, job, answer):
         answer.setdefault(name, 0)
     active = runner.app.activeDocument
     unread = []
-    found = {"folder": lambda: _from_folder(runner, job["folder"]),
+    found = {"folder": lambda: _from_folder(runner, job["folder"], unread),
              "project": lambda: _from_project(runner, job["project"], unread),
              "open": lambda: _open_now(runner)}[ways[0]]()
     found = list(found)
-    if unread:  # designs that Fusion's data panel didn't give
+    if unread:  # designs that the folder or Fusion's data panel didn't give
         answer["unread"] = unread
     with exporter(runner.exporter) as tools:
         for key, version, name, open_it in found:

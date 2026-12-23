@@ -16,7 +16,8 @@
   check.py words EXPORTS FILE [FILE ...] [--repo CLONE]
       Refuse a text, a `git diff`, or a .model.json that holds a name from the designs in EXPORTS, a
       folder or the user name of this computer, an e-mail address, or a body of a private design.
-      Send only what this allows. EXPORTS must hold the private designs and no made-up part.
+      Send only what this allows. EXPORTS must hold the private designs and no made-up part, and the
+      designs.jsonl of the runner: it also names the designs that weren't exported.
 
 Exits with 0 when all is well, 1 when something is wrong, worse, or private, and 2 when it couldn't
 check. Needs Python 3.8 or newer and nothing else.
@@ -36,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 SIZE = 1e-4      # relative difference in volume and area; the exporter's own check uses the same
 PLACE = 1e-4     # difference in place, as a part of the body's size ...
@@ -304,9 +306,10 @@ def first_of_each(steps):
 
 
 def given_names(model):
-    """Names in the design that can't be mistaken for a word of a reason: ring:1, left plate, Body_2."""
+    """The names in the design that a reason can quote. The words of Fusion's own steps stay."""
     names = {text.strip() for key, text in strings(model) if key in NAMES}
-    return sorted((name for name in names if len(name) > 2 and re.search(r"[\W\d_]", name)), key=len, reverse=True)
+    return sorted((name for name in names if len(name) > 2
+                   and (re.search(r"[\W\d_]", name) or name.casefold() not in FUSION_WORDS)), key=len, reverse=True)
 
 
 def without_names(step, names=()):
@@ -394,7 +397,12 @@ rectangular refold relief replace revolve rib rigid rip root rule scale sheet sh
 text thicken thread torus trim unfold unstitch untitled user web workplane""".split())
 WORD = re.compile(r"[^\W\d_]{3,}")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.\w[\w.-]*")
-HOME = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+|/(?:Users|home)/[^/\s]+")
+# A folder on a drive, on another computer, or below a home folder. Where programs are is no secret.
+FOLDER = re.compile(r"(?<![A-Za-z])[A-Za-z]:(?:\\+|/(?!/))(?!(?i:Program Files|ProgramData|Windows)\b)[^\\/\s\"'`]+"
+                    r"|(?<![\\\w:])\\\\[A-Za-z0-9][\w.-]*\\+[\w$-]{2,}|/(?:Users|home|Volumes|media|mnt)/[^/\s]+")
+# Scripts that are written without spaces between words.
+CJK = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U0003ffff"
+CJK_RUN = re.compile(f"[{CJK}]+")
 # Keys whose text is a name that a person can have typed. Reasons and notes can quote one, but the
 # name itself is always under one of these too.
 NAMES = {"name", "document", "body_name", "body", "bodies", "sketch", "component", "label", "text"}
@@ -417,6 +425,17 @@ def strings(value, key=None):
         yield key, value
 
 
+def keys(value):
+    """Every key of a JSON value."""
+    if isinstance(value, dict):
+        yield from value
+        for item in value.values():
+            yield from keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from keys(item)
+
+
 def bodies(model):
     if isinstance(model, dict):
         for body in model.get("bodies") or []:
@@ -427,11 +446,9 @@ def bodies(model):
 
 
 def read_models(folder):
-    paths = sorted(folder.rglob("*.model.json"))
-    if not paths:
-        raise NotCompared(f"there is no .model.json file in {folder}, so its names aren't known")
+    """The names and bodies of the private designs, also of those that weren't exported."""
     names, shapes = set(), []
-    for path in paths:
+    for path in sorted(folder.rglob("*.model.json")):
         try:
             model = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as problem:
@@ -439,65 +456,146 @@ def read_models(folder):
         names.update(text for key, text in strings(model) if key in NAMES)
         names.update((path.name[: -len(".model.json")], *path.relative_to(folder).parent.parts))
         shapes += bodies(model)
+    for path in sorted(folder.rglob("designs.jsonl")):
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for number, text in enumerate(lines, 1):
+            try:
+                line = json.loads(text) if text.strip() else {}
+                names.update(line[key] for key in ("design", "project") if isinstance(line.get(key), str))
+                key = line.get("key") or ""
+            except (ValueError, AttributeError) as problem:
+                if number == len(lines):
+                    continue  # the end of Fusion cut it off
+                raise NotCompared(f"cannot read line {number} of {path}: {problem}") from None
+            if key.startswith("file:"):
+                names.update(re.sub(r"(?i)\.f3[dz]$", "", key[5:]).split("/"))
+    names = {name for name in names if folded(name).strip()}
+    if not names:
+        raise NotCompared(f"there is no name of a design in {folder}, so nobody knows what is private")
     return names, shapes
 
 
 def public_words(root):
     """The words that the repository uses at its last public state, or in all its files without git."""
+    def words(tokens):
+        return {word for token in tokens for word in (token.lower(), *WORD.findall(token.lower()))}
     git = ["git", "-C", str(root)]
     found = set()
     try:
         for state in ("origin/main", "HEAD"):
-            done = subprocess.run([*git, "grep", "-I", "-h", "-o", "-E", "[A-Za-z]{3,}", state], capture_output=True,
+            done = subprocess.run([*git, "grep", "-I", "-h", "-o", "-E", "[A-Za-z0-9]{3,}", state], capture_output=True,
                                   encoding="utf-8", errors="replace", env={**os.environ, "LC_ALL": "C"})
             if done.returncode == 0 and done.stdout:
-                return {word.lower() for word in done.stdout.split()}
+                return words(set(done.stdout.split()))
     except OSError:
         pass  # no git: this is the downloaded ZIP
     for path in root.rglob("*"):
         if path.suffix in TEXTS and ".git" not in path.parts and "target" not in path.parts:
-            found.update(word.lower() for word in WORD.findall(path.read_text(encoding="utf-8", errors="replace")))
-    return found
+            found.update(re.findall(r"[A-Za-z0-9]{3,}", path.read_text(encoding="utf-8", errors="replace")))
+    return words(found)
+
+
+def folded(text):
+    """One way to write each letter, whatever its width, its case, how it is composed, and what invisible characters it has."""
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    text = unicodedata.normalize("NFKC", text.casefold())
+    return CJK_RUN.sub(lambda run: f" {run[0]} ", text)
 
 
 def plain(text):
-    return " ".join(re.sub(r"[\W_]+", " ", text.lower()).split())
+    return " ".join(re.sub(r"[\W_]+", " ", folded(text)).split())
 
 
-def private_terms(names, public):
-    """(whole names, single words) that must not appear."""
-    whole, words = set(), set()
-    for name in names:
-        name = re.sub(r":\d+$", "", name.strip())
-        if len(plain(name)) < 3 or OURS.match(name):
-            continue
-        # Fusion numbers its own steps: Extrude12, R-Pattern1. Their words are in the repository.
-        parts = {word.lower() for word in WORD.findall(name)}
-        words |= parts - public
-        # Several ordinary words, or one with a number, can still be a name, such as "left plate 40".
-        if len(plain(name).split()) > 2 or (len(plain(name).split()) == 2 and not re.search(r"\d", name)):
-            whole.add(plain(name))
-    return whole, words
+class Terms:
+    """What must not appear in a public text."""
+
+    def __init__(self, names, public):
+        self.words = set()     # words that the public repository doesn't use
+        self.whole = {}        # names of ordinary words and numbers without their spaces: the name
+        self.inside = set()    # looked for without word limits: scripts without spaces, and long names
+        self.ordinary = set()  # one public word or very short: nothing tells these names from other text
+        for name in names:
+            name = re.sub(r":\d+$", "", name.strip())
+            flat = plain(name)
+            tight = flat.replace(" ", "")
+            if not tight or OURS.match(name):
+                continue
+            self.inside.update(CJK_RUN.findall(flat))
+            parts = set(WORD.findall(CJK_RUN.sub(" ", flat)))
+            digits = any(char.isdigit() for char in tight)
+            # Fusion numbers its own steps: Extrude12, R-Pattern1, Base Flange 2.
+            if digits and re.fullmatch(r"(?:[a-z] )?[^\W\d_]+(?: [^\W\d_]+)* ?\d+(?: \d+)?", flat) and parts and parts <= FUSION_WORDS:
+                continue
+            self.words |= parts - public
+            if len(tight) < 3 or (tight.isdigit() and len(tight) < 4):
+                if not CJK_RUN.search(tight):
+                    self.ordinary.add(flat)
+                continue
+            if " " not in flat and (flat in public or not digits):
+                if flat in public:
+                    self.ordinary.add(flat)
+            else:
+                self.whole[tight] = flat
+            if len(tight) >= 8 and flat not in public:
+                self.inside.add(tight)
 
 
-def problems(text, whole, words, user):
-    flat = f" {plain(text)} "
-    used = {word.lower() for word in WORD.findall(text)}
-    yield from (f"the word \"{word}\" is from a private design" for word in sorted(words & used))
-    yield from (f"\"{name}\" is a name in a private design" for name in sorted(whole) if f" {name} " in flat)
-    yield from (f"a folder of this computer: {hit}" for hit in sorted(set(HOME.findall(text))))
+def problems(text, terms, user):
+    flat = folded(text)
+    tight = re.sub(r"[\W_]+", "", flat)
+    used = set(WORD.findall(flat))
+    said = {word for word in terms.words
+            if word in used or (len(word) >= 6 and any(word in longer for longer in used))}
+    yield from (f"the word \"{word}\" is from a private design" for word in sorted(said))
+    names = {name for name in terms.inside if name in tight} - said
+    for name, readable in terms.whole.items():
+        # With any spaces and signs between its letters, but not inside of a longer word.
+        if name in tight and re.search(rf"(?<![^\W_]){r'[\W_]*'.join(map(re.escape, name))}(?![^\W_])", flat):
+            names = names - {name} | {readable}
+    yield from (f"\"{name}\" is a name in a private design" for name in sorted(names))
+    yield from (f"a folder of this computer: {hit}" for hit in sorted(set(FOLDER.findall(text))))
     yield from (f"an e-mail address: {hit}" for hit in sorted(set(EMAIL.findall(text))) if "noreply" not in hit)
-    if user and len(user) > 2 and re.search(rf"(?i)(?<!\w){re.escape(user)}(?!\w)", text):
+    if user and len(user) > 2 and re.search(rf"(?<![^\W_]){re.escape(folded(user).strip())}(?![^\W_])", flat):
         yield f"the user name of this computer: {user}"
 
 
-def private_things(path, whole, words, shapes, user):
+def without_old_lines(text):
+    """A text without the lines that a diff in it removes or only shows: those are public already.
+    Everything else stays: the prose around it, the commit message, and the names of the files."""
+    kept, old, new, header = [], 0, 0, 0
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if old > 0 or new > 0:
+            if line.startswith("+"):
+                new -= 1
+                kept.append(line[1:])
+                continue
+            if line.startswith("-"):
+                old -= 1
+                continue
+            if line.startswith(" ") or not line:
+                old, new = old - 1, new - 1
+                continue
+            if line.startswith("\\ No newline"):
+                continue
+            old = new = 0  # the diff ends before its own count: from here on, everything counts
+        hunk = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line) if header == 2 else None
+        if hunk:
+            old, new = (int(count) if count else 1 for count in hunk.groups())
+            continue
+        # Hunks count only below the two lines that name the file.
+        header = 1 if line.startswith("--- ") else 2 if line.startswith("+++ ") and header == 1 else 0
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def private_things(path, terms, shapes, user):
     try:
         data = path.read_bytes()
         text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
     except (OSError, ValueError) as problem:
         raise NotCompared(f"cannot read {path} as text: {problem}. Send only text files") from None
-    if path.suffix == ".json":
+    if path.suffix.lower() == ".json":
         try:
             model = json.loads(text)
         except ValueError as problem:
@@ -505,10 +603,10 @@ def private_things(path, whole, words, shapes, user):
         for volume, area in bodies(model):
             if any(abs(volume - v) <= 1e-6 * v and abs(area - a) <= 1e-6 * max(a, 1.0) for v, a in shapes):
                 yield f"a body of {volume:.2f} mm3 is the same as one in a private design"
-        text = "\n".join(value for _, value in strings(model))  # not the format's own keys
-    elif text.startswith("diff --git") or "\n+++ b/" in text:
-        text = "\n".join(line[1:] for line in text.splitlines() if line.startswith("+"))  # only what is new
-    yield from problems(text, whole, words, user)
+        text = "\n".join((*keys(model), *(value for _, value in strings(model))))
+    else:
+        text = without_old_lines(text)
+    yield from problems(text, terms, user)
 
 
 # The commands
@@ -752,19 +850,23 @@ def check_words(args):
     if args.repo and not args.repo.is_dir():
         raise NotCompared(f"there is no folder {args.repo}")
     names, bodies_there = read_models(args.exports)
-    whole, words = private_terms(names, public_words(args.repo) if args.repo else FUSION_WORDS)
+    terms = Terms(names, public_words(args.repo) if args.repo else FUSION_WORDS)
     try:
         user = getpass.getuser()
     except (OSError, KeyError, ImportError):
         user = ""
     found = [(path, line) for path in args.files
-             for line in dict.fromkeys(private_things(path, whole, words, bodies_there, user))]
+             for line in dict.fromkeys(private_things(path, terms, bodies_there, user))]
     for path, line in found[:10]:
         print(short(f"Don't send {path}: {line}"))
     if len(found) > 10:
         print(f"and {len(found) - 10} more")
     if not found:
         print(f"Nothing private found in {len(args.files)} file(s). They can be sent.")
+        if terms.ordinary:
+            names = sorted(terms.ordinary)
+            print(short(f"Not looked for, because they are ordinary words or very short: {', '.join(names[:10])}"
+                        + (f", and {len(names) - 10} more" if len(names) > 10 else "")))
     return int(bool(found))
 
 
