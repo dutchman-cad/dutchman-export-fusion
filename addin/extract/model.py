@@ -234,7 +234,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             return entity
 
         share = None if suppressed else starts.shared.get(id(tobj))
-        ctx.own_part = None
+        ctx.own_part = ctx.cut_bodies = None
 
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
@@ -290,17 +290,39 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 ctx.named_bodies = starts.named_bodies(timeline)
                 if share is not None:
                     ctx.own_part = starts.check_shared(share, tobj, ftype)
+                    ctx.cut_bodies = starts.changed_bodies() or None
                 options = {}
                 if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
                     if options["seeds"]:
                         entity = native(tobj.entity)
-                entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                try:
+                    entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                except features.NothingHere:
+                    # Fusion lists the edges of one component only. Work out this part's.
+                    if not ctx.cut_bodies:
+                        raise
+                    if ctx.body_copies:
+                        raise features.Unsupported("after a copied body, the model can't state which "
+                                                   "body it picks")
+                    entry = features.find_rounding(entity, tid, name,
+                                                   "fillet" if ftype == "FilletFeature" else "chamfer",
+                                                   ctx.cut_bodies)
                 changed, operand = None, entry.pop("_operand", None)
+                if share is not None and ctx.cut_bodies and ("_derived" in entry or starts.takes_cut(entry)):
+                    changed = [str(body.name) for body in ctx.cut_bodies]
+                    if "targets" in entry:
+                        entry["targets"] = changed
+                    if starts.key != share.owner:
+                        what = ("its edges are worked out from its faces" if "_derived" in entry
+                                else "only its cut is exported")
+                        starts.notes.append(f"Info: {name}: it stands in component {share.where}; "
+                                            f"on this part {what}")
                 if operand:
                     changed = _settle_primitive(tl, tobj, marker, starts.component, entry, operand, read_only)
                     entity = native(tobj.entity)
-                features.settle_copied_bodies(entity, entry, ctx)
+                if "_derived" not in entry:
+                    features.settle_copied_bodies(entity, entry, ctx)
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
@@ -378,6 +400,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.settle_scale(finished("the bodies it scaled"), entry)
                 if "_draft" in entry:
                     features.settle_draft(finished("which way its faces lean"), entry)
+                if "_derived" in entry:
+                    finished("which edges it changed")
+                    features.settle_rounding(entry, starts.changed_bodies())
                 if "_rounded" in entry:
                     features.settle_fillet(finished("which edges it rounds"), entry)
                 if "_thread" in entry:

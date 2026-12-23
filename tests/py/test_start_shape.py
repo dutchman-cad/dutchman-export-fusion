@@ -4,15 +4,17 @@ The design here has a real rollback: a body has the shape it had at the marker, 
 which shape it holds. Component and body changes are counted, so a leftover one is seen.
 """
 
+import math
 import sys
 
 import pytest
 
 import fakes
-from extract import extract_design, features
+from extract import extract_design, features, shared_steps
 from extract.runner import extract_preserving_design
 from fakes import NS, obj, pt
 from test_extract import validate
+from test_fillet_faces import LEFT, RIGHT, SIZE, TOP, Block, evaluator, xyz
 
 CELLS = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
@@ -23,6 +25,7 @@ class Design:
 
     def __init__(self, parts, steps):
         self.steps, self.temporary, self.stored, self.fail = steps, [], [], None
+        self.shapes, self.marks = {}, True  # (edges, faces) of a body by the marker's position
         self.root = self.component('Root')
         self.parts = {'Root': self.root, **{name: self.component(name) for name in parts}}
         self.bodies = {}
@@ -75,9 +78,29 @@ class Design:
                 @property
                 def physicalProperties(self):
                     return NS(volume=design.volume(part, name), area=1.0, centerOfMass=pt(0, 0, 0))
+
+                @property
+                def revisionId(self):
+                    if not design.marks:
+                        raise AttributeError('revisionId')
+                    return f'{part}-{design.volume(part, name)}'
+
+                @property
+                def edges(self):
+                    return design.shape(part, name, 0)
+
+                @property
+                def faces(self):
+                    return design.shape(part, name, 1)
             self.bodies[part, name] = body = Body()
             body.name = name
         return self.bodies[part, name]
+
+    def shape(self, part, name, which):
+        """The body's edges or faces at the marker; only a body that was given a shape has them."""
+        if (part, name) not in self.shapes:
+            raise AttributeError('edges' if which == 0 else 'faces')
+        return self.shapes[part, name](self.timeline.markerPosition)[which]
 
     def volume(self, part, name):
         value = None
@@ -117,7 +140,7 @@ class Occurrences(list):
 
 @pytest.fixture(autouse=True)
 def fusion(monkeypatch):
-    core = NS(Matrix3D=NS(create=lambda: None))
+    core = NS(Matrix3D=NS(create=lambda: None), Point3D=NS(create=pt))
     copy = lambda body: NS(name='copy', physicalProperties=NS(volume=body.physicalProperties.volume))
     api = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=copy)))
     monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=api))
@@ -877,3 +900,92 @@ def test_a_step_that_cannot_be_split_is_named_and_later_steps_stay():
     assert volumes(part['timeline'][0]) == [('Body1', '3.9')]
     assert any('Step1' in note and "can't be split" in note and 'component Arm' in note
                for note in part['warnings'])
+
+
+# Fusion lists the edges of one part only, so the other part's are worked out from its own shape.
+
+def line(edge):
+    """Give an edge of the block the curve evaluator of a straight line."""
+    a, b = (xyz(v.geometry) for v in (edge.startVertex, edge.endVertex))
+    at = lambda t: pt(*[p + t * (q - p) for p, q in zip(a, b)])
+    edge.evaluator = NS(getParameterExtents=lambda: (True, 0, 1), getPointAtParameter=lambda t: (True, at(t)),
+                        getStrokes=lambda low, high, _: (True, [at(low), at(high)]))
+
+
+def flat(block, a, b, distance):
+    """The face a chamfer makes of the edge between two faces of the block."""
+    normal = [0, 0, 0]
+    middle = [size / 2 for size in SIZE]
+    for axis, end in (a, b):
+        normal[axis] = (1 if end else -1) / math.sqrt(2)
+        middle[axis] = end * SIZE[axis] - (1 if end else -1) * distance / 2
+    return obj('BRepFace', geometry=obj('Plane'), edges=[],
+               evaluator=evaluator(lambda p: tuple(middle), lambda p: tuple(normal), lambda p: True))
+
+
+def shaped(design, at_step, kind, *sides, proven=True):
+    """Give Plate's body the shape of a block before the step, and with the edges between `sides`
+    rounded or cut after it."""
+    block = Block()
+    for one in block.edges.values():
+        line(one)
+    for face in block.faces.values():
+        face.geometry = obj('Plane')
+    pairs = [(TOP, side) for side in sides]
+    made = []
+    for a, b in pairs:
+        if kind == 'fillet':
+            face = block.round(a, b, .25)
+            face.geometry = obj('Cylinder', radius=.25 if proven else .3)
+        else:
+            face = flat(block, a, b, .25)
+        made.append(face)
+    gone = [block.edge(a, b) for a, b in pairs]
+    before = list(block.edges.values()), list(block.faces.values())
+    after = [one for one in before[0] if one not in gone], before[1] + made
+    design.shapes['Plate', 'Body1'] = lambda marker: before if marker <= at_step else after
+    return [[10 * c for c in xyz(one.pointOnEdge)] for one in gone]
+
+
+@pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
+@pytest.mark.parametrize('sides', [[LEFT], [LEFT, RIGHT]])
+def test_the_edges_fusion_does_not_list_are_worked_out_and_proven(kind, sides):
+    design = two_parts(rounding(kind, ('Arm', 1)))
+    wanted = shaped(design, 4, kind, *sides)
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', kind]
+    row = part['timeline'][2]
+    edges = [e['point'] for e in row['edge_sets'][0]['edges']] if kind == 'fillet' else row['edges']
+    assert [v for e in sorted(edges) for v in e] == pytest.approx([v for e in sorted(wanted) for v in e])
+    assert (row['edge_sets'][0]['radius_mm'] if kind == 'fillet' else row['distance_mm']) == 2.5
+    assert any('worked out from its faces' in note and 'component Arm' in note for note in part['warnings'])
+
+
+def test_edges_that_the_new_faces_do_not_prove_keep_the_finished_shape():
+    design = two_parts(rounding('fillet', ('Arm', 1)))
+    shaped(design, 4, 'fillet', LEFT, proven=False)
+    part = exported(design)
+    assert kinds(part) == ['base_step']
+    assert any("don't prove them" in note and 'Step1' in note and 'component Arm' in note
+               for note in part['warnings'])
+
+
+def test_a_cut_that_lists_one_part_goes_to_every_part_it_changes():
+    sketch = fakes.box_sketch('sk3')
+    sketch.name = 'Sketch3'
+    design = two_parts(lambda body: cut(lambda: body('Arm'), sketch=sketch), 3.5, 2.5)
+    for document in ('Plate', 'Arm'):
+        row = exported(design, document)['timeline'][-1]
+        assert (row['kind'], row['operation'], row['targets']) == ('extrude', 'cut', ['Body1'])
+
+
+@pytest.mark.parametrize('marks', [True, False])
+def test_a_body_is_measured_again_only_when_its_change_mark_changes(marks, monkeypatch):
+    design = two_parts(rounding('fillet', ('Arm', 1), ('Plate', 2)))
+    design.marks = marks
+    measured, signature = [], shared_steps._signature
+    monkeypatch.setattr(shared_steps, '_signature', lambda body: measured.append(body.name) or signature(body))
+    exported(design)
+    # Each body once when it appears and once when the step changes it; without marks, at every one
+    # of the positions it stands at: three for Plate's and two for Arm's.
+    assert len(measured) == (4 if marks else 5)

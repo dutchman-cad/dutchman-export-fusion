@@ -862,7 +862,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                           "negative" if bool(getattr(defn, "isFlipDirection", False)) or direction == 1 else "positive"}
                 ends_on_model = int(feature.operation) in (0, 3, 4)
             else:
-                bodies = [] if read_only else items(getattr(feature, "participantBodies", None))
+                # A step shared between parts may list only another part's bodies.
+                bodies = getattr(ctx, "cut_bodies", None) or (
+                    [] if read_only else items(getattr(feature, "participantBodies", None)))
                 if not bodies:
                     bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
                 origin, _, _, normal = _profile_frame(profiles[0])
@@ -1443,6 +1445,129 @@ def settle_fillet(feature, entry):
         raise Unsupported("fillet of picked faces: Fusion's geometry module is unavailable") from None
     except (AttributeError, RuntimeError, TypeError) as exc:
         raise Unsupported(f"fillet of picked faces: the faces the fillet made can't be read: {exc}") from exc
+
+
+_UNSPLIT = "the edges it {} on this part can't be worked out: "
+
+
+def _rounding(feature, kind):
+    """The one radius or distance (cm) of a fillet or chamfer whose other edges can be worked out."""
+    sets = items(getattr(feature, "edgeSets", None))
+    wanted = "ConstantRadiusFilletEdgeSet" if kind == "fillet" else "EqualDistanceChamferEdgeSet"
+    why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
+    if not sets or any(type_name(es) != wanted for es in sets) or (kind == "fillet" and (
+            getattr(feature, "isG2", False) or getattr(feature, "isRollingBallCorner", True) is False
+            or any(getattr(es, "isChordLength", False) or int(getattr(es, "continuity", 1) or 1) != 1
+                   for es in sets))):
+        raise Unsupported(why + "only a plain constant radius or equal distance can be")
+    sizes = [param_value(es.radius if kind == "fillet" else es.distance) for es in sets]
+    if not all(size and size > 0 and abs(size - sizes[0]) <= 1e-9 for size in sizes):
+        raise Unsupported(why + "its sets don't all have the same size")
+    return sizes[0]
+
+
+def _chamfer_middles(edge, distance):
+    """Like _round_middles, for the flat of an equal-distance chamfer."""
+    point = units.point3_mm(edge.pointOnEdge)
+    faces = items(getattr(edge, "faces", None))
+    if len(faces) != 2:
+        return None
+    a, b = (_outward(face, edge.pointOnEdge) for face in faces)
+    if math.dist(a, b) < _SMOOTH:
+        return None
+    unit = geometry.normalize([p + q for p, q in zip(a, b)])
+    away = distance * math.dist(a, b) / 2
+    return [([p - way * away * u for p, u in zip(point, unit)], unit) for way in (1, -1)]
+
+
+def _edge_line(edge):
+    """Points along an edge, in mm, and its middle point."""
+    evaluator = edge.evaluator
+    ok, low, high = evaluator.getParameterExtents()
+    if ok:
+        ok, middle = evaluator.getPointAtParameter((low + high) / 2)
+    if ok:
+        ok, points = evaluator.getStrokes(low, high, 1e-6)
+    if not ok or len(points) < 2:
+        raise Unsupported("an edge can't be evaluated")
+    return [units.point3_mm(point) for point in points], units.point3_mm(middle)
+
+
+def _on_line(point, line):
+    for a, b in zip(line, line[1:]):
+        along = _sub(b, a)
+        length = _dot(along, along)
+        share = max(0.0, min(1.0, _dot(_sub(point, a), along) / length)) if length else 0.0
+        if math.dist(point, [p + share * q for p, q in zip(a, along)]) <= _ROUND_TOLERANCE_MM:
+            return True
+    return False
+
+
+def _blends(body, kind, size):
+    """The body's faces that could be the round (cylinders of the radius) or flat of a step."""
+    if kind == "chamfer":
+        return [face for face in items(body.faces) if type_name(face.geometry) == "Plane"]
+    return [face for face in items(body.faces) if type_name(face.geometry) == "Cylinder"
+            and abs(face.geometry.radius - size) <= 1e-6]
+
+
+def find_rounding(feature, tid, name, kind, bodies):
+    """The entry of a fillet or chamfer for a part whose edges the step doesn't list, from the part's
+    changed `bodies` just before it. `settle_rounding` finds the edges just after it."""
+    why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
+    try:
+        size = _rounding(feature, kind)
+        found = []
+        for body in bodies:
+            edges = []
+            for edge in items(body.edges):
+                try:
+                    middles = (_round_middles if kind == "fillet" else _chamfer_middles)(edge, units.cm_to_mm(size))
+                except Unsupported:
+                    middles = []  # nothing can prove this one
+                if middles is not None:
+                    edges.append((units.point3_mm(edge.pointOnEdge), _edge_line(edge)[1], middles))
+            found.append((str(body.name), edges, len(_blends(body, kind, size))))
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        raise Unsupported(f"{why}the bodies just before it can't be read: {exc}") from exc
+    entry = {"id": tid, "name": name, "kind": kind, "suppressed": False, "_derived": (size, found)}
+    if kind == "fillet":
+        entry.update(edge_sets=[{"radius_mm": units.cm_to_mm(size), "edges": []}], tangent_chain=False)
+    else:
+        entry.update(distance_mm=units.cm_to_mm(size), edges=[])
+    return entry
+
+
+def settle_rounding(entry, bodies):
+    """The edges that are gone from the part's `bodies` just after the step are the ones it rounded,
+    if its new faces prove it: as many as edges, each where one edge's round or flat belongs."""
+    size, found = entry.pop("_derived")
+    kind = entry["kind"]
+    why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
+    after = {str(body.name): body for body in bodies}
+    points = []
+    try:
+        for name, edges, before in found:
+            if name not in after:
+                raise Unsupported(f"{why}{name} is gone after it")
+            lines = [_edge_line(edge)[0] for edge in items(after[name].edges)]
+            gone = [(point, middles) for point, middle, middles in edges
+                    if not any(_on_line(middle, line) for line in lines)]
+            faces = _blends(after[name], kind, size)
+            hits = [{i for i, face in enumerate(faces) for middle, normal in middles
+                     if _on_face(face, middle, normal)} for _, middles in gone]
+            if (not gone or len(faces) - before != len(gone) or any(len(hit) != 1 for hit in hits)
+                    or len(set().union(*hits)) != len(gone)):
+                raise Unsupported(f"{why}the faces of {name} after it don't prove them")
+            points += [point for point, _ in gone]
+    except ImportError:
+        raise Unsupported(why + "Fusion's geometry module is unavailable") from None
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        raise Unsupported(f"{why}the bodies just after it can't be read: {exc}") from exc
+    if kind == "fillet":
+        entry["edge_sets"][0]["edges"] = [{"point": point} for point in points]
+    else:
+        entry["edges"] = points
 
 
 def extract_fillet(feature, tid, name, suppressed, ctx):

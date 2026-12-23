@@ -2,8 +2,8 @@
 
 A step stands in one component's timeline, and its `bodies` list only that component's bodies, even
 when it also rounded or cut another component's. Only the bodies show it, so those of every
-component are compared just before and just after each step. Each part whose body a step changed
-gets the step too.
+component are compared just before and just after each step, in one pass forward over the
+timeline. Each part whose body a step changed gets the step too.
 """
 
 from types import SimpleNamespace
@@ -19,25 +19,43 @@ _IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 
 
 def _signature(body):
-    """(volume, area, faces): one read of the mass properties, at Fusion's default accuracy, and one
-    of the face count."""
-    properties = body.physicalProperties
+    """(volume, area, faces) of a body."""
+    volume, area = getattr(body, "volume", None), getattr(body, "area", None)
+    if volume is None or area is None:
+        properties = body.physicalProperties
+        volume, area = properties.volume, properties.area
     faces = getattr(body, "faces", None)
     count = getattr(faces, "count", None)
-    if count is None and faces is not None:
+    if not isinstance(count, int) and faces is not None:
         count = len(faces)
-    return float(properties.volume), float(properties.area), count
+    return float(volume), float(area), count
 
 
-def _read(component):
-    """The signatures of the component's bodies by name, or None when they can't be read."""
-    found = {}
+def _mark(body):
+    """Fusion's change mark of a body, or None. It stays the same through the steps that don't touch
+    the body while the timeline moves forward, and means nothing in another pass."""
+    try:
+        return getattr(body, "revisionId", None) or None
+    except RuntimeError:
+        return None
+
+
+def _read(component, known):
+    """(signatures by body name, signatures by (name, mark)) of the component's bodies, or None when
+    they can't be read. A body with a mark in `known` isn't measured again."""
+    found, marked = {}, {}
     try:
         for body in items(component.bRepBodies):
-            found.setdefault(str(body.name), []).append(_signature(body))
+            name, mark = str(body.name), _mark(body)
+            signature = known.get((name, mark)) if mark else None
+            if signature is None:
+                signature = _signature(body)
+            if mark:
+                marked[name, mark] = signature
+            found.setdefault(name, []).append(signature)
     except (AttributeError, RuntimeError, TypeError, ValueError):
         return None
-    return {name: sorted(rows, key=lambda row: row[:2]) for name, rows in found.items()}
+    return {name: sorted(rows, key=lambda row: row[:2]) for name, rows in found.items()}, marked
 
 
 def _alike(a, b):
@@ -117,17 +135,19 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
     built = {component_key(owner) for _, _, owner in steps if owner is not None} & with_bodies
 
     last = {}      # component key -> signatures at the last position that could be read
+    marks = {}     # component key -> signatures by change mark, at that position
     missed = set()  # components that couldn't be read since then
     shared = {}
 
     def compare():
         changes, unsure = {}, set()
         for key, component in components().items():
-            now = _read(component)
-            if now is None:
+            read = _read(component, marks.get(key, {}))
+            if read is None:
                 if key in last:
                     missed.add(key)
                 continue
+            now, marks[key] = read
             if key in last:
                 names = _changed(last[key], now)
                 if names:

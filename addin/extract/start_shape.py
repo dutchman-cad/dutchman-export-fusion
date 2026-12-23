@@ -233,7 +233,8 @@ class StartShapes:
     def check_shared(self, share, tobj, ftype):
         """Refuse a step that changes several parts' bodies when this part's share of it can't be
         taken out. Returns this part's key, for readers that pick this part's selections."""
-        mine = ", ".join(sorted(share.changed.get(self.key, ())))
+        self.share_names = share.changed.get(self.key, set())
+        mine = ", ".join(sorted(self.share_names))
         lead = f"it stands in component {share.where} and also changes {mine} of this part"
         if share.unsure and mine:
             raise features.Unsupported(f"{lead}, and Fusion didn't show the bodies around each step, "
@@ -245,6 +246,15 @@ class StartShapes:
                 raise features.Unsupported(f"{lead}, and the two components don't stand at the same "
                                            "place, so its sketch can't be carried over")
         return self.key if ftype in _SHARED_EDGES else None
+
+    def changed_bodies(self):
+        """The part's bodies, at the timeline's position, that the shared step `share` changes."""
+        return [body for body in self._present() or [] if _name(body) in self.share_names]
+
+    def takes_cut(self, entry):
+        """Whether the step cuts each body on its own, so a part takes the cut on its changed ones."""
+        return entry["kind"] == "hole" or (_operation(entry) in ("cut", "intersect")
+                                           and entry["kind"] not in ("combine", "thicken"))
 
     def cut_after(self, tobj, tid, name, reason, row):
         """Begin again behind a step that can't be exported. Its rows end before index `row`."""
@@ -511,8 +521,7 @@ class StartShapes:
                                   "the step is exported with that part")
                 return SKIP
             edges = theirs and kind in ("fillet", "chamfer")
-            cuts = kind == "hole" or (_operation(entry) in ("cut", "intersect")
-                                      and kind not in ("combine", "thicken"))
+            cuts = self.takes_cut(entry)
             if not used or not (edges or cuts):
                 raise features.Unsupported("it works on a body of another component: " + names)
             # It works on each body on its own, so this part's bodies are the same without the others.
