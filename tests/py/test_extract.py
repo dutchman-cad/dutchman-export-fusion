@@ -3796,7 +3796,7 @@ def test_extrude_target_validation_failure(fallback):
         assert entry['extent'] == {'type': 'distance', 'distance_mm': 21, 'direction': 'positive'}
     else:
         assert entry['kind'] == 'unsupported'
-        assert entry['reason'] == 'ExtrudeFeature Extrude1: to-entity extrude: target entity is unavailable'
+        assert entry['reason'].startswith('ExtrudeFeature Extrude1: to-entity extrude: target entity is unavailable, and ')
 
 
 @pytest.mark.parametrize('target_side', [0, 1])

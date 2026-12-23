@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, primitive_operation, surfaces, unpicked_offset
+from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
 from . import places, region
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -446,6 +446,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # makes with the marker just after it, so later targets can name that body.
                     # The other operations make no body to name, so they need no move.
                     entry["body_name"] = features._body_name(finished("the name of the body it makes"))
+                proof = entry.pop("_object_end", None)
+                if proof:
+                    object_end.fill(finished("where it ends"), entry, proof)
+                    ctx.warn(f"Info: {name}: Fusion doesn't give the object it ends at; its flat end covers "
+                             "the whole profile, so it is exported as a distance")
                 frame = entry.pop("_ends_on_model", None)
                 if frame and not suppressed:
                     features.fill_through_all_end(finished("where its through-all side ends"), entry, frame)
