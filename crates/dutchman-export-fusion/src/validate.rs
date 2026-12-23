@@ -1013,6 +1013,15 @@ mod tests {
         for key in ["c1", "c2", "c3"] {
             model["assembly"]["documents"][key]["source"] = json!({"document": "Block"});
         }
+        // Only a placed part counts, so each of them stands somewhere.
+        model["assembly"]["occurrences"][1]["children"][0]["document"] = json!("c2");
+        let mut third = model["assembly"]["occurrences"][0].clone();
+        third["name"] = json!("A:3");
+        third["document"] = json!("c3");
+        model["assembly"]["occurrences"]
+            .as_array_mut()
+            .unwrap()
+            .push(third);
         let script = json!({"commands": [
             {"command": "component.create", "params": {"name": "Block"}},
             {"command": "solid.extrude", "params": {}},
