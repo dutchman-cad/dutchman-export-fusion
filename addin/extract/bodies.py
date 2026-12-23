@@ -1,19 +1,35 @@
 """Reads each solid body's mass properties from Fusion's physicalProperties."""
 
+from types import SimpleNamespace
+
 from . import units
 from .appearance import body_look, colored_faces
 from .common import component_key, items
 
 
 def _properties(body):
-    """Mass properties at the highest accuracy Fusion offers, else its default."""
+    """Mass properties at the highest accuracy Fusion offers, else its default.
+
+    For some solid bodies Fusion states the area at the highest accuracy, and a volume of zero.
+    Zero isn't a measurement: the volume and the center then come from the next accuracy that
+    gives a volume, and the area stays the most accurate one."""
     try:
         import adsk.fusion  # type: ignore
 
-        accuracy = adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy
-        return body.getPhysicalProperties(accuracy)
+        levels = adsk.fusion.CalculationAccuracy
+        best = body.getPhysicalProperties(levels.VeryHighCalculationAccuracy)
     except Exception:
         return body.physicalProperties
+    if not getattr(body, "isSolid", False) or best.volume > 0:
+        return best
+    for name in ("HighCalculationAccuracy", "MediumCalculationAccuracy", "LowCalculationAccuracy"):
+        try:
+            props = body.getPhysicalProperties(getattr(levels, name))
+            if props.volume > 0:
+                return SimpleNamespace(volume=props.volume, area=best.area, centerOfMass=props.centerOfMass)
+        except Exception:
+            continue
+    return best
 
 
 def _bounds(body):

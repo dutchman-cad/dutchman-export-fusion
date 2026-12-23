@@ -81,6 +81,29 @@ def test_a_body_records_where_it_reaches():
     assert body["bounds_mm"] == [[0.0, 0.0, 0.0], [40.0, 30.0, 10.0]]
 
 
+@pytest.mark.parametrize("volumes,expected,area", [
+    ({3: 0.0, 2: 0.0, 1: 7.5, 0: 8.0}, 7500.0, 2500.0),
+    ({3: 9.0}, 9000.0, 2500.0),
+    ({3: 0.0, 2: 0.0, 1: 0.0, 0: 0.0}, 0.0, 2500.0),
+])
+def test_a_volume_of_zero_comes_from_the_next_accuracy(monkeypatch, volumes, expected, area):
+    levels = NS(LowCalculationAccuracy=0, MediumCalculationAccuracy=1,
+                HighCalculationAccuracy=2, VeryHighCalculationAccuracy=3)
+    fusion = NS(CalculationAccuracy=levels)
+    monkeypatch.setitem(sys.modules, "adsk", NS(fusion=fusion))
+    monkeypatch.setitem(sys.modules, "adsk.fusion", fusion)
+
+    def measure(level):
+        return NS(volume=volumes[level], area=25.0 if level == 3 else 30.0,
+                  centerOfMass=NS(x=float(level), y=0.0, z=0.0))
+
+    design, _ = box_design()
+    design.allComponents[0].bRepBodies[0].getPhysicalProperties = measure
+    body = extract_design(fakes.fake_app(), design)["bodies"][0]
+    assert math.isclose(body["volume_mm3"], expected)
+    assert math.isclose(body["area_mm2"], area)
+
+
 def _look(name, **values):
     from types import SimpleNamespace as NS
     return NS(id=name, name=name,
