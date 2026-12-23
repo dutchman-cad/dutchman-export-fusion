@@ -131,7 +131,7 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
 The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
 full path) chooses another one; without either, it looks on `PATH`.
 It uses the newest SolidCraft it finds on `PATH` or where the SolidCraft installer puts it, and says
-which version it used. It needs SolidCraft 0.61 or newer. Set `SOLIDCRAFT_CLI` to the full path of a
+which version it used. It needs SolidCraft 0.62 or newer. Set `SOLIDCRAFT_CLI` to the full path of a
 `solidcraft-cli` to choose one yourself. Without SolidCraft, build the script later with
 `solidcraft-cli run design.solidcraft.json --save design.sc`.
 
@@ -286,8 +286,7 @@ A split by a sketch arc cuts along the arc's whole cylinder, as Fusion does. Sol
 gets a surface from the arc, splits the body with that face, and removes the surface. It
 is exported when the two pieces prove that cut: one stands wholly inside the cylinder, and
 one wholly outside. Pieces with faces other than flat faces and round faces along the
-cylinder are refused by name. The script needs SolidCraft 0.62 or newer: 0.61 ignores
-which piece keeps the body's name.
+cylinder are refused by name.
 
 Split-face features currently stop with a named refusal identifying the splitting
 tool's Fusion type. Exact tool projection, extension, and target-face selection

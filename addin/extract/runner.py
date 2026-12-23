@@ -56,7 +56,7 @@ def installed_solidcraft_clis(environ=None, home=None, root="/"):
     return found + sorted(apps, key=version, reverse=True)
 
 
-OLDEST_SOLIDCRAFT = (0, 61, 0)  # the oldest one that builds everything this exporter writes
+OLDEST_SOLIDCRAFT = (0, 62, 0)  # the oldest one that builds everything this exporter writes
 
 
 def solidcraft_places(environ=None, which=shutil.which, installed=None):

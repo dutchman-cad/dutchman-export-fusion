@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- The exporter now needs SolidCraft 0.62 or newer. SolidCraft 0.61 ignores which piece of a split body keeps the name.
 - Keep only the refused part of an assembly as a finished shape when other parts have the same name. Until now the exporter couldn't tell which part SolidCraft had stopped at, so the whole design wasn't built.
 - Export the color and transparency that an assembly gives a part linked from another design, such as a printed part that the assembly paints green. Until now only the linked design's own look was read, so such a part arrived in its material's gray.
 - Hide the sketches that Fusion hides, in every placement of a part. Until now SolidCraft showed every sketch that no extrude, revolve, or similar step uses, so hidden outlines floated beside the model.
@@ -11,7 +12,7 @@ All notable changes to this project are listed here.
 - Export a symmetric circular pattern as one editable pattern, when the faces of its copies show where they are. It was refused.
 - Export a circular pattern with suppressed copies, and skip the same copies in SolidCraft, when the faces show which ones are missing. It was refused.
 - Prove a circular pattern by the faces of its copies, and no longer by the transforms of its elements, which don't say where the copies are. A pattern whose transforms can't be read now exports when its faces show its direction.
-- Export a split by a sketch arc when the two pieces prove that the arc's whole cylinder cut them. SolidCraft makes a surface from the arc, splits the body with it, and removes it. It needs SolidCraft 0.62 or newer. It was refused.
+- Export a split by a sketch arc when the two pieces prove that the arc's whole cylinder cut them. SolidCraft makes a surface from the arc, splits the body with it, and removes it. It was refused.
 - Export a Move Face step or another plain feature of Fusion when its faces show one offset, one straight move, or one turned flat face. Until now such a step left every step before it as stored shape. The volume, box, and unchanged faces of the body have to agree, and a step they don't prove is refused with what didn't match.
 - Keep a press or pull that took tangent faces along when the faces of the body before and after it show which ones moved. Points on the faces did not always show it, and then every step before it stayed as stored shape.
 - Give a face offset to the one component whose bodies it changes, also when its faces are gone at the end of the timeline. An offset that changes several components is still refused, and the warning says why.
