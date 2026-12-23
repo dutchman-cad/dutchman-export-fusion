@@ -13,6 +13,7 @@ All notable changes to this project are listed here.
 - Say in the warning where the exporter was reading when Fusion fails to give a feature's data.
 - Save the design also when SolidCraft refuses a step or builds a part wrong. The add-in now brings just that part over as its finished shape and names it; before, one refused step cost the whole design.
 - Name the right sketch lines for a profile whose sides lie on one straight line. Fusion names the first of those lines for all of them, and SolidCraft then refused the extrude.
+- Keep stored bodies with very small faces, such as a rounding of 0.01 mm. Fusion states an accuracy of 0.01 mm in every file, which made SolidCraft drop those faces. The body then had no volume. The exporter now states 0.001 mm.
 - Hide each copy of a part by the name SolidCraft gives its body. A wrong name left every hidden part of the design visible.
 - Name hidden bodies of repeated parts the way SolidCraft does. A wrong name stopped the build. A large assembly with hidden parts also builds in seconds now, not minutes, and a part that can't be hidden is shown instead of losing the design.
 - Keep every body of a large assembly. A part whose steps are refused or left incomplete now comes over as its stored shape, with one warning, and the new `complete` command also switches the parts that `validate` finds wrong. `emit --stored` does it for parts you name.

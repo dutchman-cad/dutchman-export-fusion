@@ -104,7 +104,11 @@ pub fn drop_unreadable(model: &mut Value, cli: &str) -> Result<(), String> {
 fn try_surface(folder: &Path, cli: &str, text: &str) -> Option<String> {
     let script = json!({"commands": [
         {"command": "file.insert_step", "params": {"path": "surface.step"}}]});
-    std::fs::write(folder.join("surface.step"), text).ok()?;
+    std::fs::write(
+        folder.join("surface.step"),
+        solidcraft_emit::fine_accuracy(text.to_string()),
+    )
+    .ok()?;
     std::fs::write(folder.join("surface.json"), script.to_string()).ok()?;
     let output = Command::new(cli)
         .args(["eval", "surface.json"])
