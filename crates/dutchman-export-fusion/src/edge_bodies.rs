@@ -108,7 +108,7 @@ impl Part {
                 }
             }
             "solid.shell" | "solid.draft" | "solid.thread" | "solid.offset_face"
-            | "sheet.manage_rules" => {}
+            | "solid.scale" | "sheet.manage_rules" => {}
             "solid.extrude" | "solid.revolve" | "solid.sweep" | "solid.loft" => {
                 let operation = command["params"]["operation"].as_str().unwrap_or("new");
                 if operation != "join" && operation != "cut" {

@@ -424,6 +424,7 @@
             "thread",
             "emboss",
             "draft",
+            "scale",
             "loft",
             "rib",
             "web",
@@ -569,6 +570,9 @@
         },
         {
           "$ref": "#/$defs/draft"
+        },
+        {
+          "$ref": "#/$defs/scale"
         },
         {
           "$ref": "#/$defs/loft"
@@ -1885,6 +1889,25 @@
             "neutral",
             "pull",
             "angle"
+          ]
+        }
+      }
+    },
+    "scale": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "scale"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated solid.scale parameters: factor or factors, about origin in mm.",
+          "required": [
+            "bodies",
+            "origin"
           ]
         }
       }

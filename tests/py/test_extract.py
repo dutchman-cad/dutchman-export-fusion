@@ -1187,6 +1187,52 @@ def test_draft_that_is_not_proven_is_refused(made, change, reason):
     assert reason in entry['reason'] and 'Draft1' in entry['reason']
 
 
+def _boxed(name, high, volume):
+    return obj('BRepBody', name=name, volume=volume,
+               boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(*high)))
+
+
+def _scale(after, **change):
+    # Body1 is 4 x 3 x 1 cm, scaled about the origin.
+    feature = obj('ScaleFeature', inputEntities=[_boxed('Body1', (4, 3, 1), 12.0)], isUniform=True,
+                  point=obj('ConstructionPoint', geometry=pt(0, 0, 0)), scaleFactor=fakes.param(2),
+                  bodies=[after])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    design, _ = box_design([fakes.timeline_object(feature, 'Scale1')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_uniform_scale():
+    model, entry = _scale(_boxed('Body1', (8, 6, 2), 96.0))
+    assert entry['kind'] == 'scale', entry.get('reason')
+    assert entry['parameters'] == {'bodies': ['Body1'], 'factor': 2, 'origin': [0, 0, 0], 'name': 'Scale1'}
+    assert '_scale' not in entry
+    validate(model)
+
+
+def test_scale_with_a_factor_for_each_axis():
+    model, entry = _scale(_boxed('Body1', (8, 3, .5), 12.0), isUniform=False, xScale=fakes.param(2),
+                          yScale=fakes.param(1), zScale=fakes.param(.5))
+    assert entry['kind'] == 'scale', entry.get('reason')
+    assert entry['parameters']['factors'] == [2, 1, .5]
+    validate(model)
+
+
+@pytest.mark.parametrize('after, change, reason', [
+    (_boxed('Body1', (6, 8, 2), 96.0), {}, 'not where its factors and point put it'),
+    (_boxed('Body1', (8, 6, 2), 90.0), {}, 'volume'),
+    (_boxed('Body2', (8, 6, 2), 96.0), {}, 'not the bodies it scaled'),
+    (_boxed('Body1', (8, 6, 2), 96.0), {'inputEntities': [obj('Occurrence')]}, 'only bodies'),
+    (_boxed('Body1', (8, 6, 2), 96.0), {'point': None}, 'missing point'),
+])
+def test_scale_that_is_not_proven_is_refused(after, change, reason):
+    _, entry = _scale(after, **change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
 def test_loft_sections_and_named_guide_refusal():
     from extract.common import Context, token
     from extract.features import extract_loft, Unsupported

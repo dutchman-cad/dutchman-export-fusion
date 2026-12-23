@@ -3309,6 +3309,24 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     }
                     commands.push(cmd("solid.split_face", Value::Object(params)));
                 }
+                "scale" => {
+                    let p = need_val(item, "parameters", "scale")?;
+                    let bodies = arr_of(p, "bodies");
+                    if bodies.is_empty()
+                        || bodies
+                            .iter()
+                            .any(|b| b.as_str().map_or(true, |n| !named_bodies.contains(n)))
+                    {
+                        return Err(format!(
+                            "{name}: every scaled body needs the name an exported step gave it"
+                        ));
+                    }
+                    need_val(p, "origin", "scale")?;
+                    if p.get("factor").is_none() && p.get("factors").is_none() {
+                        return Err(format!("{name}: missing factor"));
+                    }
+                    commands.push(cmd("solid.scale", p.clone()));
+                }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "coil" => emit_coil(item, &sketches, &mut commands)?,
                 "coil_native" | "thread" | "emboss" | "draft" => {

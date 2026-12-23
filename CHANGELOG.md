@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export scaled bodies as editable steps, with one factor or one for each axis, when the bodies afterward are where those factors put them.
 - Export patterns along a straight line as editable steps, when their instances show where they run. Every pattern on a path was skipped, because the add-in asked for a property Fusion doesn't have. Patterns along a curve stay stored shapes.
 - Export loft steps with free ends, guided ones too, as editable steps. Every loft was skipped, because the add-in asked Fusion for properties it doesn't have.
 - Export draft steps about a fixed plane on flat faces, as editable steps. Every draft was skipped, because the add-in asked Fusion for a property it doesn't have. A draft that splits a face at the plane, follows a parting line, or turns a curved face stays a stored shape.

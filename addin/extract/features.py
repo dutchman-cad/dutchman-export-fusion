@@ -2307,7 +2307,7 @@ def settle_copied_bodies(feature, entry, ctx):
         except (AttributeError, RuntimeError):
             pass
     parameters = entry.get("parameters", {})
-    if kind in ("mirror", "rectangular_pattern", "circular_pattern") and (entry.get("bodies") or parameters.get("bodies")):
+    if kind in ("mirror", "rectangular_pattern", "circular_pattern", "scale") and (entry.get("bodies") or parameters.get("bodies")):
         return
     if kind in _TAKES_TARGETS | _TAKES_NONE:
         if entry.get("extent", {}).get("type") in ("to", "to_entity") or "to_point_mm" in entry:
@@ -2697,6 +2697,62 @@ def settle_draft(feature, entry):
                           'which is not the angle of the feature')
     # A positive angle leans a face in going along the pull: its outward normal then points that way.
     p['angle'] = math.copysign(angle, tilts[0])
+
+
+def _extent(body, name):
+    """The box of a body in cm and its volume in cm3, as numbers that outlive a timeline move."""
+    box, volume = getattr(body, 'boundingBox', None), getattr(body, 'volume', None)
+    if box is None or volume is None:
+        raise Unsupported(f'ScaleFeature {name}: a body has no evaluated box and volume')
+    return ([float(box.minPoint.x), float(box.minPoint.y), float(box.minPoint.z)],
+            [float(box.maxPoint.x), float(box.maxPoint.y), float(box.maxPoint.z)], float(volume))
+
+
+def extract_scale(feature, tid, name, suppressed, ctx):
+    """Scaled bodies. settle_scale proves the factors, their axes, and the point from the result."""
+    if suppressed:
+        raise Unsupported(f'ScaleFeature {name}: a suppressed scale has no result to check')
+    bodies = items(_required(feature, 'inputEntities'))
+    others = sorted({type_name(body) or 'unknown' for body in bodies if type_name(body) != 'BRepBody'})
+    if not bodies or others:
+        raise Unsupported(f'ScaleFeature {name}: only bodies can be scaled; it selects '
+                          + (', '.join(others) or 'nothing'))
+    names = [str(body.name) for body in bodies]
+    if len(set(names)) != len(names):
+        raise Unsupported(f'ScaleFeature {name}: two of its bodies have the same name')
+    point = _required(feature, 'point')
+    at = getattr(point, 'worldGeometry' if type_name(point) == 'SketchPoint' else 'geometry', None)
+    if not all(hasattr(at, key) for key in ('x', 'y', 'z')):
+        raise Unsupported(f'ScaleFeature {name}: the point it scales about is unavailable')
+    keys = ('scaleFactor',) * 3 if _required(feature, 'isUniform') else ('xScale', 'yScale', 'zScale')
+    factors = [float(param_value(_required(feature, key))) for key in keys]
+    if not all(math.isfinite(factor) and factor > 0 for factor in factors):
+        raise Unsupported(f'ScaleFeature {name}: factors must be positive')
+    uniform = len(set(factors)) == 1
+    entry = _native_item(tid, name, suppressed, 'scale', dict(
+        {'factor': factors[0]} if uniform else {'factors': factors},
+        bodies=names, origin=units.point3_mm(at), name=name))
+    entry['_scale'] = dict(origin=[float(at.x), float(at.y), float(at.z)], factors=factors,
+                           before={body_name: _extent(body, name) for body_name, body in zip(names, bodies)})
+    return entry
+
+
+def settle_scale(feature, entry):
+    """Compare the bodies just after the scale with the ones just before it, scaled."""
+    name, check = entry['name'], entry.pop('_scale')
+    origin, factors, before = check['origin'], check['factors'], check['before']
+    after = {str(body.name): body for body in items(_required(feature, 'bodies'))}
+    if set(after) != set(before):
+        raise Unsupported(f'ScaleFeature {name}: the bodies it made are not the bodies it scaled')
+    for body_name, (low, high, volume) in before.items():
+        new_low, new_high, new_volume = _extent(after[body_name], name)
+        for was, now in ((low, new_low), (high, new_high)):
+            expected = [o + f * (v - o) for o, f, v in zip(origin, factors, was)]
+            if not geometry.close(expected, now, 1e-4):
+                raise Unsupported(f'ScaleFeature {name}: {body_name} is not where its factors and point put it')
+        expected = volume * factors[0] * factors[1] * factors[2]
+        if abs(new_volume - expected) > 1e-4 * abs(expected):
+            raise Unsupported(f'ScaleFeature {name}: the volume of {body_name} does not follow its factors')
 
 
 def _loft_chain(path, ctx):
