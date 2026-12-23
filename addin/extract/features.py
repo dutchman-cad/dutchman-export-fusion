@@ -907,7 +907,7 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
             try:
                 inside = _interior_point(profile)
             except Exception:  # Curve evaluators are optional, as for the centroid above.
-                inside = None
+                inside, along = None, False
             point = inside and [units.cm_to_mm(value) for value in inside]
         if point:
             ref["pick_point"] = point
