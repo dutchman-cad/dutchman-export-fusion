@@ -1,0 +1,534 @@
+{
+ "assembly": {
+  "documents": {
+   "c1": {
+    "bodies": [
+     {
+      "area_mm2": 2931.946891450771,
+      "center_of_mass_mm": [
+       30.366378042389876,
+       10.183189021200684,
+       5.0
+      ],
+      "name": "Body1",
+      "visible": true,
+      "volume_mm3": 7717.256661176907
+     }
+    ],
+    "parameters": [
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d1",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d2",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "5.00 mm",
+      "kind": "model",
+      "name": "d3",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 5.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d4",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     }
+    ],
+    "schema": "dutchman-export.model/1",
+    "source": {
+     "app": "fusion",
+     "app_version": "2707.1.38",
+     "document": "source"
+    },
+    "timeline": [
+     {
+      "arcs": [],
+      "circles": [
+       {
+        "center": [
+         20.0,
+         5.0
+        ],
+        "construction": false,
+        "id": "c1",
+        "radius_mm": 2.9999999999999982
+       }
+      ],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t1",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         50.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         10.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         50.0,
+         20.0
+        ],
+        "id": "l2",
+        "start": [
+         50.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         10.0,
+         20.0
+        ],
+        "id": "l3",
+        "start": [
+         50.0,
+         20.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         10.0,
+         0.0
+        ],
+        "id": "l4",
+        "start": [
+         10.0,
+         20.0
+        ]
+       }
+      ],
+      "name": "Sketch1",
+      "plane": {
+       "offset_mm": 0.0,
+       "origin": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [],
+      "suppressed": false
+     },
+     {
+      "body_name": "Body1",
+      "extent": {
+       "direction": "positive",
+       "distance_mm": 10.0,
+       "type": "distance"
+      },
+      "id": "t2",
+      "kind": "extrude",
+      "name": "Extrude1",
+      "operation": "new",
+      "profiles": [
+       {
+        "loops": [
+         {
+          "curves": [
+           "l4",
+           "l1",
+           "l2",
+           "l3"
+          ],
+          "outer": true
+         },
+         {
+          "curves": [
+           "c1"
+          ],
+          "outer": false
+         }
+        ]
+       }
+      ],
+      "sketch": "t1",
+      "start_offset_mm": 0.0,
+      "suppressed": false,
+      "taper_deg": 0.0,
+      "targets": []
+     }
+    ],
+    "units": "mm",
+    "warnings": []
+   },
+   "c2": {
+    "bodies": [
+     {
+      "area_mm2": 2237.6991118430774,
+      "center_of_mass_mm": [
+       20.366378042389876,
+       10.183189021200686,
+       2.5
+      ],
+      "name": "Body1",
+      "visible": true,
+      "volume_mm3": 3858.628330588453
+     }
+    ],
+    "parameters": [
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d1",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d2",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "5.00 mm",
+      "kind": "model",
+      "name": "d3",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 5.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d4",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     }
+    ],
+    "schema": "dutchman-export.model/1",
+    "source": {
+     "app": "fusion",
+     "app_version": "2707.1.38",
+     "document": "other"
+    },
+    "timeline": [
+     {
+      "arcs": [],
+      "circles": [
+       {
+        "center": [
+         10.0,
+         5.0
+        ],
+        "construction": false,
+        "id": "c1",
+        "radius_mm": 3.0000000000000004
+       }
+      ],
+      "constraints": [],
+      "dimensions": [],
+      "id": "t1",
+      "kind": "sketch",
+      "lines": [
+       {
+        "construction": false,
+        "end": [
+         40.0,
+         0.0
+        ],
+        "id": "l1",
+        "start": [
+         0.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         40.0,
+         20.0
+        ],
+        "id": "l2",
+        "start": [
+         40.0,
+         0.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         20.0
+        ],
+        "id": "l3",
+        "start": [
+         40.0,
+         20.0
+        ]
+       },
+       {
+        "construction": false,
+        "end": [
+         0.0,
+         0.0
+        ],
+        "id": "l4",
+        "start": [
+         0.0,
+         20.0
+        ]
+       }
+      ],
+      "name": "Sketch1",
+      "plane": {
+       "offset_mm": 0.0,
+       "origin": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "standard": "XY",
+       "x_dir": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "y_dir": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      "points": [],
+      "suppressed": false
+     },
+     {
+      "body_name": "Body1",
+      "extent": {
+       "direction": "positive",
+       "distance_mm": 5.0,
+       "type": "distance"
+      },
+      "id": "t2",
+      "kind": "extrude",
+      "name": "Extrude1",
+      "operation": "new",
+      "profiles": [
+       {
+        "loops": [
+         {
+          "curves": [
+           "l4",
+           "l1",
+           "l2",
+           "l3"
+          ],
+          "outer": true
+         },
+         {
+          "curves": [
+           "c1"
+          ],
+          "outer": false
+         }
+        ]
+       }
+      ],
+      "sketch": "t1",
+      "start_offset_mm": 0.0,
+      "suppressed": false,
+      "taper_deg": 0.0,
+      "targets": []
+     }
+    ],
+    "units": "mm",
+    "warnings": []
+   },
+   "c3": {
+    "bodies": [
+     {
+      "area_mm2": 2931.946891450771,
+      "center_of_mass_mm": [
+       30.366378042389876,
+       10.183189021200684,
+       -5.0
+      ],
+      "name": "Body1",
+      "visible": true,
+      "volume_mm3": 7717.256661176907
+     }
+    ],
+    "parameters": [
+     {
+      "expression": "10.00 mm",
+      "kind": "model",
+      "name": "d1",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 10.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d2",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     },
+     {
+      "expression": "5.00 mm",
+      "kind": "model",
+      "name": "d3",
+      "quantity": "length",
+      "unit": "mm",
+      "value": 5.0
+     },
+     {
+      "expression": "0.0 deg",
+      "kind": "model",
+      "name": "d4",
+      "quantity": "angle",
+      "unit": "deg",
+      "value": 0.0
+     }
+    ],
+    "schema": "dutchman-export.model/1",
+    "source": {
+     "app": "fusion",
+     "app_version": "2707.1.38",
+     "document": "source(Mirror)"
+    },
+    "timeline": [
+     {
+      "id": "stored",
+      "kind": "base_step",
+      "name": "source(Mirror)",
+      "step_bodies": [
+       {
+        "name": "Body1",
+        "step_text": "ISO-10303-21;\nHEADER;\n/* Generated by software containing ST-Developer\n * from STEP Tools, Inc. (www.steptools.com) \n */\n\nFILE_DESCRIPTION(\n/* description */ (''),\n/* implementation_level */ '2;1');\n\nFILE_NAME(\n/* name */ '0.step',\n/* time_stamp */ '2026-12-22T16:51:01-05:00',\n/* author */ (''),\n/* organization */ (''),\n/* preprocessor_version */ 'ST-DEVELOPER v20.2',\n/* originating_system */ 'Autodesk Translation Framework v15.17.0.0',\n/* authorisation */ '');\n\nFILE_SCHEMA (('AUTOMOTIVE_DESIGN { 1 0 10303 214 3 1 1 }'));\nENDSEC;\n\nDATA;\n#10=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#13),#222);\n#11=SHAPE_REPRESENTATION_RELATIONSHIP('SRR','None',#229,#12);\n#12=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#14),#221);\n#13=STYLED_ITEM('',(#238),#14);\n#14=MANIFOLD_SOLID_BREP('Body1',#130);\n#15=FACE_BOUND('',#36,.T.);\n#16=FACE_BOUND('',#38,.T.);\n#17=PLANE('',#147);\n#18=PLANE('',#148);\n#19=PLANE('',#149);\n#20=PLANE('',#150);\n#21=PLANE('',#151);\n#22=PLANE('',#152);\n#23=FACE_OUTER_BOUND('',#30,.T.);\n#24=FACE_OUTER_BOUND('',#31,.T.);\n#25=FACE_OUTER_BOUND('',#32,.T.);\n#26=FACE_OUTER_BOUND('',#33,.T.);\n#27=FACE_OUTER_BOUND('',#34,.T.);\n#28=FACE_OUTER_BOUND('',#35,.T.);\n#29=FACE_OUTER_BOUND('',#37,.T.);\n#30=EDGE_LOOP('',(#92,#93,#94,#95));\n#31=EDGE_LOOP('',(#96,#97,#98,#99));\n#32=EDGE_LOOP('',(#100,#101,#102,#103));\n#33=EDGE_LOOP('',(#104,#105,#106,#107));\n#34=EDGE_LOOP('',(#108,#109,#110,#111));\n#35=EDGE_LOOP('',(#112,#113,#114,#115));\n#36=EDGE_LOOP('',(#116));\n#37=EDGE_LOOP('',(#117,#118,#119,#120));\n#38=EDGE_LOOP('',(#121));\n#39=LINE('',#191,#52);\n#40=LINE('',#196,#53);\n#41=LINE('',#198,#54);\n#42=LINE('',#200,#55);\n#43=LINE('',#201,#56);\n#44=LINE('',#204,#57);\n#45=LINE('',#206,#58);\n#46=LINE('',#207,#59);\n#47=LINE('',#210,#60);\n#48=LINE('',#212,#61);\n#49=LINE('',#213,#62);\n#50=LINE('',#215,#63);\n#51=LINE('',#216,#64);\n#52=VECTOR('',#159,3.);\n#53=VECTOR('',#164,10.);\n#54=VECTOR('',#165,10.);\n#55=VECTOR('',#166,10.);\n#56=VECTOR('',#167,10.);\n#57=VECTOR('',#170,10.);\n#58=VECTOR('',#171,10.);\n#59=VECTOR('',#172,10.);\n#60=VECTOR('',#175,10.);\n#61=VECTOR('',#176,10.);\n#62=VECTOR('',#177,10.);\n#63=VECTOR('',#180,10.);\n#64=VECTOR('',#181,10.);\n#65=CIRCLE('',#145,3.);\n#66=CIRCLE('',#146,3.);\n#67=VERTEX_POINT('',#188);\n#68=VERTEX_POINT('',#190);\n#69=VERTEX_POINT('',#194);\n#70=VERTEX_POINT('',#195);\n#71=VERTEX_POINT('',#197);\n#72=VERTEX_POINT('',#199);\n#73=VERTEX_POINT('',#203);\n#74=VERTEX_POINT('',#205);\n#75=VERTEX_POINT('',#209);\n#76=VERTEX_POINT('',#211);\n#77=EDGE_CURVE('',#67,#67,#65,.T.);\n#78=EDGE_CURVE('',#67,#68,#39,.T.);\n#79=EDGE_CURVE('',#68,#68,#66,.T.);\n#80=EDGE_CURVE('',#69,#70,#40,.T.);\n#81=EDGE_CURVE('',#69,#71,#41,.T.);\n#82=EDGE_CURVE('',#71,#72,#42,.T.);\n#83=EDGE_CURVE('',#70,#72,#43,.T.);\n#84=EDGE_CURVE('',#73,#69,#44,.T.);\n#85=EDGE_CURVE('',#73,#74,#45,.T.);\n#86=EDGE_CURVE('',#74,#71,#46,.T.);\n#87=EDGE_CURVE('',#75,#73,#47,.T.);\n#88=EDGE_CURVE('',#75,#76,#48,.T.);\n#89=EDGE_CURVE('',#76,#74,#49,.T.);\n#90=EDGE_CURVE('',#70,#75,#50,.T.);\n#91=EDGE_CURVE('',#72,#76,#51,.T.);\n#92=ORIENTED_EDGE('',*,*,#77,.T.);\n#93=ORIENTED_EDGE('',*,*,#78,.T.);\n#94=ORIENTED_EDGE('',*,*,#79,.F.);\n#95=ORIENTED_EDGE('',*,*,#78,.F.);\n#96=ORIENTED_EDGE('',*,*,#80,.F.);\n#97=ORIENTED_EDGE('',*,*,#81,.T.);\n#98=ORIENTED_EDGE('',*,*,#82,.T.);\n#99=ORIENTED_EDGE('',*,*,#83,.F.);\n#100=ORIENTED_EDGE('',*,*,#84,.F.);\n#101=ORIENTED_EDGE('',*,*,#85,.T.);\n#102=ORIENTED_EDGE('',*,*,#86,.T.);\n#103=ORIENTED_EDGE('',*,*,#81,.F.);\n#104=ORIENTED_EDGE('',*,*,#87,.F.);\n#105=ORIENTED_EDGE('',*,*,#88,.T.);\n#106=ORIENTED_EDGE('',*,*,#89,.T.);\n#107=ORIENTED_EDGE('',*,*,#85,.F.);\n#108=ORIENTED_EDGE('',*,*,#90,.F.);\n#109=ORIENTED_EDGE('',*,*,#83,.T.);\n#110=ORIENTED_EDGE('',*,*,#91,.T.);\n#111=ORIENTED_EDGE('',*,*,#88,.F.);\n#112=ORIENTED_EDGE('',*,*,#91,.F.);\n#113=ORIENTED_EDGE('',*,*,#82,.F.);\n#114=ORIENTED_EDGE('',*,*,#86,.F.);\n#115=ORIENTED_EDGE('',*,*,#89,.F.);\n#116=ORIENTED_EDGE('',*,*,#77,.F.);\n#117=ORIENTED_EDGE('',*,*,#90,.T.);\n#118=ORIENTED_EDGE('',*,*,#87,.T.);\n#119=ORIENTED_EDGE('',*,*,#84,.T.);\n#120=ORIENTED_EDGE('',*,*,#80,.T.);\n#121=ORIENTED_EDGE('',*,*,#79,.T.);\n#122=CYLINDRICAL_SURFACE('',#144,3.);\n#123=ADVANCED_FACE('',(#23),#122,.F.);\n#124=ADVANCED_FACE('',(#24),#17,.F.);\n#125=ADVANCED_FACE('',(#25),#18,.F.);\n#126=ADVANCED_FACE('',(#26),#19,.F.);\n#127=ADVANCED_FACE('',(#27),#20,.F.);\n#128=ADVANCED_FACE('',(#28,#15),#21,.F.);\n#129=ADVANCED_FACE('',(#29,#16),#22,.T.);\n#130=CLOSED_SHELL('',(#123,#124,#125,#126,#127,#128,#129));\n#131=DERIVED_UNIT_ELEMENT(#133,1.);\n#132=DERIVED_UNIT_ELEMENT(#224,-3.);\n#133=(\nMASS_UNIT()\nNAMED_UNIT(*)\nSI_UNIT(.KILO.,.GRAM.)\n);\n#134=DERIVED_UNIT((#131,#132));\n#135=MEASURE_REPRESENTATION_ITEM('density measure',\nPOSITIVE_RATIO_MEASURE(7850.),#134);\n#136=PROPERTY_DEFINITION_REPRESENTATION(#141,#138);\n#137=PROPERTY_DEFINITION_REPRESENTATION(#142,#139);\n#138=REPRESENTATION('material name',(#140),#221);\n#139=REPRESENTATION('density',(#135),#221);\n#140=DESCRIPTIVE_REPRESENTATION_ITEM('Steel','Steel');\n#141=PROPERTY_DEFINITION('material property','material name',#231);\n#142=PROPERTY_DEFINITION('material property','density of part',#231);\n#143=AXIS2_PLACEMENT_3D('',#186,#153,#154);\n#144=AXIS2_PLACEMENT_3D('',#187,#155,#156);\n#145=AXIS2_PLACEMENT_3D('',#189,#157,#158);\n#146=AXIS2_PLACEMENT_3D('',#192,#160,#161);\n#147=AXIS2_PLACEMENT_3D('',#193,#162,#163);\n#148=AXIS2_PLACEMENT_3D('',#202,#168,#169);\n#149=AXIS2_PLACEMENT_3D('',#208,#173,#174);\n#150=AXIS2_PLACEMENT_3D('',#214,#178,#179);\n#151=AXIS2_PLACEMENT_3D('',#217,#182,#183);\n#152=AXIS2_PLACEMENT_3D('',#218,#184,#185);\n#153=DIRECTION('axis',(0.,0.,1.));\n#154=DIRECTION('refdir',(1.,0.,0.));\n#155=DIRECTION('center_axis',(0.,0.,1.));\n#156=DIRECTION('ref_axis',(1.,0.,0.));\n#157=DIRECTION('center_axis',(0.,0.,-1.));\n#158=DIRECTION('ref_axis',(1.,0.,0.));\n#159=DIRECTION('',(0.,0.,1.));\n#160=DIRECTION('center_axis',(0.,0.,-1.));\n#161=DIRECTION('ref_axis',(1.,0.,0.));\n#162=DIRECTION('center_axis',(0.,-1.,0.));\n#163=DIRECTION('ref_axis',(-1.,0.,0.));\n#164=DIRECTION('',(-1.,0.,0.));\n#165=DIRECTION('',(0.,0.,-1.));\n#166=DIRECTION('',(-1.,0.,0.));\n#167=DIRECTION('',(0.,0.,-1.));\n#168=DIRECTION('center_axis',(-1.,0.,0.));\n#169=DIRECTION('ref_axis',(0.,1.,0.));\n#170=DIRECTION('',(0.,1.,0.));\n#171=DIRECTION('',(0.,0.,-1.));\n#172=DIRECTION('',(0.,1.,0.));\n#173=DIRECTION('center_axis',(0.,1.,0.));\n#174=DIRECTION('ref_axis',(1.,0.,0.));\n#175=DIRECTION('',(1.,0.,0.));\n#176=DIRECTION('',(0.,0.,-1.));\n#177=DIRECTION('',(1.,0.,0.));\n#178=DIRECTION('center_axis',(1.,0.,0.));\n#179=DIRECTION('ref_axis',(0.,-1.,0.));\n#180=DIRECTION('',(0.,-1.,0.));\n#181=DIRECTION('',(0.,-1.,0.));\n#182=DIRECTION('center_axis',(0.,0.,1.));\n#183=DIRECTION('ref_axis',(1.,0.,0.));\n#184=DIRECTION('center_axis',(0.,0.,1.));\n#185=DIRECTION('ref_axis',(1.,0.,0.));\n#186=CARTESIAN_POINT('',(0.,0.,0.));\n#187=CARTESIAN_POINT('Origin',(20.,5.,0.));\n#188=CARTESIAN_POINT('',(17.,5.,-10.));\n#189=CARTESIAN_POINT('Origin',(20.,5.,-10.));\n#190=CARTESIAN_POINT('',(17.,5.,0.));\n#191=CARTESIAN_POINT('',(17.,5.,0.));\n#192=CARTESIAN_POINT('Origin',(20.,5.,0.));\n#193=CARTESIAN_POINT('Origin',(50.,20.,0.));\n#194=CARTESIAN_POINT('',(50.,20.,0.));\n#195=CARTESIAN_POINT('',(10.,20.,0.));\n#196=CARTESIAN_POINT('',(50.,20.,0.));\n#197=CARTESIAN_POINT('',(50.,20.,-10.));\n#198=CARTESIAN_POINT('',(50.,20.,0.));\n#199=CARTESIAN_POINT('',(10.,20.,-10.));\n#200=CARTESIAN_POINT('',(50.,20.,-10.));\n#201=CARTESIAN_POINT('',(10.,20.,0.));\n#202=CARTESIAN_POINT('Origin',(50.,0.,0.));\n#203=CARTESIAN_POINT('',(50.,0.,0.));\n#204=CARTESIAN_POINT('',(50.,0.,0.));\n#205=CARTESIAN_POINT('',(50.,0.,-10.));\n#206=CARTESIAN_POINT('',(50.,0.,0.));\n#207=CARTESIAN_POINT('',(50.,0.,-10.));\n#208=CARTESIAN_POINT('Origin',(10.,0.,0.));\n#209=CARTESIAN_POINT('',(10.,0.,0.));\n#210=CARTESIAN_POINT('',(10.,0.,0.));\n#211=CARTESIAN_POINT('',(10.,0.,-10.));\n#212=CARTESIAN_POINT('',(10.,0.,0.));\n#213=CARTESIAN_POINT('',(10.,0.,-10.));\n#214=CARTESIAN_POINT('Origin',(10.,20.,0.));\n#215=CARTESIAN_POINT('',(10.,20.,0.));\n#216=CARTESIAN_POINT('',(10.,20.,-10.));\n#217=CARTESIAN_POINT('Origin',(30.,10.,-10.));\n#218=CARTESIAN_POINT('Origin',(30.,10.,0.));\n#219=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),#223,\n'DISTANCE_ACCURACY_VALUE',\n'Maximum model space distance between geometric entities at asserted c\nonnectivities');\n#220=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),#223,\n'DISTANCE_ACCURACY_VALUE',\n'Maximum model space distance between geometric entities at asserted c\nonnectivities');\n#221=(\nGEOMETRIC_REPRESENTATION_CONTEXT(3)\nGLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#219))\nGLOBAL_UNIT_ASSIGNED_CONTEXT((#223,#225,#226))\nREPRESENTATION_CONTEXT('','3D')\n);\n#222=(\nGEOMETRIC_REPRESENTATION_CONTEXT(3)\nGLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#220))\nGLOBAL_UNIT_ASSIGNED_CONTEXT((#223,#225,#226))\nREPRESENTATION_CONTEXT('','3D')\n);\n#223=(\nLENGTH_UNIT()\nNAMED_UNIT(*)\nSI_UNIT(.MILLI.,.METRE.)\n);\n#224=(\nLENGTH_UNIT()\nNAMED_UNIT(*)\nSI_UNIT($,.METRE.)\n);\n#225=(\nNAMED_UNIT(*)\nPLANE_ANGLE_UNIT()\nSI_UNIT($,.RADIAN.)\n);\n#226=(\nNAMED_UNIT(*)\nSI_UNIT($,.STERADIAN.)\nSOLID_ANGLE_UNIT()\n);\n#227=SHAPE_DEFINITION_REPRESENTATION(#228,#229);\n#228=PRODUCT_DEFINITION_SHAPE('',$,#231);\n#229=SHAPE_REPRESENTATION('',(#143),#221);\n#230=PRODUCT_DEFINITION_CONTEXT('part definition',#235,'design');\n#231=PRODUCT_DEFINITION('2026-12-22-16-51-01-915','source(Mirror)',#232,\n#230);\n#232=PRODUCT_DEFINITION_FORMATION('',$,#237);\n#233=PRODUCT_RELATED_PRODUCT_CATEGORY('source(Mirror)','source(Mirror)',\n(#237));\n#234=APPLICATION_PROTOCOL_DEFINITION('international standard',\n'automotive_design',2009,#235);\n#235=APPLICATION_CONTEXT(\n'Core Data for Automotive Mechanical Design Process');\n#236=PRODUCT_CONTEXT('part definition',#235,'mechanical');\n#237=PRODUCT('2026-12-22-16-51-01-915','source(Mirror)',$,(#236));\n#238=PRESENTATION_STYLE_ASSIGNMENT((#239));\n#239=SURFACE_STYLE_USAGE(.BOTH.,#240);\n#240=SURFACE_SIDE_STYLE('',(#241));\n#241=SURFACE_STYLE_FILL_AREA(#242);\n#242=FILL_AREA_STYLE('Steel - Satin',(#243));\n#243=FILL_AREA_STYLE_COLOUR('Steel - Satin',#244);\n#244=COLOUR_RGB('Steel - Satin',0.627450980392157,0.627450980392157,0.627450980392157);\nENDSEC;\nEND-ISO-10303-21;\n"
+       }
+      ],
+      "suppressed": false
+     }
+    ],
+    "units": "mm",
+    "warnings": [
+     "source(Mirror): no feature of its own makes its bodies; kept as stored geometry"
+    ]
+   }
+  },
+  "occurrences": [
+   {
+    "document": "c1",
+    "grounded": false,
+    "matrix_mm": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "name": "source:1",
+    "suppressed": false,
+    "visible": true
+   },
+   {
+    "document": "c2",
+    "grounded": false,
+    "matrix_mm": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     40.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "name": "other:1",
+    "suppressed": false,
+    "visible": true
+   },
+   {
+    "document": "c3",
+    "grounded": false,
+    "matrix_mm": [
+     -1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0,
+     0.0
+    ],
+    "name": "source(Mirror):1",
+    "suppressed": false,
+    "visible": true
+   }
+  ],
+  "refusals": []
+ },
+ "bodies": [],
+ "parameters": [],
+ "schema": "dutchman-export.model/1",
+ "source": {
+  "app": "fusion",
+  "app_version": "2707.1.38",
+  "document": "Untitled"
+ },
+ "timeline": [],
+ "units": "mm",
+ "warnings": [
+  "Info: (Unsaved)/ source:1: Occurrence timeline item skipped; placements and joints read separately",
+  "Info: (Unsaved)/ other:1: Occurrence timeline item skipped; placements and joints read separately",
+  "Info: MirrorComponent1: mirror of components skipped; the mirrored components are exported as their own parts"
+ ]
+}
