@@ -961,7 +961,7 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
     ('CoilFeature', 'taperAngle'),
     ('LoftFeature', 'sections'),
     ('PressPullFeature', 'resolved'),
-    ('DraftFeature', 'isNeutralPlane'), ('ThickenFeature', 'thickness'),
+    ('DraftFeature', 'draftType'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
     ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule predicates'), ('FlangeFeature', 'flange definition'),
 ])
@@ -1114,16 +1114,63 @@ def test_iso_thread_reader_refuses_unverified_geometry(modeled):
             'whether the cylinder is a hole or a shaft') in entry['reason']
 
 
-def test_neutral_plane_draft_reader():
-    feature = obj('DraftFeature', isNeutralPlane=True, angle=fakes.param(math.pi/60),
-                  neutralPlane=NS(geometry=obj('Plane', origin=pt(0,0,0), normal=pt(0,0,1))),
-                  pullDirection=pt(0,0,1), faces=[NS(pointOnFace=pt(0,1.5,.5))])
+def _wall(at, normal):
+    """A flat face through `at` (cm) with that outward normal."""
+    return NS(pointOnFace=pt(*at), geometry=obj('Plane'),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
+
+
+def _draft(made, definition=None, angles=(5,), **change):
+    # A 40 x 30 x 10 mm box drafted on the face at x = 40 about its bottom plane.
+    definition = definition or obj('AngleExtentDefinition', angle=fakes.param(math.radians(angles[0])))
+    feature = obj('DraftFeature', draftType=0, plane=NS(geometry=obj('Plane', origin=pt(0, 0, 0), normal=pt(0, 0, 1))),
+                  draftDefinition=definition, inputFaces=[_wall((4, 1.5, .5), (1, 0, 0))], faces=made)
+    for key, value in change.items():
+        setattr(feature, key, value)
     design, _ = box_design([fakes.timeline_object(feature, 'Draft1')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'draft'
-    assert entry['parameters']['angle'] == pytest.approx(3)
-    assert entry['parameters']['faces'] == [[0,15,5]]
-    assert entry['parameters']['pull'] == [0,0,1]
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def _leaning(degrees, height=0.5, hinge=0.0):
+    """The face at x = 40 mm after it turned by `degrees` about the line at z = `hinge` cm."""
+    a = math.radians(degrees)
+    return _wall((4 - (height - hinge) * math.tan(a), 1.5, height), (math.cos(a), 0, math.sin(a)))
+
+
+@pytest.mark.parametrize('lean', [5, -5])
+def test_draft_takes_its_direction_from_the_faces_it_made(lean):
+    model, entry = _draft([_leaning(lean)])
+    assert entry['kind'] == 'draft', entry.get('reason')
+    assert entry['parameters']['angle'] == pytest.approx(lean)
+    assert entry['parameters']['faces'] == [[40, 15, 5]]
+    assert entry['parameters']['pull'] == [0, 0, 1]
+    assert entry['parameters']['neutral'] == {'origin': [0, 0, 0], 'normal': [0, 0, 1]}
+    assert '_draft' not in entry
+    validate(model)
+
+
+def test_draft_with_two_sides_and_faces_on_one_side():
+    sides = obj('TwoSidesAngleExtentDefinition', angleOne=fakes.param(math.radians(5)),
+                angleTwo=fakes.param(math.radians(10)))
+    _, entry = _draft([_leaning(10)], sides)
+    assert entry['kind'] == 'draft', entry.get('reason')
+    assert entry['parameters']['angle'] == pytest.approx(10)
+
+
+@pytest.mark.parametrize('made, change, reason', [
+    # Two sides split a face at the neutral plane.
+    ([_leaning(5, .75, .5), _leaning(-10, .25, .5)], {}, '1 faces became 2'),
+    ([_leaning(4)], {}, 'not the angle of the feature'),
+    ([_leaning(5, hinge=.5)], {}, 'turn about its line'),
+    ([_leaning(5)], {'draftType': 1}, 'parting-line'),
+    ([_leaning(5)], {'inputFaces': [NS(geometry=obj('Cylinder'))]}, 'only flat faces'),
+    ([_leaning(5)], {'inputFaces': [_wall((4, 1.5, .5), (.8, 0, .6))]}, 'not square'),
+])
+def test_draft_that_is_not_proven_is_refused(made, change, reason):
+    _, entry = _draft(made, **change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason'] and 'Draft1' in entry['reason']
 
 
 def test_loft_sections_and_named_guide_refusal():
@@ -3276,10 +3323,12 @@ def test_fillet_after_a_copied_body_names_its_body(body):
 
 
 def copied_draft(body):
-    return obj("DraftFeature", isNeutralPlane=True, angle=fakes.param(math.pi / 60),
-               neutralPlane=NS(geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1))),
-               pullDirection=pt(0, 0, 1),
-               faces=[obj("BRepFace", pointOnFace=pt(4, 1.5, 0.5), body=NS(name=body))])
+    wall = _wall((4, 1.5, .5), (1, 0, 0))
+    wall.body = NS(name=body)
+    return obj("DraftFeature", draftType=0,
+               plane=NS(geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1))),
+               draftDefinition=obj("AngleExtentDefinition", angle=fakes.param(math.pi / 60)),
+               inputFaces=[wall], faces=[_leaning(3)])
 
 
 def test_draft_after_a_copied_body_names_its_body():

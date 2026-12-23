@@ -84,6 +84,7 @@ class InTimeline:
     - An extrude's participants can only be read just before it.
     - A profile that is a model face is used up by the extrude, so it can't be read after it.
     - A chamfer's edges, on the feature and on its edge sets, can't be read after it.
+    - A draft's input faces can only be read just before it.
     - Bodies and faces that a feature makes are only there after it.
     """
 
@@ -107,6 +108,8 @@ class InTimeline:
                 profiles = value if isinstance(value, list) else [value]
                 if any(getattr(p, "objectType", "").endswith("::BRepFace") for p in profiles):
                     raise RuntimeError("2 : InternalValidationError : res")
+        if kind == "DraftFeature" and name == "inputFaces" and marker != self._index:
+            raise RuntimeError("3 : Didn't roll editing feature back.")
         if kind == "ChamferFeature":
             if name == "edges" and marker > self._index:
                 raise RuntimeError("3 : Didn't roll editing feature back.")
@@ -141,7 +144,7 @@ class Timeline:
             entity = vars(entry).get("entity")
             if isinstance(entity, InTimeline):
                 entity = entity._feature
-            if getattr(entity, "objectType", "").endswith(("::ExtrudeFeature", "::ChamferFeature")):
+            if getattr(entity, "objectType", "").endswith(("::ExtrudeFeature", "::ChamferFeature", "::DraftFeature")):
                 entry.entity = InTimeline(entity, self, index)
 
     @property

@@ -25,7 +25,7 @@ _FACES = ("inputFaces", "inputEntities", "entities", "faces", "inputCylindricalF
 _PICKS = {
     "fillet": ("edgeSets",), "chamfer": ("edgeSets",), "shell": ("inputEntities",),
     "offset_faces": _FACES, "delete_faces": ("deletedFaces", "faces", "inputFaces", "inputEntities"),
-    "draft": ("faces",), "emboss": ("faces",), "sheet_hem": ("edges",),
+    "draft": ("inputFaces",), "emboss": ("faces",), "sheet_hem": ("edges",),
     "mirror": ("inputEntities",), "rectangular_pattern": ("inputEntities",),
     "circular_pattern": ("inputEntities",), "move": ("inputEntities",),
     "remove": ("bodies", "entity"), "split": ("splitBody", "bodies"), "hole": ("participantBodies",),
