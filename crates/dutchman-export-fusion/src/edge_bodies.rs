@@ -1,8 +1,9 @@
-//! Names the body of fillets, chamfers, and holes in an assembly script.
+//! Names the body of fillets, chamfers, face offsets, and holes in an assembly script.
 //!
 //! Every part is built where it was designed and moved afterwards, so two parts can stand
 //! at the same place while they are built. A picked edge point then lies on edges of both,
-//! and SolidCraft asks for the body. For a hole it doesn't ask: it drills the first body.
+//! and SolidCraft asks for the body. For a hole it doesn't ask: it drills the first body. A face
+//! offset takes the face nearest to the point, on any body.
 //! Where the body has no single known name, the finished parts wait far away instead.
 
 use serde_json::{json, Value};
@@ -10,13 +11,13 @@ use serde_json::{json, Value};
 /// Where finished parts wait, in millimeters along X, while a later part is built.
 const AWAY: f64 = 1_000_000.0;
 
-/// Name the body in the fillets, chamfers, and holes of each part that has a single body
-/// with a known name. A feature that can make a second body, or rename one, ends that for
+/// Name the body in the fillets, chamfers, face offsets, and holes of each part that has a
+/// single body with a known name. A feature that can make a second body, or rename one, ends that for
 /// the rest of the part. A script for a single part stays as it is.
 ///
-/// `single` lists the components that end with one body. Only their holes get a name: a cut
-/// can split a part, and the old name then stands for one half. A hole in the other half
-/// would silently be left out.
+/// `single` lists the components that end with one body. Only their holes and face offsets get
+/// a name: a cut can split a part, and the old name then stands for one half. A hole in the
+/// other half would silently be left out, and a face offset there would stop the build.
 ///
 /// Where a body isn't known and an earlier part could stand at the same place, the earlier
 /// parts are built out of the way. They get their places when the last part is finished.
@@ -40,7 +41,7 @@ pub fn name(commands: &mut Vec<Value>, single: &[String]) {
             part.read(&kind, command);
             let body = match kind.as_str() {
                 "solid.hole" => "targets",
-                "solid.fillet" | "solid.chamfer" => "body",
+                "solid.fillet" | "solid.chamfer" | "solid.offset_face" => "body",
                 _ => "",
             };
             if others && !body.is_empty() && command["params"].get(body).is_none() {
@@ -93,6 +94,13 @@ struct Part {
 impl Part {
     fn read(&mut self, kind: &str, command: &mut Value) {
         match kind {
+            "solid.offset_face" => {
+                let known =
+                    self.single && !self.uncertain && command["params"].get("body").is_none();
+                if let Some(body) = self.body.as_ref().filter(|_| known) {
+                    command["params"]["body"] = json!(body);
+                }
+            }
             "solid.fillet" | "solid.chamfer" => {
                 let named = command["params"].get("body").is_some();
                 if let Some(body) = self.body.as_ref().filter(|_| !self.uncertain && !named) {
@@ -107,8 +115,7 @@ impl Part {
                     command["params"]["targets"] = json!([body]);
                 }
             }
-            "solid.shell" | "solid.draft" | "solid.thread" | "solid.offset_face"
-            | "sheet.manage_rules" => {}
+            "solid.shell" | "solid.draft" | "solid.thread" | "sheet.manage_rules" => {}
             "solid.extrude" | "solid.revolve" | "solid.sweep" | "solid.loft" => {
                 let operation = command["params"]["operation"].as_str().unwrap_or("new");
                 if operation != "join" && operation != "cut" {
@@ -230,6 +237,28 @@ mod tests {
         assert!(script[4]["params"].get("body").is_none());
     }
 
+    fn offset() -> Value {
+        json!({"command": "solid.offset_face", "params": {"faces": [[5.0, 5.0, 10.0]], "distance": 2.0}})
+    }
+
+    #[test]
+    fn each_face_offset_stays_on_its_own_part() {
+        let mut script = vec![
+            create("first"),
+            extrude(Some("Body1 (first)")),
+            offset(),
+            create("second"),
+            extrude(Some("Body1 (second)")),
+            offset(),
+        ];
+        // The first part ends with several bodies, so the name could stand for the wrong one.
+        name(&mut script, &["second".into()]);
+        assert!(script[2]["params"].get("body").is_none());
+        assert_eq!(script[5]["params"]["body"], json!("Body1 (second)"));
+        name(&mut script, &both());
+        assert_eq!(script[2]["params"]["body"], json!("Body1 (first)"));
+    }
+
     #[test]
     fn a_part_that_a_cut_split_gets_no_guess() {
         // A slot leaves two halves. The first body's name stands for only one of them, and
@@ -273,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_feature_on_an_unknown_body_is_built_away_from_other_parts() {
-        for feature in [hole(), fillet()] {
+        for feature in [hole(), fillet(), offset()] {
             let before = assembly(feature);
             let mut script = before.clone();
             name(&mut script, &both());

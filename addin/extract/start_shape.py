@@ -144,6 +144,7 @@ class StartShapes:
         components = items(getattr(design, "allComponents", None))
         self.component = components[0] if len(components) == 1 else None
         self.ctx, self.timeline, self.roll, self.read_only = ctx, timeline, roll, read_only
+        self.given = getattr(design, "given", {})  # steps that another component's part gets
         self.moved = False
         self.rows = []       # the exported rows that can use or make a body, in order
         self.made = set()    # names shown to come from one of those rows
@@ -286,6 +287,11 @@ class StartShapes:
             names = ", ".join(sorted({_name(body) for body in elsewhere}))
             if not used and kind in _ONLY_USE:
                 return SKIP
+            home = self.given.get(id(tobj))
+            if not used and home is not None and all(component_key(body.parentComponent) == home for body in elsewhere):
+                self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
+                                  "the step is exported with that part")
+                return SKIP
             if not used or not (kind == "hole" or (_operation(entry) in ("cut", "intersect")
                                                    and kind not in ("combine", "thicken"))):
                 raise features.Unsupported("it works on a body of another component: " + names)
@@ -294,6 +300,9 @@ class StartShapes:
                 entry["targets"] = [_name(body) for body in used]
             self.notes.append(f"Info: {name}: it also cuts bodies of another component ({names}); "
                               "only the cut in this part is exported")
+        elif id(tobj) in self.given and self.ctx.body_copies:
+            raise features.Unsupported("after a copied body, the model can't state which body a face offset "
+                                       "of another component picks")
         if used is None:
             # Every body that is there belongs to the part, so storing one more is harmless. After
             # a step that makes bodies, it isn't known whether this one uses any other.

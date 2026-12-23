@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export face offsets that were made in one component on a body of another one. The step now goes to the part with that body; before, it cost the other part all its steps.
+- Move only a part's own faces with a face offset. Parts are built at the same place before they are moved, so a neighbor's face could be moved instead. The export now names the body, and builds the part away from the others when that body isn't known.
 - Say why a fillet has no readable edges: the step is suppressed or in a linked design, or its edges are gone in Fusion itself. The note then gives Fusion's own warning.
 - Export fillets that round picked faces or whole features. The part lost all its steps to one of them. The export now writes the edges themselves, and refuses the step by name unless the faces Fusion made show that exactly those edges were rounded.
 - Say what a body was split with when it isn't a plane or a flat face, such as a curved face, another body, or a sketch curve. The warning only showed a program error before.
