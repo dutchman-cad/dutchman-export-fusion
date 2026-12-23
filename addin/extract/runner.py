@@ -225,31 +225,25 @@ def _run(args, runner, cwd=None):
     return runner(args, **kwargs)
 
 
-def _complete(result, program, cli, model, runner, folder):
-    """Bring the parts SolidCraft builds wrong, or stops at, over as their finished shape.
+# The program's sentence that nothing was compared starts with this.
+NOT_CHECKED = "The steps weren't checked against Fusion"
+# What `complete` exits with: every body matches, some differ, or nothing could be compared.
+_COMPLETE_RESULTS = {0: True, 1: False, 3: None}
 
-    One step that SolidCraft refuses would otherwise cost the whole design.
-    """
-    done = _run([program, "complete", result["model_path"], "-o", result["script_path"],
-                 "--solidcraft-cli", cli], runner, folder)
-    if done.returncode not in (0, 1):
-        # The script of the last try may be half done: write the plain one again.
-        _run([program, "emit", result["model_path"], "-o", result["script_path"]], runner)
-    with open(result["model_path"], encoding="utf-8") as source:
-        model.update(json.load(source))
-    for line in (done.stderr or "").splitlines():
+
+def _say(result, stderr):
+    for line in (stderr or "").splitlines():
         if line.strip() and line.strip() not in result["messages"]:
             result["messages"].append(line.strip())
-    result["validated"] = done.returncode == 0
-    if done.returncode != 0:
-        result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
 
 
 def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which):
-    """Write model.json, then emit and (when solidcraft-cli is found) validate.
+    """Write model.json, then make the script. With solidcraft-cli, `complete` also compares each
+    part with Fusion and brings the parts that differ, or that SolidCraft stops at, over as their
+    finished shape.
 
     Returns a dict: model_path, script_path, emitted, validated (True, False or
-    None when it did not run), messages (sentences for the person).
+    None when nothing was compared), messages (sentences for the person).
     """
     script_path = os.path.abspath(script_path)
     folder = os.path.dirname(script_path)
@@ -271,36 +265,39 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
             "Run dutchman-export-fusion install-addin from the downloaded folder, then restart the add-in."
         )
         return result
+
+    def reload():
+        with open(model_path, encoding="utf-8") as source:
+            model.update(json.load(source))
+
+    found = find_solidcraft(environ, which, runner=runner)
+    cli, _, problem = found if found else (None, None, None)
+    unchecked = None
+    if not found:
+        unchecked = NOT_CHECKED + ", because solidcraft-cli was not found."
+    elif problem:
+        unchecked = NOT_CHECKED + ". " + problem
+    else:
+        done = _run([program, "complete", model_path, "-o", script_path, "--solidcraft-cli", cli], runner, folder)
+        if done.returncode in _COMPLETE_RESULTS:
+            result["emitted"] = True
+            result["validated"] = _COMPLETE_RESULTS[done.returncode]
+            reload()
+            _say(result, done.stderr)
+            if result["validated"] is False:
+                result["messages"].append("The script built in SolidCraft does not match the Fusion bodies.")
+            return result
+        why = (done.stderr or "").strip().splitlines()
+        unchecked = NOT_CHECKED + ", because the check failed: " + (why[-1] if why else "it gave no reason")
+    # The script of a failed check may be half done: this writes the plain one.
     done = _run([program, "emit", model_path, "-o", script_path], runner)
     if done.returncode != 0:
         result["messages"].append("emit failed: " + (done.stderr or "").strip())
         return result
     result["emitted"] = True
-    with open(model_path, encoding="utf-8") as source:
-        model.update(json.load(source))
-    for line in (done.stderr or "").splitlines():
-        if line.strip():
-            result["messages"].append(line.strip())
-    found = find_solidcraft(environ, which, runner=runner)
-    if not found:
-        result["messages"].append("solidcraft-cli was not found, so the script was not checked.")
-        return result
-    cli, _, problem = found
-    if problem:
-        result["messages"].append("The script was not checked: " + problem)
-        return result
-    checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner, folder)
-    result["validated"] = checked.returncode == 0
-    if checked.returncode != 0:
-        try:
-            compared = json.loads(checked.stdout).get("compared", True)
-        except (TypeError, ValueError):
-            compared = True
-        if not compared:
-            result["validated"] = None
-            result["messages"].append("The model lists no bodies, so there was nothing to compare in SolidCraft.")
-        else:
-            _complete(result, program, cli, model, runner, folder)
+    reload()
+    _say(result, "\n".join(line for line in (done.stderr or "").splitlines() if NOT_CHECKED not in line))
+    result["messages"].append(unchecked)
     return result
 
 
