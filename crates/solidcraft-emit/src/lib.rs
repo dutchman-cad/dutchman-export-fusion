@@ -2442,9 +2442,22 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
     builder.warnings.extend(placement_warnings);
     builder.infos.extend(rename_notes);
     for leaf in &leaves {
+        // The commands and the stored files only grow. Copying all of them for every placement
+        // took most of the time of a large assembly, so they are cut back instead.
+        let commands = std::mem::take(&mut builder.commands);
+        let sidecars = std::mem::take(&mut builder.sidecars);
+        let (command_count, sidecar_count) = (commands.len(), sidecars.len());
         let checkpoint = builder.clone();
+        builder.commands = commands;
+        builder.sidecars = sidecars;
         if let Err(reason) = builder.walk(std::slice::from_ref(leaf), "root", 0) {
+            let mut commands = std::mem::take(&mut builder.commands);
+            let mut sidecars = std::mem::take(&mut builder.sidecars);
+            commands.truncate(command_count);
+            sidecars.truncate(sidecar_count);
             builder = checkpoint;
+            builder.commands = commands;
+            builder.sidecars = sidecars;
             builder
                 .warnings
                 .push(format!("{}: {reason}; skipped", leaf["name"]));
