@@ -5260,3 +5260,323 @@ def test_points_on_an_outline_curve(curve, on, off):
     from extract.text import _on_curve
     assert _on_curve(on, *curve)
     assert not _on_curve(off, *curve)
+
+
+_QUARTER_ABOUT_X = [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0]]
+
+
+def _named_component(name):
+    return NS(name=name, entityToken="component-" + name, sketches=[], bRepBodies=[])
+
+
+def _sketch_beside(kind="ExtrudeFeature", sketch_rows=None, here_rows=None, text=False, **change):
+    """A step in component Base whose sketch, without an earlier row, is in component Sketches.
+    Lengths are in cm. Returns (design, feature, sketch, the two components)."""
+    base, other = _named_component("Base"), _named_component("Sketches")
+    root = NS(name="Root", entityToken="component-root", bRepBodies=[])
+    fakes.component_document([root, base, other]).rootComponent = root
+    sketch = fakes.box_sketch()
+    sketch.name, sketch.parentComponent, sketch.isLightBulbOn = "Outline", other, True
+    values = dict(profile=fakes.profile_for(sketch), operation=3, parentComponent=base, name="Step1",
+                  taperAngle=fakes.param(0.0))
+    if kind == "ExtrudeFeature":
+        values.update(hasTwoExtents=False,
+                      extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1.0)))
+    values.update(change)
+    feature = obj(kind, **values)
+    design = fakes.fake_design([fakes.timeline_object(feature, "Step1")])
+    design.allComponents = [base]
+    root.allOccurrences = [_Occurrence(design, "Base:1", base, here_rows or _moved_by(), 0),
+                           _Occurrence(design, "Sketches:1", other, sketch_rows or _moved_by(), 0)]
+    return design, feature, sketch, (base, other)
+
+
+def _timeline_of(design):
+    return extract_design(fakes.fake_app(), design)
+
+
+def _refusal(model):
+    """What the warnings say about steps that are kept as finished shape."""
+    refused = [w for w in model["warnings"] if " skipped: " in w]
+    assert len(refused) == 1, model["warnings"]
+    return refused[0]
+
+
+@pytest.mark.parametrize("rows", [_moved_by(), _moved_by(1, 2, 3)])
+def test_a_step_sketch_of_a_component_in_the_same_place_is_exported_as_it_was(rows):
+    design, *_ = _sketch_beside(sketch_rows=rows, here_rows=rows)
+    model = _timeline_of(design)
+    sketch, extrude = model["timeline"]
+    assert sketch["plane"] == {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0],
+                               "standard": "XY", "offset_mm": 0.0}
+    assert extrude["kind"] == "extrude" and extrude["sketch"] == sketch["id"]
+    assert model["warnings"] == []
+
+
+def test_a_step_sketch_of_a_moved_component_is_moved_with_it():
+    design, *_ = _sketch_beside(sketch_rows=_moved_by(z=3), here_rows=_moved_by(z=1))
+    model = _timeline_of(design)
+    validate(model)
+    sketch, extrude = model["timeline"]
+    assert sketch["plane"]["origin"] == pytest.approx([0, 0, 20])
+    assert sketch["plane"]["offset_mm"] == pytest.approx(20)
+    assert extrude["extent"] == {"type": "distance", "distance_mm": 10.0, "direction": "positive"}
+    assert model["warnings"] == [
+        "Info: Step1: its sketch Outline stands in component Sketches; it is exported here with the step"]
+
+
+def test_a_step_sketch_of_a_turned_component_is_turned_with_it():
+    turn = [row[:3] + [shift] for row, shift in zip(_QUARTER_ABOUT_X, (1, 0, 2))]
+    design, *_ = _sketch_beside(sketch_rows=turn)
+    plane = _timeline_of(design)["timeline"][0]["plane"]
+    assert plane["origin"] == pytest.approx([10, 0, 20])
+    assert plane["x_dir"] == pytest.approx([1, 0, 0])
+    assert plane["y_dir"] == pytest.approx([0, 0, 1])
+
+
+def test_a_carried_step_sketch_stays_hidden():
+    design, _feature, sketch, (_base, other) = _sketch_beside(sketch_rows=_moved_by(z=3))
+    sketch.isLightBulbOn = False
+    other.sketches = [sketch]
+    assert _timeline_of(design)["timeline"][0]["visible"] is False
+
+
+@pytest.mark.parametrize("change,why", [
+    ("twice", "component Sketches has 2 matching occurrences"),
+    ("mirrored", "component Sketches is placed as a mirror image"),
+    ("suppressed", r"another component \(Sketches\) and the step is suppressed"),
+])
+def test_a_step_sketch_without_a_proven_place_is_refused(change, why):
+    mirrored = [[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]
+    design, _feature, _sketch, (base, other) = _sketch_beside(
+        sketch_rows=mirrored if change == "mirrored" else _moved_by(z=3))
+    if change == "twice":
+        root = base.parentDesign.rootComponent
+        root.allOccurrences.append(_Occurrence(design, "Sketches:2", other, _moved_by(z=9), 0))
+    if change == "suppressed":
+        design.timeline.item(0).isSuppressed = True
+        base.parentDesign.rootComponent.allOccurrences = [
+            _Occurrence(design, "Base:1", base, _moved_by(), 1),
+            _Occurrence(design, "Sketches:1", other, _moved_by(z=3), 1)]
+    model = _timeline_of(design)
+    assert not any(entry["kind"] in ("sketch", "extrude") for entry in model["timeline"])
+    assert re.search(why, _refusal(model)), _refusal(model)
+
+
+def test_a_step_sketch_of_another_component_in_a_linked_design_is_refused():
+    _design, feature, sketch, _components = _sketch_beside()
+    with pytest.raises(features.Unsupported, match=r"another component \(Sketches\).*timeline isn't rolled"):
+        features.input_sketch(feature, feature.profile, sketch, "t1_profile", "Step1", "profile sketch",
+                              Context(), True, False)
+
+
+def _flat_target(component, z):
+    plane = NS(origin=pt(0, 0, z), normal=pt(0, 0, 1))
+    return obj("BRepFace", geometry=plane, pointOnFace=pt(0, 0, z),
+               body=NS(name="Stop", parentComponent=component))
+
+
+@pytest.mark.parametrize("own,distance", [(True, 30), (False, 50)])
+def test_a_carried_sketch_extrudes_up_to_a_face(own, distance):
+    # The sketch lands at z = 20 mm in Base. The face is at z = 5 cm in its own component.
+    design, feature, _sketch, (base, other) = _sketch_beside(sketch_rows=_moved_by(z=2))
+    feature.extentDefinition = obj("ToEntityExtentDefinition", offset=fakes.param(0.0),
+                                   entity=_flat_target(base if own else other, 5))
+    extent = _timeline_of(design)["timeline"][-1]["extent"]
+    assert extent == {"type": "distance", "distance_mm": pytest.approx(distance), "direction": "positive"}
+
+
+def test_a_carried_sketch_extrudes_from_a_face():
+    design, feature, _sketch, (base, _other) = _sketch_beside(sketch_rows=_moved_by(z=2))
+    feature.startExtent = obj("FromEntityStartDefinition", entity=_flat_target(base, 5),
+                              offset=fakes.param(0.0))
+    assert _timeline_of(design)["timeline"][-1]["start_offset_mm"] == pytest.approx(30)
+
+
+def test_a_carried_sketch_cuts_through_all_the_bodies_where_they_are():
+    design, feature, _sketch, (base, _other) = _sketch_beside(
+        sketch_rows=_moved_by(z=2), operation=1,
+        extentDefinition=obj("ThroughAllExtentDefinition", direction=0, isFlipDirection=False))
+    body = NS(name="Block", parentComponent=base, boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 5)))
+    feature.participantBodies = [body]
+    ctx = Context()
+    design.timeline.markerPosition = 0
+    features.input_sketch(feature, feature.profile, _sketch, "t1_profile", "Step1", "profile sketch",
+                          ctx, False, False)
+    extrude = features.extract_extrude(feature, "t1", "Step1", False, ctx)
+    # From z = 20 mm the bodies reach 30 mm ahead and 20 mm behind; Fusion's side flag picks ahead.
+    assert extrude["extent"] == {"type": "distance", "distance_mm": pytest.approx(31), "direction": "positive"}
+
+
+@pytest.mark.parametrize("target,why", [
+    ("body", r"sketch is in another component \(Sketches\) and the target is in component Sketches"),
+    ("unknown", "doesn't say which component this is in"),
+])
+def test_a_carried_sketch_refuses_a_target_it_cannot_place(monkeypatch, target, why):
+    fusion = types.ModuleType("adsk")
+    fusion.core, fusion.fusion = types.ModuleType("adsk.core"), types.ModuleType("adsk.fusion")
+    for module_name, module in (("adsk", fusion), ("adsk.core", fusion.core), ("adsk.fusion", fusion.fusion)):
+        monkeypatch.setitem(sys.modules, module_name, module)
+    design, feature, _sketch, (_base, other) = _sketch_beside(sketch_rows=_moved_by(z=2))
+    entity = (obj("BRepBody", name="Stop", parentComponent=other) if target == "body"
+              else obj("ConstructionPlane", geometry=NS(origin=pt(0, 0, 5), normal=pt(0, 0, 1))))
+    feature.extentDefinition = obj("ToEntityExtentDefinition", entity=entity, offset=fakes.param(0.0))
+    reason = _refusal(_timeline_of(design))
+    assert re.search(why, reason), reason
+
+
+def test_a_text_of_a_moved_component_is_refused():
+    design, feature, sketch, _components = _sketch_beside(sketch_rows=_moved_by(z=2))
+    feature.profile = obj("SketchText", parentSketch=sketch)
+    assert "a sketch text in another component (Sketches)" in _refusal(_timeline_of(design))
+
+
+def _second_step(design, feature, sketch_rows):
+    """One more extrude of the same sketch; the Sketches component stands at `sketch_rows` for it."""
+    second = obj("ExtrudeFeature", **{**{k: v for k, v in vars(feature).items()
+                                         if k not in ("objectType", "entityToken")}, "name": "Step2"})
+    first = design.timeline.item(0).entity._feature
+    design.timeline = fakes.Timeline([fakes.timeline_object(first, "Step1"),
+                                      fakes.timeline_object(second, "Step2")])
+    root = first.parentComponent.parentDesign.rootComponent
+    base, other = [o.component for o in root.allOccurrences]
+
+    class Moving(_Occurrence):
+        @property
+        def transform2(self):
+            rows = self.rows[self.design.timeline.markerPosition]
+            return NS(asArray=lambda: [float(v) for row in rows for v in row] + [0.0, 0.0, 0.0, 1.0])
+
+    root.allOccurrences = [Moving(design, "Base:1", base, [_moved_by()] * 3, None),
+                           Moving(design, "Sketches:1", other, [_moved_by(z=2), sketch_rows, sketch_rows], None)]
+    return design
+
+
+@pytest.mark.parametrize("later,kinds", [
+    (_moved_by(z=2), ["sketch", "extrude", "extrude"]),
+    (_moved_by(z=7), ["sketch", "extrude", "unsupported"]),
+    (_moved_by(), ["sketch", "extrude", "unsupported"]),
+])
+def test_a_later_step_uses_the_carried_sketch_only_where_it_was(later, kinds):
+    design, feature, _sketch, (base, _other) = _sketch_beside()
+    feature.extentDefinition = obj("ToEntityExtentDefinition", offset=fakes.param(0.0),
+                                   entity=_flat_target(base, 5))
+    model = _timeline_of(_second_step(design, feature, later))
+    if "unsupported" not in kinds:
+        assert [row["kind"] for row in model["timeline"]] == kinds
+        assert model["timeline"][2]["extent"]["distance_mm"] == pytest.approx(30)
+    else:
+        reason = _refusal(model)
+        assert reason.startswith("Step2: ") and "doesn't stand where it did for the earlier step" in reason
+
+
+def _revolve_beside(extent=None, **change):
+    change.setdefault("axis", None)
+    design, feature, sketch, components = _sketch_beside(
+        "RevolveFeature", sketch_rows=_moved_by(z=2), angleOne=fakes.param(math.pi),
+        extentDefinition=extent or obj("AngleExtentDefinition", angle=fakes.param(math.pi)), **change)
+    if feature.axis is None:
+        feature.axis = sketch.sketchCurves.sketchLines[0]
+        feature.axis.parentSketch = sketch
+    return design, feature, sketch, components
+
+
+def _construction_axis(component, z):
+    return obj("ConstructionAxis", component=component,
+               geometry=obj("InfiniteLine3D", origin=pt(0, 0, z), direction=pt(1, 0, 0)))
+
+
+def test_a_revolve_of_a_carried_sketch_keeps_its_own_line_as_axis():
+    design, *_ = _revolve_beside()
+    sketch, revolve = _timeline_of(design)["timeline"]
+    assert sketch["plane"]["origin"] == pytest.approx([0, 0, 20])
+    assert revolve["axis"] == {"type": "sketch_line", "entity": "l1"}
+    assert revolve["angle_deg"] == pytest.approx(180)
+
+
+@pytest.mark.parametrize("own,z", [(True, 2), (False, 0)])
+def test_a_revolve_of_a_carried_sketch_moves_a_model_axis_into_its_component(own, z):
+    design, feature, _sketch, (base, other) = _revolve_beside()
+    feature.axis = _construction_axis(base if own else other, z)
+    revolve = _timeline_of(design)["timeline"][-1]
+    assert revolve["kind"] == "revolve", revolve
+    assert revolve["axis"]["point"] == pytest.approx([0, 0, 20])
+
+
+def test_a_revolve_of_a_carried_sketch_refuses_an_axis_line_of_another_sketch():
+    design, feature, *_ = _revolve_beside()
+    feature.axis = fakes.sketch_line((0, 0), (1, 0), "elsewhere")
+    feature.axis.parentSketch = NS(parentComponent=NS(name="Axes"))
+    assert "a line of another sketch, in component Axes" in _refusal(_timeline_of(design))
+
+
+def test_a_revolve_of_a_carried_sketch_ends_at_a_vertex_of_another_component():
+    design, feature, _sketch, (_base, other) = _revolve_beside()
+    feature.extentDefinition = obj(
+        "ToEntityExtentDefinition", offset=fakes.param(0.0),
+        entity=obj("BRepVertex", geometry=pt(1, 2, 3), body=NS(parentComponent=other)))
+    assert _timeline_of(design)["timeline"][-1]["to_point_mm"] == pytest.approx([10, 20, 50])
+
+
+@pytest.mark.parametrize("own,z", [(True, 5), (False, 3)])
+def test_a_revolve_of_a_carried_sketch_ends_at_a_plane_where_it_is(own, z):
+    # The box turns about its own first edge, at z = 20 mm in Base. Its far edge touches the plane
+    # z = 50 mm after a quarter turn. In the other component that plane is z = 30 mm.
+    design, feature, _sketch, (base, other) = _revolve_beside()
+    feature.extentDefinition = obj(
+        "ToEntityExtentDefinition", offset=fakes.param(0.0),
+        entity=obj("ConstructionPlane", component=base if own else other,
+                   geometry=NS(origin=pt(0, 0, z), normal=pt(0, 0, 1))))
+    revolve = _timeline_of(design)["timeline"][-1]
+    assert revolve["kind"] == "revolve", revolve
+    assert revolve["angle_deg"] == pytest.approx(90)
+
+
+def _sweep_beside(edge=None):
+    design, feature, sketch, (base, other) = _sketch_beside(
+        "SweepFeature", sketch_rows=_moved_by(z=2), orientation=1, twistAngle=fakes.param(0.0),
+        distanceOne=fakes.param(1.0), distanceTwo=fakes.param(0.0), participantBodies=[], path=[])
+    line = fakes.sketch_line((0, 0), (0, 5), "rail")
+    rail = fakes.fake_sketch("rails", lines=[line], plane="XZ")
+    rail.name, rail.parentComponent, line.parentSketch = "Rail", other, rail
+    curve = line
+    if edge:
+        curve = obj("BRepEdge", body=NS(parentComponent={"own": base, "other": other}[edge]),
+                    geometry=obj("Line3D", startPoint=pt(0, 0, 0), endPoint=pt(0, 0, 5)))
+    feature.path = [NS(entity=curve)]
+    return design
+
+
+def test_a_sweep_carries_its_profile_and_path_sketches():
+    model = _timeline_of(_sweep_beside())
+    profile, path, sweep = model["timeline"]
+    assert profile["plane"]["origin"] == pytest.approx([0, 0, 20])
+    assert path["plane"]["origin"] == pytest.approx([0, 0, 20])
+    assert sweep["kind"] == "sweep" and sweep["path"] == [{"sketch": path["id"], "curve": "l1"}]
+    assert [w.split(";")[0] for w in model["warnings"]] == [
+        "Info: Step1: its sketch Outline stands in component Sketches",
+        "Info: Step1: its sketch Rail stands in component Sketches"]
+
+
+@pytest.mark.parametrize("edge,z", [("own", 0), ("other", 20)])
+def test_a_sweep_moves_a_path_edge_of_another_component(edge, z):
+    model = _timeline_of(_sweep_beside(edge))
+    _profile, path, sweep = model["timeline"]
+    assert sweep["kind"] == "sweep", sweep
+    assert path["plane"]["origin"] == pytest.approx([0, 0, z])
+    assert any("its path edge stands in component Sketches" in w for w in model["warnings"]) == (edge == "other")
+
+
+def test_a_surface_extrude_of_a_carried_sketch_is_measured_where_it_is():
+    design, feature, sketch, _components = _sketch_beside(sketch_rows=_moved_by(z=2), isSolid=False)
+    line = sketch.sketchCurves.sketchLines[0]
+    line.parentSketch = sketch
+    feature.profile = [obj("PathEntity", entity=line)]
+    ctx = Context()
+    design.timeline.markerPosition = 0
+    features.input_sketch(feature, line, sketch, "t1_profile", "Step1", "profile sketch", ctx, False, False)
+    ctx.sketch_entries["t1_profile"] = {"lines": [{"id": "l1", "start": [0, 0], "end": [40, 0]}]}
+    row = features.extract_extrude(feature, "t1", "Step1", False, ctx)
+    origin, normal = row["_surface"]["frame"]
+    assert row["kind"] == "surface_extrude"
+    assert origin == pytest.approx([0, 0, 20]) and normal == pytest.approx([0, 0, 1])

@@ -167,6 +167,9 @@ class Context:
         self.sketch_entries = {}
         # timeline id -> the component that holds the sketch, to read whether Fusion hides it
         self.sketch_owners = {}
+        # timeline id of a sketch row added for a step that uses it -> the 3x4 placement in mm it
+        # was moved by into that step's component, or None
+        self.copied_sketches = {}
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}

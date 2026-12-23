@@ -147,12 +147,14 @@ def is_surface(feature):
 
 
 def profile_sketches(profile):
-    """The sketches of a profile's pieces: a closed region states its own, a path its curves'."""
+    """(the piece as picked, its sketch) for each of a profile's pieces: a closed region states its
+    own sketch, a path its curves'."""
     for piece in items(profile):
-        curve = native(getattr(piece, "entity", None)) if type_name(piece) == "PathEntity" else piece
+        raw = getattr(piece, "entity", None) if type_name(piece) == "PathEntity" else piece
+        curve = native(raw) if type_name(piece) == "PathEntity" else raw
         parent = getattr(curve, "parentSketch", None)
         if parent is not None:
-            yield parent
+            yield raw, parent
 
 
 def open_profile(feature, ctx):

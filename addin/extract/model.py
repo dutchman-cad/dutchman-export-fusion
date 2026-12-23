@@ -281,13 +281,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 continue
             elif ftype in _FEATURES:
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
-                    from .common import items
-                    for parent in surfaces.profile_sketches(getattr(entity, "profile", None)):
-                        if ctx.resolve(ctx.sketch_ids, parent) is None:
-                            sid = tid + "_profile"
-                            snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
+                    for raw, parent in surfaces.profile_sketches(getattr(entity, "profile", None)):
+                        snapshot = features.input_sketch(entity, raw, parent, tid + "_profile", name,
+                                                         "profile sketch", ctx, read_only, suppressed)
+                        if snapshot:
                             timeline.append(snapshot)
-                            ctx.sketch_entries[sid] = snapshot
+                            ctx.sketch_entries[snapshot["id"]] = snapshot
                 if ftype == "FlangeFeature" and not suppressed:
                     carried = features.carried_base_sketch(entity, tid + "_profile", ctx, read_only)
                     if carried:
@@ -295,14 +294,17 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         ctx.sketch_entries[carried["id"]] = carried
                 if ftype == "SweepFeature" and not suppressed:
                     # A path sketch may not have its own earlier timeline entry.
+                    from .common import items
                     for index, path_entry in enumerate(items(entity.path)):
                         curve = getattr(path_entry, "entity", None)
                         parent = getattr(curve, "parentSketch", None)
-                        if parent is not None and ctx.resolve(ctx.sketch_ids, parent) is None:
-                            sid = f"{tid}_path_{index + 1}"
-                            snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
-                            timeline.append(snapshot)
-                            ctx.sketch_entries[sid] = snapshot
+                        if parent is not None:
+                            snapshot = features.input_sketch(entity, curve, parent, f"{tid}_path_{index + 1}",
+                                                             name, "sweep path sketch", ctx, read_only,
+                                                             suppressed)
+                            if snapshot:
+                                timeline.append(snapshot)
+                                ctx.sketch_entries[snapshot["id"]] = snapshot
                 ctx.named_bodies = starts.named_bodies(timeline)
                 if share is not None:
                     ctx.own_part = starts.check_shared(share, tobj, ftype)

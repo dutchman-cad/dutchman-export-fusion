@@ -121,6 +121,11 @@ def _target_hit(target, body, profile, start_offset, direction):
         sketch = getattr(profile, "parentSketch", None)
         owner = getattr(sketch, "parentComponent", None) or getattr(getattr(profile, "body", None), "parentComponent", None)
         if owner is not None and owner != component:
+            if isinstance(profile, _MovedProfile):
+                raise Unsupported(
+                    f"to-entity extrude: its sketch is in another component ({profile.source}) and the "
+                    f"target is in component {getattr(component, 'name', 'unnamed')}; where they meet "
+                    "can't be worked out for this kind of target")
             raise Unsupported("to-entity extrude: the target is in another component than the profile")
         origin, x, y, normal = _profile_frame(profile)
         n = geometry.normalize(units.vector3(normal))
@@ -182,7 +187,7 @@ def _owner_component(entity):
     return None
 
 
-def _from_other_component(raw, profile, rolled, lead):
+def _from_other_component(raw, profile, rolled, lead, strict=False):
     """(the placement that carries a selection into the profile's component, the selection's
     component), or None when both are in one component or stand in the same place.
 
@@ -191,6 +196,9 @@ def _from_other_component(raw, profile, rolled, lead):
     before the feature.
     """
     there, here = _owner_component(native(raw)), _owner_component(profile)
+    if strict and there is None:
+        raise Unsupported(f"{lead}: the step's sketch is carried over from another component, and Fusion "
+                          "doesn't say which component this is in")
     if there is None or here is None or there is here or component_key(there) == component_key(here):
         return None
     from .assembly import compose, matrix_mm, reflected
@@ -232,6 +240,99 @@ def _from_other_component(raw, profile, rolled, lead):
 def _carried_point(relative, point):
     """A point in mm moved by a row-major 3x4 placement in mm."""
     return [sum(relative[r*4+k] * point[k] for k in range(3)) + relative[r*4+3] for r in range(3)]
+
+
+def _move_plane(plane, relative):
+    """A sketch row's plane moved by a row-major 3x4 placement in mm."""
+    from .joints import turned
+    origin = _carried_point(relative, plane["origin"])
+    x, y = turned(relative, plane["x_dir"]), turned(relative, plane["y_dir"])
+    moved = {"origin": origin, "x_dir": x, "y_dir": y}
+    standard, offset = geometry.classify_plane(origin, x, y)
+    if standard:
+        moved.update(standard=standard, offset_mm=offset)
+    return moved
+
+
+def _copy_sketch(sketch, sid, ctx, relative):
+    """A sketch without an earlier row of its own, as a row moved by `relative` (None: not moved)."""
+    from .sketch import extract_sketch
+    if relative:
+        sketch = native(sketch)  # its plane in its own component, which `relative` starts from
+    row = extract_sketch(sketch, sid, str(sketch.name), False, ctx)
+    if relative:
+        row["plane"] = _move_plane(row["plane"], relative)
+    ctx.copied_sketches[sid] = relative
+    return row
+
+
+def _carried_note(ctx, step, what, component):
+    ctx.warn(f"Info: {step}: its {what} stands in component {component}; it is exported here with the step")
+
+
+def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppressed):
+    """The row to add for a profile or path sketch of an extrude, revolve, or sweep that has no
+    earlier row, or None. A sketch of another component is moved into the feature's component.
+    Raises Unsupported when the placements don't prove where it lies there.
+
+    `raw` is the profile or curve as the feature gives it, and the marker is just before the feature.
+    """
+    found = ctx.resolve(ctx.sketch_ids, sketch)
+    if found is not None and found not in ctx.copied_sketches:
+        return None
+    carried = _from_other_component(raw, feature, not read_only, what)
+    relative, component = carried if carried else (None, None)
+    if relative and suppressed:
+        raise Unsupported(f"{what}: it is in another component ({component}) and the step is suppressed, "
+                          "so the placements at this step can't be read")
+    if found is not None:
+        # One row has one plane, so every step that uses it has to see the sketch in the same place.
+        before = ctx.copied_sketches[found]
+        if any(abs(a - b) > 1e-9 for a, b in zip(before or _IDENTITY, relative or _IDENTITY)):
+            owner = getattr(_owner_component(native(raw)), "name", "unnamed")
+            raise Unsupported(f"{what}: it is in another component ({owner}) and doesn't stand where it "
+                              "did for the earlier step that uses it")
+        return None
+    row = _copy_sketch(sketch, sid, ctx, relative)
+    if relative:
+        _carried_note(ctx, step, f"sketch {row['name']}", component)
+    return row
+
+
+class _MovedProfile:
+    """A profile whose sketch row was moved into the feature's component: the same regions, with
+    the sketch's frame as it lies there. Every reader of the frame has to get it from this."""
+
+    assemblyContext = None
+
+    def __init__(self, profile, relative, component):
+        from types import SimpleNamespace
+        origin, x, y, z = profile.parentSketch.transform.getAsCoordinateSystem()
+        from .joints import turned
+        vector = lambda v: SimpleNamespace(x=v[0], y=v[1], z=v[2])
+        frame = (vector([v / units.CM_TO_MM for v in _carried_point(relative, units.point3_mm(origin))]),
+                 *(vector(turned(relative, units.vector3(axis))) for axis in (x, y, z)))
+        self._profile = profile
+        self.source = str(getattr(profile.parentSketch.parentComponent, "name", "unnamed"))
+        self.parentSketch = SimpleNamespace(
+            parentComponent=component,
+            transform=SimpleNamespace(getAsCoordinateSystem=lambda: frame))
+
+    def __getattr__(self, name):
+        return getattr(self._profile, name)
+
+
+def _moved_by(sketch_id, ctx):
+    """How the sketch row of this id was moved into the feature's component, or None."""
+    return getattr(ctx, "copied_sketches", {}).get(sketch_id)
+
+
+def _in_feature_space(profile, feature, ctx):
+    sketch = getattr(profile, "parentSketch", None)
+    if sketch is None:
+        return profile
+    relative = _moved_by(ctx.resolve(ctx.sketch_ids, sketch), ctx)
+    return profile if relative is None else _MovedProfile(profile, relative, feature.parentComponent)
 
 
 def _outward_offset(definition, profile, target, point, way, relative=None):
@@ -295,7 +396,8 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
         plane = getattr(target, "geometry", None)
         if type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin")):
             return _face_extent(definition, target, profile, start_offset, direction)
-        carried = _from_other_component(raw, profile, rolled, "to-entity extrude")
+        carried = _from_other_component(raw, profile, rolled, "to-entity extrude",
+                                        strict=isinstance(profile, _MovedProfile))
         if carried:
             return _carried_extent(definition, target, plane, profile, start_offset, *carried)
         if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
@@ -357,7 +459,22 @@ def _carried_distance(profile, plane, relative, not_parallel):
     return distance
 
 
-def _revolve_target_point(definition):
+def _revolve_target_move(definition, feature, ctx):
+    """How to move a revolve's target into the feature's component, where a carried sketch is."""
+    try:
+        raw = getattr(definition, "entity", None)
+        if raw is None:
+            raw = getattr(definition, "toEntity", None)
+    except RuntimeError:
+        return None  # the target reader says so
+    if raw is None:
+        return None
+    carried = _from_other_component(raw, feature, not getattr(ctx, "read_only", False),
+                                    "revolve target", strict=True)
+    return carried[0] if carried else None
+
+
+def _revolve_target_point(definition, relative=None):
     """Read point targets without substituting a plane's arbitrary origin."""
     extent = type_name(definition)
     try:
@@ -369,7 +486,8 @@ def _revolve_target_point(definition):
     kind = type_name(target) or ("missing target" if target is None else "unknown target kind")
     prefix = f"revolve extent {extent}: target {kind}"
     try:
-        return _target_point(definition)
+        point = _target_point(definition)
+        return _carried_point(relative, point) if relative else point
     except RuntimeError:
         raise Unsupported(prefix + ": evaluated geometry is unavailable before the feature") from None
     except Unsupported as exc:
@@ -381,7 +499,7 @@ def _revolve_target_point(definition):
         ) from None
 
 
-def _revolve_plane_angle(definition, sketch, refs, axis_model):
+def _revolve_plane_angle(definition, sketch, refs, axis_model, relative=None):
     """Solve n·(a + R(axis, theta)(p-a) - origin) = 0 exactly.
 
     Linear profile boundaries attain extrema at vertices. Only a unique
@@ -399,6 +517,9 @@ def _revolve_plane_angle(definition, sketch, refs, axis_model):
         normal = geometry.normalize(units.vector3(plane.normal))
     except (AttributeError, RuntimeError, ValueError):
         refuse("evaluated plane is unavailable")
+    if relative:
+        from .joints import turned
+        origin, normal = _carried_point(relative, origin), turned(relative, normal)
     if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
         refuse("offset termination is unsupported")
     if getattr(definition, "matchShape", False):
@@ -782,11 +903,18 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     elif any(type_name(p) == "SketchText" for p in profiles):
         if thin:
             raise Unsupported("thin extrude of a sketch text: where its walls lie is unverified")
+        moved = next((p for p in (_in_feature_space(p, feature, ctx) for p in profiles)
+                      if isinstance(p, _MovedProfile)), None)
+        if moved:
+            raise Unsupported(f"a sketch text in another component ({moved.source}): text can't be "
+                              "carried over")
         from .text import text_profiles
         face_sketch, refs, texts = text_profiles(profiles, tid, name, ctx, _profile_refs)
         sketch_id = face_sketch["id"]
     else:
         sketch_id, refs = _profile_refs(profiles, ctx)
+    # From here on the profiles are only read for their place, which is the sketch row's.
+    profiles = [_in_feature_space(p, feature, ctx) for p in profiles]
     operation = _operation(feature, ctx, name)
     start = getattr(feature, "startExtent", None)
     start_offset = 0.0
@@ -799,7 +927,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("from-entity start has no evaluated plane")
         relative = None
-        carried = _from_other_component(raw, profiles[0], not read_only, "from-entity start")
+        carried = _from_other_component(raw, profiles[0], not read_only, "from-entity start",
+                                        strict=isinstance(profiles[0], _MovedProfile))
         if carried:
             relative, component = carried
             start_offset = _carried_distance(
@@ -872,6 +1001,16 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                     [] if read_only else items(getattr(feature, "participantBodies", None)))
                 if not bodies:
                     bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
+                if isinstance(profiles[0], _MovedProfile):
+                    # The bodies are measured in the feature's component, where the sketch now is.
+                    for body in bodies:
+                        other = _from_other_component(body, feature, not read_only, "through-all participant",
+                                                      strict=True)
+                        if other:
+                            raise Unsupported(
+                                f"through-all participant: it is in another component ({other[1]}), and "
+                                f"the sketch is carried over from component {profiles[0].source}")
+                    bodies = [native(body) for body in bodies]
                 origin, _, _, normal = _profile_frame(profiles[0])
                 origin = units.point3_mm(origin)
                 normal = geometry.normalize(units.vector3(normal))
@@ -1016,7 +1155,12 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
     operation = _operation(feature, ctx, name)
     axis = native(feature.axis)
     axis_model = None
+    moved = _moved_by(sketch_id, ctx)
     if type_name(axis) == "SketchLine":
+        if moved and ctx.resolve(ctx.sketch_ids, getattr(axis, "parentSketch", None)) != sketch_id:
+            owner = getattr(_owner_component(axis), "name", "unnamed")
+            raise Unsupported(f"the revolve axis is a line of another sketch, in component {owner}, and the "
+                              "profile's sketch is carried over from another component")
         axis_id = ctx.entity_ids.get(token(axis))
         if axis_id is None:
             raise Unsupported("the revolve axis is not in an earlier sketch")
@@ -1027,6 +1171,12 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
             raise Unsupported("revolve axis is not an evaluated linear axis or edge")
         point = units.point3_mm(line.origin)
         direction = geometry.normalize(units.vector3(line.direction))
+        if moved:
+            carried = _from_other_component(feature.axis, feature, not getattr(ctx, "read_only", False),
+                                            "revolve axis", strict=True)
+            if carried:
+                from .joints import turned
+                point, direction = _carried_point(carried[0], point), turned(carried[0], direction)
         sketch = ctx.sketch_entries[sketch_id]
         plane = sketch["plane"]
         x, y = plane["x_dir"], plane["y_dir"]
@@ -1043,9 +1193,10 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
-        angle = _revolve_plane_angle(definition, ctx.sketch_entries[sketch_id], refs, axis_model)
+        relative = _revolve_target_move(definition, feature, ctx) if moved else None
+        angle = _revolve_plane_angle(definition, ctx.sketch_entries[sketch_id], refs, axis_model, relative)
         extent = ({"angle_deg": angle} if angle is not None else
-                  {"to_point_mm": _revolve_target_point(definition), "angle_deg": 360})
+                  {"to_point_mm": _revolve_target_point(definition, relative), "angle_deg": 360})
         return {"id": tid, "name": name, "kind": "revolve", "suppressed": suppressed,
                 "sketch": sketch_id, "profiles": refs, "axis": axis_model, **extent,
                 "operation": operation, "body_name": _body_name(feature)}
@@ -1141,6 +1292,17 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
             wire = extract_wires([SimpleNamespace(edges=[curve])],
                                  f"{tid}-path-{index + 1}",
                                  f"{name} path {index + 1}", False, local)
+            # The edge was measured in its own component.
+            read_only = getattr(ctx, "read_only", False)
+            carried = _from_other_component(entry.entity, feature, not read_only, "sweep path edge",
+                                            strict=_moved_by(sketch_id, ctx) is not None)
+            if carried:
+                if suppressed:
+                    raise Unsupported(f"sweep path edge: it is in another component ({carried[1]}) and the "
+                                      "step is suppressed, so the placements at this step can't be read")
+                for sketch in wire["sketches"]:
+                    sketch["plane"] = _move_plane(sketch["plane"], carried[0])
+                _carried_note(ctx, name, "path edge", carried[1])
             path_sketches.extend(wire["sketches"])
             sid, eid = local.base_edge_refs[token(curve)]
         if sid is None or eid is None:
@@ -5193,17 +5355,7 @@ def carried_base_sketch(feature, sid, ctx, read_only):
     # The selection as the definition gives it still says which occurrence it was picked through.
     raw = profiles if type_name(profiles) == 'Profile' else profile
     carried = _from_other_component(raw, feature, not read_only, "base flange profile")
-    from .sketch import extract_sketch
-    row = extract_sketch(sketch, sid, str(sketch.name), False, ctx)
-    if carried:
-        from .joints import turned
-        relative, plane = carried[0], row['plane']
-        origin = _carried_point(relative, plane['origin'])
-        x, y = turned(relative, plane['x_dir']), turned(relative, plane['y_dir'])
-        row['plane'] = {'origin': origin, 'x_dir': x, 'y_dir': y}
-        standard, offset = geometry.classify_plane(origin, x, y)
-        if standard:
-            row['plane'].update(standard=standard, offset_mm=offset)
+    row = _copy_sketch(sketch, sid, ctx, carried[0] if carried else None)
     ctx.warn(f"Info: {feature.name}: its sketch {row['name']} stands in component {there.name}; "
              "it is exported here with the step")
     return row

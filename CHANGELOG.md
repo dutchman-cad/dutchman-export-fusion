@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Move the sketch of an extrude, revolve, or sweep into the step's component when it stands in another component that is placed differently, along with the model axis, path edge, and target that the step reads. Such a step was built in the wrong place. Where the placements don't prove where it lies, the part is kept as finished shape with a note that names the other component.
 - Export parts where they stand on screen, also when a move was never captured in the timeline and
   the export has to roll it to sort the steps.
 - Notice when an export would leave a surface body changed in the open design.
