@@ -1110,6 +1110,192 @@ fn emit_revolve(
     Ok(())
 }
 
+/// The ids of the sketch curves a surface step uses.
+fn surface_curves<'a>(item: &'a Value, what: &str) -> Result<&'a [Value], String> {
+    let curves = arr_of(item, "curves");
+    if curves.is_empty()
+        || curves
+            .iter()
+            .any(|c| c.as_str().unwrap_or_default().is_empty())
+    {
+        return Err(format!("{what}: sketch curve ids required"));
+    }
+    Ok(curves)
+}
+
+/// A point or direction of three finite numbers.
+fn is_triple(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|p| p.len() == 3 && p.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)))
+}
+
+/// A list of points, with at least one.
+fn surface_points<'a>(item: &'a Value, key: &str, what: &str) -> Result<&'a [Value], String> {
+    let points = arr_of(item, key);
+    if points.is_empty() || !points.iter().all(is_triple) {
+        return Err(format!("{what}: explicit numeric {key} points required"));
+    }
+    Ok(points)
+}
+
+/// An extrude or a revolve of open or closed sketch curves, as a surface.
+fn emit_surface_sweep(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "surface")?;
+    let sketch_id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{name}: sketch {sketch_id} is not in the timeline before it"))?;
+    let mut params = json!({"sketch": sketch, "curves": surface_curves(item, name)?, "name": name});
+    if let Some(body) = str_of(item, "body_name") {
+        params["body_name"] = json!(body);
+    }
+    if str_of(item, "kind") == Some("surface_revolve") {
+        let axis = need_val(item, "axis", name)?;
+        params["axis"] = json!(need_str(axis, "entity", name)?);
+        params["angle"] = json!(need_num(item, "angle_deg", name)?);
+        if let Some(angle) = num_of(item, "angle2_deg").filter(|v| *v != 0.0) {
+            params["angle2"] = json!(angle);
+        }
+        if item.get("symmetric").and_then(Value::as_bool) == Some(true) {
+            params["symmetric"] = json!(true);
+        }
+        out.push(cmd("surface.revolve", params));
+        return Ok(());
+    }
+    let extent = need_val(item, "extent", name)?;
+    params["distance"] = json!(need_num(extent, "distance_mm", name)?);
+    match str_of(extent, "type") {
+        Some("distance") => {
+            params["direction"] = json!(str_of(extent, "direction").unwrap_or("positive"));
+        }
+        Some("two_sides") => {
+            params["distance2"] = json!(need_num(extent, "distance2_mm", name)?);
+        }
+        other => return Err(format!("{name}: a surface extrude can't end at {other:?}")),
+    }
+    if let Some(offset) = num_of(item, "start_offset_mm").filter(|v| *v != 0.0) {
+        params["start_offset"] = json!(offset);
+    }
+    out.push(cmd("surface.extrude", params));
+    Ok(())
+}
+
+/// Patch, Stitch, Trim, and Extend. They find the bodies they work on by name.
+fn emit_surface_step(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    named_bodies: &mut HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "surface")?;
+    let body = str_of(item, "body");
+    let used = body
+        .into_iter()
+        .chain(arr_of(item, "bodies").iter().filter_map(Value::as_str));
+    for used in used {
+        if !named_bodies.contains(used) {
+            return Err(format!("{name}: no exported step names its body {used}"));
+        }
+    }
+    let sketch_curves = |from: &Value| -> Result<(String, Vec<Value>), String> {
+        let id = need_str(from, "sketch", name)?;
+        let sketch = sketches
+            .get(id)
+            .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
+        Ok((sketch.clone(), surface_curves(from, name)?.to_vec()))
+    };
+    match need_str(item, "kind", name)? {
+        "surface_patch" => {
+            let mut params = json!({"name": name});
+            if let Some(body) = body {
+                params["body"] = json!(body);
+                params["edges"] = json!(surface_points(item, "edges", name)?);
+            } else {
+                let (sketch, curves) = sketch_curves(item)?;
+                params["sketch"] = json!(sketch);
+                params["profiles"] = json!([{"curves": curves}]);
+            }
+            if let Some(made) = str_of(item, "body_name") {
+                params["body_name"] = json!(made);
+            }
+            out.push(cmd("surface.patch", params));
+        }
+        "surface_stitch" => {
+            let bodies: Vec<&str> = arr_of(item, "bodies")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            if bodies.len() < 2 {
+                return Err(format!("{name}: at least two surface bodies required"));
+            }
+            let tolerance = need_num(item, "tolerance_mm", name)?;
+            out.push(cmd(
+                "surface.stitch",
+                json!({"name": name, "bodies": bodies, "tolerance": tolerance}),
+            ));
+            for used in &bodies {
+                named_bodies.remove(*used);
+            }
+            // The others are sewn into the first body, which keeps its name.
+            let made = str_of(item, "body_name").unwrap_or(bodies[0]);
+            if named_bodies.contains(made) {
+                return Err(format!("{name}: another body already has the name {made}"));
+            }
+            if made != bodies[0] {
+                out.push(cmd("body.rename", json!({"body": bodies[0], "name": made})));
+            }
+            named_bodies.insert(made.to_string());
+        }
+        "surface_trim" => {
+            let mut params = json!({"name": name, "body": need_str(item, "body", name)?,
+                "keep": surface_points(item, "keep", name)?});
+            match (item.get("plane"), item.get("curves")) {
+                (Some(plane), None) => {
+                    if !["origin", "normal"]
+                        .iter()
+                        .all(|key| plane.get(*key).is_some_and(is_triple))
+                    {
+                        return Err(format!("{name}: the plane needs an origin and a normal"));
+                    }
+                    params["plane"] = plane.clone();
+                }
+                (None, Some(tool)) => {
+                    let (sketch, curves) = sketch_curves(tool)?;
+                    params["curves"] = json!({"sketch": sketch, "curves": curves});
+                }
+                _ => {
+                    return Err(format!(
+                        "{name}: a trim needs either a plane or sketch curves"
+                    ))
+                }
+            }
+            out.push(cmd("surface.trim", params));
+        }
+        _ => {
+            let distance = need_num(item, "distance_mm", name)?;
+            if distance <= 0.0 {
+                return Err(format!("{name}: a positive distance required"));
+            }
+            let neighbours = item
+                .get("neighbours")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| format!("{name}: missing neighbours"))?;
+            out.push(cmd(
+                "surface.extend",
+                json!({"name": name, "body": need_str(item, "body", name)?,
+                    "edges": surface_points(item, "edges", name)?, "distance": distance,
+                    "mode": "natural", "neighbours": neighbours}),
+            ));
+        }
+    }
+    Ok(())
+}
+
 // Inventor's guarded coil and planar sweep readers only produce these exact forms.
 fn emit_coil(
     item: &Value,
@@ -3361,6 +3547,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         params["body_name"] = json!(body);
                     }
                     commands.push(cmd("solid.boundary_fill", params));
+                }
+                "surface_extrude" | "surface_revolve" => {
+                    emit_surface_sweep(item, &sketches, &mut commands)?
+                }
+                "surface_patch" | "surface_stitch" | "surface_trim" | "surface_extend" => {
+                    emit_surface_step(item, &sketches, &mut named_bodies, &mut commands)?
                 }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "coil" => emit_coil(item, &sketches, &mut commands)?,

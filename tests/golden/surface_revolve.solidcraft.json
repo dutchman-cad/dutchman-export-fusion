@@ -1,0 +1,66 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            30,
+            0
+          ],
+          [
+            30,
+            40
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            10
+          ]
+        ],
+        "ids": [
+          "l2"
+        ],
+        "construction": true
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "surface.revolve",
+      "params": {
+        "sketch": "Sketch1",
+        "curves": [
+          "l1"
+        ],
+        "name": "Revolve1",
+        "body_name": "Quarter",
+        "axis": "l2",
+        "angle": 90,
+        "symmetric": true
+      }
+    }
+  ]
+}

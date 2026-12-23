@@ -11,6 +11,13 @@ All notable changes to this project are listed here.
 - Export a new-body extrude of several regions as one step for each region, so that each body has its name. A paste of those bodies no longer stays as stored shape.
 - Bring a part whose steps give another shape than in Fusion over as its finished shape, and name what differs and by how much. The export now checks every part with SolidCraft as it makes the script, and `emit --solidcraft-cli` does too.
 - Say when the steps weren't checked against Fusion. That happens without SolidCraft, or when it can't build the design. A part that still differs after the fallback is named as such.
+- Export extrudes and revolves of open sketch curves as editable surface steps, when the area of the surface proves them. Before, one of them cost the part every step up to it. Tapers, ends at an object, and curves of model edges are refused by name.
+- Export a surface extrude or a surface revolve of a closed profile as a surface. It came over as a solid.
+- Export flat patches as editable steps. Their boundary is curves of one sketch or edges of one body. Other patches are refused by name.
+- Export stitches as editable steps, including those that close into a new solid.
+- Export trims as editable steps, when a plane, a flat face, or a straight sketch line cuts one surface body, or a sketch circle cuts a flat one.
+- Export natural extensions of straight edges of flat surfaces, and of the round ends of cylinders, as editable steps. Other extensions are refused by name.
+- Say in the warning that a coil can't be exported because Fusion's API gives none of its settings.
 - Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
 - Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain. A rounded corner that travels along with a moved flat edge keeps the step editable.
 - Join a mirrored body to its source when the design does. The join was lost without a note, so the part was rebuilt as two halves. A mirror whose join can't be read is now refused by name.
