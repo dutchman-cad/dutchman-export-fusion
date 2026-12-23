@@ -3,6 +3,7 @@
 //! Subcommands: `info`, `install-addin`, `open-docs`, `emit`, `validate`, `complete`.
 
 mod edge_bodies;
+mod imports;
 mod install;
 mod surfaces;
 mod validate;

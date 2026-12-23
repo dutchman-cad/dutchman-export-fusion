@@ -4,6 +4,8 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod step_file;
+
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -56,8 +58,8 @@ pub struct Sidecar {
     pub path: String,
     pub text: String,
     pub body_name: String,
-    /// The names of all bodies in the file, `body_name` first. A Fusion body of separate
-    /// lumps has one for each.
+    /// The names of all bodies in the file, `body_name` first: those of several Fusion bodies when
+    /// their files were put together. A Fusion body of separate lumps has one for each.
     pub pieces: Vec<String>,
 }
 
@@ -207,6 +209,89 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
         });
     }
     Ok((commands, sidecars))
+}
+
+/// Put the stored bodies of each step into one file where possible. This comes after the bodies
+/// are painted: until then each has a file of its own, so a color read from a file or written into
+/// it is that body's alone. `steps` holds the places of each step's files in `sidecars`.
+fn share_files(
+    commands: &mut Vec<Value>,
+    sidecars: &mut Vec<Sidecar>,
+    steps: &[std::ops::Range<usize>],
+    see_through: &HashSet<&str>,
+) {
+    let mut gone = HashSet::new();
+    for step in steps {
+        let mut texts = Vec::new();
+        let mut alone = Vec::new();
+        let mut taken: HashSet<String> = HashSet::new();
+        for file in sidecars.get(step.clone()).into_iter().flatten() {
+            // Two bodies of one name can't be told apart in one file. A see-through body keeps a
+            // file of its own.
+            let known = file.pieces.iter().any(|piece| taken.contains(piece));
+            alone.push(known || see_through.contains(file.body_name.as_str()));
+            taken.extend(file.pieces.iter().cloned());
+            texts.push(file.text.clone());
+        }
+        for (members, text) in step_file::together(texts, &alone) {
+            let Some((&first, others)) = members.split_first() else {
+                continue;
+            };
+            let first = step.start + first;
+            let mut pieces = Vec::new();
+            for other in others {
+                let other = step.start + other;
+                let Some(file) = sidecars.get(other) else {
+                    continue;
+                };
+                if move_along(commands, sidecars.get(first), file) {
+                    pieces.extend(file.pieces.iter().cloned());
+                    gone.insert(other);
+                }
+            }
+            if let Some(file) = sidecars.get_mut(first).filter(|_| !pieces.is_empty()) {
+                file.text = text;
+                file.pieces.extend(pieces);
+            }
+        }
+    }
+    let mut index = 0;
+    sidecars.retain(|_| {
+        index += 1;
+        !gone.contains(&(index - 1))
+    });
+}
+
+/// Take out the commands that read `file`, and move its body where `into` is read. Each Fusion
+/// body keeps a move of its own: the names in a move are the lumps of one body.
+fn move_along(commands: &mut Vec<Value>, into: Option<&Sidecar>, file: &Sidecar) -> bool {
+    let read = |commands: &[Value], path: &str| {
+        commands.iter().position(|command| {
+            command["command"] == "file.insert_step" && command["params"]["path"] == path
+        })
+    };
+    let Some(into) = into else {
+        return false;
+    };
+    // The file is read, its body is moved, and the root is made active again.
+    let Some(at) = read(commands, &file.path).filter(|at| at + 3 <= commands.len()) else {
+        return false;
+    };
+    let block: Vec<Value> = commands.drain(at..at + 3).collect();
+    let end = read(commands, &into.path).and_then(|start| {
+        commands
+            .iter()
+            .skip(start)
+            .position(|command| command["command"] == "component.activate")
+            .map(|found| start + found)
+    });
+    match (end, block.into_iter().nth(1)) {
+        (Some(end), Some(moved)) => {
+            commands.insert(end, moved);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A split by the cylinder of a sketch arc. A surface from the arc is the tool, because SolidCraft
@@ -2805,9 +2890,22 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
     builder.warnings.extend(placement_warnings);
     builder.infos.extend(rename_notes);
     for leaf in &leaves {
+        // The commands and the stored files only grow. Copying all of them for every placement
+        // took most of the time of a large assembly, so they are cut back instead.
+        let commands = std::mem::take(&mut builder.commands);
+        let sidecars = std::mem::take(&mut builder.sidecars);
+        let (command_count, sidecar_count) = (commands.len(), sidecars.len());
         let checkpoint = builder.clone();
+        builder.commands = commands;
+        builder.sidecars = sidecars;
         if let Err(reason) = builder.walk(std::slice::from_ref(leaf), "root", 0) {
+            let mut commands = std::mem::take(&mut builder.commands);
+            let mut sidecars = std::mem::take(&mut builder.sidecars);
+            commands.truncate(command_count);
+            sidecars.truncate(sidecar_count);
             builder = checkpoint;
+            builder.commands = commands;
+            builder.sidecars = sidecars;
             builder
                 .warnings
                 .push(format!("{}: {reason}; skipped", leaf["name"]));
@@ -3380,6 +3478,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
 
     let mut sidecars = Vec::new();
+    let mut stored_files = Vec::new();
+    let see_through: HashSet<&str> = arr_of(model, "bodies")
+        .iter()
+        .filter(|body| opacity_of(body).is_some())
+        .filter_map(|body| str_of(body, "name"))
+        .collect();
     let timeline = arr_of(model, "timeline");
     let renamed = renamed_sketches(timeline, arr_of(model, "bodies"));
     for (index, item) in timeline.iter().enumerate() {
@@ -3939,7 +4043,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         named_bodies.extend(file.pieces.iter().cloned());
                     }
                     commands.extend(steps);
+                    let start = sidecars.len();
                     sidecars.extend(files);
+                    stored_files.push(start..sidecars.len());
                 }
                 "empty_base" => {}
                 "unsupported" => {
@@ -4042,6 +4148,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     let all_bodies_named = named.len() == solids.len();
     paint_bodies(model, &mut sidecars, &named_bodies, &mut commands);
     paint_faces(model, &sidecars, &named_bodies, &mut commands, &mut infos);
+    share_files(&mut commands, &mut sidecars, &stored_files, &see_through);
 
     let emitted = Emitted {
         script: json!({ "commands": commands }),
@@ -4061,6 +4168,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
 
 /// The color of a body without any that has to be see-through.
 const PLAIN_COLOR: [u8; 3] = [160, 160, 160];
+
+/// How see-through a body is: `None` for a solid look.
+fn opacity_of(body: &Value) -> Option<f64> {
+    body["opacity"]
+        .as_f64()
+        .filter(|opacity| (0.0..1.0).contains(opacity))
+}
 
 /// Color and see-through bodies. The design states the color it shows each body with, which
 /// can differ from the one in a stored shape's STEP text: that is the material's, also where an
@@ -4091,9 +4205,7 @@ fn paint_bodies(
         if str_of(body, "kind") == Some("mesh") || !painted.insert(name) {
             continue;
         }
-        let opacity = body["opacity"]
-            .as_f64()
-            .filter(|opacity| (0.0..1.0).contains(opacity));
+        let opacity = opacity_of(body);
         let shown = shown_color(body);
         let imported = sidecars
             .iter_mut()

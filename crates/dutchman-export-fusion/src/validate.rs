@@ -726,6 +726,8 @@ pub fn run(
         assembly.insert(COMPONENTS.to_string(), json!(part_of_component));
     }
     let cli = find_cli(cli);
+    let folder = script.parent().unwrap_or_else(|| Path::new(""));
+    crate::imports::read_ahead(&read_script(script), folder, &cli);
     // SolidCraft reads a script's stored-geometry STEP files relative to its
     // working folder, so run it from the script's folder.
     let mut command = Command::new(&cli);
