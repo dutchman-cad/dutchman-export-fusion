@@ -1136,6 +1136,63 @@ def test_offset_faces_reader(distance):
     validate(model)
 
 
+def _pressed_fillet(monkeypatch, on_after):
+    """Offset Faces that picks a fillet face with a tangent face on each side and a sharp one.
+    `on_after` lists the points on the body after the step."""
+    import sys
+    import types
+    core, fusion = types.ModuleType('adsk.core'), types.ModuleType('adsk.fusion')
+    core.Point3D = NS(create=lambda x, y, z: (round(x, 6), round(y, 6), round(z, 6)))
+    fusion.PointContainment = NS(PointOnPointContainment=1)
+    adsk = types.ModuleType('adsk')
+    adsk.core, adsk.fusion = core, fusion
+    for name, module in (('adsk', adsk), ('adsk.core', core), ('adsk.fusion', fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    def face(point, normal):
+        return obj('BRepFace', pointOnFace=pt(*point), body=NS(name='Body1'), edges=[],
+                   evaluator=NS(getNormalAtPoint=lambda at: (True, pt(*normal(at)))))
+
+    lower, upper = pt(0, 0, .7), pt(0, .3, 1)
+    fillet = face((0, .1, .9), lambda at: (0, -1, 0) if at is lower else (0, 0, 1) if at is upper else (0, -.6, .8))
+    front = face((0, 0, .5), lambda at: (0, -1, 0))
+    top = face((0, 1, 1), lambda at: (0, 0, 1))
+    end = face((4, 1, .5), lambda at: (1, 0, 0))
+    for other, at in ((front, lower), (top, upper), (end, pt(4, .1, .9))):
+        edge = NS(pointOnEdge=at, faces=[fillet, other])
+        fillet.edges.append(edge)
+        other.edges.append(edge)
+    feature = obj('OffsetFacesFeature', distance=fakes.param(.1), inputFaces=[fillet])
+    body = NS(name='Body1', pointContainment=lambda at: 1 if at in on_after else 0)
+    feature.parentComponent = NS(bRepBodies=[body])
+    design, _ = box_design([fakes.timeline_object(feature, 'Offset')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['timeline'][-1]
+
+
+_PUSHED_FILLET, _PUSHED_FRONT, _PUSHED_TOP = (0, .04, .98), (0, -.1, .5), (0, 1, 1.1)
+
+
+@pytest.mark.parametrize('on_after,faces', [
+    ([_PUSHED_FILLET, _PUSHED_FRONT, _PUSHED_TOP], [[0, 1, 9], [0, 10, 10], [0, 0, 5]]),
+    ([_PUSHED_FILLET, (0, 0, .5), (0, 1, 1)], [[0, 1, 9]]),
+])
+def test_offset_faces_takes_the_tangent_faces_that_moved(monkeypatch, on_after, faces):
+    entry = _pressed_fillet(monkeypatch, on_after)
+    assert entry['kind'] == 'offset_faces'
+    assert entry['distance_mm'] == 1
+    assert sorted(entry['faces']) == sorted(faces)
+    assert '_tangent' not in entry
+
+
+@pytest.mark.parametrize('on_after', [[_PUSHED_FILLET, _PUSHED_FRONT], [_PUSHED_FRONT, _PUSHED_TOP]])
+def test_offset_faces_with_unproven_tangent_faces_is_refused(monkeypatch, on_after):
+    entry = _pressed_fillet(monkeypatch, on_after)
+    assert entry['kind'] == 'unsupported'
+    assert 'which faces tangent to the selected ones it moved' in entry['reason']
+
+
 @pytest.mark.parametrize('kind, attrs, reason', [
     ('CombineFeature', {}, 'target/tool'),
     ('CombineFeature', {'isNewComponent': True}, 'new component'),

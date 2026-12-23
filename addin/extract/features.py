@@ -2435,8 +2435,82 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         raise Unsupported("OffsetFaces selected input faces have no evaluated points before the feature") from None
     if any(not math.isfinite(v) for p in points for v in p):
         raise Unsupported("OffsetFaces selected input face points are non-finite")
-    return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
-            "distance_mm": units.cm_to_mm(distance), "faces": points}
+    entry = {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
+             "distance_mm": units.cm_to_mm(distance), "faces": points}
+    tangent = _tangent_faces(faces) if distance and not suppressed else []
+    if tangent:
+        # Fusion lists only the picked faces but can move their tangent neighbors with them. The
+        # timeline reader takes this out again and compares the body after the step.
+        try:
+            rows = [(str(f.body.name), _xyz(f.pointOnFace), _outward(f, f.pointOnFace)) for f in faces + tangent]
+        except (AttributeError, RuntimeError):
+            raise Unsupported(_NO_TANGENT) from None
+        entry["_tangent"] = {"distance": distance, "picked": len(faces), "rows": rows}
+    return entry
+
+
+_NO_TANGENT = "it can't be read which faces tangent to the selected ones it moved"
+
+
+def _xyz(point):
+    return (float(point.x), float(point.y), float(point.z))
+
+
+def _outward(face, point):
+    ok, normal = face.evaluator.getNormalAtPoint(point)
+    if not ok:
+        raise Unsupported(_NO_TANGENT)
+    return _xyz(normal)
+
+
+def _tangent_faces(picked):
+    """The faces joined to `picked` through tangent edges, directly or through one another."""
+    seen, queue = list(picked), list(picked)
+    try:
+        while queue:
+            face = queue.pop()
+            for edge in items(getattr(face, "edges", None)):
+                for other in items(edge.faces):
+                    if any(_same_entity(other, known) for known in seen):
+                        continue
+                    here, there = (_outward(f, edge.pointOnEdge) for f in (face, other))
+                    if geometry.dot(here, there) > 1 - 1e-6:
+                        seen.append(other)
+                        queue.append(other)
+    except (AttributeError, RuntimeError):
+        raise Unsupported(_NO_TANGENT) from None
+    return seen[len(picked):]
+
+
+def settle_offset_faces(feature, entry, state, read_only):
+    """Add the tangent neighbors that the step moved to its faces. `feature` is read with the
+    marker just after it. A face moved when its point, pushed out by the distance, is on the body
+    and the point itself no longer is; it stayed when that is the other way around."""
+    if read_only:
+        raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
+    try:
+        import adsk.core
+        import adsk.fusion
+        on_boundary = adsk.fusion.PointContainment.PointOnPointContainment
+        bodies = {str(b.name): b for b in items(feature.parentComponent.bRepBodies)}
+
+        def on(name, point):
+            return bodies[name].pointContainment(adsk.core.Point3D.create(*point)) == on_boundary
+
+        moved = []
+        for index, (name, point, normal) in enumerate(state["rows"]):
+            pushed = tuple(p + state["distance"] * n for p, n in zip(point, normal))
+            was, now = on(name, point), on(name, pushed)
+            if now and not was:
+                if index >= state["picked"]:
+                    moved.append([units.cm_to_mm(v) for v in point])
+            elif index < state["picked"] or not was or now:
+                raise Unsupported(_NO_TANGENT)
+    except Unsupported:
+        raise
+    except Exception:
+        raise Unsupported(_NO_TANGENT) from None
+    entry["faces"] += moved
 
 
 def _required(feature, key):
