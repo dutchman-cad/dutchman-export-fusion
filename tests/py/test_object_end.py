@@ -12,6 +12,7 @@ from test_extract import box_design, validate
 
 # The box's profile is 4 x 3 cm on XY, so its area is 12 cm2 and its middle is (2, 1.5).
 ENTRY = "ToEntityExtentDefinition"
+HOME = "home component"
 
 
 def _face(origin, normal, centroid, area=12.0, low=(0, 0, 0), high=(4, 3, 0), kind="Plane"):
@@ -24,8 +25,21 @@ def _end(z, area=12.0, middle=(2.0, 1.5), normal=(0, 0, 1), kind="Plane", low=(0
     return _face((0, 0, z), normal, (*middle, z), area, (*low, z), (*high, z), kind)
 
 
+def _component(token, bodies=()):
+    """A component as Fusion gives it: a new object each time, known by its token."""
+    return NS(entityToken=token, name=token, bRepBodies=list(bodies))
+
+
 def _made_faces(design, extrude, ends, starts):
-    """As in Fusion here: the extrude has these faces only with the marker right after it."""
+    """As in Fusion here: the extrude has these faces only with the marker right after it. They are on a
+    body of its own component, unless they name another body."""
+    if getattr(extrude, "parentComponent", None) is None:
+        extrude.parentComponent = _component(HOME)
+    for face in (*ends, *starts):
+        face = getattr(face, "nativeObject", None) or face
+        if not hasattr(face, "body"):
+            face.body = NS(parentComponent=_component(HOME))
+
     def only_after(faces):
         return property(lambda self: list(faces) if design.timeline.markerPosition == 2 else [])
 
@@ -109,44 +123,39 @@ def test_a_face_profile_is_measured_by_its_own_area_and_centroid():
                centroid=pt(2, 1.5, 1))
     proof = object_end.before([face], None, None, 0.0)
     assert (proof["area"], proof["middle"]) == (12.0, [2, 1.5, 1])
-    feature = NS(endFaces=[_end(3)])
+    face = _end(3)
+    face.body = NS(parentComponent=_component(HOME))
+    feature = NS(endFaces=[face], parentComponent=_component(HOME))
     entry = {}
     object_end.fill(feature, entry, proof)
     assert entry["extent"] == {"type": "distance", "distance_mm": 20, "direction": "positive"}
 
 
-def _cut(end, old, operation=1):
-    """A cut or intersect of a body that had the faces `old` before it."""
-    design, extrude = _design([end])
-    body = fakes.fake_body("Body1", 12.0, 38.0, (2.0, 1.5, 0.5))
-    body.faces = old
-    extrude.operation, extrude.participantBodies = operation, [body]
-    extrude.parentComponent = NS(bRepBodies=[body])
+def _cut(ends, operation=1):
+    """A cut or intersect of a block, up to the underside of a plate that is still there then."""
+    design, extrude = _design(ends)
+    block = fakes.fake_body("Block", 12.0, 38.0, (2.0, 1.5, 0.5))
+    plate = fakes.fake_body("Plate", 12.0, 38.0, (2.0, 1.5, 2.5))
+    block.faces, plate.faces = [_end(0), _end(3)], [_end(2, low=(-1, -1), high=(5, 4))]
+    extrude.operation, extrude.participantBodies = operation, [block]
+    extrude.parentComponent = _component(HOME, [block, plate])
     return design
 
 
 @pytest.mark.parametrize("operation", [1, 2])
-def test_an_end_face_where_the_body_already_had_one_proves_nothing_for_a_cut(operation):
-    reason = _entry(_cut(_end(2), [_end(2, low=(-1, -1), high=(3, 2))], operation))["reason"]
-    assert "the body already had a face" in reason
+def test_a_cut_up_to_a_plate_that_is_still_there_is_measured(operation):
+    # Fusion 2707 gives only the new face, also when the extrude crosses a cavity on its way.
+    assert _entry(_cut([_end(2, normal=(0, 0, -1))], operation))["extent"]["distance_mm"] == 20
 
 
-@pytest.mark.parametrize("old", [
-    _end(1),  # another height, under the profile
-    _end(2, low=(4, 0), high=(6, 3)),  # the same height, beside the profile
-    _end(2, normal=(1, 0, 0)),
+@pytest.mark.parametrize("operation", [1, 2])
+@pytest.mark.parametrize("ends, reason", [
+    ([], "no end face to measure"),  # what Fusion 2707 gives for an end inside a cavity
+    ([_end(2, area=7.0, middle=(1.2, 1.5))], "don't match the profile"),  # partly inside one
+    ([_end(2, area=20.0, middle=(3.0, 1.5))], "don't match the profile"),  # one face with a ledge
 ])
-def test_a_cut_is_measured_when_no_old_face_can_be_its_end(old):
-    assert _entry(_cut(_end(2), [old]))["extent"]["distance_mm"] == 20
-
-
-def test_a_cut_of_bodies_that_cannot_be_read_is_refused():
-    class Broken:
-        @property
-        def geometry(self):
-            raise RuntimeError("3 : no")
-
-    assert "had before the step can't be read" in _entry(_cut(_end(2), [Broken()]))["reason"]
+def test_a_cut_whose_end_is_not_the_whole_profile_is_refused(operation, ends, reason):
+    assert reason in _entry(_cut(ends, operation))["reason"]
 
 
 def test_an_end_face_of_a_component_is_read_in_its_own_space():
@@ -156,6 +165,17 @@ def test_an_end_face_of_a_component_is_read_in_its_own_space():
                  centroid=pt(7, 1.5, 9))
     design, _ = _design([placed])
     assert _entry(design)["extent"]["distance_mm"] == 20
+
+
+def test_an_end_in_another_component_is_refused():
+    # The other component stands 1 cm up, so its own space puts the end at 5 mm, not at 15.
+    face = _end(0.5)
+    face.body = NS(parentComponent=_component("lid"))
+    placed = obj("BRepFace", assemblyContext=NS(name="Lid:1"), nativeObject=face,
+                 geometry=obj("Plane", origin=pt(0, 0, 1.5), normal=pt(0, 0, 1)), area=12.0,
+                 centroid=pt(2, 1.5, 1.5))
+    design, _ = _design([placed])
+    assert "a body of another component" in _entry(design)["reason"]
 
 
 @pytest.mark.parametrize("side", [0, 1])

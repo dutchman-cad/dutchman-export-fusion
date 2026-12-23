@@ -1571,14 +1571,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             raise Unsupported(object_end.GONE + ", and its end faces only prove the distance of a solid "
                               "extrude of a sketch region or a face without taper")
         try:
-            bodies = None
-            if operation in ("cut", "intersect"):
-                try:
-                    bodies = (items(getattr(feature, "participantBodies", None))
-                              + items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None)))
-                except RuntimeError:
-                    bodies = []
-            proof = object_end.before(profiles, *gone, start_offset, bodies)
+            proof = object_end.before(profiles, *gone, start_offset)
         except Unsupported as exc:
             if not two:
                 raise
