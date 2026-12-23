@@ -3744,3 +3744,48 @@ def test_colors_never_stop_an_export(monkeypatch):
     design = NS(rootComponent=NS(occurrences=NS(addNewComponent=lambda _: holder)))
     assert features._colored_step_text(None, design, NS(copyToComponent=refuse), 'x') is None
     assert gone == [1]
+
+
+def _chamfer_box_edge(start, end, end_normal=None):
+    """A straight edge of a block, in cm, with a flat face square to it at each end."""
+    along = [b - a for a, b in zip(start, end)]
+    length = math.sqrt(sum(v * v for v in along))
+    normal = end_normal or [v / length for v in along]
+    sides = [obj('BRepFace', token=f'side{start}{end}{i}') for i in range(2)]
+
+    def vertex(at):
+        cap = obj('BRepFace', token=f'cap{at}{normal}', geometry=obj('Plane', normal=fakes.pt(*normal)))
+        return NS(geometry=fakes.pt(*at), faces=sides + [cap])
+    return obj('BRepEdge', startVertex=vertex(start), endVertex=vertex(end), faces=sides,
+               geometry=obj('Line3D'), tangentiallyConnectedEdges=[],
+               pointOnEdge=fakes.pt(*[(a + b) / 2 for a, b in zip(start, end)]),
+               boundingBox=NS(minPoint=fakes.pt(*map(min, start, end)), maxPoint=fakes.pt(*map(max, start, end))))
+
+
+def _two_set_chamfer(second, first_distance=.2, second_distance=.3):
+    first = _chamfer_box_edge((0, 0, 1), (4, 0, 1))
+    sets = [obj('EqualDistanceChamferEdgeSet', edges=[edge], distance=fakes.param(value))
+            for edge, value in ((first, first_distance), (second, second_distance))]
+    return obj('ChamferFeature', edgeSets=sets)
+
+
+def test_chamfer_sets_that_leave_each_other_alone_become_one_step_each():
+    feature = _two_set_chamfer(_chamfer_box_edge((0, 3, 1), (4, 3, 1)))
+    model = extract_design(fakes.fake_app(), fakes.fake_design([fakes.timeline_object(feature, 'Chamfer1')]))
+    first, second = model['timeline']
+    assert (first['name'], first['distance_mm'], first['edges']) == ('Chamfer1_s1', 2, [[20, 0, 10]])
+    assert (second['name'], second['distance_mm'], second['edges']) == ('Chamfer1_s2', 3, [[20, 30, 10]])
+    assert first['id'] != second['id'] and first['kind'] == second['kind'] == 'chamfer'
+
+
+@pytest.mark.parametrize('second,reason', [
+    (_chamfer_box_edge((4, 0, 1), (4, 3, 1)), 'share a vertex'),
+    # 4 mm apart, and the two chamfers are 2 and 3 mm wide.
+    (_chamfer_box_edge((0, .4, 1), (4, .4, 1)), 'too close together'),
+    (_chamfer_box_edge((0, 3, 1), (4, 3, 1), end_normal=(.6, .8, 0)), "doesn't end square"),
+])
+def test_chamfer_sets_that_may_change_each_other_stay_out(second, reason):
+    model = extract_design(fakes.fake_app(), fakes.fake_design(
+        [fakes.timeline_object(_two_set_chamfer(second), 'Chamfer1')]))
+    [entry] = model['timeline']
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']

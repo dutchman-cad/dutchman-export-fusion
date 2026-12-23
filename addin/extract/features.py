@@ -1544,17 +1544,92 @@ def extract_shell(feature, tid, name, suppressed, ctx):
             "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
 
 
-def extract_chamfer(feature, tid, name, suppressed, ctx):
-    sets = items(getattr(feature, "edgeSets", None))
-    if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
-        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one equal-distance edge set; asymmetric reference-face ordering is unsupported")
-    edge_set = sets[0]
+def _box_gap(a, b):
+    """A lower bound, in cm, of the distance between two edges: the distance between their boxes."""
+    low_a, high_a = units.vector3(a.minPoint), units.vector3(a.maxPoint)
+    low_b, high_b = units.vector3(b.minPoint), units.vector3(b.maxPoint)
+    return math.hypot(*(max(low_b[i] - high_a[i], low_a[i] - high_b[i], 0.0) for i in range(3)))
+
+
+def _chamfer_edge(edge):
+    """An edge's ends and box. A chamfer of distance d changes nothing farther than d from its edge
+    only when the edge is a full circle, or a straight line that ends square on flat faces."""
+    vertices = [edge.startVertex, edge.endVertex]
+    ends = [units.vector3(v.geometry) for v in vertices]
+    curve = type_name(edge.geometry)
+    if geometry.close(ends[0], ends[1], 1e-7):
+        if curve != "Circle3D":
+            raise Unsupported(f"a closed {curve} edge")
+    elif curve != "Line3D":
+        raise Unsupported(f"an open {curve} edge")
+    else:
+        along = geometry.normalize([b - a for a, b in zip(*ends)])
+        sides = items(edge.faces)
+        for vertex in vertices:
+            for face in items(vertex.faces):
+                if any(_same_entity(face, side) for side in sides):
+                    continue
+                if type_name(face.geometry) != "Plane" or abs(geometry.dot(
+                        geometry.normalize(units.vector3(face.geometry.normal)), along)) < 1 - 1e-9:
+                    raise Unsupported("an edge that doesn't end square on a flat face")
+    return ends, edge.boundingBox
+
+
+def _split_chamfer_sets(feature, sets, entry, ctx):
+    """Several equal-distance sets as one step each. Fusion makes them together, so this needs
+    proof from the edges that no chamfer changes an edge of another set."""
+    steps, made = [], []
+    for number, edge_set in enumerate(sets, 1):
+        label = f"chamfer set {number}"
+        distance = param_value(getattr(edge_set, "distance", None))
+        if distance is None or not distance > 0:
+            raise Unsupported(f"{label}: chamfer distance must be positive")
+        edges = _chamfer_set_edges(edge_set, label)
+        chain = _fillet_set_edges(edge_set, feature, label)
+        if len(chain) != len(edges):
+            raise Unsupported(f"{label}: its tangent chain has edges that the set doesn't list, "
+                              "so the sets can't be made one by one")
+        try:
+            shapes = [_chamfer_edge(edge) for edge in edges]
+        except (AttributeError, RuntimeError, TypeError) as exc:
+            raise Unsupported(f"{label}: its edges can't be read, so the sets can't be made one by one") from exc
+        except Unsupported as why:
+            raise Unsupported(f"{label} has {why}, so it isn't proven that it leaves the other sets' "
+                              "edges unchanged") from None
+        for other, (width, known) in enumerate(made, 1):
+            for ends, box in shapes:
+                for others, their_box in known:
+                    if any(geometry.close(a, b, 1e-6) for a in ends for b in others):
+                        raise Unsupported(f"chamfer edge sets {other} and {number} share a vertex; "
+                                          "their corner depends on both being made together")
+                    if not _box_gap(box, their_box) > width + distance + 1e-6:
+                        raise Unsupported(f"chamfer edge sets {other} and {number} are too close together "
+                                          "to prove that neither changes an edge of the other")
+        made.append((distance, shapes))
+        steps.append((f"s{number}", {"distance_mm": units.cm_to_mm(distance),
+                                     "edges": [units.point3_mm(e.pointOnEdge) for e in edges]}))
+    return _split_steps(entry, steps, ctx)
+
+
+def _chamfer_set_edges(edge_set, label):
     edges = items(getattr(edge_set, "edges", None))
     if not edges:
-        raise Unsupported("chamfer requires explicit edge selections; Fusion gave none")
+        raise Unsupported(f"{label} requires explicit edge selections; Fusion gave none")
     others = sorted({type_name(e) or "unknown" for e in edges if type_name(e) != "BRepEdge"})
     if others:
-        raise Unsupported("chamfer requires explicit edge selections; it also selects " + ", ".join(others))
+        raise Unsupported(f"{label} requires explicit edge selections; it also selects " + ", ".join(others))
+    return edges
+
+
+def extract_chamfer(feature, tid, name, suppressed, ctx):
+    sets = items(getattr(feature, "edgeSets", None))
+    if len(sets) > 1 and all(type_name(es) == "EqualDistanceChamferEdgeSet" for es in sets):
+        return _split_chamfer_sets(feature, sets,
+                                   {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)
+    if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
+        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one edge set, or several equal-distance sets; asymmetric reference-face ordering is unsupported")
+    edge_set = sets[0]
+    edges = _chamfer_set_edges(edge_set, "chamfer")
     options = {}
     kind = type_name(edge_set)
     if kind != "EqualDistanceChamferEdgeSet":
