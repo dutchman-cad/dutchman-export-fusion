@@ -3877,3 +3877,80 @@ def test_delete_faces_refusal_says_what_was_read(read_only, selection, why):
     ctx.read_only = read_only
     with pytest.raises(Unsupported, match="unavailable in the input state.*" + why):
         extract_delete_faces(Delete(), "t1", "Delete", False, ctx)
+
+
+def _moved_face(definition, side_normal=(1, 0, 0), side="Plane", after=1.5, face_normal=(0, 0, 1),
+                face_kind="Plane"):
+    """The box, then a Move Face of its top (z = 1 cm). Each read raises at the wrong marker."""
+    design = None
+
+    def at(*markers):
+        assert design.timeline.markerPosition in markers
+
+    def plane(z, normal=(0, 0, 1)):
+        return obj("Plane", origin=pt(0, 0, z), normal=pt(*normal))
+
+    top = obj("BRepFace", geometry=obj(face_kind, origin=pt(0, 0, 1), normal=pt(*face_normal)),
+              pointOnFace=pt(2, 1.5, 1),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*face_normal))))
+    beside = obj("BRepFace", geometry=obj(side, origin=pt(4, 0, 0), normal=pt(*side_normal),
+                                          axis=pt(*side_normal)))
+    top.edges = [NS(faces=[top, beside])]
+
+    class Move:
+        objectType = "adsk::fusion::MoveFeature"
+
+        @property
+        def inputEntities(self):
+            at(2)
+            return [top]
+
+        @property
+        def definition(self):
+            at(2)
+            return definition
+
+        @property
+        def faces(self):
+            at(3)
+            return [obj("BRepFace", geometry=plane(after))]
+
+    design, _ = box_design([fakes.timeline_object(Move(), "Move1")])
+    return design
+
+
+def _by_xyz(x=0.0, y=0.0, z=0.5, **attrs):
+    return obj("MoveFeatureTranslateXYZDefinition", xDistance=fakes.param(x), yDistance=fakes.param(y),
+               zDistance=fakes.param(z), **attrs)
+
+
+def _free_move(rows):
+    return obj("MoveFeatureFreeMoveDefinition", transform=fakes.matrix(rows))
+
+
+@pytest.mark.parametrize("definition", [_by_xyz(), _free_move(_moved_by(z=0.5))])
+@pytest.mark.parametrize("side,side_normal", [("Plane", (1, 0, 0)), ("Cylinder", (0, 0, 1))])
+def test_move_face_along_its_normal_exports_as_an_offset(definition, side, side_normal):
+    design = _moved_face(definition, side=side, side_normal=side_normal)
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry == {"id": "t3", "name": "Move1", "kind": "offset_faces", "suppressed": False,
+                     "distance_mm": 5.0, "faces": [[20, 15, 10]]}
+    assert design.timeline.markerPosition == 3
+    validate(model)
+
+
+@pytest.mark.parametrize("definition,changes,reason", [
+    (_by_xyz(x=0.1), {}, "isn't straight along the normal"),
+    (_by_xyz(z=0), {}, "by no distance"),
+    (_free_move([[0, -1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0]]), {}, "it turns the faces"),
+    (obj("MoveFeatureRotateDefinition"), {}, "defined as MoveFeatureRotateDefinition"),
+    (_by_xyz(), {"face_kind": "Cylinder"}, "only flat faces"),
+    (_by_xyz(), {"side_normal": (1, 0, 1)}, "doesn't run along the move"),
+    (_by_xyz(), {"side": "Torus"}, "neighboring Torus surface"),
+    (_by_xyz(), {"after": 0.5}, "no face of the finished feature is where the stated move puts it"),
+])
+def test_unproven_move_face_is_refused(definition, changes, reason):
+    entry = extract_design(fakes.fake_app(), _moved_face(definition, **changes))["timeline"]
+    reasons = [row.get("reason", "") for row in entry]
+    assert any(reason in text for text in reasons), reasons

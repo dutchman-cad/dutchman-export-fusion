@@ -295,6 +295,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # The bend the width is measured from only exists after the feature.
                     features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
                 entry.pop("_width", None)
+                moved = entry.pop("_moved_faces", None)
+                if moved:
+                    features.check_moved_faces(finished("where it moved the faces"), moved)
                 if "_thread" in entry:
                     rows = features.settle_thread(finished("the size of its cylinder"), entry)
                     # What a pattern or mirror of this thread repeats.

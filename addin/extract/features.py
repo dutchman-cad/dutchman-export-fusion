@@ -1538,6 +1538,8 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isCopy", False)):
         raise Unsupported("Move/Copy body copy mode has no exact neutral translation")
     entities = items(getattr(feature, "inputEntities", None))
+    if entities and all(type_name(e) == "BRepFace" for e in entities):
+        return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("move requires body identity mapping for named body inputs")
     definition = getattr(feature, "definition", None)
@@ -1564,6 +1566,89 @@ def extract_move(feature, tid, name, suppressed, ctx):
         row[3] = units.cm_to_mm(row[3])
     return {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
             "bodies": [str(e.name) for e in entities], "matrix": matrix}
+
+
+def _face_translation(definition):
+    """The translation in cm that a Move Face definition states."""
+    kind = type_name(definition)
+    if kind == "MoveFeatureTranslateXYZDefinition":
+        return [float(param_value(getattr(definition, key))) for key in ("xDistance", "yDistance", "zDistance")]
+    if kind == "MoveFeatureFreeMoveDefinition":
+        cells = definition.transform
+        matrix = [[float(cells.getCell(r, c)) for c in range(4)] for r in range(3)]
+        if any(abs(matrix[r][c] - (1 if r == c else 0)) > 1e-9 for r in range(3) for c in range(3)):
+            raise Unsupported("move face: it turns the faces; only a straight move can be exported")
+        return [row[3] for row in matrix]
+    raise Unsupported(f"move face: the move is defined as {kind or 'an unknown kind'}; "
+                      "only a free move or an X, Y, and Z translation is read")
+
+
+def _extract_move_faces(feature, faces, tid, name, suppressed, ctx):
+    """A flat face moved straight along its normal, between faces that only get longer or shorter,
+    is the same shape as that face offset by the distance."""
+    if suppressed:
+        raise Unsupported("move face: it is suppressed, so no faces show where it moves them")
+    if getattr(ctx, "read_only", False):
+        raise Unsupported("move face: a linked design's timeline isn't rolled, so the faces can't be read")
+    try:
+        move = _face_translation(getattr(feature, "definition", None))
+        distances, points, planes = [], [], []
+        for face in faces:
+            surface = face.geometry
+            if type_name(surface) != "Plane":
+                raise Unsupported(f"move face: it moves a face on a {type_name(surface) or 'unknown surface'}; "
+                                  "only flat faces can be exported")
+            ok, outward = face.evaluator.getNormalAtPoint(face.pointOnFace)
+            if not ok:
+                raise Unsupported("move face: a face's outside is unavailable")
+            normal = geometry.normalize(units.vector3(outward))
+            distance = geometry.dot(move, normal)
+            if math.dist(move, [distance * v for v in normal]) > 1e-9:
+                raise Unsupported("move face: the move isn't straight along the normal of every moved face")
+            for edge in items(face.edges):
+                for other in items(edge.faces):
+                    if any(_same_entity(other, moved) for moved in faces):
+                        continue
+                    beside = other.geometry
+                    kind = type_name(beside)
+                    if kind == "Plane" and abs(geometry.dot(geometry.normalize(units.vector3(beside.normal)),
+                                                            normal)) <= 1e-9:
+                        continue
+                    if kind == "Cylinder" and abs(abs(geometry.dot(
+                            geometry.normalize(units.vector3(beside.axis)), normal)) - 1) <= 1e-9:
+                        continue
+                    raise Unsupported(f"move face: a neighboring {kind or 'unknown'} surface doesn't run "
+                                      "along the move, so an offset isn't proven to give the same shape")
+            point = face.pointOnFace
+            distances.append(distance)
+            points.append(units.point3_mm(point))
+            planes.append((normal, geometry.dot([point.x, point.y, point.z], normal) + distance))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        raise Unsupported("move face: the faces or the move can't be read before the feature") from None
+    if max(distances) - min(distances) > 1e-9:
+        raise Unsupported("move face: the faces move by different amounts along their own normals")
+    if not abs(distances[0]) > 1e-9 or not math.isfinite(distances[0]):
+        raise Unsupported("move face: it moves the faces by no distance")
+    return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
+            "distance_mm": units.cm_to_mm(distances[0]), "faces": points, "_moved_faces": planes}
+
+
+def check_moved_faces(feature, planes):
+    """With the marker just after a Move Face, each moved face has to be where the move put it.
+    Fusion doesn't say in which space every definition states its move, so this decides."""
+    try:
+        made = []
+        for face in items(feature.faces):
+            surface = face.geometry
+            if type_name(surface) == "Plane":
+                made.append((geometry.normalize(units.vector3(surface.normal)), surface.origin))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        raise Unsupported("move face: the faces after the feature can't be read") from None
+    for normal, level in planes:
+        if not any(abs(abs(geometry.dot(normal, other)) - 1) <= 1e-8
+                   and abs(geometry.dot([origin.x, origin.y, origin.z], normal) - level) <= 1e-6
+                   for other, origin in made):
+            raise Unsupported("move face: no face of the finished feature is where the stated move puts it")
 
 
 def extract_split_face(feature, tid, name, suppressed, ctx):
