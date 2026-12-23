@@ -279,6 +279,58 @@ fn stored_shapes_are_read_ahead_and_the_script_stays_the_same() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_script_of_stored_shapes_is_built_once_and_its_design_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let model_path = dir.path().join("model.json");
+    std::fs::copy(repo_root().join("tests/models/base_step.json"), &model_path).unwrap();
+    let cli = dir.path().join("fake-cli");
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
+echo "$1" >> "$(dirname "$0")/asked.txt"
+[ "$1" = run ] || exit 1
+while [ $# -gt 0 ]; do
+  [ "$1" = --save ] && echo design > "$2"
+  [ "$1" = --json-out ] && echo '{"bodies":[]}' > "$2"
+  shift
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let design = dir.path().join("checked/part.sc");
+    let out = bin()
+        .arg("complete")
+        .arg(&model_path)
+        .arg("-o")
+        .arg(dir.path().join("part.json"))
+        .arg("--solidcraft-cli")
+        .arg(&cli)
+        .arg("--keep-design")
+        .arg(&design)
+        .output()
+        .unwrap();
+    assert!(
+        matches!(out.status.code(), Some(0 | 1 | 3)),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&design).unwrap(), "design\n");
+    let said: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("checked/part.sc.json")).unwrap(),
+    )
+    .unwrap();
+    let script: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("part.json")).unwrap())
+            .unwrap();
+    assert_eq!(said["commands"], script["commands"]);
+    let asked = std::fs::read_to_string(dir.path().join("asked.txt")).unwrap();
+    assert_eq!(asked, "run\n");
+}
+
 /// An assembly of box parts, each with a stored shape, 100 mm apart along X.
 #[cfg(unix)]
 fn box_assembly(names: &[&str]) -> Value {

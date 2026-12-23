@@ -1,5 +1,6 @@
 import pytest
 import json
+import os
 from types import SimpleNamespace as NS
 
 from extract import runner
@@ -31,7 +32,8 @@ def test_one_complete_run_makes_and_checks_the_script(tmp_path):
     assert result["emitted"] is True and result["validated"] is True
     assert calls[0] == ["/bin/scc", "--version"]
     assert calls[1][:2] == ["/bin/dxf", "complete"]
-    assert calls[1][-2:] == ["--solidcraft-cli", "/bin/scc"]
+    assert calls[1][-4:-2] == ["--solidcraft-cli", "/bin/scc"]
+    assert calls[1][-2:] == ["--keep-design", runner.checked_design(script, str(tmp_path / "part.sc"))]
     assert len(calls) == 2
 
 
@@ -851,3 +853,56 @@ def test_a_refused_step_brings_only_its_part_over_as_a_finished_shape(tmp_path):
         assert any(said in line for line in result['messages'])
         # A failed try leaves the plain script behind, not a half-made one.
         assert ran == ['--version', 'complete'] + (['emit'] if code == 2 else [])
+
+
+def _checked_export(tmp_path, commands, kept, visibility=None):
+    """A script, and the design `complete` kept for it when it compared `kept`."""
+    cli = tmp_path / "scc"
+    cli.write_text("")
+    script = tmp_path / "part.solidcraft.json"
+    content = {"commands": commands}
+    if visibility:
+        content["occurrence_visibility"] = visibility
+    script.write_text(json.dumps(content))
+    checked = runner.checked_design(str(script), str(tmp_path / "part.sc"))
+    os.makedirs(os.path.dirname(checked))
+    with open(checked, "w") as f:
+        f.write("checked")
+    with open(checked + ".json", "w") as f:
+        json.dump({"cli": str(cli), "commands": kept, "results": [{"occurrence": 7}]}, f)
+    asked = []
+
+    def fake_run(args, **kwargs):
+        asked.append(args[1:])
+        if args[1] == "--version":
+            return NS(returncode=0, stdout="solidcraft-cli 0.69.0", stderr="")
+        if args[1] == "commands":
+            return NS(returncode=0, stdout=json.dumps({"input": {"properties": {"paths": {}}}}), stderr="")
+        if "--save" in args:
+            with open(args[args.index("--save") + 1], "w") as f:
+                f.write("built")
+        return NS(returncode=0, stdout="[{}]", stderr="")
+
+    path, _ = runner.save_design(str(script), fake_run, {}, lambda name: None, [str(cli)])
+    assert not os.path.exists(os.path.dirname(checked))
+    with open(path) as f:
+        return f.read(), [a for a in asked if a[0] == "run"]
+
+
+def test_the_design_that_was_compared_is_not_built_again(tmp_path):
+    commands = [{"command": "component.create", "params": {}}]
+    assert _checked_export(tmp_path, commands, commands) == ("checked", [])
+
+
+def test_a_design_of_other_commands_is_built(tmp_path):
+    design, runs = _checked_export(tmp_path, [{"command": "component.create", "params": {}}], [])
+    assert design == "built" and len(runs) == 1
+
+
+def test_parts_are_hidden_in_the_design_that_was_compared(tmp_path):
+    part = {"command": "component.create", "params": {}}
+    hide = {"command": "browser.visibility", "params": {}}
+    visibility = {"fallback_start": 1, "fallback_end": 2, "placements": [0], "body_hides": []}
+    _, runs = _checked_export(tmp_path, [part, hide], [part], visibility)
+    # Only the saved design is opened, to hide the placement the compared build reported.
+    assert len(runs) == 1 and runs[0][1].endswith(".visibility.json")

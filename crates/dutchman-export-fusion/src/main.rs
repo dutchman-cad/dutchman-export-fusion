@@ -5,6 +5,7 @@
 mod edge_bodies;
 mod imports;
 mod install;
+mod kept;
 mod surfaces;
 mod validate;
 
@@ -60,6 +61,9 @@ enum Cmd {
         /// stored surface bodies that it can't read.
         #[arg(long)]
         solidcraft_cli: Option<PathBuf>,
+        /// Save the design that was compared here, for the add-in to take.
+        #[arg(long, value_name = "DESIGN")]
+        keep_design: Option<PathBuf>,
     },
     /// Emit, validate, and switch wrong parts to their stored shape until every body
     /// matches or nothing changes. Exits with 1 when bodies still differ, and with 3 when
@@ -71,6 +75,9 @@ enum Cmd {
         /// Path to solidcraft-cli (default: $SOLIDCRAFT_CLI, then PATH).
         #[arg(long)]
         solidcraft_cli: Option<PathBuf>,
+        /// Save the design that was compared here, for the add-in to take.
+        #[arg(long, value_name = "DESIGN")]
+        keep_design: Option<PathBuf>,
     },
     /// Build a script in SolidCraft and compare each body with the model.
     Validate {
@@ -111,6 +118,7 @@ fn run_emit(
     output: &Path,
     stored: &[String],
     cli: Option<&Path>,
+    keep: Option<&Path>,
 ) -> Result<(), String> {
     let mut model = read_json(model_path)?;
     let mut forced = BTreeMap::new();
@@ -122,7 +130,7 @@ fn run_emit(
     }
     if cli.is_some() {
         // With a SolidCraft at hand, the parts are compared as `complete` does.
-        let (_, text) = run_complete(model_path, output, cli, forced)?;
+        let (_, text) = run_complete(model_path, output, cli, forced, keep)?;
         print!("{text}");
         return Ok(());
     }
@@ -229,6 +237,7 @@ fn run_complete(
     output: &Path,
     cli: Option<&Path>,
     mut forced: BTreeMap<String, String>,
+    keep: Option<&Path>,
 ) -> Result<(Outcome, String), String> {
     let mut model = read_json(model_path)?;
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
@@ -246,7 +255,7 @@ fn run_complete(
         written = files;
         // The script is written, so the export goes on even if it can't be checked.
         let report = loop {
-            let report = validate::run(model_path, output, cli, &emitted.part_of_component)
+            let report = validate::run(model_path, output, cli, &emitted.part_of_component, keep)
                 .unwrap_or_else(|problem| validate::not_run(&problem));
             // A color of single faces never decides how a part is written.
             let note = report.json["failed_step"]
@@ -566,17 +575,30 @@ fn run() -> Result<ExitCode, String> {
             output,
             stored,
             solidcraft_cli,
+            keep_design,
         } => {
-            run_emit(&model, &output, &stored, solidcraft_cli.as_deref())?;
+            run_emit(
+                &model,
+                &output,
+                &stored,
+                solidcraft_cli.as_deref(),
+                keep_design.as_deref(),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Complete {
             model,
             output,
             solidcraft_cli,
+            keep_design,
         } => {
-            let (outcome, text) =
-                run_complete(&model, &output, solidcraft_cli.as_deref(), BTreeMap::new())?;
+            let (outcome, text) = run_complete(
+                &model,
+                &output,
+                solidcraft_cli.as_deref(),
+                BTreeMap::new(),
+                keep_design.as_deref(),
+            )?;
             print!("{text}");
             Ok(match outcome {
                 Outcome::Matches => ExitCode::SUCCESS,
@@ -589,8 +611,13 @@ fn run() -> Result<ExitCode, String> {
             script,
             solidcraft_cli,
         } => {
-            let report =
-                validate::run(&model, &script, solidcraft_cli.as_deref(), &BTreeMap::new())?;
+            let report = validate::run(
+                &model,
+                &script,
+                solidcraft_cli.as_deref(),
+                &BTreeMap::new(),
+                None,
+            )?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report.json).map_err(|e| e.to_string())?

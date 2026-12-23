@@ -135,6 +135,30 @@ def ask_version(cli, runner=subprocess.run):
     return "", "SolidCraft did not start (exit code %d). Open SolidCraft once to see why, then export again." % code
 
 
+def checked_design(script_path, design):
+    """Where `complete` saves the design it compares, under the design's own file name."""
+    return os.path.join(script_path + ".checked", os.path.basename(design))
+
+
+def _take_checked(cli, script_path, path, commands):
+    """Move the design that `complete` built and compared to `path`, when it was built by this
+    SolidCraft from these very commands. Returns what was noted about that build, or None."""
+    checked = checked_design(script_path, path)
+    if not os.path.isdir(os.path.dirname(checked)):
+        return None
+    try:
+        with open(checked + ".json", encoding="utf-8") as source:
+            said = json.load(source)
+        if said["cli"] == cli and said["commands"] == commands and os.path.isfile(checked):
+            os.replace(checked, path)
+            return said
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    finally:
+        shutil.rmtree(os.path.dirname(checked), ignore_errors=True)
+    return None
+
+
 def _save_hiding(cli, name, script, script_path, path, runner):
     """Build a design with hidden placements. The build tells the placements' ids; the saved design is
     then opened to hide them. Its shapes are in it, so that takes seconds where a second build took as
@@ -150,12 +174,13 @@ def _save_hiding(cli, name, script, script_path, path, runner):
             json.dump({"commands": commands}, target)
         return _run([cli, "run", part, *options, "--quiet"], runner, folder)
 
-    done = run(".build.json", commands, "--save", path, "--results")
-    if done.returncode != 0 or not os.path.isfile(path):
+    checked = _take_checked(cli, script_path, path, commands)
+    done = None if checked else run(".build.json", commands, "--save", path, "--results")
+    if done and (done.returncode != 0 or not os.path.isfile(path)):
         why = (done.stderr or "").strip().splitlines()
         return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
     try:
-        results = json.loads(done.stdout)
+        results = checked["results"] if checked else json.loads(done.stdout)
         # A command before the hidden steps keeps its place in the list.
         occurrence = lambda index: results[index if index < start else index - (end - start)]["occurrence"]  # noqa: E731
         hides = []
@@ -212,6 +237,8 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
             supports_paths = False
         if supports_paths:
             return _save_hiding(cli, name, script, script_path, path, runner)
+        if _take_checked(cli, script_path, path, script.get("commands")):
+            return path, name + " built it."
         done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         return None, name + " could not apply visibility: %s. Export again after checking SolidCraft." % error
@@ -285,7 +312,9 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     elif problem:
         unchecked = NOT_CHECKED + ". " + problem
     else:
-        done = _run([program, "complete", model_path, "-o", script_path, "--solidcraft-cli", cli], runner, folder)
+        keep = checked_design(script_path, design_path_for(script_path))
+        done = _run([program, "complete", model_path, "-o", script_path, "--solidcraft-cli", cli,
+                     "--keep-design", keep], runner, folder)
         if done.returncode in _COMPLETE_RESULTS:
             result["emitted"] = True
             result["validated"] = _COMPLETE_RESULTS[done.returncode]

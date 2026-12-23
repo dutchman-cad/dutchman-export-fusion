@@ -714,6 +714,7 @@ pub fn run(
     script: &Path,
     cli: Option<&Path>,
     part_of_component: &BTreeMap<String, String>,
+    keep: Option<&Path>,
 ) -> Result<Report, String> {
     let model_text = std::fs::read_to_string(model)
         .map_err(|e| format!("cannot read {}: {e}", model.display()))?;
@@ -728,6 +729,12 @@ pub fn run(
     let cli = find_cli(cli);
     let folder = script.parent().unwrap_or_else(|| Path::new(""));
     crate::imports::read_ahead(&read_script(script), folder, &cli);
+    if let Some(design) = keep {
+        if let Some(mut eval) = crate::kept::measure(script, &cli, design) {
+            join_lumps(&read_script(script), &mut eval);
+            return Ok(compare(&model_json, &eval));
+        }
+    }
     // SolidCraft reads a script's stored-geometry STEP files relative to its
     // working folder, so run it from the script's folder.
     let mut command = Command::new(&cli);
