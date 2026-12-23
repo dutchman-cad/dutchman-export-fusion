@@ -783,8 +783,15 @@ def _curve_under(piece, sketch, eid, ctx):
     if eid not in rows and eid not in built:
         return eid
     points = outline_check.piece_points(piece)
-    if not points or eid in rows and _holds_points(rows[eid], points):
+    if not points:
         return eid
+    if eid in rows and _holds_points(rows[eid], points):
+        # Fusion can name the arc for the straight piece of a line that lies on it. SolidCraft
+        # then bounds the region by that line, unless the line is shorter than a corner is wide.
+        if (rows[eid][0] == "lines" or type_name(getattr(piece, "geometry", None)) != "Line3D"
+                or math.dist(points[0], points[1]) <= outline_check.JOIN_MM):
+            return eid
+        rows = {other: row for other, row in rows.items() if row[0] == "lines"}
     return next((other for other, row in rows.items() if _holds_points(row, points)), eid)
 
 

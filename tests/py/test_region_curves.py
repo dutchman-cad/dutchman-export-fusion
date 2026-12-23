@@ -8,7 +8,12 @@ from extract import extract_design
 
 
 def seg(a, b):
-    return fakes.curve3d('Line3D', startPoint=pt(*a), endPoint=pt(*b))
+    middle = [(u + v) / 2 for u, v in zip(a, b)]
+    points = [pt(*a), pt(*middle), pt(*b)]
+    return fakes.curve3d('Line3D', startPoint=pt(*a), endPoint=pt(*b), evaluator=NS(
+        getParameterExtents=lambda: (True, 0.0, 1.0),
+        getStrokes=lambda low, high, tolerance: (True, points),
+        getPointAtParameter=lambda t: (True, points[round(t * 2)])))
 
 
 def line(a, b, token, **changes):
@@ -280,6 +285,28 @@ def test_an_arc_that_fusion_names_as_the_leftover_line_is_listed_as_the_arc():
     pieces[0].sketchEntity = bit
     result = model(sketch, region(sketch, pieces))
     assert outline(result) == ['a1', 'l1']
+    assert 'pick_point' in result['timeline'][1]['profiles'][0]
+
+
+@pytest.mark.parametrize('half_angle,listed', [(0.005, ['a1', 'l2', 'a1', 'l1']),  # 0.1 mm
+                                                (2e-6, ['a1', 'a1', 'a1', 'l1'])])  # 4e-5 mm
+def test_a_straight_piece_that_fusion_names_as_the_arc_is_listed_as_its_line(half_angle, listed):
+    # The outline runs along the leftover line, and Fusion names the arc for that piece too.
+    bit = chord(half_angle)
+    sketch, (dome, base) = half_disc(bit)
+    x, y = math.sin(half_angle), math.cos(half_angle)
+
+    def part(start, end):
+        turn = [math.atan2(p[1], p[0]) for p in (start, end)]
+        along = [(math.cos(a), math.sin(a)) for a in (turn[0] + (turn[1] - turn[0]) * n / 90 for n in range(91))]
+        along[0], along[-1] = start, end
+        return NS(sketchEntity=dome.sketchEntity,
+                  geometry=evaluated(along, 'Arc3D', startPoint=pt(*start), endPoint=pt(*end)))
+
+    straight = NS(sketchEntity=dome.sketchEntity,
+                  geometry=evaluated([(x, y), (0, y), (-x, y)], 'Line3D', startPoint=pt(x, y), endPoint=pt(-x, y)))
+    result = model(sketch, region(sketch, [part((1, 0), (x, y)), straight, part((-x, y), (-1, 0)), base]))
+    assert outline(result) == listed
     assert 'pick_point' in result['timeline'][1]['profiles'][0]
 
 
