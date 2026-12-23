@@ -183,6 +183,10 @@ class Context:
         self.named_bodies = set()
         # Names of symmetric patterns exported as two one-sided ones.
         self.split_patterns = set()
+        # Mirrors of both bodies and features, which are written as two mirrors: the name of
+        # each body they made -> the mirror's name, and the names of the mirrors.
+        self.mirrored_bodies = {}
+        self.split_mirrors = set()
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):

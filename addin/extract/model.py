@@ -307,6 +307,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         entity = native(tobj.entity)
                 try:
                     entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                    if not suppressed:  # again below, for names that only the result shows
+                        features.check_mirror_links(entry, ctx)
                 except features.NothingHere:
                     # Fusion lists the edges of one component only. Work out this part's.
                     if not ctx.cut_bodies:
@@ -346,6 +348,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
                 starts.check_references(entity, entry, timeline)
+                if "_feature_mirror" in entry:
+                    starts.check_references(entity, entry["_feature_mirror"], timeline)
+                    if "_derived" not in entry:
+                        features.settle_copied_bodies(entity, entry["_feature_mirror"], ctx)
                 start = None if refused else starts.prepare(
                     tobj, entity, tid, name, entry, ftype in _READ_AFTER, changed)
                 if start is SKIP:
@@ -456,8 +462,20 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if entry.get("kind") == "split" and not suppressed:
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 more_steps = entry.pop("_more_steps", [])
+                if not suppressed:
+                    for row in (entry, *more_steps, *others):
+                        features.check_mirror_links(row, ctx)
+                feature_mirror = entry.pop("_feature_mirror", None)
+                bodies_before = entry.pop("_bodies_before", None)
+                if bodies_before is not None:
+                    features.record_mixed_mirror(finished("the bodies it makes"), entry, bodies_before, ctx)
                 timeline.append(entry)
                 timeline.extend(more_steps)
+                if feature_mirror is not None:
+                    timeline.append(feature_mirror)
+                    if not suppressed:
+                        ctx.warn(f"Info: {name}: its inputs are bodies and features; written as two mirrors, "
+                                 "the bodies first and then the features")
                 if others:
                     timeline.extend(others)
                     ctx.split_patterns.add(name)

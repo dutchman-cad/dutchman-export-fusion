@@ -4850,3 +4850,218 @@ def test_a_failed_fillet_or_chamfer_on_smooth_edges_is_skipped(kind, health, sec
     rows = extract_timeline(fakes.fake_design([step]), ctx)
     assert [row['kind'] for row in rows] == ([kind] if kept else []), rows
     assert any('changes no shape' in warning for warning in ctx.warnings) != kept
+
+
+def mirror_design(kinds, later=(), made=('Body1 (1)',), **attrs):
+    """The 40 x 30 x 10 mm box, a cut, and a mirror across the plane x = 50 mm.
+
+    The component holds Body1 once the marker is past the extrude, and the bodies in `made`
+    as well once it is past the mirror, as Fusion shows it while the timeline is rolled.
+    """
+    design, sketch = box_design()
+    body = design.allComponents[0].bRepBodies[0]
+    body.objectType = 'adsk::fusion::BRepBody'
+    body.boundingBox = NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1))
+    cut = obj('ExtrudeFeature', name='Cut1', profile=fakes.profile_for(sketch), operation=1,
+              hasTwoExtents=False, taperAngle=fakes.param(0.0), participantBodies=[body],
+              extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(0.2)))
+    copies = [fakes.fake_body(name, 12.0, 38.0, (8.0, 1.5, 0.5)) for name in made]
+
+    class Component:
+        name = 'Part'
+
+        @property
+        def bRepBodies(self):
+            made_yet = [body] if design.timeline.markerPosition >= 2 else []
+            return made_yet + (copies if design.timeline.markerPosition >= 3 + len(cuts) else [])
+
+    component = Component()
+    cut2 = obj('ExtrudeFeature', name='Cut2', profile=fakes.profile_for(sketch), operation=1,
+               hasTwoExtents=False, taperAngle=fakes.param(0.0), participantBodies=[body],
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(0.3)))
+    chosen = {'body': body, 'feature': cut, 'feature2': cut2}
+    cuts = [fakes.timeline_object(cut, 'Cut1')]
+    if 'feature2' in kinds:
+        cuts.append(fakes.timeline_object(cut2, 'Cut2'))
+    mirror = obj('MirrorFeature', parentComponent=component,
+                 mirrorPlane=NS(geometry=NS(origin=pt(5, 0, 0), normal=pt(2, 0, 0))),
+                 inputEntities=[chosen[kind] for kind in kinds], **attrs)
+    design.timeline = fakes.Timeline(design.timeline._items + [
+        *cuts, fakes.timeline_object(mirror, 'Mirror1'), *later])
+    design.allComponents = [component]
+    return design, copies
+
+
+def mirror_steps(design):
+    from extract.common import Context
+    from extract.model import extract_timeline
+    ctx = Context()
+    ctx.design = design
+    # Without the box's sketch, extrude, and cut.
+    return extract_timeline(design, ctx)[3:], ctx.warnings
+
+
+MIRROR_PLANE = {'origin': [50, 0, 0], 'normal': [1, 0, 0]}
+
+
+@pytest.mark.parametrize('combine', [False, True])
+def test_mirror_of_bodies_only(combine):
+    design, _ = mirror_design(['body'], isCombine=combine, made=() if combine else ('Body1 (1)',))
+    (entry,), warnings = mirror_steps(design)
+    expected = {'id': 't4', 'name': 'Mirror1', 'kind': 'mirror', 'suppressed': False,
+                'bodies': ['Body1'], 'plane': MIRROR_PLANE}
+    if combine:
+        expected['combine'] = True
+    else:
+        expected['body_names'] = ['Body1 (1)']
+    assert entry == expected
+    assert warnings == []
+
+
+def test_mirror_of_features_only():
+    design, _ = mirror_design(['feature'], isCombine=False, made=())
+    (entry,), warnings = mirror_steps(design)
+    assert entry == {'id': 't4', 'name': 'Mirror1', 'kind': 'mirror', 'suppressed': False,
+                     'features': ['Cut1'], 'plane': MIRROR_PLANE}
+    assert warnings == []
+
+
+@pytest.mark.parametrize('kinds', [['body', 'feature'], ['feature', 'body']])
+def test_mirror_of_bodies_and_features_is_two_mirrors_bodies_first(kinds):
+    design, _ = mirror_design(kinds, isCombine=False)
+    model = extract_design(fakes.fake_app(), design)
+    assert model['timeline'][3:] == [
+        {'id': 't4', 'name': 'Mirror1', 'kind': 'mirror', 'suppressed': False,
+         'bodies': ['Body1'], 'plane': MIRROR_PLANE, 'combine': False, 'body_names': ['Body1 (1)']},
+        {'id': 't4_features', 'name': 'Mirror1', 'kind': 'mirror', 'suppressed': False,
+         'features': ['Cut1'], 'plane': MIRROR_PLANE}]
+    assert [b['name'] for b in model['bodies']] == ['Body1', 'Body1 (1)']
+    assert model['warnings'] == ['Info: Mirror1: its inputs are bodies and features; written as two mirrors, '
+                                 'the bodies first and then the features']
+    assert design.timeline.markerPosition == design.timeline.count
+    validate(model)
+
+
+@pytest.mark.parametrize('kinds', [['body', 'feature', 'feature2'], ['feature', 'body', 'feature2']])
+def test_mirror_of_a_body_and_two_features_mirrors_each_input_once(kinds):
+    design, _ = mirror_design(kinds, isCombine=False)
+    model = extract_design(fakes.fake_app(), design)
+    assert [e['name'] for e in model['timeline']] == ['Sketch1', 'Extrude1', 'Cut1', 'Cut2', 'Mirror1', 'Mirror1']
+    assert model['timeline'][4:] == [
+        {'id': 't5', 'name': 'Mirror1', 'kind': 'mirror', 'suppressed': False,
+         'bodies': ['Body1'], 'plane': MIRROR_PLANE, 'combine': False, 'body_names': ['Body1 (1)']},
+        {'id': 't5_features', 'name': 'Mirror1', 'kind': 'mirror', 'suppressed': False,
+         'features': ['Cut1', 'Cut2'], 'plane': MIRROR_PLANE}]
+    assert [b['name'] for b in model['bodies']] == ['Body1', 'Body1 (1)']
+    validate(model)
+
+
+@pytest.mark.parametrize('kind, attrs', [
+    ('ExtrudeFeature', {'operation': 3}), ('RevolveFeature', {'operation': 4}),
+    ('CircularPatternFeature', {}), ('CombineFeature', {'operation': 0})])
+def test_mirror_of_a_body_and_a_feature_that_makes_bodies_is_refused(kind, attrs):
+    design, _ = mirror_design(['body', 'feature'], isCombine=False)
+    mirror = design.timeline.item(3).entity
+    mirror.inputEntities = [mirror.inputEntities[0], obj(kind, name='Maker', **attrs)]
+    (entry,), _ = mirror_steps(design)
+    assert entry['kind'] == 'unsupported'
+    assert 'Maker makes or replaces whole bodies' in entry['reason']
+
+
+@pytest.mark.parametrize('x, reason', [
+    (4, None), (0, None), (2, 'cuts through the bounds of Body1'), (3.9, 'cuts through the bounds of Body1'),
+    (None, 'the bounds of Body1 are unavailable')])
+def test_mirror_of_bodies_and_features_needs_the_body_on_one_side_of_the_plane(x, reason):
+    design, _ = mirror_design(['body', 'feature'], isCombine=False)
+    mirror = design.timeline.item(3).entity
+    if x is None:
+        del mirror.inputEntities[0].boundingBox
+    else:
+        mirror.mirrorPlane.geometry.origin = pt(x, 0, 0)
+    entries, _ = mirror_steps(design)
+    if reason is None:
+        assert [e['kind'] for e in entries] == ['mirror', 'mirror']
+    else:
+        assert [e['kind'] for e in entries] == ['unsupported']
+        assert reason in entries[0]['reason']
+
+
+def test_suppressed_mirror_of_bodies_and_features():
+    design, _ = mirror_design(['body', 'feature'], isCombine=False)
+    design.timeline.item(3).isSuppressed = True
+    entries, warnings = mirror_steps(design)
+    assert [(e['kind'], e['suppressed']) for e in entries] == [('mirror', True)] * 2
+    assert warnings == []
+
+
+@pytest.mark.parametrize('attrs, made, reason', [
+    ({'isCombine': True}, (), 'mirror of bodies and features with isCombine'),
+    ({}, ('Body1 (1)',), 'isCombine is unavailable'),
+    ({'isCombine': False}, (), 'went from 1 to 1 bodies'),
+    ({'isCombine': False}, ('Body1 (1)', 'Body1 (2)'), 'went from 1 to 3 bodies'),
+    ({'isCombine': False}, ('Body1',), 'two bodies have the same name'),
+])
+def test_mirror_of_bodies_and_features_refusals(attrs, made, reason):
+    design, _ = mirror_design(['body', 'feature'], made=made, **attrs)
+    (entry,), warnings = mirror_steps(design)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+    assert any('Mirror1' in w and reason in w for w in warnings)
+
+
+def later_step(use, body):
+    plane = NS(geometry=NS(origin=pt(5, 0, 0), normal=pt(1, 0, 0)))
+    if use == 'split':
+        return obj('SplitBodyFeature', splittingTool=plane, splitBody=body, bodies=[])
+    if use == 'remove':
+        return obj('RemoveFeature', bodies=[body])
+    if use == 'combine':
+        other = obj('BRepBody', name='Tool')
+        return obj('CombineFeature', targetBody=other, toolBodies=[body], operation=0, isKeepToolBodies=False)
+    if use == 'cut':
+        return obj('ExtrudeFeature', profile=fakes.profile_for(fakes.box_sketch('sk1')), operation=1,
+                   hasTwoExtents=False, taperAngle=fakes.param(0.0), participantBodies=[body],
+                   extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(0.1)))
+    if use == 'pattern':
+        axis = NS(geometry=NS(origin=pt(0, 0, 0), direction=pt(0, 0, 1)))
+        return obj('CircularPatternFeature', inputEntities=[body], axis=axis,
+                   totalAngle=fakes.param(math.pi), quantity=fakes.param(2))
+    return obj('MirrorFeature', mirrorPlane=plane, inputEntities=[body], isCombine=True)
+
+
+@pytest.mark.parametrize('use', ['split', 'remove', 'combine', 'cut', 'pattern', 'mirror'])
+@pytest.mark.parametrize('picked', ['original', 'mirrored', 'named'])
+def test_later_step_on_a_body_of_a_mirror_of_bodies_and_features(use, picked):
+    body = obj('BRepBody', name='Body1' if picked == 'original' else 'Body1 (1)')
+    later = fakes.timeline_object(later_step(use, body), 'Later')
+    design, copies = mirror_design(['body', 'feature'], [later], isCombine=False)
+    if picked != 'named':  # the copy isn't where the mirror puts the source, so its name can't be told
+        copies[0].physicalProperties.centerOfMass = pt(9, 1.5, 0.5)
+    entries, _ = mirror_steps(design)
+    assert [e['kind'] for e in entries[:2]] == ['mirror', 'mirror']
+    if picked == 'original':
+        assert entries[2]['kind'] != 'unsupported'
+        assert '"Body1"' in json.dumps(entries[2])
+    elif picked == 'named':
+        assert entries[0]['body_names'] == ['Body1 (1)']
+        assert entries[2]['kind'] != 'unsupported'
+        assert '"Body1 (1)"' in json.dumps(entries[2])
+    else:
+        assert entries[2]['kind'] == 'unsupported'
+        assert 'uses body Body1 (1), made by Mirror1' in entries[2]['reason']
+
+
+def test_later_step_on_a_mirror_of_bodies_and_features_itself():
+    mirror = obj('MirrorFeature', name='Mirror1')
+    later = fakes.timeline_object(later_step('mirror', mirror), 'Later')
+    design, _ = mirror_design(['body', 'feature'], [later], isCombine=False)
+    entries, _ = mirror_steps(design)
+    assert entries[-1]['kind'] == 'unsupported'
+    assert 'uses Mirror1, a mirror of bodies and features' in entries[-1]['reason']
+
+
+def test_linked_mirror_of_bodies_and_features_is_refused():
+    from extract.model import _extract_part
+    design, _ = mirror_design(['body', 'feature'], isCombine=False)
+    model = _extract_part(fakes.fake_app(), design, read_only=True)
+    assert any("a linked design's timeline isn't rolled" in w for w in model['warnings'])
