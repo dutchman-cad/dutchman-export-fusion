@@ -1116,7 +1116,7 @@ fn surface_curves<'a>(item: &'a Value, what: &str) -> Result<&'a [Value], String
     if curves.is_empty()
         || curves
             .iter()
-            .any(|c| c.as_str().map_or(true, str::is_empty))
+            .any(|c| c.as_str().unwrap_or_default().is_empty())
     {
         return Err(format!("{what}: sketch curve ids required"));
     }
