@@ -1623,11 +1623,19 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             let is = |kind: &str| command["command"] == kind;
             let (split, rename) = (is("solid.split_body"), is("body.rename"));
             let body = command["params"]["body"].as_str().map(str::to_string);
+            let removed = if is("solid.remove") {
+                arr_of(&command["params"], "bodies").to_vec()
+            } else {
+                Vec::new()
+            };
             let new_name = command["params"].get("name").cloned();
             rewrite(&mut command, &known, &parameters);
             if let Some(mut name) = new_name {
                 rewrite(&mut name, &names, &parameters);
                 command["params"]["name"] = name;
+            }
+            for gone in removed.iter().filter_map(Value::as_str) {
+                pieces.remove(gone);
             }
             if let Some(body) = body {
                 if split {
@@ -3158,6 +3166,18 @@ mod refusal_tests {
         let kept = [commands[0].clone(), split("Block"), commands[6].clone()];
         let got = qualify_commands(&kept, 2, "Part");
         assert_eq!(got[2]["params"]["bodies"], json!(["Block (Part) (1)"]));
+
+        // Once that piece is removed, a later body with its name is that later body.
+        let mut later = kept.to_vec();
+        later.push(cmd(
+            "solid.extrude",
+            json!({"name": "Extrude2", "body_name": "Block (1)"}),
+        ));
+        later.push(commands[6].clone());
+        let got = qualify_commands(&later, 2, "Part");
+        assert_eq!(got[2]["params"]["bodies"], json!(["Block (Part) (1)"]));
+        assert_eq!(got[3]["params"]["body_name"], "Block (1) (Part)");
+        assert_eq!(got[4]["params"]["bodies"], json!(["Block (1) (Part)"]));
     }
     #[test]
     fn assembly_mesh_label_matches_qualified_visibility() {
