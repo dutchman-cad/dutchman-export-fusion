@@ -258,6 +258,14 @@ fn run_complete(
                         .or_else(|| validate::drop_hole_thread(&mut emitted.script, step, problem))
                 });
             let Some(note) = note else {
+                let untried = report.json["compared"] == json!(false)
+                    && report.json.get("failed_step").is_none();
+                if untried {
+                    if let Some(note) = validate::drop_untried_threads(&mut emitted.script) {
+                        emitted.infos.push(note);
+                        write_commands(&emitted.script, output)?;
+                    }
+                }
                 break report;
             };
             emitted.infos.push(note);

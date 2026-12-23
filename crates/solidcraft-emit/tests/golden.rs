@@ -1812,6 +1812,20 @@ fn a_hole_keeps_its_cosmetic_thread_or_says_that_it_does_not() {
         assert_eq!(hole["thread_class"], "6H");
         assert_eq!(hole["hand"], "left");
     }
+    for (fusion, solidcraft) in [
+        ("10-24 UNC", "#10-24 UNC"),
+        ("#10-24 UNC", "#10-24 UNC"),
+        ("1-8 UNC", "1-8 UNC"),
+        ("1/4-20 UNC", "1/4-20 UNC"),
+    ] {
+        let mut unified = model("ANSI Unified Screw Threads");
+        unified["timeline"][0]["thread"]["designation"] = json!(fusion);
+        let emitted = emit(&unified).unwrap();
+        assert_eq!(
+            commands_named(&emitted.script, "solid.hole")[0]["thread"],
+            solidcraft
+        );
+    }
     let emitted = emit(&model("Metric Forming Screw Threads")).unwrap();
     let holes = commands_named(&emitted.script, "solid.hole");
     assert!(holes.iter().all(|hole| hole.get("thread").is_none()));

@@ -1873,6 +1873,13 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// The Unified threads that are named by a number instead of a size in inches. SolidCraft writes
+/// them with a "#": without it, "1-64" would be a size in inches.
+const NUMBER_SIZES: [&str; 21] = [
+    "0-80", "1-64", "1-72", "2-56", "2-64", "3-48", "3-56", "4-40", "4-48", "5-40", "5-44", "6-32",
+    "6-40", "8-32", "8-36", "10-24", "10-32", "12-24", "12-28", "12-32", "10-28",
+];
+
 /// The parameters for a hole's cosmetic thread, or None for a standard whose sizes SolidCraft may
 /// not know by Fusion's name for them. SolidCraft then only lists the thread; the hole keeps the
 /// diameter it is given.
@@ -1882,7 +1889,11 @@ fn cosmetic_thread(thread: &Value) -> Option<Map<String, Value>> {
         return None;
     }
     let mut p = Map::new();
-    p.insert("thread".into(), json!(str_of(thread, "designation")?));
+    let designation = str_of(thread, "designation")?;
+    let numbered = standard == "ANSI Unified Screw Threads"
+        && NUMBER_SIZES.contains(&designation.split(' ').next().unwrap_or(""));
+    let sign = if numbered { "#" } else { "" };
+    p.insert("thread".into(), json!(format!("{sign}{designation}")));
     if let Some(class) = str_of(thread, "class").filter(|class| !class.is_empty()) {
         p.insert("thread_class".into(), json!(class));
     }
