@@ -372,9 +372,12 @@ def test_a_tool_that_the_split_uses_up_is_removed():
 
 
 def two_bodies():
+    def lid(volume, high):
+        return placed("Lid", volume, (0, 0, 2), high)
+
     before = [cut_piece("Body1", 12.0), cut_piece("Lid", 6.0, (0, 0, 2), (4, 3, 2.5))]
-    after = [cut_piece("Body1", 9.0, high=(3, 3, 1)), cut_piece("Lid", 4.5, (0, 0, 2), (3, 3, 2.5)),
-             cut_piece("Body3", 3.0, (3, 0, 0), (4, 3, 1)), cut_piece("Body4", 1.5, (3, 0, 2), (4, 3, 2.5))]
+    after = [placed("Body1", 9.0, (0, 0, 0), (3, 3, 1)), lid(4.5, (3, 3, 2.5)),
+             placed("Body3", 3.0, (3, 0, 0), (4, 3, 1)), placed("Body4", 1.5, (3, 0, 2), (4, 3, 2.5))]
     return dict(before=before, after=after)
 
 
@@ -519,3 +522,109 @@ def test_several_bodies_and_a_tool_on_one_of_them_are_refused():
 def test_two_bodies_split_by_a_sketch_arc_are_refused():
     arc = obj("SketchArc", parentSketch=NS())
     refused(tool_model(arc, **two_bodies()), "split of 2 bodies at once (Body1, Lid)", "sketch arc")
+
+
+# A U of 50 x 40 x 10 mm, open toward +Y: two arms 15 mm wide on a base 10 mm deep. Its cutter is a
+# small flat face at y = 30 mm that spans the left arm only.
+
+def placed(name, volume, low, high, center=None, **kw):
+    """A piece with its center of mass where it belongs, by default the middle of its box."""
+    body = cut_piece(name, volume, low, high, **kw)
+    body.physicalProperties.centerOfMass = pt(*(center or [(a + b) / 2 for a, b in zip(low, high)]))
+    return body
+
+
+def flat_face(body, origin=(.7, 3, .5), normal=(0, 1, 0)):
+    return obj("BRepFace", geometry=obj("Plane", origin=pt(*origin), normal=pt(*normal)),
+               pointOnFace=pt(*origin), body=body)
+
+
+def u_body():
+    return placed("Body1", 10.5, (0, 0, 0), (5, 4, 1), (2.5, 1.7, .5))
+
+
+def arm_tip_and_rest():
+    """What the small face leaves: the end of the left arm, and all else, which reaches past the plane."""
+    return [placed("Body1", 9.0, (0, 0, 0), (5, 4, 1), (2.7, 1.5, .5)),
+            placed("Body2", 1.5, (0, 3, 0), (1.5, 4, 1))]
+
+
+def test_a_small_flat_face_that_is_not_extended_is_written_as_the_face():
+    cutter = tool_body(solid=True)
+    model = tool_model(flat_face(cutter), False, cutter=cutter, before=[u_body()], after=arm_tip_and_rest())
+    row = split_row(model)
+    assert (row["kind"], row["tool_sheet"]) == ("split", "faces"), row
+    assert row["tool"] == {"body": "Cutter", "point": [7, 30, 5]}
+    assert row["keep_name_at"] == pytest.approx([50, 90, 2.5])
+    assert [body["name"] for body in row["result_bodies"]] == ["Body1", "Body2"]
+    assert "plane" not in row and "_plane" not in row
+
+
+def test_the_same_face_extended_stays_a_plane():
+    # The whole plane cuts both arms: two ends and the rest.
+    after = [placed("Body1", 7.5, (0, 0, 0), (5, 3, 1)), placed("Body2", 1.5, (0, 3, 0), (1.5, 4, 1)),
+             placed("Body3", 1.5, (3.5, 3, 0), (5, 4, 1))]
+    cutter = tool_body(solid=True)
+    row = split_row(tool_model(flat_face(cutter), True, cutter=cutter, before=[u_body()], after=after))
+    assert row["plane"] == {"origin": [7, 30, 5], "normal": [0, -1, 0]}, row
+    assert "tool" not in row and "keep_name_at" not in row
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_a_flat_face_that_cuts_right_through_stays_a_plane(extended):
+    after = [placed("Body1", 9.0, (0, 0, 0), (3, 3, 1)), placed("Body2", 3.0, (3, 0, 0), (4, 3, 1))]
+    cutter = tool_body(solid=True)
+    face = flat_face(cutter, (3, 1, .5), (1, 0, 0))
+    row = split_row(tool_model(face, extended, cutter=cutter, after=after))
+    assert row["plane"] == {"origin": [30, 10, 5], "normal": [-1, 0, 0]}, row
+    assert "tool" not in row and "keep_name_at" not in row
+
+
+def tilted_pieces():
+    """Two pieces of the block on either side of a tilted cut, so each box reaches over the plane."""
+    return [placed("Body1", 9.0, (0, 0, 0), (3.6, 3, 1)), placed("Body2", 3.0, (2.4, 0, 0), (4, 3, 1))]
+
+
+TILTED = dict(origin=pt(3, 1.5, 0), normal=pt(.8, .6, 0))
+
+
+def test_a_tilted_construction_plane_names_its_pieces_by_a_point():
+    plane = obj("ConstructionPlane", geometry=obj("Plane", **TILTED))
+    row = split_row(tool_model(plane, after=tilted_pieces()))
+    assert row["plane"]["origin"] == [30, 15, 0], row
+    assert row["keep_name_at"] == pytest.approx([50, 90, 2.5])
+    assert "tool" not in row
+
+
+def test_a_tilted_face_that_is_not_extended_is_written_as_the_face():
+    cutter = tool_body(solid=True)
+    face = flat_face(cutter, (3, 1.5, .5), (.8, .6, 0))
+    row = split_row(tool_model(face, False, cutter=cutter, after=tilted_pieces()))
+    assert (row["tool_sheet"], row["tool"]["body"]) == ("faces", "Cutter"), row
+    assert "plane" not in row
+
+
+def test_two_bodies_by_a_tilted_plane_name_their_pieces_by_points():
+    bodies = two_bodies()
+    bodies["after"] = [placed("Body1", 9.0, (0, 0, 0), (3.6, 3, 1)), placed("Lid", 4.5, (0, 0, 2), (3.6, 3, 2.5)),
+                       placed("Body3", 3.0, (2.4, 0, 0), (4, 3, 1)), placed("Body4", 1.5, (2.4, 0, 2), (4, 3, 2.5))]
+    plane = obj("ConstructionPlane", geometry=obj("Plane", **TILTED))
+    rows = rows_of(tool_model(plane, **bodies), "split")
+    assert [row["body"] for row in rows] == ["Body1", "Lid"]
+    assert all("plane" in row and "keep_name_at" in row for row in rows), rows
+
+
+@pytest.mark.parametrize("case, words", [
+    ("no body", "which body it is on"),
+    ("no point", "no point tells its two pieces apart"),
+    ("three pieces", "doesn't leave two pieces"),
+])
+def test_a_face_that_is_not_extended_and_cannot_be_written_is_refused(case, words):
+    cutter = tool_body(solid=True)
+    face, after = flat_face(None if case == "no body" else cutter), arm_tip_and_rest()
+    if case == "no point":
+        for piece in after:
+            piece.pointContainment = lambda point: ON
+    if case == "three pieces":
+        after.append(placed("Body3", 1.0, (3.5, 3, 0), (5, 4, 1)))
+    refused(tool_model(face, False, cutter=cutter, before=[u_body()], after=after), words)

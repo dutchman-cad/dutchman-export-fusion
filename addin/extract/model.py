@@ -451,6 +451,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.settle_split_face(finished("the pieces it made"), entry)
                 if "_split" in entry:
                     features.settle_split(finished("the pieces it made"), entry, ctx)
+                if "_plane" in entry:
+                    features.settle_plane_split(finished("the pieces it made"), entry)
+                if entry.get("kind") == "split":
+                    # A face that is written as the tool is on a body that a step has to name.
+                    for row in (entry, *entry.get("_more_steps", [])):
+                        if "tool" in row:
+                            starts.check_named(row, start, timeline)
                 if "_cylinder" in entry:
                     features.settle_split_arc(finished("the pieces it made"), entry)
                 if "_scale" in entry:

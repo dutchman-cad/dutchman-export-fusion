@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Fix Split Body by a flat face that isn't extended, which was written as a whole plane, and export a split whose pieces can't be told apart by their boxes, such as one along a slanted plane.
 - Export Split Body when its tool is a round face, a surface body, or an extended straight sketch line, and a split of two or more solid bodies at once, which becomes one split for each. A solid body as the tool stays refused.
 - Remove the copy of a face that a Thicken is built from. It stayed in the design as an extra surface.
 - Compare surface bodies with Fusion, by their count, area, and box. The model now lists them, and a part of surfaces alone has a finished shape to fall back on. A design of surfaces alone was reported as not checked, and a wrong surface beside solids wasn't noticed.

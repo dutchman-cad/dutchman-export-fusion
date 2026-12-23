@@ -141,4 +141,4 @@ Fusion's switch for an extended tool decides what cuts:
 | Other surface bodies | Refused. | The body as it is. |
 | Straight sketch line | The plane through the line. | Refused. |
 
-A plane or flat face cuts along the whole plane. A tool that the split uses up is removed after it.
+A construction plane, or a flat face that is extended, cuts along the whole plane. A flat face that isn't extended is written as its plane where the boxes of the pieces show that this cuts the same, and as the face itself where they don't. A tool that the split uses up is removed after it.

@@ -2910,12 +2910,20 @@ def extract_split(feature, tid, name, suppressed, ctx):
         fields, tool_body = {"plane": {"origin": origin, "normal": [-v for v in normal]}}, None
     else:
         fields, tool_body = cut
+    flat = None if cut is not None or suppressed else _unextended_face(feature, tool)
+    if flat is not None and getattr(ctx, "read_only", False):
+        raise Unsupported("split body: its tool is a flat face that isn't extended, and the pieces that show "
+                          "how far it cuts can only be read just after the step")
     if cut is None and len(bodies) < 2:
         # At the end of a linked design only the pieces are left; the first one keeps the body's name.
         body = next(iter(bodies or items(getattr(feature, "bodies", None))), None)
         if body is None:
             raise Unsupported("split body: Fusion doesn't give the body that is split")
-        return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": str(body.name), **fields}
+        entry = {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": str(body.name),
+                 **fields}
+        if not suppressed and not getattr(ctx, "read_only", False):
+            entry["_plane"] = {"flat": flat}
+        return entry
     if suppressed or getattr(ctx, "read_only", False):
         raise Unsupported("split body: the bodies and the tool can only be read just before the step, "
                           "and the timeline isn't there")
@@ -2928,8 +2936,103 @@ def extract_split(feature, tid, name, suppressed, ctx):
     if len(before) > 1 and tool_body in names:
         raise Unsupported(f"split body: its tool is on {tool_body}, which is one of the several bodies it splits")
     # "_split" holds names and numbers only; settle_split reads the pieces after the step.
+    if flat is not None and flat.get("body") in names:
+        flat = {"why": f"its tool is on {flat['body']}, which is one of the several bodies it splits"}
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": names[0], **fields,
-            "_split": {"bodies": before, "tool": tool_body, "keep": cut is not None}}
+            "_split": {"bodies": before, "tool": tool_body, "keep": cut is not None, "flat": flat}}
+
+
+def _unextended_face(feature, tool):
+    """For a flat face that isn't extended, what writing it as a face tool takes, as names and
+    numbers, or why it can't be written that way. None for every other tool."""
+    if type_name(tool) != "BRepFace" or getattr(feature, "isSplittingToolExtended", None) is not False:
+        return None
+    what = "a BRepFace (Plane) that isn't extended"
+    try:
+        body = getattr(tool, "body", None)
+        if body is None:
+            return {"why": f"its tool is {what}, and Fusion doesn't say which body it is on"}
+        return {"body": _tool_body_name(feature, body, what), "point": units.point3_mm(tool.pointOnFace)}
+    except Unsupported as why:
+        return {"why": str(why).removeprefix("split body: ")}
+    except (AttributeError, RuntimeError) as exc:
+        return {"why": f"its tool is {what} that can't be read: {exc}"}
+
+
+def _boxes_tell(plane, results):
+    """Whether the pieces' boxes show that each lies wholly on its own side of the plane: the rule
+    by which the writer names the pieces of a plane split (split_names). A cut by the whole plane
+    then gives these two pieces and cuts nothing else."""
+    if len(results) != 2 or results[0]["name"] == results[1]["name"]:
+        return False
+    sides = set()
+    for result in results:
+        center, (low, high) = result["center_of_mass_mm"], result["bounds_mm"]
+        side = geometry.dot(_sub(center, plane["origin"]), plane["normal"])
+        if (abs(side) < 1e-7 or not result["volume_mm3"] > 0
+                or any(not low[i] <= center[i] <= high[i] for i in range(3))):
+            return False
+        for corner in itertools.product(*zip(low, high)):
+            height = geometry.dot(_sub(corner, plane["origin"]), plane["normal"])
+            if (height < -1e-7) if side > 0 else (height > 1e-7):
+                return False
+        sides.add(side > 0)
+    return len(sides) == 2
+
+
+def _name_plane_split(row, keep, other, flat, refuse):
+    """Say which piece keeps the name where the boxes don't. A flat face that isn't extended stays
+    a plane only where the boxes prove the plane; else it is written as the face itself."""
+    if _boxes_tell(row["plane"], row["result_bodies"]):
+        return
+    one_lump = all(getattr(getattr(piece, "lumps", None), "count", 1) == 1 for piece in (keep, other))
+    point = _point_only_on(keep, other) if one_lump else None
+    if flat is None:
+        if point:
+            row["keep_name_at"] = point
+        return
+    if "why" in flat:
+        refuse(flat["why"])
+    if not point:
+        refuse("its tool is a flat face that isn't extended, and no point tells its two pieces apart")
+    del row["plane"]
+    row.update(tool={"body": flat["body"], "point": flat["point"]}, tool_sheet="faces", keep_name_at=point)
+
+
+def _uses_up(feature, tool):
+    """Whether the tool's body is gone just after the step."""
+    return tool is not None and tool not in [
+        str(b.name) for b in items(_required(feature, "parentComponent").bRepBodies)]
+
+
+def _removal(entry, name, tool):
+    return [{"id": f"{entry['id']}_r", "name": f"{name}_remove", "kind": "remove", "suppressed": False,
+             "bodies": [tool]}]
+
+
+def settle_plane_split(feature, entry):
+    """Name the pieces of one body's plane split, from the bodies just after the step."""
+    flat = entry.pop("_plane")["flat"]
+    name, body = entry["name"], entry["body"]
+
+    def refuse(why):
+        raise Unsupported(f"SplitBodyFeature {name}: {why}")
+
+    entry["result_bodies"] = split_result_bodies(feature)
+    pieces = items(getattr(feature, "bodies", None))
+    keep = [piece for piece in pieces if str(piece.name) == body]
+    if len(pieces) != 2 or len(keep) != 1:
+        if flat is not None:
+            refuse("its tool is a flat face that isn't extended, and it doesn't leave two pieces, one with "
+                   "the body's name")
+        return
+    other = next(piece for piece in pieces if piece is not keep[0])
+    _name_plane_split(entry, keep[0], other, flat, refuse)
+    tool = entry.get("tool", {}).get("body")
+    if _uses_up(feature, tool):
+        if tool in [str(piece.name) for piece in pieces]:
+            refuse(f"it uses up its tool {tool}, and a piece has that name")
+        entry["_more_steps"] = _removal(entry, name, tool)
 
 
 def _before_split(body):
@@ -3061,6 +3164,7 @@ def settle_split(feature, entry, ctx):
     results = {row["name"]: row for row in split_result_bodies(feature)}
     originals = {body[0] for body in check["bodies"]}
     others = [piece for piece in pieces if str(piece.name) not in originals]
+    plane = entry.pop("plane", None)
     made = []
     for body, volume, low, high in check["bodies"]:
         keep = next((piece for piece in pieces if str(piece.name) == body), None)
@@ -3078,10 +3182,13 @@ def settle_split(feature, entry, ctx):
         if check["keep"]:
             row["keep_name_at"] = _point_only_on(keep, other) or refuse(
                 f"no point tells the piece that keeps the name {body} from the other one")
+        if plane is not None:
+            row["plane"] = plane
+            if not check["keep"]:
+                _name_plane_split(row, keep, other, check["flat"], refuse)
         made.append(row)
-    tool = check["tool"]
-    used_up = tool is not None and tool not in [
-        str(b.name) for b in items(_required(feature, "parentComponent").bRepBodies)]
+    tool = check["tool"] or next((row["tool"]["body"] for row in made if "tool" in row), None)
+    used_up = _uses_up(feature, tool)
     if used_up and (len(made) > 1 or tool in names):
         refuse(f"it uses up its tool {tool}, which can only be exported for a split of one body whose pieces "
                "have other names")
@@ -3091,8 +3198,7 @@ def settle_split(feature, entry, ctx):
         return
     entry.update(made[0])
     if used_up:
-        entry["_more_steps"] = [{"id": f"{entry['id']}_r", "name": f"{name}_remove", "kind": "remove",
-                                 "suppressed": False, "bodies": [tool]}]
+        entry["_more_steps"] = _removal(entry, name, tool)
 
 
 def _fill_box(pieces, low, high):
@@ -3106,7 +3212,7 @@ def _point_only_on(keep, other):
     """A point of `keep`, in mm, that Fusion finds outside `other`, or None."""
     import adsk.core
     outside = 2
-    for face in items(keep.faces):
+    for face in items(getattr(keep, "faces", None)):
         point = face.pointOnFace
         if int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside:
             return units.point3_mm(point)
