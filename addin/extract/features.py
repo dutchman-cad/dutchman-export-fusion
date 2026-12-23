@@ -1398,6 +1398,12 @@ def settle_fillet(feature, entry):
         raise Unsupported(f"fillet of picked faces: the faces the fillet made can't be read: {exc}") from exc
 
 
+_OTHER_FILLETS = {
+    "AsymmetricFilletEdgeSet": "fillet with a different radius on each side: only one radius is supported",
+    "ChordLengthFilletEdgeSet": "chord length fillet: it has a width instead of a radius, which isn't supported",
+}
+
+
 def extract_fillet(feature, tid, name, suppressed, ctx):
     # SolidCraft's curvature section is restricted to straight edges between
     # planar faces, with an equivalent circular setback. Fusion section/radius
@@ -1418,6 +1424,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             raise Unsupported(g2_reason)
     options = {}
     if getattr(feature, "isRollingBallCorner", True) is False:
+        if getattr(feature, "setbackVertices", None) is None:
+            raise Unsupported("setback fillet: Fusion doesn't give the setback distances of its corners")
         corners = items(_required(feature, "setbackVertices"))
         options.update(corner="g2", setbacks=[])
         for corner in corners:
@@ -1437,7 +1445,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             raise Unsupported(f"fillet with a tangency weight of {weight:g}: only a weight of 1 gives a round of the radius")
         variable = type_name(es) == "VariableRadiusFilletEdgeSet"
         if type_name(es) not in ("ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"):
-            raise Unsupported(f"{type_name(es)}: unresolved edge selection")
+            raise Unsupported(_OTHER_FILLETS.get(type_name(es)) or f"{type_name(es)}: unknown kind of fillet")
         if variable:
             if options:
                 raise Unsupported("VariableRadiusFilletEdgeSet: setback corner")
