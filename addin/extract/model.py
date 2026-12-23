@@ -100,6 +100,19 @@ def _fusion_problem(tobj):
     return "Fusion marks it with " + ("an error" if state == 2 else "a warning") + (f': "{said}"' if said else "")
 
 
+def _lost_profiles(timeline, marker):
+    """What Fusion says about each step before the marker that lost one of its profiles, by its
+    place in the timeline. Such a step still shows the shape the profile gave, from Fusion's cache,
+    but names only the profiles that are left. Asked before the marker moves, because Fusion states
+    a step's health only where it is computed."""
+    lost = {}
+    for i in range(min(timeline.count, marker)):
+        said = _fusion_problem(timeline.item(i))
+        if re.search(r"\bprofile\b[^.]*\b(missing|lost)\b", said, re.IGNORECASE):
+            lost[i] = said
+    return lost
+
+
 def _unsupported(tid, name, suppressed, fusion_type):
     return {
         "id": tid, "name": name, "kind": "unsupported",
@@ -112,6 +125,9 @@ def _unsupported(tid, name, suppressed, fusion_type):
 # profiles, or bodies, which later features can change or consume.
 _READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence", "CutPasteBody",
                       *features.SHEET_METAL_REFUSALS}
+
+# These take sketch profiles, of which the feature names only those that still exist.
+_TAKES_PROFILES = {"ExtrudeFeature", "RevolveFeature", "SweepFeature", "LoftFeature"}
 
 # Read with the marker just after the feature, because they need the feature's own result.
 _READ_AFTER = {"Sketch", "ConstructionPlane", "BaseFeature", "BoxFeature", "CylinderFeature",
@@ -195,6 +211,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
     rolled_back = 0
     starts = ctx.starts = StartShapes(design, ctx, tl, lambda obj, before: _roll(tl, obj, before, marker), read_only)
     refused = False  # the part is kept as finished shape, so it needs no starting shapes
+    lost_profiles = _lost_profiles(tl, marker)
 
     def refuse(tobj, entry):
         """Add a step that can't be exported. The steps after it go on from the shape it leaves."""
@@ -321,6 +338,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         entity = native(tobj.entity)
                 try:
                     entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                    if i in lost_profiles and not suppressed and ftype in _TAKES_PROFILES:
+                        raise features.Unsupported("one of its profiles is gone, and Fusion shows what it made from "
+                                                   f"its cache; {lost_profiles[i]}. Repair it in Fusion and export "
+                                                   "again to keep this step")
                     if not suppressed:
                         features.check_copied_sketches(entity, _named_sketches(entry), ctx, suppressed)
                     if not suppressed:  # again below, for names that only the result shows

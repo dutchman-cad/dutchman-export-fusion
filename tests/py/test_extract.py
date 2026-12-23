@@ -853,6 +853,25 @@ def test_a_feature_that_lost_its_input_says_what_fusion_says(state, message, rea
                for w in result["warnings"])
 
 
+@pytest.mark.parametrize("state,message,kept", [
+    (1, "Profile 2 missing<b>1 Reference Failures</b><br/>The profile reference is lost and this feature is using "
+        "cached geometry", False),
+    (1, "Face 1 missing<b>1 Reference Failures</b><br/>The model is using cached geometry to solve", True),
+    (0, "", True),
+])
+def test_an_extrude_that_lost_one_of_its_profiles_is_not_exported_with_the_rest(state, message, kept):
+    design, _ = box_design()
+    step = design.timeline.item(1)
+    step.healthState, step.errorOrWarningMessage = state, message
+    entry = extract_design(fakes.fake_app(), design)["timeline"][1]
+    if kept:
+        assert entry["kind"] == "extrude"
+    else:
+        assert entry["kind"] == "unsupported"
+        assert "one of its profiles is gone" in entry["reason"]
+        assert 'Fusion marks it with a warning: "Profile 2 missing' in entry["reason"]
+
+
 def test_revolve_two_sides_angle_extent_definition():
     design, sketch = box_design()
     design.timeline.item(1).entity = obj("RevolveFeature", operation=3,
