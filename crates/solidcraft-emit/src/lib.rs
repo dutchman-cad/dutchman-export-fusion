@@ -3628,6 +3628,18 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             .get(id)
                             .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
                         p.insert("sketch".into(), json!(sketch));
+                        // Loop picks, as a sketch text has, are written as an extrude writes them.
+                        let view = Value::Object(p.clone());
+                        if arr_of(&view, "profiles")
+                            .iter()
+                            .any(|profile| profile.get("loops").is_some())
+                            && !uses_points(&view)
+                        {
+                            validate_region_selection(&view)?;
+                            if let Some(profiles) = profiles_param(&view) {
+                                p.insert("profiles".into(), profiles);
+                            }
+                        }
                     }
                     let command = if kind == "coil_native" { "coil" } else { kind };
                     commands.push(cmd(&format!("solid.{command}"), Value::Object(p)));
@@ -4661,6 +4673,26 @@ mod profile_compatibility_tests {
         assert_eq!(
             out[0]["params"]["profiles"],
             json!([{"point":[1,1]},{"point":[3,1]}])
+        );
+    }
+
+    #[test]
+    fn emboss_of_loop_picks_is_written_as_an_extrude_writes_them() {
+        let mut model: Value =
+            serde_json::from_str(include_str!("../../../tests/models/emboss.json")).unwrap();
+        let outer = json!({"outer":true,"curves":["l1","l2","l3","l4"]});
+        let hole = json!({"outer":false,"curves":["hole"]});
+        model["timeline"][2]["parameters"]["profiles"] =
+            json!([{"loops":[outer.clone()]}, {"loops":[outer.clone(), hole.clone()]}]);
+        let script = emit(&model).unwrap().script;
+        let commands = script["commands"].as_array().unwrap();
+        let emboss = commands
+            .iter()
+            .find(|c| c["command"] == "solid.emboss")
+            .unwrap();
+        assert_eq!(
+            emboss["params"]["profiles"],
+            json!([{"curves":["l1","l2","l3","l4"]}, {"loops":[outer, hole]}])
         );
     }
 

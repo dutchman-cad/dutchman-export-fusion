@@ -373,3 +373,179 @@ def text_profiles(profiles, tid, name, ctx, profile_refs):
     source = ctx.sketch_entries[source_id]
     return dict(sketch, id=tid + "_text", name=f"{name} text outlines {', '.join(words)}", kind="sketch",
                 suppressed=False, plane=source["plane"], points=[]), refs, words
+
+
+# 8-point Gauss-Legendre on [-1, 1]: exact to degree 15, so for every B-spline up to degree 5.
+_GAUSS = tuple((sign * node, weight) for node, weight in (
+    (0.1834346424956498, 0.3626837833783620), (0.5255324099163290, 0.3137066458778873),
+    (0.7966664774136267, 0.2223810344533745), (0.9602898564975363, 0.1012285362903763)) for sign in (-1, 1))
+
+
+def _homogeneous(spline):
+    weights = spline.get("weights") or [1.0] * len(spline["points"])
+    return [[x * w, y * w, w] for (x, y), w in zip(spline["points"], weights)]
+
+
+def _de_boor(degree, knots, control, span, u):
+    d = [list(control[j]) for j in range(span - degree, span + 1)]
+    for r in range(1, degree + 1):
+        for j in range(degree, r - 1, -1):
+            low = knots[j + span - degree]
+            a = (u - low) / (knots[j + 1 + span - r] - low)
+            d[j] = [(1 - a) * p + a * q for p, q in zip(d[j - 1], d[j])]
+    return d[degree]
+
+
+def _pieces(kind, curve):
+    """The curve as smooth pieces (low, high, at), where at(t) is its point and its derivative."""
+    if kind == "lines":
+        (ax, ay), (bx, by) = curve["start"], curve["end"]
+        yield 0.0, 1.0, lambda t: (ax + (bx - ax) * t, ay + (by - ay) * t, bx - ax, by - ay)
+    elif kind in ("arcs", "circles"):
+        cx, cy, r = *curve["center"], curve["radius_mm"]
+        first, sweep = 0.0, 2 * math.pi
+        if kind == "arcs":
+            first = math.atan2(curve["start"][1] - cy, curve["start"][0] - cx)
+            sweep = math.radians(curve["sweep_deg"])
+        for n in range(8):
+            yield n / 8, (n + 1) / 8, lambda t: (
+                cx + r * math.cos(first + sweep * t), cy + r * math.sin(first + sweep * t),
+                -r * sweep * math.sin(first + sweep * t), r * sweep * math.cos(first + sweep * t))
+    else:
+        degree, knots, control = curve["degree"], curve["knots"], _homogeneous(curve)
+        slopes = [[degree * (b - a) / (knots[i + degree + 1] - knots[i + 1])
+                   if knots[i + degree + 1] > knots[i + 1] else 0.0 for a, b in zip(control[i], control[i + 1])]
+                  for i in range(len(control) - 1)]
+
+        def on(span):
+            def at(u):
+                x, y, w = _de_boor(degree, knots, control, span, u)
+                dx, dy, dw = _de_boor(degree - 1, knots[1:-1], slopes, span - 1, u)
+                x, y = x / w, y / w
+                return x, y, (dx - dw * x) / w, (dy - dw * y) / w
+            return at
+
+        # A rational span isn't a polynomial: cut it finer.
+        cuts = 8 if curve.get("weights") else 1
+        for span in range(degree, len(knots) - degree - 1):
+            low, step = knots[span], (knots[span + 1] - knots[span]) / cuts
+            if step > 0:
+                for n in range(cuts):
+                    yield low + step * n, low + step * (n + 1), on(span)
+
+
+def _integrals(kind, curve):
+    """Green's theorem along the curve: its share of the area and of both first moments."""
+    total = [0.0, 0.0, 0.0]
+    for low, high, at in _pieces(kind, curve):
+        half = (high - low) / 2
+        for node, weight in _GAUSS:
+            x, y, dx, dy = at(low + half * (1 + node))
+            for i, value in enumerate(((x * dy - y * dx) / 2, x * x * dy / 2, -y * y * dx / 2)):
+                total[i] += half * weight * value
+    return total
+
+
+def _loop_integrals(curves):
+    """Area and first moments of a closed chain given in order, the area taken as positive."""
+    total, end = [0.0, 0.0, 0.0], None
+    for kind, curve in curves:
+        sign = 1
+        if kind != "circles":
+            first, last = _samples(kind, curve)[0], _samples(kind, curve)[-1]
+            if end is not None and not _near(first, end):
+                sign, last = -1, first
+            end = last
+        total = [t + sign * v for t, v in zip(total, _integrals(kind, curve))]
+    return total if total[0] > 0 else [-v for v in total]
+
+
+def outline_regions(sketch, refs):
+    """Each region of the outline sketch: its curves, its exact area in mm2, and its centroid in mm."""
+    known = {curve["id"]: (kind, curve) for kind in _KINDS for curve in sketch.get(kind, [])}
+    regions = []
+    for ref in refs:
+        total, curves = [0.0, 0.0, 0.0], []
+        for loop in ref["loops"]:
+            # A sketch profile beside a text lists its curves in Fusion's order, which chains them.
+            [(ids, _polygon)] = _loops([known[cid] for cid in loop["curves"]], "an outline loop")
+            chain = [known[cid] for cid in ids]
+            sign = 1 if loop["outer"] else -1
+            total = [t + sign * v for t, v in zip(total, _loop_integrals(chain))]
+            curves += chain
+        area = total[0]
+        if not area > 0:
+            raise Unsupported("an outline region has no area")
+        regions.append(dict(curves=curves, area=area, centroid=[total[1] / area, total[2] / area]))
+    return regions
+
+
+def _on_curve(point, kind, curve):
+    """Whether the point is within Fusion's point tolerance, taken generously, of the curve."""
+    tol = 100 * _JOIN
+    if kind == "lines":
+        (ax, ay), (bx, by) = curve["start"], curve["end"]
+        dx, dy = bx - ax, by - ay
+        length2 = dx * dx + dy * dy
+        t = max(0.0, min(1.0, ((point[0] - ax) * dx + (point[1] - ay) * dy) / length2)) if length2 else 0.0
+        return math.dist(point, (ax + t * dx, ay + t * dy)) <= tol
+    if kind in ("arcs", "circles"):
+        center = curve["center"]
+        if abs(math.dist(point, center) - curve["radius_mm"]) > tol:
+            return False
+        if kind == "circles" or _near(point, curve["start"], tol) or _near(point, curve["end"], tol):
+            return True
+        first = math.atan2(curve["start"][1] - center[1], curve["start"][0] - center[0])
+        turn = math.atan2(point[1] - center[1], point[0] - center[0]) - first
+        sweep = math.radians(curve["sweep_deg"])
+        return (turn if sweep > 0 else -turn) % (2 * math.pi) <= abs(sweep)
+    # A spline lies inside the box of its control points.
+    for i in (0, 1):
+        if not min(p[i] for p in curve["points"]) - tol <= point[i] <= max(p[i] for p in curve["points"]) + tol:
+            return False
+    for low, high, at in _pieces(kind, curve):
+        def apart(u):
+            return math.dist(point, at(u)[:2])
+        step = (high - low) / 32
+        best = min((low + step * n for n in range(33)), key=apart)
+        left, right = max(low, best - step), min(high, best + step)
+        for _ in range(60):
+            a, b = left + (right - left) / 3, right - (right - left) / 3
+            left, right = (left, b) if apart(a) < apart(b) else (a, right)
+        if apart(left) <= tol:
+            return True
+    return False
+
+
+def check_text_faces(faces, regions, origin, x, y, normal, name):
+    """One face at the depth for each outline region, with that region's area and centroid, and with
+    every corner and edge of the face on that region's outline.
+
+    `origin`, `x`, and `y` are the sketch's frame in cm. Each region's `at` is its centroid there.
+    """
+    if len(faces) != len(regions):
+        raise Unsupported(f"EmbossFeature {name}: it made {len(faces)} faces at its depth for "
+                          f"{len(regions)} outline regions")
+    left = list(regions)
+    for face in faces:
+        area, center = float(face.area), units.vector3(face.centroid)
+
+        def shift(region):
+            apart = [c - r for c, r in zip(center, region["at"])]
+            along = geometry.dot(apart, normal)
+            return math.hypot(*(a - along * n for a, n in zip(apart, normal)))
+
+        fits = [r for r in left if abs(area - r["area"] / 100) <= 1e-4 * r["area"] / 100 and shift(r) <= 1e-4]
+        if not fits:
+            raise Unsupported(f"EmbossFeature {name}: a face at its depth has the area and place of no "
+                              "outline region")
+        region = min(fits, key=shift)
+        left.remove(region)
+        edges = items(face.edges)
+        if not edges:
+            raise Unsupported(f"EmbossFeature {name}: a face at its depth has no edges to check")
+        for point in [v.geometry for v in items(face.vertices)] + [e.pointOnEdge for e in edges]:
+            delta = [a - b for a, b in zip(units.vector3(point), origin)]
+            flat = [units.cm_to_mm(geometry.dot(delta, axis)) for axis in (x, y)]
+            if not any(_on_curve(flat, kind, curve) for kind, curve in region["curves"]):
+                raise Unsupported(f"EmbossFeature {name}: an edge of a face at its depth leaves the outline")
