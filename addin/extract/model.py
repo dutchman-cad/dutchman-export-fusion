@@ -465,7 +465,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
     ctx.read_only = read_only
     ctx.host_design = host if read_only else None
     try:
-        parameters = [] if is_direct(design) else extract_parameters(design)
+        parameters = [] if is_direct(design) else extract_parameters(design, ctx.warn)
     except Exception as exc:
         parameters = []
         ctx.warn(f"parameters: {exc}; left native")

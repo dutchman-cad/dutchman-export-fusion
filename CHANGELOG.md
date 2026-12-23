@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the user parameters of a design that also has a text parameter; all of them were lost. A parameter that is an area or a mass is left out by name. Its number was off by the difference between Fusion's units and ours.
 - Say in the note when a joint is skipped because it is moved or tilted across its axis. The note only said that the joint doesn't match its parts.
 - Export rigid as-built joints. Fusion gives no position for them, so every one was skipped; they now hold the two parts where they stand.
 - Name the kind of a hem, and the direction of a contour flange, when it can't be exported. The notes said that Fusion didn't give them.
