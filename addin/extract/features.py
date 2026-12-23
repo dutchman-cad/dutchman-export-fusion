@@ -1017,15 +1017,35 @@ def _profile_frame(profile):
     return plane.origin, vector(x), vector(y), vector(n)
 
 
+# Fusion takes two points this close for one, so a boundary this near a flat face lies in it.
+_FUSION_POINT_MM = 1e-5
+
+
+def _edge_accuracy(edge):
+    """How far in mm an edge may lie from the faces it bounds. Fusion states that for an edge that
+    joins its faces less closely than its own accuracy. More than the export's accuracy isn't taken."""
+    try:
+        if getattr(edge, "isTolerant", False) is True:
+            stated = units.cm_to_mm(float(edge.tolerance))
+            if math.isfinite(stated):
+                return min(max(stated, _FUSION_POINT_MM), _ROUND_TOLERANCE_MM)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
+    return _FUSION_POINT_MM
+
+
 def _face_profile(face, tid, frame=None, sketch=None):
     """Snapshot trimmed input loops as exact planar sketch curves."""
     origin, x, y, normal = frame or _profile_frame(face)
     o = units.point3_mm(origin)
     x, y, n = map(units.vector3, (x, y, normal))
+    reach = _FUSION_POINT_MM
     def project(point):
         delta = [a-b for a, b in zip(units.point3_mm(point), o)]
-        if abs(geometry.dot(delta, n)) > 1e-6:
-            raise Unsupported("model face profile boundary leaves its plane")
+        away = abs(geometry.dot(delta, n))
+        if not away <= reach:
+            raise Unsupported(f"model face profile boundary leaves its plane by {away:.2g} mm, "
+                              f"and {reach:.2g} mm is the most that Fusion's accuracy explains")
         return [geometry.dot(delta, axis) for axis in (x, y)]
     sketch = sketch if sketch is not None else dict(kind="sketch", id=tid + "_profile", name="Model face profile",
                   suppressed=False, visible=False,  # Fusion has no sketch here
@@ -1036,6 +1056,7 @@ def _face_profile(face, tid, frame=None, sketch=None):
         curves = []
         for edge in items(loop.edges):
             g = edge.geometry
+            reach = _edge_accuracy(edge)
             kind = type_name(g)
             eid = "e" + str(sum(len(sketch[k]) for k in ("lines", "arcs", "circles")) + 1)
             curves.append(eid)
@@ -1085,7 +1106,7 @@ def _face_profiles(feature, tid, ctx, suppressed):
     for face, other in zip(profiles, frames):
         delta = [a-b for a, b in zip(units.point3_mm(other[0]), units.point3_mm(origin))]
         if (abs(abs(geometry.dot(n, units.vector3(other[3]))) - 1) > 1e-8
-                or abs(geometry.dot(delta, n)) > 1e-6):
+                or abs(geometry.dot(delta, n)) > _FUSION_POINT_MM):
             raise Unsupported("the profile faces are not in one plane")
         sketch, regions = _face_profile(face, tid, frame, sketch)
         refs.extend(regions)

@@ -3389,6 +3389,28 @@ def test_a_model_face_revolve_that_is_not_proven_stays_out(axis, faces, reason):
     assert [row['kind'] for row in model['timeline']] == ['sketch', 'extrude', 'unsupported']
 
 
+@pytest.mark.parametrize('away, edge, kept', [
+    (5e-7, {}, True),                                      # within the distance Fusion takes for none
+    (2e-6, {}, False),
+    (2e-6, dict(isTolerant=False, tolerance=1e-4), False),
+    (2e-5, dict(isTolerant=True, tolerance=3e-5), True),   # the edge states how loosely it fits
+    (4e-5, dict(isTolerant=True, tolerance=3e-5), False),
+    (2e-4, dict(isTolerant=True, tolerance=1e-3), False),  # more than the export's own accuracy
+])
+def test_a_model_face_boundary_lies_in_its_plane_as_closely_as_fusion_states(away, edge, kept):
+    face = flat_face_at(1, [(0, 0), (4, 0), (4, 3)])
+    first = face.loops[0].edges[0]
+    vars(first).update(edge)
+    first.geometry.startPoint = pt(1 + away, 0, 0)
+    feature = obj('ExtrudeFeature', profile=face, operation=0,
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(.5)))
+    design, _ = box_design([fakes.timeline_object(feature, 'Face extrusion')])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == ('extrude' if kept else 'unsupported')
+    if not kept:
+        assert f"leaves its plane by {away * 10:.2g} mm" in entry['reason']
+
+
 def test_nonplanar_model_face_extrude_refuses():
     feature = obj('ExtrudeFeature', profile=obj('BRepFace', geometry=obj('Cylinder')))
     design, _ = box_design([fakes.timeline_object(feature, 'Face extrusion')])
