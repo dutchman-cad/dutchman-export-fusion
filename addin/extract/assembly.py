@@ -148,7 +148,11 @@ def extract_assembly(app, design, later=None):
     owned = {}
     given = {}  # id of a face offset's timeline entry -> the other component whose part gets the step
 
-    def collect(entries, owner_root, owned, notes, warnings, refusals, given=None):
+    # Rigid groups: (document key, name, label, the group, whether it is suppressed). Whether one is
+    # exported is known only once every part's place is, so what is said about it waits until then.
+    groups = []
+
+    def collect(entries, owner_root, owned, notes, warnings, refusals, given=None, groups=groups):
         for entry in entries:
             if getattr(entry, 'isGroup', False):
                 notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
@@ -170,6 +174,13 @@ def extract_assembly(app, design, later=None):
                         continue
                 if kind == 'Snapshot':
                     notes.append(f"Info: {entry.name}: captured position skipped; occurrence positions are read from the occurrences")
+                    continue
+                if kind == 'RigidGroup':
+                    if getattr(entry, 'isRolledBack', False):  # in a linked design, past its own marker
+                        notes.append(f"Info: {owner_root.name}/{entry.name}: rolled back past the timeline marker; skipped")
+                        continue
+                    groups.append((component_key(owner_root)[0], str(entry.name), f"{owner_root.name}/{entry.name}",
+                                   entity, bool(getattr(entry, 'isSuppressed', False))))
                     continue
                 if kind in NOT_CARRIED_OVER:
                     # Said for the assembly, not in the part: a canvas or decal names no owner, and
@@ -561,6 +572,10 @@ def extract_assembly(app, design, later=None):
             return
         inspected.add(key)
         from .joints import extract_joint, side_path
+        if key in unreadable or is_direct(getattr(component, 'parentDesign', design)):
+            # No timeline names its groups then.
+            for group in listing(component, 'rigidGroups'):
+                groups.append((key[0], str(group.name), f"{component.name}/{group.name}", group, False))
         for collection in ('joints', 'asBuiltJoints'):
             for joint in listing(component, collection):
                 try:
@@ -913,8 +928,116 @@ def extract_assembly(app, design, later=None):
                 joints.append(dict(here, name=name))
                 notes.extend(f"Info: {name}: {text}" for text in left_out)
 
+    def below_owner(owner, occurrence):
+        """The names of a group's member, from the component that owns the group down to it, or None."""
+        names, inside = [], None
+        while occurrence is not None:
+            component = getattr(occurrence, 'component', None)
+            # Fusion can name the member through a placement of the owner. What is above that
+            # placement tells only where the group was looked at.
+            if inside is None and names and component is not None and component_key(component) == owner:
+                inside = tuple(names)
+            names.insert(0, str(occurrence.name))
+            occurrence = getattr(occurrence, 'assemblyContext', None)
+        return (tuple(names) or None) if inside is None else inside
+
+    def is_out(path):
+        """Whether a part isn't exported because it, or something above it, is suppressed."""
+        return any(placed[path[:depth]][1] == 'suppressed placement' for depth in range(1, len(path) + 1))
+
+    def held_parts(members):
+        """The names of the placed parts that a group with these member paths holds, in its order, and
+        a reason for each member that can't be told."""
+        parts, untold, named = {}, [], set(members)
+        for path in members:
+            try:
+                if path is None:
+                    raise ValueError('Fusion names no part for it')
+                part = standing(path)
+                if path in listed and listed[path] is None:
+                    raise ValueError(f"Fusion doesn't list where the part stands: {'/'.join(path)}")
+                # A subassembly is only the place its parts are in, and SolidCraft gets the parts. What
+                # the group holds is known only when it names them too.
+                if any(inner not in named and not is_out(inner) for inner in parts_inside.get(path, ())):
+                    raise ValueError(f"the group doesn't name every part inside it: {'/'.join(path)}")
+            except ValueError as exc:
+                untold.append(str(exc))
+                continue
+            if part is not None:
+                parts.setdefault(part, path)
+        return parts, untold
+
+    def place_groups():
+        """Each rigid group as rigid as-built joints from one of its parts to each other one."""
+        from .joints import standing_frame
+        used = {row['name'] for row in joints}
+        rigid = {frozenset((row['a']['occurrence'], row['b']['occurrence']))
+                 for row in joints if row['type'] == 'rigid'}
+
+        def hold(path, name, members):
+            """Hold the group in one placement of its component. Returns why it can't be, or None."""
+            parts, untold = held_parts([member and path + member for member in members])
+            if untold:
+                return f"{len(untold)} of its {len(members)} members can't be told: {untold[0]}"
+            if len(parts) < 2:
+                return f'it names {len(parts)} placed part{"" if len(parts) == 1 else "s"}, and holding takes two'
+            # SolidCraft holds side `a` still, so a grounded part is on that side.
+            first = next((part for part, where in parts.items() if where[:1] in grounded), next(iter(parts)))
+            frame = standing_frame(stands[parts[first]][0], SimpleNamespace(name=first))
+            base, made = '/'.join(path + (name,)), 0
+            for part in parts:
+                pair = frozenset((first, part))
+                if part == first or pair in rigid:
+                    continue
+                rigid.add(pair)
+                label, number = base, 1
+                while label in used:
+                    number += 1
+                    label = f'{base} ({number})'
+                used.add(label)
+                joints.append(dict(name=label, type='rigid', as_built=True, a=dict(frame),
+                                   b=dict(frame, occurrence=part)))
+                made += 1
+            notes.append(f'Info: {base}: the rigid group holds {len(parts)} parts; rigid joints written for it: {made}')
+            return None
+
+        for _, name, label, group, suppressed in groups:
+            refused = []  # (occurrence names of the placement, why)
+            try:
+                suppressed = suppressed or bool(getattr(group, 'isSuppressed', False))
+                if not suppressed:
+                    owner = component_key(group.parentComponent)
+                    members = list(dict.fromkeys(below_owner(owner, member) for member in items(group.occurrences)))
+                    if not members:
+                        raise ValueError('Fusion names none of its members')
+                    places = [()] if owner == component_key(root) else [
+                        path for key, path, _ in placements if key == owner]
+                    if not places:
+                        raise ValueError('its component stands nowhere in this design')
+                    for path in places:
+                        why = hold(path, name, members)
+                        if why:
+                            refused.append((path, why))
+            except Exception as exc:
+                refused.append(((), str(exc) if isinstance(exc, ValueError)
+                                else f'its members could not be read: {exc}'))
+            if suppressed:
+                notes.append(no_shape_notes('RigidGroup', label, True)[0])
+            for path, why in refused:
+                info, lost = no_shape_notes('RigidGroup', label, False,
+                                            f"in {'/'.join(path)}: {why}" if path else why)
+                if info not in notes:
+                    notes.append(info)
+                warnings.append(lost)
+
     occurrences = contents(root, set())
+    grounded = {(row['name'],) for row in occurrences if row['grounded']}
+    parts_inside = {}  # occurrence names from the top -> those of every part below it
+    for inner, (own_part, _) in placed.items():
+        for depth in range(1, len(inner)) if own_part else ():
+            parts_inside.setdefault(inner[:depth], []).append(inner)
     place_joints()
+    place_groups()
 
     marker = timeline.markerPosition
     shared = share_steps(design, timeline, entries, owned, given,
@@ -956,11 +1079,20 @@ def extract_assembly(app, design, later=None):
     def reader(source):
         tl = timeline_of(source)
         marker = tl.markerPosition
-        linked_owned, linked_given, said = {}, {}, ([], [], [])
+        linked_owned, linked_given, said, linked_groups = {}, {}, ([], [], []), []
         entries_read = [tl.item(i) for i in range(marker)]
         for entry in entries_read:
             refuse_collapsed(entry)
-        collect(entries_read, source.rootComponent, linked_owned, *said, linked_given)
+        collect(entries_read, source.rootComponent, linked_owned, *said, linked_given, linked_groups)
+        # The assembly has dealt with the groups it saw; only one it could not see is news.
+        known = {(document, name) for document, name, *_ in groups}
+        for document, name, label, group, suppressed in linked_groups:
+            if (document, name) not in known:
+                info, lost = no_shape_notes('RigidGroup', label, suppressed,
+                                            'it could be read only in its own design')
+                said[0].append(info)
+                if lost:
+                    said[1].append(lost)
         linked_shared = share_steps(source, tl, entries_read, linked_owned, linked_given,
                                     lambda item, before: _roll(tl, item, before, marker), said[1].append)
 
