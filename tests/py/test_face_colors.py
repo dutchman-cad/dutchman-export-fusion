@@ -174,3 +174,51 @@ def test_listed_faces_take_the_opacity_that_a_placement_gives_the_body():
     row = extract_design(fakes.fake_app(), design)["bodies"][0]
     assert row["opacity"] == 0.5
     assert row["face_colors"] == [{"color": [200, 0, 0], "opacity": 0.5, "points_mm": [[0.0, 0.0, 0.0]]}]
+
+
+def over_a_painted_component(faces):
+    """The body row of a box of steel in a red component, with these faces."""
+    design, _ = box_design()
+    component = design.allComponents[0]
+    component.appearance = RED
+    body = component.bRepBodies[0]
+    body.material, body.appearance, body.faces = NS(appearance=DARK), DARK, faces
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model["bodies"][0]
+
+
+@pytest.mark.parametrize("source", [FACE, OVERRIDE])
+def test_one_look_on_every_face_is_the_color_of_the_body(source):
+    # The faces show the look of the material again, which covers the paint of the component.
+    row = over_a_painted_component([face(DARK, source) for _ in range(6)])
+    assert row["color"] == [40, 40, 40] and "face_colors" not in row
+
+
+def test_a_see_through_look_on_every_face_makes_the_body_see_through():
+    row = over_a_painted_component([face(GLASS, OVERRIDE) for _ in range(6)])
+    assert row["color"] == [10, 20, 30] and row["opacity"] == 0.3 and "face_colors" not in row
+
+
+def test_the_look_the_body_has_anyway_on_every_face_changes_nothing():
+    faces = [face(DARK, OVERRIDE) for _ in range(6)]
+    assert exported(faces) == exported([face() for _ in range(6)])
+
+
+@pytest.mark.parametrize("painted_faces, color, listed", [
+    (9, [250, 250, 250], [40, 40, 40]),  # nearly all: the body gets their color
+    (5, [40, 40, 40], [250, 250, 250]),  # fewer: the body keeps its own
+])
+def test_all_faces_but_one_share_a_look(painted_faces, color, listed):
+    row, notes = painted(*[face(WHITE, OVERRIDE) for _ in range(painted_faces)], face())
+    assert row["color"] == color and notes == []
+    [entry] = row["face_colors"]
+    assert entry["color"] == listed
+    assert len(entry["points_mm"]) == (1 if color == [250, 250, 250] else painted_faces)
+
+
+def test_all_faces_but_one_in_the_look_of_the_material_are_listed():
+    row = over_a_painted_component([face(DARK, OVERRIDE) for _ in range(9)] + [face(RED, BODY)])
+    assert row["color"] == [200, 0, 0]
+    [entry] = row["face_colors"]
+    assert entry["color"] == [40, 40, 40] and len(entry["points_mm"]) == 9

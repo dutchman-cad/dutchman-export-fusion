@@ -249,6 +249,27 @@ def _shown_opacity(view, look, component, opacities):
     return 1.0 if value > 0.999 else round(max(value, MIN_OPACITY), 3)
 
 
+def _display_view(body, views, component):
+    """The placement to read the opacity of the whole body from, which holds for its faces too.
+    Placements that differ in it can't all be followed, so then it is the body itself."""
+    display = {_display_opacity(view, component) for view, _ in views}
+    return views[0][0] if len(display) == 1 else body
+
+
+def _look_of_every_face(body):
+    """The appearance that is set on every face of the body, when it is one and the same, else
+    None. Fusion shows the whole body in it, whatever the body has underneath."""
+    first = None
+    for face in _as_placed(_get(body, "faces")):
+        if _get(face, "appearanceSourceType") not in _SET_ON_FACE:
+            return None
+        look = _get(face, "appearance")
+        if look is None or (first is not None and _look_name(look) != _look_name(first)):
+            return None
+        first = look
+    return first
+
+
 def _face_point(face):
     """A point in mm that the face's own evaluator puts on the face, else None."""
     try:
@@ -288,10 +309,7 @@ def face_looks(body, component, color, opacity, opacities, colors, placements=No
     stated = (None if color is None else tuple(color)), opacity
     plain = _look_name(_get(body, "appearance"))
     views = _placed(body, component, placements)
-    # A placement can set the opacity of the whole body, which holds for its faces too. Placements
-    # that differ in it can't all be followed, as for the body.
-    display = {_display_opacity(view, component) for view, _ in views}
-    seen = views[0][0] if len(display) == 1 else body
+    seen = _display_view(body, views, component)
     alike = 0
     for face in own:
         look = _get(face, "appearance")
@@ -348,6 +366,12 @@ def body_look(body, component, opacities, colors, placements=None):
         look = faces[0] if faces[0] is not None else _get(view, "appearance")
         opacity = _shown_opacity(view, look, component, opacities)
         return opacity, _shown_color(body, view, occurrence, component, faces, colors)
+
+    every = _look_of_every_face(body)
+    if every is not None:
+        # An appearance on a face wins over those of the placements, so they all look alike.
+        seen = _display_view(body, _placed(body, component, placements), component)
+        return _shown_opacity(seen, every, component, opacities), _appearance_color(every, colors), False
 
     views = [shown(view, occurrence) for view, occurrence in _placed(body, component, placements)]
     alike = {opacity for opacity, _ in views}
