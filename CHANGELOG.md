@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the order of the picks in a fillet with a convex and a concave edge on a flat wall too low for both rounds. Fusion leaves the round picked first in its place, and SolidCraft always the convex one, so the shape could come out slightly different. Such a fillet is now exported as one step after the other. It's refused with the reason when one of the two edges meets another edge of the step in a corner, or when the first round uses up the whole wall.
 - Read the bodies before a fillet or chamfer on smooth edges from before that step. A stored start shape could already hold the step.
 - Name the parts and joints that an export left in another place when it also stopped with an error. They were only named when the export went through.
 - Store a body where a Move step of another component, or of the whole design, moved it to. The step was left out with a note that it does nothing, and the body arrived in its old place.
