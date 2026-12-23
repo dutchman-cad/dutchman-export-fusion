@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Read the bodies before a fillet or chamfer on smooth edges from before that step. A stored start shape could already hold the step.
 - Name the parts and joints that an export left in another place when it also stopped with an error. They were only named when the export went through.
 - Store a body where a Move step of another component, or of the whole design, moved it to. The step was left out with a note that it does nothing, and the body arrived in its old place.
 - Write the cosmetic thread of a tapped hole into the design, with its class and hand, for ISO metric and Unified threads. It was left out without a note. A thread SolidCraft doesn't take is left out with one.
