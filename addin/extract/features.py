@@ -1408,11 +1408,49 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
         selection = "features"
     else:
         raise Unsupported("mirror requires all bodies or all features")
-    return {"id": tid, "name": name, "kind": "mirror", "suppressed": suppressed,
-            selection: (_seed_names(entities, ctx) if selection == "features"
-                        else [str(e.name) for e in entities]),
-            "plane": {"origin": units.point3_mm(plane.origin),
-                      "normal": geometry.normalize(units.vector3(plane.normal))}}
+    entry = {"id": tid, "name": name, "kind": "mirror", "suppressed": suppressed,
+             selection: (_seed_names(entities, ctx) if selection == "features"
+                         else [str(e.name) for e in entities]),
+             "plane": {"origin": units.point3_mm(plane.origin),
+                       "normal": geometry.normalize(units.vector3(plane.normal))}}
+    if selection == "bodies":
+        # The timeline reader takes this out again and settles whether the copies were joined.
+        entry["_mirrored"] = _part_body_names(feature, entry["bodies"])
+    return entry
+
+
+def _part_body_names(feature, sources):
+    """The names of all bodies of the feature's component, or None when they can't be read or
+    don't hold the source bodies."""
+    try:
+        names = [str(b.name) for b in items(feature.parentComponent.bRepBodies)]
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+    return names if all(source in names for source in sources) else None
+
+
+def settle_mirror(feature, entry, before, read_only):
+    """Say whether each mirrored body was joined to its source. `feature` is read with the marker
+    just after it, and `before` holds the body names from just before. A linked design's timeline
+    isn't rolled, so there only the feature's own setting can say."""
+    flag = getattr(feature, "isCombine", None)
+    flag = flag if isinstance(flag, bool) else None
+    after = None if read_only or before is None else _part_body_names(feature, entry["bodies"])
+    if after is None:
+        combine = flag
+    else:
+        added = len(after) - len(before)
+        if added == len(entry["bodies"]):
+            combine = False  # also copies that were to be joined but don't touch their sources
+        elif added == 0 and flag is not False:
+            combine = True
+        else:
+            raise Unsupported(f"the mirror added {added} bodies for {len(entry['bodies'])} mirrored, "
+                              "so which copies it joined isn't known")
+    if combine is None:
+        raise Unsupported("it can't be read whether the mirrored copies are joined to their bodies")
+    if combine:
+        entry["combine"] = True
 
 
 def extract_move(feature, tid, name, suppressed, ctx):

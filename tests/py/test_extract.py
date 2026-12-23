@@ -481,13 +481,60 @@ def test_start_offset():
 @pytest.mark.parametrize('entity_kind,selection', [('ExtrudeFeature', 'features'), ('BRepBody', 'bodies')])
 def test_planar_feature_mirror_and_split(entity_kind, selection):
     plane = NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))
-    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj(entity_kind, name='Extrude1')])
+    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj(entity_kind, name='Extrude1')],
+                 isCombine=False)
     split = obj('SplitBodyFeature', splittingTool=plane, splitBody=NS(name='Body1'))
     design, _ = box_design([fakes.timeline_object(mirror, 'Mirror'), fakes.timeline_object(split, 'Split')])
     entries = extract_design(fakes.fake_app(), design)['timeline']
     assert entries[-2][selection] == ['Extrude1']
     assert entries[-1]['kind'] == 'split'
     validate(extract_design(fakes.fake_app(), design))
+
+
+def _mirrored_body(added=0, flag=None, sources=("Body1",), read_only_component=True):
+    """A body mirror whose component holds `added` more bodies once the marker is past it."""
+    class Component:
+        @property
+        def bRepBodies(self):
+            past = design.timeline.markerPosition > 2
+            return [NS(name=n) for n in (*sources, *(f"copy{i}" for i in range(added if past else 0)))]
+
+    plane = NS(geometry=NS(origin=pt(4, 0, 0), normal=pt(1, 0, 0)))
+    mirror = obj('MirrorFeature', mirrorPlane=plane, inputEntities=[obj('BRepBody', name=n) for n in sources])
+    if read_only_component:
+        mirror.parentComponent = Component()
+    if flag is not None:
+        mirror.isCombine = flag
+    design, _ = box_design([fakes.timeline_object(mirror, 'Mirror1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model
+
+
+@pytest.mark.parametrize('added,flag,combine', [(0, None, True), (0, True, True), (1, False, None),
+                                                (1, None, None), (1, True, None)])
+def test_body_mirror_says_whether_the_copy_was_joined(added, flag, combine):
+    step = _mirrored_body(added, flag)['timeline'][-1]
+    assert step['kind'] == 'mirror'
+    assert step['bodies'] == ['Body1']
+    assert step.get('combine') == combine
+    assert '_mirrored' not in step
+
+
+@pytest.mark.parametrize('flag,combine', [(True, True), (False, None)])
+def test_body_mirror_without_readable_bodies_takes_the_feature_setting(flag, combine):
+    assert _mirrored_body(flag=flag, read_only_component=False)['timeline'][-1].get('combine') == combine
+
+
+@pytest.mark.parametrize('kwargs,reason', [
+    (dict(read_only_component=False), "can't be read whether the mirrored copies are joined"),
+    (dict(added=1, sources=("Body1", "Body2")), 'added 1 bodies for 2 mirrored'),
+    (dict(added=0, flag=False), 'added 0 bodies for 1 mirrored'),
+])
+def test_body_mirror_with_an_unproven_join_is_refused(kwargs, reason):
+    model = _mirrored_body(**kwargs)
+    assert any(reason in warning for warning in model['warnings']), model['warnings']
+    assert not any(step['kind'] == 'mirror' for step in model['timeline'])
 
 
 def test_new_body_name_is_read_after_the_feature():
