@@ -1686,7 +1686,7 @@ def test_loft_sections_and_named_guide_refusal():
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
-def test_loft_reads_a_rail_from_its_entity():
+def test_loft_reads_rails_from_their_entities():
     from extract.common import Context
     from extract.features import extract_loft
     rail = [fakes.sketch_line((0, 0), (1, 0), 'rail')]
@@ -1695,12 +1695,25 @@ def test_loft_reads_a_rail_from_its_entity():
     rail[0].parentSketch = NS(entityToken='guide')
     free = obj('LoftFreeEndCondition')
     feature = obj('LoftFeature', loftSections=[NS(entity=NS(), endCondition=free)] * 2,
-                  centerLineOrRails=NS(count=1, isCenterLine=False, item=lambda i: NS(entity=rail[0])),
+                  centerLineOrRails=NS(count=2, isCenterLine=False, item=lambda i: NS(entity=rail[0])),
                   isClosed=False, isSolid=True, operation=3)
     from unittest.mock import patch
     with patch('extract.features._profile_refs', return_value=('section', [])):
         entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
-    assert entry['rails'] == [{'sketch': 'g', 'curves': ['l9']}]
+    assert entry['rails'] == [{'sketch': 'g', 'curves': ['l9']}] * 2
+
+
+def test_a_loft_with_one_guide_rail_is_refused_by_name():
+    from extract.common import Context
+    from extract.features import extract_loft, Unsupported
+    rail = fakes.sketch_line((0, 0), (1, 0), 'rail')
+    ctx = Context()
+    ctx.sketch_ids['guide'], ctx.entity_ids['rail'] = 'g', 'l9'
+    rail.parentSketch = NS(entityToken='guide')
+    feature = obj('LoftFeature', loftSections=[], isClosed=False, isSolid=True, operation=3,
+                  centerLineOrRails=NS(count=1, isCenterLine=False, item=lambda i: NS(entity=rail)))
+    with pytest.raises(Unsupported, match='one guide rail'):
+        extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
 @pytest.mark.parametrize('position', [0, 1])

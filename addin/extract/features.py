@@ -4017,6 +4017,10 @@ def extract_loft(feature, tid, name, suppressed, ctx):
         center = bool(_required(guides, 'isCenterLine'))
         if center and len(chains) != 1:
             raise Unsupported('LoftFeature centerline: expected one chain')
+        if not center and len(chains) == 1:
+            # SolidCraft sizes the whole section by the rail, on the far side too. Fusion doesn't.
+            raise Unsupported('LoftFeature with one guide rail: SolidCraft grows every side of the sections '
+                              'with the rail, so it gives another shape than Fusion')
         options['centerline' if center else 'rails'] = chains[0] if center else chains
     if int(feature.operation) == 4:
         raise Unsupported(name + ': LoftFeature new component ownership')
