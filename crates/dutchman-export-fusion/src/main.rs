@@ -722,7 +722,7 @@ mod tests {
         let path = folder.path().join("model.json");
         std::fs::write(&path, model.to_string()).unwrap();
         let output = folder.path().join("s.json");
-        let (outcome, _) = run_complete(&path, &output, Some(&cli), BTreeMap::new()).unwrap();
+        let (outcome, _) = run_complete(&path, &output, Some(&cli), BTreeMap::new(), None).unwrap();
         assert!(outcome == Outcome::Matches);
         let names = read_json(&output).unwrap()["commands"]
             .as_array()
