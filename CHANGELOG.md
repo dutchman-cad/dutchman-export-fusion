@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Refuse a thickened surface with rounded corners where its faces meet, by name. It came over with sharp corners.
 - Refuse a chamfer with a mitered or blended corner where its edges meet, by name. It came over with the default corner.
 - Refuse a fillet with a tangency weight other than 1, by name. It came over as a plain round of the same radius.
 - Say that a fillet couldn't be read when Fusion doesn't give the direction of a face beside its edge. The note spoke of a face offset.

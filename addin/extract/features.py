@@ -3074,6 +3074,10 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
         raise Unsupported("ThickenFeature tangent face chain: resolved inputFaces required")
     if int(feature.operation) == 4:
         raise Unsupported("ThickenFeature new component placement")
+    if int(getattr(feature, "thickenType", 0) or 0) != 0 and any(
+            type_name(entity) == "BRepBody" and len(items(getattr(entity, "faces", None))) != 1 for entity in inputs):
+        raise Unsupported("ThickenFeature with rounded corners: only sharp corners can be exported "
+                          "where faces of the surface meet")
     return {"id": tid, "name": name, "kind": "thicken", "suppressed": suppressed,
             "surface_bodies": bodies, "source_faces": source_faces, "thickness_mm": units.cm_to_mm(thickness),
             "symmetric": bool(feature.isSymmetric), "operation": _operation(feature, ctx, name),
