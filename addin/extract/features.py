@@ -1049,6 +1049,49 @@ def _face_profile(face, tid, frame=None, sketch=None):
     return sketch, [{"loops": loops}]
 
 
+def _face_profiles(profiles, tid):
+    """(a sketch with the outlines of the flat model faces a step takes as its profile, its regions)."""
+    if any(type_name(p) != "BRepFace" for p in profiles):
+        raise Unsupported("model face profile mixes faces and sketch profiles")
+    # All regions use the first face's frame, including oppositely oriented faces.
+    frames = [_profile_frame(p) for p in profiles]
+    frame = frames[0]
+    origin, _x, _y, normal = frame
+    n = units.vector3(normal)
+    sketch, refs = None, []
+    for face, other in zip(profiles, frames):
+        delta = [a-b for a, b in zip(units.point3_mm(other[0]), units.point3_mm(origin))]
+        if (abs(abs(geometry.dot(n, units.vector3(other[3]))) - 1) > 1e-8
+                or abs(geometry.dot(delta, n)) > 1e-6):
+            raise Unsupported("the profile faces are not in one plane")
+        sketch, regions = _face_profile(face, tid, frame, sketch)
+        refs.extend(regions)
+    # Adjacent regions share sketch entities, as evaluated sketch profiles do.
+    aliases = {}
+    for kind in ("lines", "arcs", "circles"):
+        canonical = []
+        def signature(curve):
+            return {k: v for k, v in curve.items() if k != "id"}
+        for curve in sketch[kind]:
+            shape = signature(curve)
+            reverse = dict(shape)
+            if kind != "circles":
+                reverse["start"], reverse["end"] = shape["end"], shape["start"]
+            if kind == "arcs":
+                reverse["sweep_deg"] = -shape["sweep_deg"]
+            same = next((old for old in canonical
+                         if signature(old) in (shape, reverse)), None)
+            if same is None:
+                canonical.append(curve)
+            else:
+                aliases[curve["id"]] = same["id"]
+        sketch[kind] = canonical
+    for region in refs:
+        for loop in region["loops"]:
+            loop["curves"] = [aliases.get(c, c) for c in loop["curves"]]
+    return sketch, refs
+
+
 def _check_borrowed(feature, profiles, home):
     """Refuse what can't be moved into another component with an extrude that stands elsewhere."""
     from . import surfaces
@@ -1130,44 +1173,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         sketch_id, refs, open_curves, stand_in = surfaces.open_profile(feature, ctx)
         profiles = [stand_in]
     elif any(type_name(p) == "BRepFace" for p in profiles):
-        if any(type_name(p) != "BRepFace" for p in profiles):
-            raise Unsupported("model face profile mixes faces and sketch profiles")
-        # All regions use the first face's frame, including oppositely oriented faces.
-        frames = [_profile_frame(p) for p in profiles]
-        frame = frames[0]
-        origin, _x, _y, normal = frame
-        n = units.vector3(normal)
-        refs = []
-        for face, other in zip(profiles, frames):
-            delta = [a-b for a, b in zip(units.point3_mm(other[0]), units.point3_mm(origin))]
-            if (abs(abs(geometry.dot(n, units.vector3(other[3]))) - 1) > 1e-8
-                    or abs(geometry.dot(delta, n)) > 1e-6):
-                raise Unsupported("the profile faces are not in one plane")
-            face_sketch, regions = _face_profile(face, tid, frame, face_sketch)
-            refs.extend(regions)
-        # Adjacent regions share sketch entities, as evaluated sketch profiles do.
-        aliases = {}
-        for kind in ("lines", "arcs", "circles"):
-            canonical = []
-            def signature(curve):
-                return {k: v for k, v in curve.items() if k != "id"}
-            for curve in face_sketch[kind]:
-                shape = signature(curve)
-                reverse = dict(shape)
-                if kind != "circles":
-                    reverse["start"], reverse["end"] = shape["end"], shape["start"]
-                if kind == "arcs":
-                    reverse["sweep_deg"] = -shape["sweep_deg"]
-                same = next((old for old in canonical
-                             if signature(old) in (shape, reverse)), None)
-                if same is None:
-                    canonical.append(curve)
-                else:
-                    aliases[curve["id"]] = same["id"]
-            face_sketch[kind] = canonical
-        for region in refs:
-            for loop in region["loops"]:
-                loop["curves"] = [aliases.get(c, c) for c in loop["curves"]]
+        face_sketch, refs = _face_profiles(profiles, tid)
         sketch_id = face_sketch["id"]
         ctx.warn("Extrude profile captured from a model face")
     elif any(type_name(p) == "SketchText" for p in profiles):
@@ -1418,7 +1424,18 @@ def extract_revolve(feature, tid, name, suppressed, ctx):
         entry = _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, [])
         entry.pop("profiles")
         return surfaces.revolve_entry({**entry, "curves": ids}, curves, native(feature.axis), ctx)
-    return _revolve_entry(feature, tid, name, suppressed, ctx, *_profile_refs(feature.profile, ctx))
+    profiles = items(feature.profile)
+    if not any(type_name(p) == "BRepFace" for p in profiles):
+        return _revolve_entry(feature, tid, name, suppressed, ctx, *_profile_refs(profiles, ctx))
+    sketch, refs = _face_profiles(profiles, tid)
+    ctx.sketch_entries[sketch["id"]] = sketch  # the axis is checked against it, and drawn in it
+    try:
+        entry = _revolve_entry(feature, tid, name, suppressed, ctx, sketch["id"], refs)
+    except Exception:
+        del ctx.sketch_entries[sketch["id"]]  # a refused step leaves no sketch
+        raise
+    ctx.warn("Revolve profile captured from a model face")
+    return {**entry, "_path_sketches": [sketch]}
 
 
 def _axis_line(line):
@@ -1439,11 +1456,15 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
     axis_model = None
     moved = _moved_by(sketch_id, ctx)
     # A sketch line of another component has no row in this part: it is drawn in the profile's
-    # sketch from where it stands, like a model edge.
+    # sketch from where it stands, like a model edge. So is every line beside the outline of a face,
+    # which has a sketch of its own.
+    from_face = any(type_name(p) == "BRepFace" for p in items(feature.profile))
     elsewhere = None
-    if not moved and type_name(axis) == "SketchLine" and ctx.resolve(ctx.entity_ids, axis) is None:
+    if not moved and type_name(axis) == "SketchLine" and (
+            from_face or ctx.resolve(ctx.entity_ids, axis) is None):
         elsewhere = _reference(feature.axis, feature, ctx, "revolve axis", suppressed)
-    if type_name(axis) == "SketchLine" and elsewhere is None:
+    drawn = type_name(axis) == "SketchLine" and (from_face or elsewhere is not None)
+    if type_name(axis) == "SketchLine" and not drawn:
         if moved and ctx.resolve(ctx.sketch_ids, getattr(axis, "parentSketch", None)) != sketch_id:
             owner = getattr(_owner_component(axis), "name", "unnamed")
             raise Unsupported(f"the revolve axis is a line of another sketch, in component {owner}, and the "
@@ -1457,7 +1478,7 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
         axis_model = {"type": "sketch_line", "entity": axis_id}
     else:
         # A sketch line's worldGeometry is in the space of its sketch's component.
-        line = _axis_line(axis.worldGeometry if elsewhere is not None else getattr(axis, "geometry", None))
+        line = _axis_line(getattr(axis, "worldGeometry", None) if drawn else getattr(axis, "geometry", None))
         if line is None:
             raise Unsupported("revolve axis is not an evaluated linear axis or edge")
         point, direction = units.point3_mm(line[0]), geometry.normalize(units.vector3(line[1]))

@@ -3310,6 +3310,85 @@ def test_model_face_extrude_captures_outer_and_inner_input_loops():
     validate(model)
 
 
+def flat_face_at(x, corners, **more):
+    """A flat face square to X, with straight edges through the (y, z) corners."""
+    ends = [pt(x, *corner) for corner in corners]
+    edges = [obj('BRepEdge', geometry=obj('Line3D', startPoint=a, endPoint=b))
+             for a, b in zip(ends, ends[1:] + ends[:1])]
+    return obj('BRepFace', geometry=obj('Plane', origin=pt(x, 0, 0), normal=pt(1, 0, 0)),
+               loops=[obj('BRepLoop', isOuter=True, edges=edges)], **more)
+
+
+def face_revolve(axis, *faces, **more):
+    faces = faces or (flat_face_at(1, [(1, 0), (2, 0), (2, 3), (1, 3)]),)
+    feature = obj('RevolveFeature', profile=list(faces) if len(faces) > 1 else faces[0], operation=0, axis=axis,
+                  **{'extentDefinition': obj('AngleExtentDefinition', angle=fakes.param(math.pi / 2)), **more})
+    design, _ = box_design([fakes.timeline_object(feature, 'Face revolve')])
+    return extract_design(fakes.fake_app(), design)
+
+
+def world_line(start, end):
+    return obj('SketchLine', worldGeometry=obj('Line3D', startPoint=pt(*start), endPoint=pt(*end)))
+
+
+@pytest.mark.parametrize('axis', [
+    obj('BRepEdge', geometry=obj('Line3D', startPoint=pt(1, 0, 0), endPoint=pt(1, 0, 5))),
+    obj('ConstructionAxis', geometry=obj('InfiniteLine3D', origin=pt(1, 0, 0), direction=pt(0, 0, 1))),
+    world_line((1, 0, 0), (1, 0, 5)),
+])
+def test_a_model_face_revolves_about_an_axis_in_its_plane(axis):
+    model = face_revolve(axis)
+    sketch, entry = model['timeline'][-2:]
+    assert (sketch['kind'], entry['kind']) == ('sketch', 'revolve')
+    assert entry['sketch'] == sketch['id'] and entry['operation'] == 'join'
+    assert entry['angle_deg'] == pytest.approx(90)
+    assert entry['profiles'] == [{'loops': [{'outer': True, 'curves': ['e1', 'e2', 'e3', 'e4']}]}]
+    assert '_path_sketches' not in entry
+    # The axis is a construction line of the outline's sketch, wherever Fusion's own line is.
+    line = next(row for row in sketch['lines'] if row['id'] == entry['axis']['entity'])
+    assert line['construction'] and entry['axis']['direction'] == [0, 0, 1]
+    plane = sketch['plane']
+    ends = [[o + a * x + b * y for o, x, y in zip(plane['origin'], plane['x_dir'], plane['y_dir'])]
+            for a, b in (line['start'], line['end'])]
+    assert ends[0] == pytest.approx([10, 0, 0]) and ends[1] == pytest.approx([10, 0, 1])
+    assert any('Revolve profile captured from a model face' in w for w in model['warnings'])
+    validate(model)
+
+
+def test_adjacent_model_faces_revolve_as_regions_of_one_sketch():
+    axis = obj('ConstructionAxis', geometry=obj('InfiniteLine3D', origin=pt(1, 0, 0), direction=pt(0, 0, 1)))
+    model = face_revolve(axis, flat_face_at(1, [(1, 0), (2, 0), (2, 3), (1, 3)]),
+                         flat_face_at(1, [(2, 0), (4, 0), (4, 3), (2, 3)]))
+    sketch, entry = model['timeline'][-2:]
+    first, second = (region['loops'][0]['curves'] for region in entry['profiles'])
+    assert len(set(first) & set(second)) == 1
+    assert len([row for row in sketch['lines'] if not row['construction']]) == 7
+    validate(model)
+
+
+def test_a_model_face_revolves_up_to_a_vertex():
+    to = obj('BRepVertex', geometry=pt(3, 2, 1))
+    model = face_revolve(world_line((1, 0, 0), (1, 0, 5)),
+                         extentDefinition=obj('ToEntityExtentDefinition', entity=to))
+    assert model['timeline'][-1]['kind'] == 'revolve'
+    assert model['timeline'][-1]['to_point_mm'] == [30, 20, 10]
+    validate(model)
+
+
+@pytest.mark.parametrize('axis, faces, reason', [
+    (world_line((2, 0, 0), (2, 0, 5)), (), 'does not lie in the profile plane'),
+    (world_line((1, 0, 0), (2, 0, 5)), (), 'does not lie in the profile plane'),
+    (world_line((1, 0, 0), (1, 0, 5)), (obj('BRepFace', geometry=obj('Cylinder')),), 'a profile face is curved'),
+    (world_line((1, 0, 0), (1, 0, 5)), (flat_face_at(1, [(1, 0), (2, 0), (2, 3)]),
+                                        flat_face_at(2, [(1, 0), (2, 0), (2, 3)])), 'not in one plane'),
+])
+def test_a_model_face_revolve_that_is_not_proven_stays_out(axis, faces, reason):
+    model = face_revolve(axis, *faces)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
+    assert [row['kind'] for row in model['timeline']] == ['sketch', 'extrude', 'unsupported']
+
+
 def test_nonplanar_model_face_extrude_refuses():
     feature = obj('ExtrudeFeature', profile=obj('BRepFace', geometry=obj('Cylinder')))
     design, _ = box_design([fakes.timeline_object(feature, 'Face extrusion')])
