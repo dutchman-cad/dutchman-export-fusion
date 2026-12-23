@@ -57,7 +57,7 @@ def _operation(feature, ctx, name):
     if op == 4:
         ctx.warn(f"{name}: new component is exported as a new body")
     if op not in _OPERATIONS:
-        raise Unsupported(f"operation {op}")
+        raise Unsupported(f"its operation (number {op}: not join, cut, intersect, or new body) can't be exported")
     return _OPERATIONS[op]
 
 
@@ -157,7 +157,7 @@ def _face_extent(definition, target, profile, start_offset, direction):
     kind = type_name(surface)
     planar = hasattr(surface, "normal") and hasattr(surface, "origin")
     if not planar and kind not in ("Cylinder", "Cone", "Sphere", "Torus"):
-        raise Unsupported("to-entity extrude: unsupported terminal surface " + (kind or "unknown"))
+        raise Unsupported("extrude up to an object: SolidCraft can't end on this kind of face: " + (kind or "unknown"))
     # The runner refuses versions older than 0.61, which includes both the
     # slanted-face (0.44) and analytic terminal-face (0.52) capabilities.
     return _object_extent(definition, profile, *_target_hit(
@@ -305,8 +305,8 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
             if point is None:
                 point = plane
             if point is None or not hasattr(point, "x"):
-                raise Unsupported("to-entity extrude: target has no evaluated point or parallel plane; "
-                                  "face/body limit references are unsupported")
+                raise Unsupported("extrude up to an object: this kind of object can't end it; "
+                                  "pick a face, a body, a vertex, or a plane")
             return {"type": "to_entity", "point_mm": units.point3_mm(point),
                     "extend_to_face": bool(getattr(definition, "isExtended", False))}
         origin, _x, _y, normal = _profile_frame(profile)
@@ -314,7 +314,7 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
         pn = geometry.normalize(units.vector3(plane.normal))
         if abs(abs(geometry.dot(n, pn)) - 1.0) > 1e-8:
             if type_name(target) != "BRepFace":
-                raise Unsupported("to-entity extrude: slanted target is not an evaluated face/body limit")
+                raise Unsupported("extrude up to an object: a slanted target must be a face of a body")
             return _face_extent(definition, target, profile, start_offset, direction)
         delta = [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))]
         distance = geometry.dot(delta, n) - start_offset
@@ -719,7 +719,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             raise Unsupported("thin extrude: Fusion wall-location enum is unavailable")
         if location not in values.get("center", []):
             if any(location in values.get(side, []) for side in ("side_one", "side_two")):
-                raise Unsupported("thin extrude: one-sided wall orientation versus profile loop winding is unverified")
+                raise Unsupported("thin extrude with its wall on one side of the line: only Wall Location Center can be exported")
             raise Unsupported("thin extrude: evaluated wall location one is not a recognized Fusion enum value")
         if thickness <= 0:
             raise Unsupported("thin extrude: evaluated wall thickness is missing or nonpositive")
@@ -815,7 +815,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         start_offset += _outward_offset(start, profiles[0], start_target,
                                         getattr(start_target, "pointOnFace", None), 1, relative)
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
-        raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
+        raise Unsupported("extrude start " + type_name(start) + ": only the profile plane, an offset, or a flat parallel object can be the start")
 
 
     extent = None
@@ -1102,15 +1102,15 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     # A taper angle is not SolidCraft's linear end scale. Keep that distinction explicit.
     for field, label in (("taperAngle", "taper"),):
         if abs(param_value(getattr(feature, field, None), 0.0)) > 1e-12:
-            raise Unsupported("sweep " + label + " has no verified exact translation")
+            raise Unsupported("sweep with a " + label + " angle: not supported yet")
     twist = units.rad_to_deg(param_value(getattr(feature, "twistAngle", None), 0.0))
     if not math.isfinite(twist) or abs(twist) > 1440:
-        raise Unsupported("sweep twistAngle outside SolidCraft range of +/-1440 degrees")
+        raise Unsupported("sweep with a twist of more than 1440 degrees: SolidCraft stops there")
     if getattr(feature, "guideRail", None) is not None or getattr(feature, "guideSurface", None) is not None:
-        raise Unsupported("sweep guide rails or guide surface have no verified exact translation")
+        raise Unsupported("sweep with guide rails or a guide surface: not supported yet")
     for field, expected in (("distanceOne", 1.0), ("distanceTwo", 0.0)):
         if abs(param_value(getattr(feature, field, None), expected) - expected) > 1e-12:
-            raise Unsupported("partial or two-sided sweep path has no verified exact translation")
+            raise Unsupported("partial sweep (only part of its path, or both sides of the profile): not supported yet")
     # adsk.fusion.SweepOrientationTypes: parallel 0, perpendicular 1.
     orientation = int(feature.orientation)
     if orientation not in (0, 1):
@@ -1123,7 +1123,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
         parent = getattr(curve, "parentSketch", None)
         if parent is not None and bool(getattr(parent, "is3D", False)):
             raise Unsupported("sweep path 3D sketch curve " + type_name(curve) +
-                              " has no exact SolidCraft 0.61 sketch mapping")
+                              " leaves its sketch plane, which can't be exported")
         sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
         eid = ctx.entity_ids.get(token(curve))
         ref = getattr(ctx, "base_edge_refs", {}).get(token(curve))
@@ -1648,9 +1648,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     # SolidCraft's curvature section is restricted to straight edges between
     # planar faces, with an equivalent circular setback. Fusion section/radius
     # equivalence has not been established; corner="g2" is a different option.
-    g2_reason = ("curvature (G2) fillet: exact Fusion section and radius mapping "
-                 "to SolidCraft 0.61 curvature fillets is not supported yet "
-                 "(straight edges between planar faces only); Fusion blend shape has no exact SolidCraft quintic mapping")
+    g2_reason = ("curvature (G2) fillet: not supported yet, because SolidCraft's curvature fillet "
+                 "isn't the same shape as Fusion's")
     if bool(getattr(feature, "isG2", False)):
         raise Unsupported(g2_reason)
     fillet_type = int(getattr(feature, "filletFeatureType", 0) or 0)
@@ -1673,12 +1672,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         for corner in corners:
             distances = [units.cm_to_mm(param_value(d)) for d in items(_required(corner, "distances"))]
             if not distances or max(distances) - min(distances) > 1e-9:
-                raise Unsupported("setback fillet: unequal per-edge distances; solid.fillet requires one distance per vertex")
+                raise Unsupported("setback fillet: unequal per-edge distances; each corner needs one setback distance for all its edges")
             options["setbacks"].append(dict(vertex=units.point3_mm(_required(corner, "vertex").geometry), distance=distances[0]))
         if not corners:
             raise Unsupported("setback fillet: no evaluated setback vertices")
     if options and len(items(feature.edgeSets)) != 1:
-        raise Unsupported("setback fillet: multiple radius sets require per-edge radius emission")
+        raise Unsupported("setback fillet with several radius sets: only one set can be exported")
     sets, separate, picked_faces = [], [], False
     for es in items(feature.edgeSets):
         fields = {}
@@ -1690,16 +1689,16 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             raise Unsupported(_OTHER_FILLETS.get(type_name(es)) or f"{type_name(es)}: unknown kind of fillet")
         if variable:
             if options:
-                raise Unsupported("VariableRadiusFilletEdgeSet: setback corner")
+                raise Unsupported("variable radius fillet with setback corners: not supported yet")
             selected = own_picks(items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx)
             if not selected and getattr(ctx, "own_part", None) is not None:
                 continue  # the set is on another part
             if len(selected) != 1 or not getattr(selected[0], "startVertex", None):
-                raise Unsupported("VariableRadiusFilletEdgeSet: one oriented open edge required")
+                raise Unsupported("variable radius fillet: only one edge with two ends can be exported")
             if items(getattr(es, "midPositions", None)) or items(getattr(es, "midRadii", None)):
-                raise Unsupported("VariableRadiusFilletEdgeSet: intermediate radius interpolation unavailable")
+                raise Unsupported("variable radius fillet with radius points between the ends: not supported yet")
             if getattr(es, "startRadius", None) is None or getattr(es, "endRadius", None) is None:
-                raise Unsupported("VariableRadiusFilletEdgeSet: evaluated endpoint radii unavailable")
+                raise Unsupported("variable radius fillet: Fusion doesn't give the radius at both ends")
             fields.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
                           start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
@@ -2384,18 +2383,18 @@ def _name_mirror_copies(feature, entry, before):
 
 def extract_move(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isCopy", False)):
-        raise Unsupported("Move/Copy body copy mode has no exact neutral translation")
+        raise Unsupported("Move/Copy with Create Copy on: not supported yet")
     entities = items(getattr(feature, "inputEntities", None))
     if entities and all(type_name(e) == "BRepFace" for e in entities):
         return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
-        raise Unsupported("move requires body identity mapping for named body inputs")
+        raise Unsupported("Move/Copy: only bodies with a name, or faces, can be moved")
     definition = getattr(feature, "definition", None)
     transform = getattr(definition, "transform", None)
     if transform is None:
         transform = getattr(feature, "transform", None)
     if transform is None:
-        raise Unsupported("move has no evaluated rigid transform")
+        raise Unsupported("Move/Copy: Fusion doesn't give how far the bodies moved")
     import math
     matrix = [[float(transform.getCell(r, c)) for c in range(4)] for r in range(4)]
     if not all(math.isfinite(v) for row in matrix for v in row):
@@ -2569,8 +2568,8 @@ def extract_split_face(feature, tid, name, suppressed, ctx):
     plane = _split_tool_plane(tools[0])
     if plane is None or suppressed:
         raise Unsupported(
-            f'split face with {tool_type} tool: exact tool projection, extension, and '
-            'target-face selection are not supported yet')
+            f'split face with {tool_type} tool: only one plane, flat face, or straight '
+            'sketch line can be the splitting tool')
     faces = items(_required(feature, 'facesToSplit'))
     if not faces:
         raise Unsupported(f'SplitFaceFeature {name}: no faces')
@@ -2618,7 +2617,7 @@ def _split_plane(tool):
     normal too, but no origin, so the kind of the shape decides and not one of its members.
     """
     if tool is None:
-        raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the splitting tool")
+        raise Unsupported("split body: Fusion doesn't give the splitting tool")
     try:
         plane = getattr(tool, "geometry", None)
         if plane is None and hasattr(tool, "normal"):
@@ -2629,7 +2628,7 @@ def _split_plane(tool):
         raise Unsupported(f"split: the shape of its {type_name(tool) or 'unknown'} tool can't be read: {exc}") from exc
     if kind not in ("", "Plane") or origin is None or normal is None:
         shape = f" ({kind})" if kind and plane is not tool else ""
-        raise Unsupported(f"split requires an evaluated plane and a named body; its tool is a "
+        raise Unsupported(f"split body: its tool is a "
                           f"{type_name(tool) or 'tool of unknown type'}{shape}, not a plane or a flat face")
     return units.point3_mm(origin), geometry.normalize(units.vector3(normal))
 
@@ -2654,7 +2653,7 @@ def extract_split(feature, tid, name, suppressed, ctx):
     # At the end of a linked design only the pieces are left; the first one keeps the body's name.
     body = next(iter(_bodies_split(feature) or items(getattr(feature, "bodies", None))), None)
     if body is None:
-        raise Unsupported("split requires an evaluated plane and a named body; Fusion doesn't give the body")
+        raise Unsupported("split body: Fusion doesn't give the body that is split")
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed,
             "body": str(body.name), "plane": {"origin": origin, "normal": [-v for v in normal]}}
 
@@ -2871,11 +2870,11 @@ def extract_remove(feature, tid, name, suppressed, ctx):
         for body in selected:
             body = getattr(body, "nativeObject", None) or body
             if type_name(body) != "BRepBody" or not getattr(body, "name", None):
-                raise Unsupported("remove body requires named BRepBody inputs; input kind or native body identity is unsupported")
+                raise Unsupported("Remove: only solid or surface bodies with a name can be removed")
             if token(body) not in {token(b) for b in bodies}:
                 bodies.append(body)
     if not bodies:
-        raise Unsupported("remove body requires named BRepBody inputs")
+        raise Unsupported("Remove: Fusion doesn't give the removed body")
     names = [str(b.name) for b in bodies]
     if len(set(names)) != len(names):
         raise Unsupported("remove body: distinct native bodies have ambiguous exported names")
@@ -2901,8 +2900,8 @@ def split_result_bodies(feature):
 def extract_assembly_constraints(feature, tid, name, suppressed, ctx):
     """Assembly relationships cannot be replaced with solid modelling operations."""
     raise Unsupported(
-        f"AssemblyConstraintSet {name}: assembly relationships have no exact "
-        "SolidCraft translation; occurrence placement alone does not preserve them")
+        f"AssemblyConstraintSet {name}: constraints between components can't be exported; "
+        "the parts stay where they stand, without them")
 
 
 def extract_shell(feature, tid, name, suppressed, ctx):
@@ -3123,7 +3122,8 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
         return _split_chamfer_sets(feature, sets,
                                    {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)
     if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
-        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": requires one edge set, or several equal-distance sets; asymmetric reference-face ordering is unsupported")
+        raise Unsupported("chamfer " + ", ".join(type_name(es) for es in sets) + ": only one set (Equal distance, Two distances, or Distance and angle), "
+                          "or several Equal distance sets, can be exported")
     edge_set = sets[0]
     edges = _chamfer_set_edges(edge_set, "chamfer", ctx)
     options = {}
@@ -3169,7 +3169,7 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
 
 def extract_joint(feature, tid, name, suppressed, ctx):
     motion = getattr(feature, "jointMotion", None)
-    raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} assembly relationship has no exact SolidCraft translation")
+    raise Unsupported(f"{type_name(feature)} {name}: {type_name(motion) or 'unknown motion'} between components: SolidCraft has nothing exact for it")
 
 
 def selected_pattern_faces(feature):
@@ -3263,7 +3263,7 @@ def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allo
     """`seeds` are the features that made the selected faces, when the pattern repeats faces."""
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
-        raise Unsupported('pattern inputEntities unavailable')
+        raise Unsupported('pattern: Fusion doesn\'t give what it repeats')
     entities = list(seeds) or items(selections)
     kinds = [type_name(e) for e in entities]
     # Refuse geometry and assembly selections before requiring seed names:
@@ -3276,7 +3276,7 @@ def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allo
     if refused:
         raise Unsupported('pattern ' + ' and '.join(refused) + ' selections are not supported (mixed or unsupported kinds: ' + ', '.join(sorted(set(kinds))) + '); ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
     if not entities:
-        raise Unsupported('pattern requires named seed selections')
+        raise Unsupported('pattern: what it repeats has no name to find it by')
     if allow_components and all(kind == 'Occurrence' for kind in kinds):
         key = 'components'
     elif all(kind == 'BRepBody' for kind in kinds):
@@ -3289,7 +3289,7 @@ def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allo
         raise Unsupported('pattern unsupported selection types: ' + ', '.join(sorted(set(kinds))) +
                           '; ' + ', '.join(type_name(e) + ' ' + str(getattr(e, 'name', '')) for e in entities))
     if any(not getattr(e, 'name', None) for e in entities):
-        raise Unsupported('pattern requires named seed selections')
+        raise Unsupported('pattern: what it repeats has no name to find it by')
     # Fusion's property is suppressedElementsIds.
     if not allow_suppressed and _suppressed_count(feature):
         raise Unsupported('pattern suppressed elements')
@@ -3926,7 +3926,7 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
 def extract_rule_fillet(feature, tid, name, suppressed, ctx):
     # Only consume evaluated edge sets, never infer a rule from its output faces.
     if not items(getattr(feature, "edgeSets", None)):
-        raise Unsupported("RuleFilletFeature rule predicates/exclusions: evaluated edgeSets unavailable; solid.fillet requires resolved input edges")
+        raise Unsupported("rule fillet: Fusion doesn't list the edges that the rule rounds")
     entry = extract_fillet(feature, tid, name, suppressed, ctx)
     entry["tangent_chain"] = False
     return entry
@@ -3947,7 +3947,7 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
             raise Unsupported("ThickenFeature inputFaces: requires named input bodies")
         if type_name(entity) == "BRepFace":
             if len(inputs) != 1 or not hasattr(entity, "pointOnFace"):
-                raise Unsupported("ThickenFeature inputFaces: partial surface chains require connected-face reconstruction")
+                raise Unsupported("Thicken of several picked faces: only one face, or whole surface bodies, can be thickened")
             copied = tid + "_thicken_surface"
             source_faces.append({"body": str(body.name), "point": units.point3_mm(entity.pointOnFace), "body_name": copied})
             bodies.append(copied)
@@ -3962,9 +3962,9 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
         raise Unsupported("ThickenFeature isSymmetric: evaluated side mode unavailable")
     second = param_value(getattr(feature, "thicknessTwo", None), 0.0)
     if second != 0:
-        raise Unsupported("ThickenFeature thicknessTwo: independent second-side thickness is not represented")
+        raise Unsupported("Thicken with a different thickness on each side: not supported yet")
     if getattr(feature, "isChainSelection", False):
-        raise Unsupported("ThickenFeature tangent face chain: resolved inputFaces required")
+        raise Unsupported("Thicken with Chain Selection on: not supported yet")
     if int(feature.operation) == 4:
         raise Unsupported("ThickenFeature new component placement")
     if int(getattr(feature, "thickenType", 0) or 0) != 0 and any(
@@ -3985,13 +3985,13 @@ def extract_combine(feature, tid, name, suppressed, ctx):
     tools = items(getattr(feature, "toolBodies", None))
     bodies = [target] + tools
     if not tools or any(type_name(b) != "BRepBody" or not getattr(b, "name", None) for b in bodies):
-        raise Unsupported("Combine target/tool body identities require named BRepBody inputs")
+        raise Unsupported("Combine: the target and every tool must be a body with a name")
     names = [str(b.name) for b in bodies]
     if len(set(names)) != len(names):
-        raise Unsupported("Combine target/tool body identities are ambiguous or repeated")
+        raise Unsupported("Combine: two of its bodies have the same name")
     op = int(feature.operation)
     if op not in (0, 1, 2):
-        raise Unsupported(f"Combine operation {op}")
+        raise Unsupported(f"Combine operation number {op}: only join, cut, and intersect can be exported")
     return {"id": tid, "name": name, "kind": "combine", "suppressed": suppressed,
             "target": names[0], "tools": names[1:], "operation": _OPERATIONS[op],
             "keep_tools": bool(feature.isKeepToolBodies)}
@@ -4242,7 +4242,7 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         if faces:
             break
     if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
-        raise Unsupported("OffsetFaces face selections missing: inputFaces/inputEntities/entities/faces unavailable")
+        raise Unsupported("Offset Face: Fusion doesn't give the picked faces")
     faces = [native(face) for face in faces]  # a part is written in its own space
     distance = param_value(getattr(feature, "distance", None))
     if distance is None or not math.isfinite(distance):

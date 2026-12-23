@@ -156,6 +156,6 @@ def test_registered_3d_sketch_path_is_never_flattened(monkeypatch):
 def test_3d_sketch_refused_before_registering_entities():
     from extract.sketch import extract_sketch
     ctx = NS(entity_ids={}, sketch_ids={})
-    with pytest.raises(Unsupported, match='3D sketch path/geometry'):
+    with pytest.raises(Unsupported, match="a 3D sketch: SolidCraft's sketches are flat"):
         extract_sketch(NS(is3D=True), 'p', 'Spatial path', False, ctx)
     assert ctx.entity_ids == ctx.sketch_ids == {}

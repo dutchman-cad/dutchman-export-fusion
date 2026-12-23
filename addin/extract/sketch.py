@@ -151,7 +151,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
     # Sketch coordinates in this exporter are two dimensional. Never discard Z.
     if bool(getattr(sketch, "is3D", False)):
         from .features import Unsupported
-        raise Unsupported("3D sketch path/geometry has no exact SolidCraft 0.61 sketch mapping")
+        raise Unsupported("a 3D sketch: SolidCraft's sketches are flat")
     ids = {}
     flat = 1e-7  # cm
 
