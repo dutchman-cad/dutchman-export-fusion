@@ -1133,6 +1133,40 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     }
 
 
+def _named_edge(definition):
+    """The one edge a position definition names, or None. Fusion's proxies list their properties,
+    so the edge is found by what it is."""
+    edges = []
+    for key in dir(definition):
+        if key.startswith("_"):
+            continue
+        try:
+            value = getattr(definition, key)
+        except (AttributeError, RuntimeError, TypeError):
+            continue
+        if type_name(value) == "BRepEdge" and not any(_same_entity(value, edge) for edge in edges):
+            edges.append(value)
+    return edges[0] if len(edges) == 1 else None
+
+
+def _check_hole_at_center(definition, position, direction, refuse):
+    """Fusion's evaluated position of a hole placed at center must be on the axis of the circular
+    edge that its definition names."""
+    edge = _named_edge(definition)
+    if edge is None:
+        refuse("its definition doesn't name one edge")
+    circle = getattr(edge, "geometry", None)
+    if type_name(circle) not in ("Circle3D", "Arc3D"):
+        refuse(f"the edge it names is {type_name(circle) or 'of an unreadable shape'}, not circular")
+    normal = geometry.normalize(units.vector3(circle.normal))
+    if abs(geometry.dot(normal, direction)) < 1 - 1e-9:
+        refuse("the hole doesn't run along the axis of the circular edge it names")
+    offset = _sub(position, units.point3_mm(circle.center))
+    across = _sub(offset, [geometry.dot(offset, direction) * v for v in direction])
+    if math.hypot(*across) > 1e-3:
+        refuse("the hole's position isn't at the center of the circular edge it names")
+
+
 def extract_hole(feature, tid, name, suppressed, ctx):
     hole_type = _HOLE_TYPES.get(int(feature.holeType))
     if hole_type is None:
@@ -1141,7 +1175,8 @@ def extract_hole(feature, tid, name, suppressed, ctx):
     placement = type_name(pos_def)
     sketch_placements = ("SketchPointHolePositionDefinition", "SketchPointsHolePositionDefinition")
     if placement not in (*sketch_placements, "PointHolePositionDefinition",
-                         "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition"):
+                         "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition",
+                         "AtCenterHolePositionDefinition"):
         raise Unsupported(f"HoleFeature {name}: placement {placement}")
     positions, direction = [], None
     if placement not in sketch_placements:
@@ -1151,6 +1186,12 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             raise Unsupported(f"HoleFeature {name}: {placement} has no evaluated position/direction")
         positions = [units.point3_mm(center)]
         direction = geometry.normalize(units.vector3(vector))
+        if placement == "AtCenterHolePositionDefinition":
+            def refuse(why):
+                raise Unsupported(f"HoleFeature {name}: placement {placement}: {why}")
+            if suppressed or getattr(ctx, "read_only", False):
+                refuse("its edge can only be read just before the step, and the timeline isn't there")
+            _check_hole_at_center(pos_def, positions[0], direction, refuse)
     sketch_points = items(getattr(pos_def, "sketchPoints", None))
     if placement == "SketchPointHolePositionDefinition":
         point = getattr(pos_def, "sketchPoint", None)

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a hole placed at the center of a circular edge if its position and direction agree with that edge as it is just before the step. These holes stayed as stored shape.
 - Export extrudes of sketch text as the exact outlines of the letters, with their holes, so the shape is right without the font. The text can't be edited as text, and the report says so.
 - Export a rectangular pattern whose second direction has a count above one and a distance of zero, with no line for that direction, as a pattern in the first direction alone. This covers patterns that only join or cut, and only when the instances prove it.
 - Export a paste of several bodies as one copy step for each body, when each copy's geometry fits only one source. Bodies that can't be told apart stay as stored shape.

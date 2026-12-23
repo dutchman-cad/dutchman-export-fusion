@@ -162,7 +162,7 @@ Read from the timeline, in order:
   equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
   degrees) are refused by name. So is a selection without edges, or one that holds something else;
   the reason names what it holds.
-- **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
+- **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points, a point, an edge, or the center of a circular edge. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
   Holes that reach a planar target at different depths become one step per depth (shallowest first). A pattern
   or mirror repeats every step; one is refused when a step it repeats has several holes. These are refused by name:
   an offset from the target, a target that isn't a plane square to the hole, a hole that doesn't start before its
