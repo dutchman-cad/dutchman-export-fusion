@@ -175,7 +175,9 @@ Read from the timeline, in order:
 - **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
 
 Anything else becomes `{"kind":"unsupported","fusion_type":...}` in the model plus a warning, and
-is left out of the script. Suppressed features are left out too.
+is left out of the script. Suppressed features are left out too. In a Fusion part, the steps after the
+last such feature stay editable: the part starts from its bodies as they are just after it
+([details](docs/fusion-timeline-marker.md#a-step-that-cant-be-exported)).
 
 Rigid groups, motion links, canvases, and decals make no shape, so they don't cost a component its
 features. They aren't carried over, and a warning names each one.

@@ -36,6 +36,8 @@ NO_SHAPE_TYPES = {"Sketch", "ConstructionPlane", "ConstructionAxis", "Constructi
 # The exporter replaces the history of a part with a refused step by the finished shape. Only this
 # warning, "component/step: type ...: reason; kept as stored geometry", still names the step.
 KEPT = re.compile(r"(?P<step>[^:]*/.*?): (?P<reason>(?P<type>\w+).*); kept as stored geometry", re.S)
+# A part that goes on from the shape its last refused step leaves says so instead, with the same start.
+CUT = re.compile(r"(?P<step>[^:]*/.*?): (?P<reason>(?P<type>\w+).*); \d+ steps? up to and including this one .*", re.S)
 STEP = re.compile(r"\bstep\s+#?(\d+)\b", re.I)
 EVAL_FAILED = "solidcraft-cli eval failed: "
 FAILED = ("differs", "stopped", "not exported", "not checked", "timeout")
@@ -234,10 +236,11 @@ def shapes(item):
 
 
 def kept_steps(model):
-    """The refused steps of a part that is exported as its finished shape."""
-    if not any(item["kind"] == "base_step" for item in model["timeline"]):
-        return []
-    found = (KEPT.fullmatch(note) for note in dict.fromkeys(model.get("warnings") or []))
+    """The refused steps of a part that is exported as its finished shape, or the one behind which
+    its steps begin. That one can leave no body, and then there is no stored shape."""
+    stored = any(item["kind"] == "base_step" for item in model["timeline"])
+    found = (CUT.fullmatch(note) or (KEPT.fullmatch(note) if stored else None)
+             for note in dict.fromkeys(model.get("warnings") or []))
     return [{"step": hit["step"], "reason": one_line(hit["reason"])} for hit in found
             if hit and hit["type"] not in NO_SHAPE_TYPES]
 

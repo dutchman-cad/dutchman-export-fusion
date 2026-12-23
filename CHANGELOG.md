@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the steps after the last one that can't be exported. One such step used to turn its whole part into a finished shape. The part now starts from its bodies as they are just after that step, and every later step stays editable. The export list says which step it was, why, and how many steps the starting shape replaces.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
 - Give a body that is rebuilt from its steps the color it has in the design. It came over in SolidCraft's blue-gray.

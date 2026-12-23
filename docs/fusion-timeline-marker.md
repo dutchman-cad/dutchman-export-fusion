@@ -90,3 +90,29 @@ The part is kept as its finished shape, with the reason, when:
   bodies is skipped instead, and a cut keeps the bodies of this part.
 
 A linked design's timeline is never rolled, so there the part is refused.
+
+## A step that can't be exported
+
+The last step of a part that can't be exported, and isn't suppressed, cuts the
+part's timeline. All bodies of the part are stored as they are just after that
+step (one `base_step` row). The rows before the cut are dropped, except the
+sketches that a later step uses, and the rows after it are kept. One warning
+names the step, its reason, and the number of steps on both sides.
+
+A step after the cut is refused too, and the cut then moves behind it, when it:
+
+- Repeats a feature from before the cut.
+- Uses a sketch that couldn't be exported.
+- Works on a body whose name neither the stored shape nor a later step gives.
+- Is a flange or hem on sheet metal that isn't certain to be made after the cut.
+
+The part stays one finished shape, as before, when no step after the cut makes
+or changes a body. It also does, with a note that says why, when:
+
+- Fusion can't roll to just after the step, or can't write a body there.
+- One of the bodies there is a surface, or doesn't hold exactly one solid.
+- Two of the bodies there have the same name.
+
+The finished shape is kept in the model beside the steps. The `validate` and
+`complete` commands still use it. Linked designs that are only read in place are never rolled, so
+nothing changes for them.

@@ -184,6 +184,19 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
     rolled_back = 0
     starts = ctx.starts = StartShapes(design, ctx, tl, lambda obj, before: _roll(tl, obj, before, marker), read_only)
     refused = False  # the part is kept as finished shape, so it needs no starting shapes
+
+    def refuse(tobj, entry):
+        """Add a step that can't be exported. The steps after it go on from the shape it leaves."""
+        nonlocal refused
+        timeline.append(entry)
+        if entry["suppressed"]:
+            return
+        if read_only:
+            refused = True
+        else:
+            starts.cut_after(tobj, entry["id"], entry["name"], entry["reason"], len(timeline))
+            refused = False
+
     for i in range(tl.count):
         tobj = tl.item(i)
         # A group is a folder in the timeline; its features are listed as items of their own.
@@ -194,6 +207,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             ctx.warn(f"{tobj.name}: rolled back past the timeline marker; not part of the current body")
             continue
         n += 1
+        starts.read_cut()
+        refused = refused or bool(starts.cut and starts.cut.why)
         tid = f"t{n}"
         name = str(tobj.name)
         suppressed = bool(getattr(tobj, "isSuppressed", False))
@@ -203,8 +218,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
         except Exception as exc:
             entry = _unsupported(tid, name, suppressed, "Unknown")
             entry["reason"] = "Fusion timeline entity could not be read"
-            timeline.append(entry)
-            refused = refused or not suppressed
+            refuse(tobj, entry)
             ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
             continue
         rolled_after = False
@@ -271,7 +285,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                             snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
-                ctx.named_bodies = features.named_bodies(timeline)
+                ctx.named_bodies = starts.named_bodies(timeline)
                 options = {}
                 if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
@@ -286,6 +300,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 for snapshot in entry.pop("_path_sketches", []):
                     timeline.append(snapshot)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
+                starts.check_references(entity, entry, timeline)
                 start = None if refused else starts.prepare(
                     tobj, entity, tid, name, entry, ftype in _READ_AFTER, changed)
                 if start is SKIP:
@@ -296,8 +311,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if starts.moved:
                     rolled_after = False
                 copied = entry.pop("_copies", None)
-                if copied and copied not in features.named_bodies(timeline + ([start] if start else [])):
+                if copied and copied not in starts.named_bodies(timeline + ([start] if start else [])):
                     raise features.Unsupported(f"no exported step names its source body {copied}")
+                starts.check_bodies(entry, start, timeline)
                 if start is not None:
                     timeline.append(start)
                 if ("body_name" in entry and not suppressed and operand is None
@@ -362,29 +378,27 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
                 entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
-                timeline.append(entry)
-                refused = refused or not suppressed
+                refuse(tobj, entry)
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
             entry = _unsupported(tid, name, suppressed, ftype)
             # Most refusals already start with "<type> <name>: "; never repeat it.
             reason, lead = str(why), f"{ftype} {name}: "
             entry["reason"] = reason if reason.startswith(lead) else lead + reason
-            timeline.append(entry)
-            refused = refused or not suppressed
+            refuse(tobj, entry)
             ctx.warn(f"{name}: {ftype} skipped: {why}")
         except Exception as exc:  # one bad feature must not lose the rest
             entry = _unsupported(tid, name, suppressed, ftype)
             problem = _fusion_problem(tobj)
             entry["reason"] = (f"{ftype}: {problem}. Repair it in Fusion and export again to keep this step" if problem
                                else f"{ftype}: Fusion could not provide the evaluated feature geometry")
-            timeline.append(entry)
-            refused = refused or not suppressed
+            refuse(tobj, entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}{_place(exc)}")
         if not suppressed:
             done.append((tobj, entity, entry))
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
+    starts.store_cut(timeline)
     return timeline
 
 
@@ -425,7 +439,12 @@ def _extract_part(app, design, *, read_only=False, host=None):
     bodies = extract_bodies(design, ctx)
     refused = [item for item in timeline if item.get("kind") == "unsupported"
                and not item.get("suppressed")]
-    if refused:
+    after_cut = ctx.starts.after_cut(timeline) if refused else None
+    if after_cut is not None:
+        timeline = after_cut + ctx.starts.leftovers()
+        for note in ctx.starts.notes:
+            ctx.warn(note)
+    elif refused:
         from types import SimpleNamespace
         from .common import items
         stored = []
