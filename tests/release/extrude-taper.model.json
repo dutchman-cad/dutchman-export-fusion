@@ -1,0 +1,159 @@
+{
+ "bodies": [
+  {
+   "area_mm2": 3966.0227503981923,
+   "center_of_mass_mm": [
+    20.000000000000004,
+    15.000000000000002,
+    5.082884121551766
+   ],
+   "name": "Body1",
+   "visible": true,
+   "volume_mm3": 12622.62633300887
+  }
+ ],
+ "parameters": [
+  {
+   "expression": "10.00 mm",
+   "kind": "model",
+   "name": "d1",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 10.0
+  },
+  {
+   "expression": "5 deg",
+   "kind": "model",
+   "name": "d2",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 5.0
+  }
+ ],
+ "schema": "dutchman-export.model/1",
+ "source": {
+  "app": "fusion",
+  "app_version": "2707.1.38",
+  "document": "Untitled"
+ },
+ "timeline": [
+  {
+   "arcs": [],
+   "circles": [],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t1",
+   "kind": "sketch",
+   "lines": [
+    {
+     "construction": false,
+     "end": [
+      40.0,
+      0.0
+     ],
+     "id": "l1",
+     "start": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      40.0,
+      30.0
+     ],
+     "id": "l2",
+     "start": [
+      40.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      0.0,
+      30.0
+     ],
+     "id": "l3",
+     "start": [
+      40.0,
+      30.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      0.0,
+      0.0
+     ],
+     "id": "l4",
+     "start": [
+      0.0,
+      30.0
+     ]
+    }
+   ],
+   "name": "Sketch1",
+   "plane": {
+    "offset_mm": 0.0,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "standard": "XY",
+    "x_dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "y_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "points": [],
+   "suppressed": false
+  },
+  {
+   "body_name": "Body1",
+   "extent": {
+    "direction": "positive",
+    "distance_mm": 10.0,
+    "type": "distance"
+   },
+   "id": "t2",
+   "kind": "extrude",
+   "name": "Extrude1",
+   "operation": "new",
+   "profiles": [
+    {
+     "loops": [
+      {
+       "curves": [
+        "l4",
+        "l1",
+        "l2",
+        "l3"
+       ],
+       "outer": true
+      }
+     ],
+     "point": [
+      20.0,
+      15.0
+     ]
+    }
+   ],
+   "sketch": "t1",
+   "start_offset_mm": 0.0,
+   "suppressed": false,
+   "taper_deg": 5.0,
+   "targets": []
+  }
+ ],
+ "units": "mm",
+ "warnings": []
+}

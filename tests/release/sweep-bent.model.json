@@ -1,0 +1,209 @@
+{
+ "bodies": [
+  {
+   "area_mm2": 1106.6190366588473,
+   "center_of_mass_mm": [
+    8.164535301340308,
+    3.524281348224638e-16,
+    21.835464698659695
+   ],
+   "name": "Body1",
+   "visible": true,
+   "volume_mm3": 1575.1055533412978
+  }
+ ],
+ "parameters": [
+  {
+   "expression": "1",
+   "kind": "model",
+   "name": "d1",
+   "quantity": "unitless",
+   "unit": "",
+   "value": 1.0
+  },
+  {
+   "expression": "0.0 deg",
+   "kind": "model",
+   "name": "d5",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 0.0
+  },
+  {
+   "expression": "0.0 deg",
+   "kind": "model",
+   "name": "d6",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 0.0
+  }
+ ],
+ "schema": "dutchman-export.model/1",
+ "source": {
+  "app": "fusion",
+  "app_version": "2707.1.38",
+  "document": "Untitled"
+ },
+ "timeline": [
+  {
+   "arcs": [],
+   "circles": [
+    {
+     "center": [
+      0.0,
+      0.0
+     ],
+     "construction": false,
+     "id": "c1",
+     "radius_mm": 3.0
+    }
+   ],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t1",
+   "kind": "sketch",
+   "lines": [],
+   "name": "Sketch1",
+   "plane": {
+    "offset_mm": 0.0,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "standard": "XY",
+    "x_dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "y_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "points": [],
+   "suppressed": false
+  },
+  {
+   "arcs": [
+    {
+     "center": [
+      10.0,
+      -20.0
+     ],
+     "construction": false,
+     "end": [
+      10.0,
+      -30.0
+     ],
+     "id": "a1",
+     "radius_mm": 10.0,
+     "start": [
+      0.0,
+      -20.0
+     ],
+     "sweep_deg": 90.0
+    }
+   ],
+   "circles": [],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t2",
+   "kind": "sketch",
+   "lines": [
+    {
+     "construction": false,
+     "end": [
+      0.0,
+      -20.0
+     ],
+     "id": "l1",
+     "start": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      30.0,
+      -30.0
+     ],
+     "id": "l2",
+     "start": [
+      10.0,
+      -30.0
+     ]
+    }
+   ],
+   "name": "Sketch2",
+   "plane": {
+    "offset_mm": 0.0,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "standard": "XZ",
+    "x_dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "y_dir": [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   },
+   "points": [],
+   "suppressed": false
+  },
+  {
+   "body_name": "Body1",
+   "id": "t3",
+   "kind": "sweep",
+   "name": "Sweep1",
+   "operation": "new",
+   "orientation": "perpendicular",
+   "path": [
+    {
+     "curve": "l1",
+     "sketch": "t2"
+    },
+    {
+     "curve": "a1",
+     "sketch": "t2"
+    },
+    {
+     "curve": "l2",
+     "sketch": "t2"
+    }
+   ],
+   "profiles": [
+    {
+     "loops": [
+      {
+       "curves": [
+        "c1"
+       ],
+       "outer": true
+      }
+     ],
+     "point": [
+      1.1694515497558127e-16,
+      0.0
+     ]
+    }
+   ],
+   "sketch": "t1",
+   "suppressed": false,
+   "targets": [],
+   "twist_deg": 0.0
+  }
+ ],
+ "units": "mm",
+ "warnings": []
+}

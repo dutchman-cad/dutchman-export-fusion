@@ -427,42 +427,119 @@ fn without_solidcraft_the_report_says_the_steps_were_not_checked() {
     assert!(script.is_file());
 }
 
-/// Real Fusion exports in `tests/release`. The rebuild check before each release reads the
-/// same folder. Needs SolidCraft: set SOLIDCRAFT_CLI to a solidcraft-cli binary.
+/// How many timeline steps a script builds. Finished shape comes in through `file.` commands, so a
+/// step that turned into stored geometry isn't counted.
+fn steps_built(script: &Value) -> usize {
+    let commands = script["commands"].as_array().expect("commands");
+    commands
+        .iter()
+        .filter(|command| {
+            let id = command["command"].as_str().unwrap_or("");
+            let shapes = ["solid.", "surface.", "sheet.", "face."]
+                .iter()
+                .any(|group| id.starts_with(group));
+            shapes && !(id == "solid.hole" && is_later_point(&command["params"]["name"]))
+        })
+        .count()
+}
+
+/// A hole at several points is one step, but one command per point: "Hole1_1", "Hole1_2". In an
+/// assembly the part follows: "Hole1_2 (lid)".
+fn is_later_point(name: &Value) -> bool {
+    let name = name.as_str().unwrap_or("");
+    let name = name.split(" (").next().unwrap_or(name);
+    name.rsplit_once('_')
+        .and_then(|(_, point)| point.parse::<usize>().ok())
+        .is_some_and(|point| point > 1)
+}
+
+#[test]
+fn a_hole_at_several_points_is_one_step_and_stored_shape_is_none() {
+    let command =
+        |id: &str, name: &str| serde_json::json!({"command": id, "params": {"name": name}});
+    let script = serde_json::json!({"commands": [
+        command("sketch.create", "Sketch1"),
+        command("solid.extrude", "Extrude1 (lid)"),
+        command("solid.hole", "Hole1_1 (lid)"),
+        command("solid.hole", "Hole1_2 (lid)"),
+        command("solid.hole", "Hole1_3 (lid)"),
+        command("solid.hole", "Hole2"),
+        command("file.insert_step", "__base_0_0"),
+        command("face.delete", "DeleteFace1"),
+    ]});
+    assert_eq!(steps_built(&script), 4);
+}
+
+/// Real Fusion exports in `tests/release`, each with the number of steps that must come back as
+/// real steps in `steps.json`. The rebuild check before each release reads the same folder.
+/// The build and its comparison with Fusion need SolidCraft: set SOLIDCRAFT_CLI to a
+/// solidcraft-cli binary.
 #[test]
 fn release_exports_match_fusion_in_solidcraft() {
-    let Ok(cli) = std::env::var("SOLIDCRAFT_CLI") else {
-        eprintln!("SOLIDCRAFT_CLI is not set; skipping");
-        return;
-    };
+    let cli = std::env::var("SOLIDCRAFT_CLI").ok();
+    if cli.is_none() {
+        eprintln!("SOLIDCRAFT_CLI is not set; only the steps are counted");
+    }
+    let folder = repo_root().join("tests/release");
+    let table = std::fs::read_to_string(folder.join("steps.json")).expect("steps.json");
+    let mut table: serde_json::Map<String, Value> = serde_json::from_str(&table).expect("table");
     let dir = tempfile::tempdir().expect("tempdir");
+    let mut problems: Vec<String> = Vec::new();
     let mut checked = 0;
-    for entry in std::fs::read_dir(repo_root().join("tests/release")).expect("folder") {
-        let model = entry.expect("entry").path();
-        let name = model.file_stem().expect("name").to_string_lossy();
+    for entry in std::fs::read_dir(&folder).expect("folder") {
+        let source = entry.expect("entry").path();
+        let file = source.file_name().expect("name").to_string_lossy();
+        let Some(name) = file.strip_suffix(".model.json") else {
+            continue;
+        };
+        checked += 1;
+        // `emit` writes its notes into the model, so give it a copy.
+        let model = dir.path().join(&*file);
+        std::fs::copy(&source, &model).expect("copy");
         let script = dir.path().join(format!("{name}.solidcraft.json"));
-        let status = bin()
+        let out = bin()
             .arg("emit")
             .arg(&model)
             .arg("-o")
             .arg(&script)
-            .status()
+            .output()
             .expect("run emit");
-        assert!(status.success(), "{name}: emit");
+        let notes = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() {
+            problems.push(format!("{name}: emit failed:\n{notes}"));
+            continue;
+        }
+        let text = std::fs::read_to_string(&script).expect("read");
+        let steps = steps_built(&serde_json::from_str(&text).expect("json"));
+        let expected = table.remove(name).and_then(|steps| steps.as_u64());
+        eprintln!("{name}: {steps} real steps, {expected:?} expected");
+        if expected != Some(steps as u64) {
+            problems.push(format!(
+                "{name}: {steps} real steps, but steps.json says {expected:?}:\n{notes}"
+            ));
+        }
+        let Some(cli) = &cli else { continue };
         let out = bin()
             .arg("validate")
             .arg(&model)
             .arg(&script)
             .arg("--solidcraft-cli")
-            .arg(&cli)
+            .arg(cli)
             .output()
             .expect("run validate");
-        assert!(
-            out.status.success(),
-            "{name}: validate failed:\n{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        checked += 1;
+        if !out.status.success() {
+            problems.push(format!(
+                "{name}: validate failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
     }
-    assert!(checked >= 6, "only {checked} exports in tests/release");
+    problems.extend(
+        table
+            .keys()
+            .map(|name| format!("{name}: in steps.json, but it has no file")),
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(checked >= 32, "only {checked} exports in tests/release");
 }
