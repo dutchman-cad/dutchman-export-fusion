@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep sketches hidden in an assembly that also has a hidden part. The add-in showed all of them in the saved design, as lines that Fusion doesn't show.
 - Move an axis, direction, plane, or point that a step names in another component into the step's part, such as the axis of a revolve or circular pattern, a mirror plane, or the sketch point of a hole. It was read in its own component, so the step was built in the wrong place. A move along or about such a reference is refused by name.
 - Fix a revolve or coil about a straight edge of a body, which Fusion states by its two ends. The revolve was kept as finished shape.
 - Read a step that reaches into another component with both where they stood at that step, also when one of them was moved later. A cut through two parts could be built in the wrong place. After a move that wasn't captured, or a turned joint, such a step is refused by name.

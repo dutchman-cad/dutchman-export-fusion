@@ -2431,6 +2431,9 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         /// Commands that hide bodies. They run after every placement, because a
         /// copy takes over what is hidden in the part it copies.
         hides: Vec<Value>,
+        /// Sketches are hidden by name, which the build already knows, so these stay out of the
+        /// commands that `occurrence_visibility` replaces.
+        sketch_hides: Vec<Value>,
         hidden_placements: Vec<usize>,
         body_hides: Vec<Value>,
         /// Component names taken so far, in lower case.
@@ -2718,7 +2721,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                                 .collect()
                         };
                         if !sketches.is_empty() {
-                            self.hides.push(cmd(
+                            self.sketch_hides.push(cmd(
                                 "browser.visibility",
                                 json!({"items": sketches, "visible": false}),
                             ));
@@ -2882,6 +2885,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
             .collect(),
         hidden_parts: BTreeSet::new(),
         hides: Vec::new(),
+        sketch_hides: Vec::new(),
         hidden_placements: Vec::new(),
         body_hides: Vec::new(),
         used: HashSet::new(),
@@ -2911,6 +2915,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                 .push(format!("{}: {reason}; skipped", leaf["name"]));
         }
     }
+    builder.commands.append(&mut builder.sketch_hides);
     let fallback_start = builder.commands.len();
     builder.commands.append(&mut builder.hides);
     for key in &builder.hidden_parts {

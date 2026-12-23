@@ -2791,6 +2791,27 @@ fn a_part_hidden_in_every_placement_shows_no_sketch() {
 }
 
 #[test]
+fn a_hidden_sketch_stays_hidden_when_placements_are_hidden_after_the_build() {
+    let placed = |name: &str, visible: bool| {
+        json!({"name":name, "document":"box", "visible":visible, "grounded":false,
+            "matrix_mm":[1,0,0,0, 0,1,0,0, 0,0,1,0]})
+    };
+    let model = json!({"schema":solidcraft_emit::MODEL_SCHEMA,"assembly":{
+        "documents":{"box":hidden_sketch_box()},
+        "occurrences":[placed("box:1", true), placed("box:2", false)]
+    }});
+    let script = emit(&model).unwrap().script;
+    // The add-in builds without the commands from `fallback_start` to `fallback_end`.
+    let start = script["occurrence_visibility"]["fallback_start"]
+        .as_u64()
+        .unwrap() as usize;
+    assert!(script["commands"].as_array().unwrap()[..start]
+        .iter()
+        .any(|command| command["command"] == "browser.visibility"
+            && command["params"]["items"] == json!(["Sketch1 (box)"])));
+}
+
+#[test]
 fn a_hidden_sketch_gives_up_the_name_of_a_body() {
     let mut part = hidden_sketch_box();
     part["timeline"][0]["name"] = json!("Body1");
