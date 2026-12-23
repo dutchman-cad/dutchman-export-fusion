@@ -38,7 +38,7 @@ The settings are read again for each job.
 | `list-projects` | `{"action": "list-projects"}` | `{"projects": ["Default Project", "Printer"]}` |
 | `open` | `{"action": "open", "file": "small\\clip.f3d"}` or `{"action": "open", "project": "Printer", "design": "Clip"}` | `{"document": "clip", "steps": 12}`. It stays open until `close`. |
 | `export` | see below | see below |
-| `close` | `{"action": "close"}` | `{"closed": 1}`. Closes only what the runner opened or built, without saving. What someone has changed by hand since then stays open, and the answer is `failed` with its name. That goes for steps, parameters, sketches, bodies, names, materials, appearances, and the places of parts. A change to only the view, or to what is shown, isn't noticed. |
+| `close` | `{"action": "close"}` | `{"closed": 1}`. Closes only what the runner opened or built, without saving. What someone has changed by hand since then stays open, and the answer is `failed` with its name. That goes for steps, parameters, sketches, bodies, names, materials, appearances, and the places of parts. Not everything is noticed: a renamed step in the timeline, a face with its own color, the view, and what is shown or hidden. If only that changed, the design is closed without saving. |
 | `build` | see below | see below |
 | `quit` | `{"action": "quit"}` | `{"quit": true}` and Fusion ends (on a Mac, end it then as described under "End Fusion"), or `failed` with the names of the documents that have unsaved changes. Changes made by hand in a document that the runner opened count, too. |
 
@@ -73,7 +73,7 @@ Each design writes `NAME.model.json`, `NAME.solidcraft.json`, and `NAME.sc`, as 
 
 After a crash: start Fusion again, and an `export` job goes on by itself. Every other job is `failed` with "Fusion ended during this job": send it again. The design that was open is noted as `ended Fusion` and left out. What the job did before the crash isn't done again, even with `again`. `run` in each line of `designs.jsonl` tells which run of a job wrote it.
 
-A file or folder that can't be looked at, such as a link that leads out of the source folder, or a design that the data panel doesn't give, is named in `unread` of the answer. The others are exported.
+A file that can't be looked at, such as a link that leads out of the source folder, or a design that the data panel doesn't give, is named in `unread` of the answer. The others are exported. A linked subfolder is skipped and not named.
 
 `.f3z` files are skipped with a reason: the linked designs in them need Fusion's data panel. Upload them there and use `project`.
 
@@ -279,7 +279,7 @@ if not beat["job"] or beat["unsaved_before"] != 0 or time.time() - beat["since"]
 print(beat["pid"])' "$base/heartbeat.json") && ps -p "$pid" -o comm= | grep -q 'Autodesk Fusion' && kill -9 "$pid"
 ```
 
-- The first `osascript` line can make macOS ask once whether the terminal may control Fusion. If the person says no, use `pkill -f` without `-9`: also a normal end.
+- The first `osascript` line can make macOS ask once whether the terminal may control Fusion. If the person says no, ask them to quit Fusion themselves. Don't use `pkill` or `kill` instead: Fusion then ends without asking about unsaved work.
 - `python3` comes with Apple's command line tools. When they're missing, macOS offers to install them at the first use of `python3` or `git`; that is one click for the person.
 - `solidcraft-cli`: normally `/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli`.
 - Changed exporter, Python only: `cp -R addin/. "$addins/DutchmanExport/"` in the clone. After a Rust change: `cargo build --release -p dutchman-export-fusion`, then `target/release/dutchman-export-fusion install-addin --json`, then the `cp` line as well.
@@ -301,7 +301,7 @@ check.py words EXPORTS FILE [FILE ...] [--repo CLONE]
 - `one` compares one design and names the first step of each part that didn't come over.
 - `results.csv`: `design, steps, blocked, bodies, matches (yes, no, not compared), first_problem`. `gaps.csv`: `feature, reason, steps, designs, example`, most frequent first. In a reason, `NAME` stands for a name from the design. A design that is wrong without any reason for it is the most serious kind and stands at the top of both.
 - PROGRAM for `--exporter`: `<AddIns>/DutchmanExport/bin/dutchman-export-fusion` (`.exe` on Windows), or your own build.
-- `words` refuses a text, a `git diff`, or a model.json that has a name from a design in EXPORTS (design, component, body, step, sketch, parameter), a folder or the user name of this computer, an e-mail address, or a private body. It also takes the names in `designs.jsonl`, so a design that failed or was skipped is known too. Upper and lower case, spaces, and signs make no difference. In a diff, it checks everything except the lines that are removed or only shown. Names that are one ordinary word, or very short, can't be told from other text: it lists them, and you look for them yourself. Exit 0: may be sent. Exit 1: must not, and it says why. Exit 2: not checked, so don't send either. `--repo` is the clone: words it already has are public. EXPORTS must hold ONLY the person's designs, never the made-up parts.
+- `words` refuses a text, a `git diff`, or a model.json that has a name from a design in EXPORTS (design, component, body, step, sketch, parameter), a folder or the user name of this computer, an e-mail address, or a private body. It also takes the names in `designs.jsonl`, so a design that failed or was skipped is known too. Upper and lower case, spaces, and signs make no difference. In a diff, it checks everything except the lines that are removed or only shown. Names that are one ordinary word, very short, or read like a step of Fusion's with a number ("Shell 200") can't be told from other text: it lists them, and you look for them yourself. Exit 0: may be sent. Exit 1: must not, and it says why. Exit 2: not checked, so don't send either. `--repo` is the clone: words it already has are public. EXPORTS must hold ONLY the person's designs, never the made-up parts.
 
 `check.py --help` has the details.
 

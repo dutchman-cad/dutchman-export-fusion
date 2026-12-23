@@ -286,6 +286,16 @@ def test_names_that_nothing_can_tell_apart_are_listed(named, loop):
     assert "Not looked for" in (said := loop.capsys.readouterr().out) and "plate" in said
 
 
+@pytest.mark.parametrize("name, listed", [
+    ("Shell 200", True), ("Hole Pattern 40", True), ("Part 40", True), ("Shell_200", True),
+    ("Shell1", False), ("R-Pattern1", False), ("Base Flange2", False), ("Body1", False), ("Body1 (2)", False),
+])
+def test_a_name_like_a_step_of_fusions_with_a_number_apart_is_listed(named, loop, name, listed):
+    assert not named(name, "A plain text.")
+    said = loop.capsys.readouterr().out
+    assert (check.plain(name) in said) == listed
+
+
 def test_a_design_that_was_not_exported_is_private_too(loop):
     exports, text = loop.folder / "exports", loop.folder / "issue.md"
     exports.mkdir()
@@ -305,7 +315,9 @@ def test_a_design_that_was_not_exported_is_private_too(loop):
 
 @pytest.mark.parametrize("text, private", [
     (r"In D:\Customer\part", True), ("In D:/Customer/part", True), (r"In \\nas\designs\part", True), ("In /Volumes/Work/x", True),
-    (r"In C:\Program Files\SolidCraft\solidcraft-cli.exe", False), ("See https://example.org/a", False), ("A ratio of 1:2 / 3", False),
+    (r"In C:\Program Files\SolidCraft\solidcraft-cli.exe", False), (r'print("%s:\n" % name)', False), (r'"a:\n"', False),
+    ("See docs/media/x.png and ../media/x.png", False), ('f"{docs}/media/x.png"', False), ("See /media/stick/x", True),
+    ("Open file:///Users/pat/x", True), (r"In N:\new parts", True), ("See https://example.org/a", False), ("A ratio of 1:2 / 3", False),
 ])
 def test_a_folder_of_this_computer_is_not_sent(send, text, private):
     assert send(text) == int(private)

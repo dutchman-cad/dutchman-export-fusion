@@ -398,8 +398,10 @@ text thicken thread torus trim unfold unstitch untitled user web workplane""".sp
 WORD = re.compile(r"[^\W\d_]{3,}")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.\w[\w.-]*")
 # A folder on a drive, on another computer, or below a home folder. Where programs are is no secret.
-FOLDER = re.compile(r"(?<![A-Za-z])[A-Za-z]:(?:\\+|/(?!/))(?!(?i:Program Files|ProgramData|Windows)\b)[^\\/\s\"'`]+"
-                    r"|(?<![\\\w:])\\\\[A-Za-z0-9][\w.-]*\\+[\w$-]{2,}|/(?:Users|home|Volumes|media|mnt)/[^/\s]+")
+# "%s:\n" in a program and docs/media/x.png in a repository aren't folders of this computer.
+FOLDER = re.compile(r"(?<![A-Za-z%])[A-Za-z]:(?!\\[nrt](?!\w))(?:\\+|/(?!/))(?!(?i:Program Files|ProgramData|Windows)\b)[^\\/\s\"'`]+"
+                    r"|(?<![\\\w:])\\\\[A-Za-z0-9][\w.-]*\\+[\w$-]{2,}|(?<![\w.~-])/(?:Users|home)/[^/\s]+"
+                    r"|(?<![\w.~}-])/(?:Volumes|media|mnt)/[^/\s]+")
 # Scripts that are written without spaces between words.
 CJK = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U0003ffff"
 CJK_RUN = re.compile(f"[{CJK}]+")
@@ -514,18 +516,26 @@ class Terms:
         self.words = set()     # words that the public repository doesn't use
         self.whole = {}        # names of ordinary words and numbers without their spaces: the name
         self.inside = set()    # looked for without word limits: scripts without spaces, and long names
-        self.ordinary = set()  # one public word or very short: nothing tells these names from other text
+        self.ordinary = set()  # one public word, very short, or like a step of Fusion's: not looked for
         for name in names:
             name = re.sub(r":\d+$", "", name.strip())
             flat = plain(name)
             tight = flat.replace(" ", "")
-            if not tight or OURS.match(name):
+            if not tight:
+                continue
+            # Fusion puts its number right behind the word: Shell1. A person can have written "Shell 200".
+            typed = re.search(r"[\W_]\d+$", name)
+            if OURS.match(name):
+                if typed:
+                    self.ordinary.add(flat)
                 continue
             self.inside.update(CJK_RUN.findall(flat))
             parts = set(WORD.findall(CJK_RUN.sub(" ", flat)))
             digits = any(char.isdigit() for char in tight)
             # Fusion numbers its own steps: Extrude12, R-Pattern1, Base Flange 2.
             if digits and re.fullmatch(r"(?:[a-z] )?[^\W\d_]+(?: [^\W\d_]+)* ?\d+(?: \d+)?", flat) and parts and parts <= FUSION_WORDS:
+                if typed:
+                    self.ordinary.add(flat)
                 continue
             self.words |= parts - public
             if len(tight) < 3 or (tight.isdigit() and len(tight) < 4):
@@ -865,7 +875,7 @@ def check_words(args):
         print(f"Nothing private found in {len(args.files)} file(s). They can be sent.")
         if terms.ordinary:
             names = sorted(terms.ordinary)
-            print(short(f"Not looked for, because they are ordinary words or very short: {', '.join(names[:10])}"
+            print(short(f"Not looked for, because they are ordinary words, very short, or like Fusion's own names: {', '.join(names[:10])}"
                         + (f", and {len(names) - 10} more" if len(names) > 10 else "")))
     return int(bool(found))
 
