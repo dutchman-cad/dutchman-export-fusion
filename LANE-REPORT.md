@@ -1,0 +1,8 @@
+**Cause:** the comparison of the faces before and after a step refused any change in the face count. After a copied body, Offset Face had no code that wrote down its body, though Fusion gives it with the picked face and the model has a field for it.
+**Changed:** `addin/extract/face_moves.py` accepts exactly one gone face, swallowed beside a moved face or merged with a face that stayed. All others must stay, go out by the step's distance, or be a round that travels with a pushed flat face. Neighbors, untouched faces, volume, and box are compared. Otherwise it refuses and names the kinds.
+`addin/extract/features.py` writes the picked face's body after a copy, and that body must show the move just after the step.
+**The real case isn't proven.** Neither refusal is in the two supplied exports: Groove Mount and Belt Retainer Clip are there only as finished shapes without steps (in rc300zl-fsk55, not rcm-v29). So it's unknown whether the two 49-to-48 and 48-to-47 steps now pass; if not, the new reason names what is unexplained.
+**Also unproven:** that SolidCraft's own offset swallows or merges the face the same way. Only the rebuild check after import would show a difference.
+**Looser on purpose:** with a gone face, the volume must lie between first and last area times the distance, not within 2%.
+**Still refused:** two or more gone faces, such as a shelf raised level with its neighbor (the wall between them goes too), and plain Move Face steps with a gone face.
+**LANE-FUSION-JOB.py** (not run) decides whether Fusion merges coplanar faces into one, what a swallowed chamfer leaves, and whether the picked face names the copy's body just before the step. It says so if the API can't create an Offset Face.
