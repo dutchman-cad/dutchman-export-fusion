@@ -457,6 +457,24 @@ def test_the_round_end_of_a_cylinder_is_extended():
         extract_extend(feature, "t1", "Extend1", False, Context())
 
 
+@pytest.mark.parametrize("seam", [0, 90, 225])
+def test_a_round_edge_is_picked_away_from_its_seam(seam):
+    # SolidCraft takes a pick near the seam of a tube for the seam, which is not on its boundary.
+    from extract.surfaces import _pick
+    def on(degrees):
+        return pt(2 * math.cos(math.radians(degrees)), 2 * math.sin(math.radians(degrees)), 1)
+    points = [on(seam + degrees) for degrees in range(361)]
+    evaluator = NS(getParameterExtents=lambda: (True, 0.0, 1.0), getStrokes=lambda *_: (True, points))
+    round_edge = obj("BRepEdge", geometry=fakes.curve3d("Circle3D", evaluator=evaluator),
+                     startVertex=NS(geometry=on(seam)), endVertex=NS(geometry=on(seam)), pointOnEdge=on(seam))
+    x, y, z = _pick(round_edge)
+    assert (math.hypot(x, y), z) == pytest.approx((20, 10))
+    apart = (math.degrees(math.atan2(y, x)) - seam) % 360
+    assert min(apart, 360 - apart) == pytest.approx(150)
+    # An open edge is picked where Fusion says.
+    assert _pick(segment((0, 0, 0), (4, 0, 0))) == [20, 0, 0]
+
+
 def test_the_length_and_the_turned_area_of_an_arc_are_exact():
     from extract.surfaces import _along
     # A half circle of radius 5 around (20, 0), above the axis y = -10.
