@@ -5758,3 +5758,115 @@ def test_the_interior_point_of_a_c_shape_lies_in_its_material():
 ])
 def test_no_interior_point_is_given_where_it_would_be_doubtful(shape):
     assert features._interior_point(shape) is None
+
+
+def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True):
+    """A part with `count` solids in one component, and a Fusion that counts the components added to
+    the open design and the documents opened."""
+    import sys
+    from extract.features import extract_base
+    from extract.common import Context
+    seen = dict(components=0, documents=0, closed=[])
+
+    class Bodies(list):
+        def add(self, body, base=None):
+            self.append(body)
+            return body
+
+    def body(name, holder):
+        made = NS(name=name)
+        made.deleteMe = lambda: holder.remove(made)
+        made.copyToComponent = lambda target: target.bRepBodies.add(body(name, target.bRepBodies))
+        return made
+
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            return path, component
+
+        def execute(self, options):
+            path, component = options
+            with open(path, 'w') as stream:
+                for each in component.bRepBodies:
+                    stream.write("#1=MANIFOLD_SOLID_BREP('%s',#2);\n" % each.name)
+            return True
+
+    def new_component(matrix):
+        seen['components'] += 1
+        base = NS(startEdit=lambda: None, finishEdit=lambda: None)
+        part = NS(bRepBodies=Bodies(), features=NS(baseFeatures=NS(add=lambda: base)))
+        return NS(component=part, bRepBodies=part.bRepBodies, deleteMe=lambda: None)
+
+    users = NS(name='users')
+    app = NS(activeDocument=users)
+    root = NS(bRepBodies=Bodies())
+    scratch_design = NS(rootComponent=root, exportManager=Manager())
+
+    def add_document(kind):
+        if not scratch_opens:
+            raise RuntimeError('too many editable documents')
+        seen['documents'] += 1
+        document = NS(products=NS(itemByProductType=lambda _: scratch_design))
+        document.close = lambda save: seen['closed'].append((save, len(root.bRepBodies))) or True
+        app.activeDocument = document
+        return document
+
+    users.activate = lambda: setattr(app, 'activeDocument', users)
+    app.documents = NS(add=add_document)
+
+    def copied(source):
+        made = body('Body1', root.bRepBodies)
+        made.copyToComponent = source.copyToComponent
+        return made
+
+    core = NS(Matrix3D=NS(create=lambda: None), DocumentTypes=NS(FusionDesignDocumentType=0))
+    fusion = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=copied)), Design=NS(cast=lambda d: d),
+                DesignTypes=NS(DirectDesignType=0))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    bodies = []
+    bodies.extend(body(f'Solid{n}', bodies) for n in range(count))
+    component = NS(bRepBodies=bodies, parentDesign=NS(exportManager=Manager(),
+                   rootComponent=NS(occurrences=NS(addNewComponent=new_component))))
+    ctx = Context()
+    ctx.step_directory = str(tmp_path)
+
+    def run():
+        return extract_base(NS(bodies=list(bodies), parentComponent=component), 't1', 'Stored', False, ctx)
+    return app, run, seen
+
+
+@pytest.mark.parametrize('count', [2, 7])
+def test_stored_bodies_add_no_component_to_the_open_design(tmp_path, monkeypatch, count):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, count)
+    users = app.activeDocument
+    with scratch.Session(app) as session:
+        result = run()
+        assert app.activeDocument is users
+    assert [e['name'] for e in result['step_bodies']] == [f'Solid{n}' for n in range(count)]
+    assert all("'%s'" % e['name'] in e['step_text'] for e in result['step_bodies'])
+    assert (seen['components'], seen['documents']) == (0, 1)
+    # Closed once, without saving, and empty.
+    assert seen['closed'] == [(False, 0)] and session.notes == []
+    assert scratch.current() is None
+
+
+def test_stored_bodies_without_a_scratch_document_are_copied_as_before(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 3, scratch_opens=False)
+    with scratch.Session(app) as session:
+        result = run()
+    assert [e['name'] for e in result['step_bodies']] == ['Solid0', 'Solid1', 'Solid2']
+    assert seen['components'] == 6
+    assert len(session.notes) == 1 and 'too many editable documents' in session.notes[0]
+
+
+def test_the_scratch_document_is_closed_after_an_error(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    with pytest.raises(KeyboardInterrupt):
+        with scratch.Session(app):
+            run()
+            raise KeyboardInterrupt
+    assert seen['closed'] == [(False, 0)] and scratch.current() is None

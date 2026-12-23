@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import geometry, places, stray, units
+from . import geometry, places, scratch, stray, units
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
 
@@ -2513,6 +2513,37 @@ def _isolated_step_text(manager, design, body, path):
             temporary.deleteMe()
 
 
+def _shape_text(session, manager, design, body, path):
+    """The STEP file of a copy of `body` alone: written in the export's scratch document, else in a
+    component of its own in `design`."""
+    if session is not None and getattr(body, "isSolid", True):
+        def put(root):
+            import adsk.fusion
+            copied = root.bRepBodies.add(adsk.fusion.TemporaryBRepManager.get().copy(body))
+            copied.name = str(body.name)
+        text = session.write(put, _step_text, path)
+        if text is not None and _solids(text) == 1:
+            return text
+    return _isolated_step_text(manager, design, body, path)
+
+
+def _color_text(session, manager, design, body, path):
+    """As `_colored_step_text`, from the scratch document when that can take the copy."""
+    if session is None:
+        return _colored_step_text(manager, design, body, path)
+    component = getattr(body, "parentComponent", None)
+    key = None if component is None else component_key(component)
+    if key is not None and key in session.uncopyable:
+        return None
+    text = session.write(body.copyToComponent, _step_text, path)
+    if text is not None and _solids(text) == 1:
+        return text
+    text = _colored_step_text(manager, design, body, path)
+    if text is None and key is not None:
+        session.uncopyable.add(key)
+    return text
+
+
 def extract_base(feature, tid, name, suppressed, ctx):
     collection = getattr(feature, "bodies", None)
     if collection is None:
@@ -2530,6 +2561,7 @@ def extract_base(feature, tid, name, suppressed, ctx):
     # that shows it can, and its export manager reaches the linked component too.
     home = getattr(ctx, "host_design", None) or feature.parentComponent.parentDesign
     manager = home.exportManager
+    session = scratch.current()
     with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
         for index, body in enumerate(bodies):
             path = os.path.join(directory, str(index) + ".step")
@@ -2542,9 +2574,9 @@ def extract_base(feature, tid, name, suppressed, ctx):
             text = _step_text(manager, component, path) if alone else None
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
-                text = _isolated_step_text(manager, home, body, path)
+                text = _shape_text(session, manager, home, body, path)
                 # A temporary copy has no color, and Fusion's API can name another one than it shows.
-                colored = _colored_step_text(manager, home, body, os.path.join(directory, f"{index}-color.step"))
+                colored = _color_text(session, manager, home, body, os.path.join(directory, f"{index}-color.step"))
                 if colored is not None:
                     text = _with_color(text, colored)
             payloads.append({"name": str(body.name), "step_text": text})
