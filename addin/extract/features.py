@@ -130,7 +130,77 @@ def _face_extent(definition, target, profile, start_offset, direction):
         target, getattr(target, "body", None), profile, start_offset, direction))
 
 
-def _outward_offset(definition, profile, target, point, way):
+_IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+
+
+def _owner_component(entity):
+    """The component an entity belongs to, or None when it doesn't say."""
+    for path in (("body", "parentComponent"), ("parentSketch", "parentComponent"),
+                 ("parentComponent",), ("component",)):
+        value = entity
+        for member in path:
+            try:
+                value = getattr(value, member, None)
+            except RuntimeError:  # Fusion raises for a property the object does not offer
+                value = None
+        if value is not None:
+            return value
+    return None
+
+
+def _from_other_component(raw, profile, rolled, lead):
+    """(the placement that carries a selection into the profile's component, the selection's
+    component), or None when both are in one component or stand in the same place.
+
+    `raw` is the selection as the definition gives it: only then does it still say through which
+    occurrence it was picked. The placements are the occurrences' own at the marker, which is just
+    before the feature.
+    """
+    there, here = _owner_component(native(raw)), _owner_component(profile)
+    if there is None or here is None or there is here or component_key(there) == component_key(here):
+        return None
+    from .assembly import compose, matrix_mm, reflected
+    from .joints import inverse, occurrence_path
+    lead += ": it is in another component (" + str(getattr(there, "name", "unnamed")) + ")"
+
+    def refuse(why):
+        raise Unsupported(lead + " and " + why)
+    if not rolled:
+        refuse("a linked design's timeline isn't rolled, so the placements at this step can't be read")
+    try:
+        if component_key(there)[0] != component_key(here)[0]:
+            refuse("the two components belong to different designs")
+        root = here.parentDesign.rootComponent
+        occurrences = items(root.allOccurrences)
+        picked = getattr(raw, "assemblyContext", None)
+
+        def placement(component, context):
+            if component_key(component) == component_key(root):
+                return _IDENTITY
+            found = [o for o in occurrences if component_key(o.component) == component_key(component)]
+            if context is not None:
+                found = [o for o in found if occurrence_path(o) == occurrence_path(context)]
+            if len(found) != 1:
+                refuse(f"component {getattr(component, 'name', 'unnamed')} has {len(found)} matching "
+                       "occurrences, so no single placement is proven")
+            matrix = matrix_mm(found[0].transform2)
+            if reflected(matrix):
+                refuse(f"component {getattr(component, 'name', 'unnamed')} is placed as a mirror image")
+            return matrix
+        relative = compose(inverse(placement(here, None)), placement(there, picked))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        refuse("the occurrences' placements can't be read")
+    if all(abs(a - b) <= 1e-9 for a, b in zip(relative, _IDENTITY)):
+        return None
+    return relative, str(getattr(there, "name", "unnamed"))
+
+
+def _carried_point(relative, point):
+    """A point in mm moved by a row-major 3x4 placement in mm."""
+    return [sum(relative[r*4+k] * point[k] for k in range(3)) + relative[r*4+3] for r in range(3)]
+
+
+def _outward_offset(definition, profile, target, point, way, relative=None):
     """The definition's offset in mm along the extrude (`way` is 1 along the profile's normal, or -1).
 
     Fusion measures it outward from the target: along the normal of a face, or of a construction
@@ -148,7 +218,11 @@ def _outward_offset(definition, profile, target, point, way):
             raise Unsupported("to-entity offset: the target face's outside is unavailable")
     else:
         outward = target.geometry.normal
-    along = way * geometry.dot(units.vector3(outward), geometry.normalize(units.vector3(_profile_frame(profile)[3])))
+    outward = units.vector3(outward)
+    if relative:
+        from .joints import turned
+        outward = turned(relative, outward)
+    along = way * geometry.dot(outward, geometry.normalize(units.vector3(_profile_frame(profile)[3])))
     if abs(along) < 1e-9:
         raise Unsupported("to-entity offset: the target runs along the extrude")
     return offset if along > 0 else -offset
@@ -168,12 +242,13 @@ def _body_extent(definition, body, profile, start_offset, direction):
     return _object_extent(definition, profile, *_target_hit(body, body, profile, start_offset, direction))
 
 
-def _extrude_to_entity(definition, profile, start_offset, direction=None):
+def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled=True):
     # Resolving entity can fail in Fusion's internal targets.size() validation.
-    target = None
+    target = raw = None
     for attribute in ("entity", "toEntity"):
         try:
-            target = native(getattr(definition, attribute, None))
+            raw = getattr(definition, attribute, None)
+            target = native(raw)
         except RuntimeError:
             continue
         if target is not None:
@@ -186,6 +261,9 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None):
         plane = getattr(target, "geometry", None)
         if type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin")):
             return _face_extent(definition, target, profile, start_offset, direction)
+        carried = _from_other_component(raw, profile, rolled, "to-entity extrude")
+        if carried:
+            return _carried_extent(definition, target, plane, profile, start_offset, *carried)
         if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
             if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
                 raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
@@ -212,6 +290,37 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None):
         return geometry.extrude_extent("one_side", distance)
     except RuntimeError:
         raise Unsupported("to-entity extrude: evaluated target geometry or offset is unavailable") from None
+
+
+def _carried_extent(definition, target, plane, profile, start_offset, relative, component):
+    """An extrude to a flat face, a construction plane, or a vertex of another component."""
+    lead = f"to-entity extrude: it is in another component ({component}) and "
+    if hasattr(plane, "normal") and hasattr(plane, "origin"):
+        distance = _carried_distance(profile, plane, relative, lead + "isn't parallel to the sketch")
+        distance -= start_offset
+        way = 1 if distance >= 0 else -1
+        distance += way * _outward_offset(definition, profile, target,
+                                          getattr(target, "pointOnFace", None), way, relative)
+        return geometry.extrude_extent("one_side", distance)
+    if type_name(target) != "BRepVertex" or not hasattr(plane, "x"):
+        raise Unsupported(lead + "only a flat face, a construction plane, or a vertex can be carried over")
+    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+        raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
+    return {"type": "to_entity", "point_mm": _carried_point(relative, units.point3_mm(plane)),
+            "extend_to_face": bool(getattr(definition, "isExtended", False))}
+
+
+def _carried_distance(profile, plane, relative, not_parallel):
+    """How far along the profile's normal another component's plane lies, in mm."""
+    from .joints import turned
+    origin, _x, _y, normal = _profile_frame(profile)
+    n = geometry.normalize(units.vector3(normal))
+    pn = geometry.normalize(turned(relative, units.vector3(plane.normal)))
+    if abs(abs(geometry.dot(n, pn)) - 1.0) > 1e-8:
+        raise Unsupported(not_parallel)
+    point = _carried_point(relative, units.point3_mm(plane.origin))
+    distance = geometry.dot([a-b for a, b in zip(point, units.point3_mm(origin))], n)
+    return distance
 
 
 def _revolve_target_point(definition):
@@ -634,18 +743,28 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if type_name(start) == "OffsetStartDefinition":
         start_offset = units.cm_to_mm(param_value(start.offset))
     elif type_name(start) == "FromEntityStartDefinition":
-        start_target = native(getattr(start, "entity", None))
+        raw = getattr(start, "entity", None)
+        start_target = native(raw)
         plane = getattr(start_target, "geometry", None)
         if plane is None or not hasattr(plane, "normal"):
             raise Unsupported("from-entity start has no evaluated plane")
-        origin, _x, _y, normal = _profile_frame(profiles[0])
-        n = geometry.normalize(units.vector3(normal))
-        pn = geometry.normalize(units.vector3(plane.normal))
-        if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
-            raise Unsupported("from-entity start is not parallel to the sketch")
-        start_offset = geometry.dot([a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
+        relative = None
+        carried = _from_other_component(raw, profiles[0], not read_only, "from-entity start")
+        if carried:
+            relative, component = carried
+            start_offset = _carried_distance(
+                profiles[0], plane, relative,
+                f"from-entity start: it is in another component ({component}) and isn't parallel to the sketch")
+        else:
+            origin, _x, _y, normal = _profile_frame(profiles[0])
+            n = geometry.normalize(units.vector3(normal))
+            pn = geometry.normalize(units.vector3(plane.normal))
+            if abs(abs(geometry.dot(n, pn)) - 1) > 1e-8:
+                raise Unsupported("from-entity start is not parallel to the sketch")
+            start_offset = geometry.dot(
+                [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
         start_offset += _outward_offset(start, profiles[0], start_target,
-                                        getattr(start_target, "pointOnFace", None), 1)
+                                        getattr(start_target, "pointOnFace", None), 1, relative)
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": emitter has no verified start offset field")
 
@@ -665,7 +784,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                     distances.append(_dist_mm(definition))
                 else:
                     try:
-                        resolved = _extrude_to_entity(definition, profiles[0], start_offset)
+                        resolved = _extrude_to_entity(definition, profiles[0], start_offset, rolled=not read_only)
                     except Unsupported as exc:
                         raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
                                           + ": " + str(exc)) from None
@@ -690,7 +809,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            extent = _extrude_to_entity(defn, profiles[0], start_offset)
+            extent = _extrude_to_entity(defn, profiles[0], start_offset, rolled=not read_only)
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
@@ -1487,6 +1606,8 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if bool(getattr(feature, "isCopy", False)):
         raise Unsupported("Move/Copy body copy mode has no exact neutral translation")
     entities = items(getattr(feature, "inputEntities", None))
+    if entities and all(type_name(e) == "BRepFace" for e in entities):
+        return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("move requires body identity mapping for named body inputs")
     definition = getattr(feature, "definition", None)
@@ -1513,6 +1634,89 @@ def extract_move(feature, tid, name, suppressed, ctx):
         row[3] = units.cm_to_mm(row[3])
     return {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
             "bodies": [str(e.name) for e in entities], "matrix": matrix}
+
+
+def _face_translation(definition):
+    """The translation in cm that a Move Face definition states."""
+    kind = type_name(definition)
+    if kind == "MoveFeatureTranslateXYZDefinition":
+        return [float(param_value(getattr(definition, key))) for key in ("xDistance", "yDistance", "zDistance")]
+    if kind == "MoveFeatureFreeMoveDefinition":
+        cells = definition.transform
+        matrix = [[float(cells.getCell(r, c)) for c in range(4)] for r in range(3)]
+        if any(abs(matrix[r][c] - (1 if r == c else 0)) > 1e-9 for r in range(3) for c in range(3)):
+            raise Unsupported("move face: it turns the faces; only a straight move can be exported")
+        return [row[3] for row in matrix]
+    raise Unsupported(f"move face: the move is defined as {kind or 'an unknown kind'}; "
+                      "only a free move or an X, Y, and Z translation is read")
+
+
+def _extract_move_faces(feature, faces, tid, name, suppressed, ctx):
+    """A flat face moved straight along its normal, between faces that only get longer or shorter,
+    is the same shape as that face offset by the distance."""
+    if suppressed:
+        raise Unsupported("move face: it is suppressed, so no faces show where it moves them")
+    if getattr(ctx, "read_only", False):
+        raise Unsupported("move face: a linked design's timeline isn't rolled, so the faces can't be read")
+    try:
+        move = _face_translation(getattr(feature, "definition", None))
+        distances, points, planes = [], [], []
+        for face in faces:
+            surface = face.geometry
+            if type_name(surface) != "Plane":
+                raise Unsupported(f"move face: it moves a face on a {type_name(surface) or 'unknown surface'}; "
+                                  "only flat faces can be exported")
+            ok, outward = face.evaluator.getNormalAtPoint(face.pointOnFace)
+            if not ok:
+                raise Unsupported("move face: a face's outside is unavailable")
+            normal = geometry.normalize(units.vector3(outward))
+            distance = geometry.dot(move, normal)
+            if math.dist(move, [distance * v for v in normal]) > 1e-9:
+                raise Unsupported("move face: the move isn't straight along the normal of every moved face")
+            for edge in items(face.edges):
+                for other in items(edge.faces):
+                    if any(_same_entity(other, moved) for moved in faces):
+                        continue
+                    beside = other.geometry
+                    kind = type_name(beside)
+                    if kind == "Plane" and abs(geometry.dot(geometry.normalize(units.vector3(beside.normal)),
+                                                            normal)) <= 1e-9:
+                        continue
+                    if kind == "Cylinder" and abs(abs(geometry.dot(
+                            geometry.normalize(units.vector3(beside.axis)), normal)) - 1) <= 1e-9:
+                        continue
+                    raise Unsupported(f"move face: a neighboring {kind or 'unknown'} surface doesn't run "
+                                      "along the move, so an offset isn't proven to give the same shape")
+            point = face.pointOnFace
+            distances.append(distance)
+            points.append(units.point3_mm(point))
+            planes.append((normal, geometry.dot([point.x, point.y, point.z], normal) + distance))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        raise Unsupported("move face: the faces or the move can't be read before the feature") from None
+    if max(distances) - min(distances) > 1e-9:
+        raise Unsupported("move face: the faces move by different amounts along their own normals")
+    if not abs(distances[0]) > 1e-9 or not math.isfinite(distances[0]):
+        raise Unsupported("move face: it moves the faces by no distance")
+    return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
+            "distance_mm": units.cm_to_mm(distances[0]), "faces": points, "_moved_faces": planes}
+
+
+def check_moved_faces(feature, planes):
+    """With the marker just after a Move Face, each moved face has to be where the move put it.
+    Fusion doesn't say in which space every definition states its move, so this decides."""
+    try:
+        made = []
+        for face in items(feature.faces):
+            surface = face.geometry
+            if type_name(surface) == "Plane":
+                made.append((geometry.normalize(units.vector3(surface.normal)), surface.origin))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        raise Unsupported("move face: the faces after the feature can't be read") from None
+    for normal, level in planes:
+        if not any(abs(abs(geometry.dot(normal, other)) - 1) <= 1e-8
+                   and abs(geometry.dot([origin.x, origin.y, origin.z], normal) - level) <= 1e-6
+                   for other, origin in made):
+            raise Unsupported("move face: no face of the finished feature is where the stated move puts it")
 
 
 def extract_split_face(feature, tid, name, suppressed, ctx):
@@ -1612,6 +1816,48 @@ def extract_shell(feature, tid, name, suppressed, ctx):
             "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
 
 
+def _chamfer_face_edges(edge_set, selections):
+    """The edges a chamfer's selections stand for. Fusion chamfers all edges of a selected face;
+    the marker is just before the chamfer, where that face still has the edges it had."""
+    faces = [e for e in selections if type_name(e) == "BRepFace"]
+    if not faces:
+        return selections
+    if any(type_name(e) not in ("BRepEdge", "BRepFace") for e in selections):
+        return [e for e in selections if type_name(e) != "BRepFace"]  # the caller names what else there is
+    if type_name(edge_set) != "EqualDistanceChamferEdgeSet":
+        raise Unsupported("chamfer selects a face with unequal sizes, and which side gets the first one isn't proven")
+    edges = []
+
+    def add(edge):
+        if not any(_same_entity(edge, known) for known in edges):
+            edges.append(edge)
+    for selection in selections:
+        if type_name(selection) != "BRepFace":
+            add(selection)
+            continue
+        for edge in items(selection.edges):
+            beside = items(edge.faces)
+            if len(beside) == 2 and _same_entity(*beside):
+                continue  # the seam of a closed face, with nothing to cut
+            if len(beside) != 2:
+                raise Unsupported("chamfer selects a face with an edge that isn't between two faces")
+            normals = []
+            for face in beside:
+                ok, normal = face.evaluator.getNormalAtPoint(edge.pointOnEdge)
+                if not ok:
+                    raise Unsupported("chamfer selects a face, and the faces beside one of its edges can't be read")
+                normals.append(geometry.normalize(units.vector3(normal)))
+            if geometry.dot(*normals) > 1 - 1e-9:
+                raise Unsupported("chamfer selects a face with a smooth edge, which can't be chamfered")
+            add(edge)
+    if getattr(edge_set, "isTangentChain", None) is not False:
+        for edge in edges:
+            for other in items(edge.tangentiallyConnectedEdges):
+                if not any(_same_entity(other, known) for known in edges):
+                    raise Unsupported("chamfer selects a face, and its tangent chain runs past that face's edges")
+    return edges
+
+
 def extract_chamfer(feature, tid, name, suppressed, ctx):
     sets = items(getattr(feature, "edgeSets", None))
     if len(sets) != 1 or type_name(sets[0]) not in ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet"):
@@ -1620,6 +1866,9 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
     edges = items(getattr(edge_set, "edges", None))
     if not edges:
         raise Unsupported("chamfer requires explicit edge selections; Fusion gave none")
+    edges = _chamfer_face_edges(edge_set, edges)
+    if not edges:
+        raise Unsupported("chamfer requires explicit edge selections; its faces have no edge to cut")
     others = sorted({type_name(e) or "unknown" for e in edges if type_name(e) != "BRepEdge"})
     if others:
         raise Unsupported("chamfer requires explicit edge selections; it also selects " + ", ".join(others))
@@ -2399,33 +2648,39 @@ def settle_copied_bodies(feature, entry, ctx):
 
 def extract_delete_faces(feature, tid, name, suppressed, ctx):
     # The timeline reader rolls before this feature, where deleted faces still exist.
+    said = None  # what Fusion raised for a selection, to tell an empty step from an unreadable one
     try:
         faces = []
         for key in ("deletedFaces", "faces", "inputFaces", "inputEntities"):
             try:
                 selection = getattr(feature, key)
-            except Exception:
+            except AttributeError:
+                continue
+            except Exception as exc:
+                said = said or str(exc)
                 continue
             if selection is not None:
                 faces = items(selection)
                 if faces:
                     break
         if not 1 <= len(faces) <= 4096:
-            raise ValueError("invalid selection count")
+            raise ValueError(f"Fusion gives {len(faces)} deleted faces" if faces or not said
+                             else f"Fusion raised: {said}")
         points = []
         for face in faces:
             face = native(face)
             if type_name(face) != "BRepFace":
-                raise ValueError("not a face")
+                raise ValueError(f"a deleted entity is a {type_name(face) or 'thing without a type'}, not a face")
             point = face.pointOnFace
             if not all(hasattr(point, axis) for axis in ("x", "y", "z")):
-                raise ValueError("incomplete point")
+                raise ValueError("a deleted face has no complete point")
             pick = units.point3_mm(point)
             if not all(math.isfinite(v) and abs(v) < 1e9 for v in pick):
-                raise ValueError("invalid point")
+                raise ValueError("a deleted face's point is out of range")
             points.append(pick)
-    except Exception:
-        raise Unsupported("DeleteFaceFeature: deleted faces unavailable in the input state") from None
+    except Exception as exc:
+        why = ("a linked design's timeline isn't rolled" if getattr(ctx, "read_only", False) else str(exc))
+        raise Unsupported(f"DeleteFaceFeature: deleted faces unavailable in the input state ({why})") from None
     heal = None
     for key in ("isHealing", "heal", "isHeal"):
         try:

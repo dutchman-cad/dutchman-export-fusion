@@ -7,6 +7,10 @@ All notable changes to this project are listed here.
 - Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
 - Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain.
 - Join a mirrored body to its source when the design does. The join was lost without a note, so the part was rebuilt as two halves. A mirror whose join can't be read is now refused by name.
+- Export an equal-distance chamfer that selects a face, as a chamfer of the edges that face has just before the step.
+- Export Move Face as a face offset when flat faces move straight along their normals and the faces beside them only get longer or shorter. Other face moves are refused with the reason.
+- Say in the warning why a Delete Face step's faces couldn't be read.
+- Carry a flat face, construction plane, or vertex of another component into the extruded component's space for an extrude that starts or ends there. Its place was read as if both components stood at the same spot. The step is now refused, with the reason, when a placement is not certain.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
 - Give a body that is rebuilt from its steps the color it has in the design. It came over in SolidCraft's blue-gray.

@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 
 import pytest
 
@@ -3890,3 +3891,266 @@ def test_colors_never_stop_an_export(monkeypatch):
     design = NS(rootComponent=NS(occurrences=NS(addNewComponent=lambda _: holder)))
     assert features._colored_step_text(None, design, NS(copyToComponent=refuse), 'x') is None
     assert gone == [1]
+
+
+class _Occurrence:
+    """An occurrence whose placement can only be read with the marker just before the step."""
+
+    objectType = "adsk::fusion::Occurrence"
+
+    def __init__(self, design, name, component, rows, at):
+        self.design, self.name, self.component, self.rows, self.at = design, name, component, rows, at
+
+    @property
+    def transform2(self):
+        if self.design.timeline.markerPosition != self.at:
+            raise RuntimeError("the placement was read at the wrong timeline position")
+        cells = [float(v) for row in self.rows for v in row] + [0.0, 0.0, 0.0, 1.0]
+        return NS(asArray=lambda: cells)
+
+
+def _moved_by(x=0.0, y=0.0, z=0.0):
+    return [[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z]]
+
+
+def _two_components(target_rows=None, here_rows=None, extra_target=None, kind="BRepFace", normal=(0, 0, 1),
+                    point=(1, 1, 2), picked=False):
+    """The box's extrude in component Base, and a flat face of component Lid to end at (cm)."""
+    design, sketch = box_design()
+    root = NS(name="Root", bRepBodies=[])
+    base, lid = NS(name="Base"), NS(name="Lid")
+    document = fakes.component_document([root, base, lid])
+    document.rootComponent = root
+    sketch.parentComponent = base
+    body = NS(name="LidBody", parentComponent=lid)
+    plane = NS(origin=pt(*point), normal=pt(*normal))
+    if kind == "BRepVertex":
+        entity = obj(kind, geometry=pt(*point), body=body)
+    elif kind == "BRepFace":
+        entity = obj(kind, geometry=plane, body=body, pointOnFace=pt(*point),
+                     evaluator=NS(getNormalAtPoint=lambda p: (True, pt(*normal))))
+    else:
+        entity = obj(kind, geometry=plane, component=lid)
+    occurrences = [_Occurrence(design, "Base:1", base, here_rows or _moved_by(), 1),
+                   _Occurrence(design, "Lid:1", lid, target_rows or _moved_by(z=3), 1)]
+    if extra_target:
+        occurrences.append(_Occurrence(design, "Lid:2", lid, extra_target, 1))
+    root.allOccurrences = occurrences
+    if picked:
+        entity = obj(kind, assemblyContext=occurrences[-1], nativeObject=entity)
+    return design, entity
+
+
+def _to_entity(design, entity, offset=0.0):
+    design.timeline.item(1).entity.extentDefinition = obj(
+        "ToEntityExtentDefinition", entity=entity, offset=fakes.param(offset))
+    return extract_design(fakes.fake_app(), design)["timeline"][1]
+
+
+@pytest.mark.parametrize("kind", ["BRepFace", "ConstructionPlane"])
+@pytest.mark.parametrize("offset", [0.0, 0.5])
+def test_extrude_ends_at_a_plane_of_another_component(kind, offset):
+    design, entity = _two_components(here_rows=_moved_by(z=1), kind=kind)
+    entry = _to_entity(design, entity, offset)
+    # The plane is at z = 2 cm in Lid, Lid stands at 3 cm, and Base at 1 cm.
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(40 + offset * 10),
+                               "direction": "positive"}
+
+
+def test_extrude_to_another_component_follows_its_turn():
+    # Lid is turned a quarter about X, so its plane y = 2 cm is the plane z = 2 cm outside it.
+    turn = [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0]]
+    design, entity = _two_components(target_rows=turn, normal=(0, 1, 0), point=(1, 2, 1))
+    assert _to_entity(design, entity)["extent"]["distance_mm"] == pytest.approx(20)
+
+
+def test_extrude_to_the_picked_occurrence_of_another_component():
+    design, entity = _two_components(extra_target=_moved_by(z=-7), picked=True)
+    entry = _to_entity(design, entity)
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(50), "direction": "negative"}
+
+
+def test_extrude_ends_at_a_vertex_of_another_component():
+    design, entity = _two_components(kind="BRepVertex")
+    assert _to_entity(design, entity)["extent"]["point_mm"] == [10, 10, 50]
+
+
+@pytest.mark.parametrize("changes,reason", [
+    (dict(extra_target=_moved_by(z=9)), "component Lid has 2 matching occurrences"),
+    (dict(normal=(0, 1, 1)), r"another component \(Lid\) and isn't parallel to the sketch"),
+    (dict(target_rows=[[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 3]]), "placed as a mirror image"),
+])
+def test_unproven_plane_of_another_component_is_refused(changes, reason):
+    design, entity = _two_components(**changes)
+    entry = _to_entity(design, entity)
+    assert entry["kind"] == "unsupported"
+    assert re.search(reason, entry["reason"]), entry["reason"]
+
+
+def test_placements_of_a_linked_design_are_not_read():
+    from extract.features import _extrude_to_entity, Unsupported
+    design, entity = _two_components()
+    profile = design.timeline.item(1).entity._feature.profile
+    with pytest.raises(Unsupported, match="timeline isn't rolled"):
+        _extrude_to_entity(obj("ToEntityExtentDefinition", entity=entity), profile, 0, rolled=False)
+
+
+def test_extrude_starts_at_a_face_of_another_component():
+    design, entity = _two_components(here_rows=_moved_by(z=1))
+    design.timeline.item(1).entity.startExtent = obj("FromEntityStartDefinition", entity=entity,
+                                                     offset=fakes.param(0.5))
+    entry = extract_design(fakes.fake_app(), design)["timeline"][1]
+    assert entry["start_offset_mm"] == pytest.approx(45)
+
+
+@pytest.mark.parametrize("read_only,selection,why", [
+    (False, [], "Fusion gives 0 deleted faces"),
+    (False, [obj("BRepEdge")], "a deleted entity is a BRepEdge, not a face"),
+    (False, RuntimeError("3 : Didn't roll editing feature back."), "Fusion raised: 3 : Didn't roll"),
+    (True, RuntimeError("3 : Didn't roll editing feature back."), "linked design's timeline isn't rolled"),
+])
+def test_delete_faces_refusal_says_what_was_read(read_only, selection, why):
+    from extract.features import extract_delete_faces, Unsupported
+
+    class Delete:
+        @property
+        def deletedFaces(self):
+            if isinstance(selection, Exception):
+                raise selection
+            return selection
+
+    ctx = Context()
+    ctx.read_only = read_only
+    with pytest.raises(Unsupported, match="unavailable in the input state.*" + why):
+        extract_delete_faces(Delete(), "t1", "Delete", False, ctx)
+
+
+def _moved_face(definition, side_normal=(1, 0, 0), side="Plane", after=1.5, face_normal=(0, 0, 1),
+                face_kind="Plane"):
+    """The box, then a Move Face of its top (z = 1 cm). Each read raises at the wrong marker."""
+    design = None
+
+    def at(*markers):
+        assert design.timeline.markerPosition in markers
+
+    def plane(z, normal=(0, 0, 1)):
+        return obj("Plane", origin=pt(0, 0, z), normal=pt(*normal))
+
+    top = obj("BRepFace", geometry=obj(face_kind, origin=pt(0, 0, 1), normal=pt(*face_normal)),
+              pointOnFace=pt(2, 1.5, 1),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*face_normal))))
+    beside = obj("BRepFace", geometry=obj(side, origin=pt(4, 0, 0), normal=pt(*side_normal),
+                                          axis=pt(*side_normal)))
+    top.edges = [NS(faces=[top, beside])]
+
+    class Move:
+        objectType = "adsk::fusion::MoveFeature"
+
+        @property
+        def inputEntities(self):
+            at(2)
+            return [top]
+
+        @property
+        def definition(self):
+            at(2)
+            return definition
+
+        @property
+        def faces(self):
+            at(3)
+            return [obj("BRepFace", geometry=plane(after))]
+
+    design, _ = box_design([fakes.timeline_object(Move(), "Move1")])
+    return design
+
+
+def _by_xyz(x=0.0, y=0.0, z=0.5, **attrs):
+    return obj("MoveFeatureTranslateXYZDefinition", xDistance=fakes.param(x), yDistance=fakes.param(y),
+               zDistance=fakes.param(z), **attrs)
+
+
+def _free_move(rows):
+    return obj("MoveFeatureFreeMoveDefinition", transform=fakes.matrix(rows))
+
+
+@pytest.mark.parametrize("definition", [_by_xyz(), _free_move(_moved_by(z=0.5))])
+@pytest.mark.parametrize("side,side_normal", [("Plane", (1, 0, 0)), ("Cylinder", (0, 0, 1))])
+def test_move_face_along_its_normal_exports_as_an_offset(definition, side, side_normal):
+    design = _moved_face(definition, side=side, side_normal=side_normal)
+    model = extract_design(fakes.fake_app(), design)
+    entry = model["timeline"][-1]
+    assert entry == {"id": "t3", "name": "Move1", "kind": "offset_faces", "suppressed": False,
+                     "distance_mm": 5.0, "faces": [[20, 15, 10]]}
+    assert design.timeline.markerPosition == 3
+    validate(model)
+
+
+@pytest.mark.parametrize("definition,changes,reason", [
+    (_by_xyz(x=0.1), {}, "isn't straight along the normal"),
+    (_by_xyz(z=0), {}, "by no distance"),
+    (_free_move([[0, -1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0]]), {}, "it turns the faces"),
+    (obj("MoveFeatureRotateDefinition"), {}, "defined as MoveFeatureRotateDefinition"),
+    (_by_xyz(), {"face_kind": "Cylinder"}, "only flat faces"),
+    (_by_xyz(), {"side_normal": (1, 0, 1)}, "doesn't run along the move"),
+    (_by_xyz(), {"side": "Torus"}, "neighboring Torus surface"),
+    (_by_xyz(), {"after": 0.5}, "no face of the finished feature is where the stated move puts it"),
+])
+def test_unproven_move_face_is_refused(definition, changes, reason):
+    entry = extract_design(fakes.fake_app(), _moved_face(definition, **changes))["timeline"]
+    reasons = [row.get("reason", "") for row in entry]
+    assert any(reason in text for text in reasons), reasons
+
+
+def _face_chamfer(set_kind="EqualDistanceChamferEdgeSet", smooth=False, chain=False, extra=()):
+    """The box, then a chamfer that selects its top face. The face's edges raise after the step."""
+    design = None
+
+    def side(normal):
+        return obj("BRepFace", evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
+
+    top = side((0, 0, 1))
+
+    def edge(x, normal):
+        return obj("BRepEdge", pointOnEdge=pt(x, 0, 1), faces=[top, side(normal)],
+                   tangentiallyConnectedEdges=[])
+
+    around = [edge(1, (0, 0, 1) if smooth else (0, -1, 0)), edge(2, (1, 0, 0))]
+    if chain:
+        around[0].tangentiallyConnectedEdges = [edge(3, (0, 1, 0))]
+    seam = obj("BRepEdge", pointOnEdge=pt(9, 9, 9), faces=[top, top])
+
+    class Face:
+        objectType = "adsk::fusion::BRepFace"
+        entityToken = "top-face"
+
+        @property
+        def edges(self):
+            assert design.timeline.markerPosition == 2
+            return around + [seam]
+
+    edge_set = obj(set_kind, edges=[Face(), *extra], distance=fakes.param(0.1),
+                   distanceOne=fakes.param(0.1), distanceTwo=fakes.param(0.2))
+    feature = obj("ChamferFeature", edgeSets=[edge_set])
+    design, _ = box_design([fakes.timeline_object(feature, "Chamfer1")])
+    return extract_design(fakes.fake_app(), design)
+
+
+def test_chamfer_of_a_face_exports_the_edges_it_had():
+    model = _face_chamfer()
+    entry = model["timeline"][-1]
+    assert entry["kind"] == "chamfer"
+    assert entry["distance_mm"] == 1.0
+    assert entry["edges"] == [[10, 0, 10], [20, 0, 10]]
+    validate(model)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    (dict(set_kind="TwoDistancesChamferEdgeSet"), "which side gets the first one isn't proven"),
+    (dict(smooth=True), "a smooth edge"),
+    (dict(chain=True), "tangent chain runs past that face's edges"),
+    (dict(extra=[obj("ExtrudeFeature")]), "it also selects ExtrudeFeature"),
+])
+def test_unproven_face_chamfer_is_refused(changes, reason):
+    reasons = [row.get("reason", "") for row in _face_chamfer(**changes)["timeline"]]
+    assert any(reason in text for text in reasons), reasons

@@ -333,6 +333,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_tapped" in entry:
                     tapped = entry.pop("_tapped")
                     features.settle_tapped_hole(finished("the diameter it cut"), entry, tapped, read_only)
+                moved = entry.pop("_moved_faces", None)
+                if moved:
+                    features.check_moved_faces(finished("where it moved the faces"), moved)
                 if "_thread" in entry:
                     rows = features.settle_thread(finished("the size of its cylinder"), entry)
                     # What a pattern or mirror of this thread repeats.
