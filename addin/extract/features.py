@@ -4135,7 +4135,9 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
         raise Unsupported("ThickenFeature with rounded corners: only sharp corners can be exported "
                           "where faces of the surface meet")
     return {"id": tid, "name": name, "kind": "thicken", "suppressed": suppressed,
-            "surface_bodies": bodies, "source_faces": source_faces, "thickness_mm": units.cm_to_mm(thickness),
+            "surface_bodies": bodies, "source_faces": source_faces,
+            # A copy of a picked face is only there to be thickened: Fusion has no such body.
+            "remove_source_faces": bool(source_faces), "thickness_mm": units.cm_to_mm(thickness),
             "symmetric": bool(feature.isSymmetric), "operation": _operation(feature, ctx, name),
             "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
             "body_name": _body_name(feature)}

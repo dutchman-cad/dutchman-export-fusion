@@ -457,6 +457,24 @@ def test_the_round_end_of_a_cylinder_is_extended():
         extract_extend(feature, "t1", "Extend1", False, Context())
 
 
+@pytest.mark.parametrize("seam", [0, 90, 225])
+def test_a_round_edge_is_picked_away_from_its_seam(seam):
+    # SolidCraft takes a pick near the seam of a tube for the seam, which is not on its boundary.
+    from extract.surfaces import _pick
+    def on(degrees):
+        return pt(2 * math.cos(math.radians(degrees)), 2 * math.sin(math.radians(degrees)), 1)
+    points = [on(seam + degrees) for degrees in range(361)]
+    evaluator = NS(getParameterExtents=lambda: (True, 0.0, 1.0), getStrokes=lambda *_: (True, points))
+    round_edge = obj("BRepEdge", geometry=fakes.curve3d("Circle3D", evaluator=evaluator),
+                     startVertex=NS(geometry=on(seam)), endVertex=NS(geometry=on(seam)), pointOnEdge=on(seam))
+    x, y, z = _pick(round_edge)
+    assert (math.hypot(x, y), z) == pytest.approx((20, 10))
+    apart = (math.degrees(math.atan2(y, x)) - seam) % 360
+    assert min(apart, 360 - apart) == pytest.approx(150)
+    # An open edge is picked where Fusion says.
+    assert _pick(segment((0, 0, 0), (4, 0, 0))) == [20, 0, 0]
+
+
 def test_the_length_and_the_turned_area_of_an_arc_are_exact():
     from extract.surfaces import _along
     # A half circle of radius 5 around (20, 0), above the axis y = -10.
@@ -526,3 +544,34 @@ def test_a_step_on_a_body_nobody_named_is_refused():
 def test_a_coil_without_settings_says_why():
     model = run(Part([], []), obj("CoilFeature"))
     assert any("gives none of a coil's settings" in note for note in model["warnings"])
+
+
+def test_surface_bodies_are_listed_apart_from_the_solids():
+    model, _ = wall()
+    assert model["bodies"] == []
+    assert model["surface_bodies"] == [
+        {"name": "Wall", "visible": True, "area_mm2": 400.0, "bounds_mm": [[0, 0, 0], [40, 0, 10]]}]
+    validate(model)
+
+
+def test_a_hidden_surface_is_listed_as_hidden_and_loose_curves_are_not_surfaces():
+    from extract.bodies import extract_surface_bodies
+    from extract.common import Context
+    hidden = sheet("Old", (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), isLightBulbOn=False)
+    wire = obj("BRepBody", name="Wire", isSolid=False, faces=[])
+    solid = obj("BRepBody", name="Block", isSolid=True, faces=[NS()])
+    design = NS(allComponents=[NS(name="Part", bRepBodies=[hidden, wire, solid])])
+    rows = extract_surface_bodies(design, Context())
+    assert [(row["name"], row["visible"], row["area_mm2"]) for row in rows] == [("Old", False, 100.0)]
+
+
+def test_a_part_of_surfaces_alone_has_a_finished_shape_to_fall_back_on(monkeypatch):
+    from extract import features
+    from extract.model import attach_stored
+    stored = {"id": "stored", "name": "Part", "kind": "base_step", "suppressed": False,
+              "step_bodies": [{"name": "Wall", "step_text": ""}]}
+    monkeypatch.setattr(features, "extract_base", lambda *_: stored)
+    component = NS(name="Part", parentDesign=NS(), bRepBodies=[sheet("Wall", (0, 0, 0), (1, 0, 0), (1, 1, 0))])
+    part = {"timeline": [{"kind": "surface_extrude"}], "warnings": []}
+    attach_stored(part, component)
+    assert part["stored"] == stored

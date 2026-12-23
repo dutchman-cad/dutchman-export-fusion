@@ -4,7 +4,7 @@ import os
 import re
 
 from . import face_moves, features, primitive_operation, surfaces
-from .bodies import extract_bodies
+from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
 from .parameters import extract_parameters
@@ -632,6 +632,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         "parameters": parameters,
         "timeline": timeline,
         "bodies": bodies,
+        "surface_bodies": extract_surface_bodies(design, ctx),
         "warnings": ctx.warnings,
     }
 
@@ -649,7 +650,8 @@ def attach_stored(part, component, host=None):
     if all(item.get("kind") in STORED_ONLY for item in part["timeline"]):
         return 0, 0.0
     bodies = items(getattr(component, "bRepBodies", None))
-    if not any(getattr(body, "isSolid", True) for body in bodies):
+    # Loose curves have no faces, and come over as sketch curves.
+    if not any(getattr(body, "isSolid", True) or items(getattr(body, "faces", None)) for body in bodies):
         return 0, 0.0
     # STEP files are written by the export manager of a design; without one there is nothing to try.
     if host is None and getattr(component, "parentDesign", None) is None:

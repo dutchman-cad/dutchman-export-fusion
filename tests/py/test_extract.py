@@ -2090,6 +2090,7 @@ def test_thicken_single_face_copies_exact_selection():
     assert entry['source_faces'] == [{'body': 'Body1', 'point': [20, 15, 10],
                                       'body_name': 't3_thicken_surface'}]
     assert entry['surface_bodies'] == ['t3_thicken_surface']
+    assert entry['remove_source_faces'] is True
     validate(model)
 
 

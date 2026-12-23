@@ -118,7 +118,9 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
    then runs `dutchman-export-fusion emit` to write `<design>.solidcraft.json`.
 4. If SolidCraft is installed, the add-in runs `complete` instead of `emit`. That builds the
    script in SolidCraft and compares each part's bodies with the numbers Fusion reported: their
-   count, volume, area, center of mass (relative tolerance 1e-4), and box. A part that differs comes
+   count, volume, area, center of mass (relative tolerance 1e-4), and box. A surface body has no
+   volume or center, so surface bodies are compared by their count, area, and box. The model lists
+   them under `surface_bodies`, apart from the solid ones in `bodies`. A part that differs comes
    over as its finished shape, and the report names it and what differs. The add-in then saves
    `<design>.sc` beside the script: open that file in SolidCraft. No existing file is ever replaced;
    the new files get the next free name, such as `<design> (2).sc`. Without SolidCraft, the report

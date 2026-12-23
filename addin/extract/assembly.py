@@ -469,6 +469,8 @@ def extract_assembly(app, design, later=None):
                     # finished shapes already, and stay.
                     part.update(timeline=[item for item in steps if item.get('kind') == 'base_mesh'],
                                 bodies=[row for row in part['bodies'] if row.get('kind') == 'mesh'], warnings=[])
+                    # Without body rows its surfaces aren't compared either.
+                    part.pop('surface_bodies', None)
                     outcome = 'it is left empty'
                     if items(getattr(component, 'bRepBodies', None)):
                         try:

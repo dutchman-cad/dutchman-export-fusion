@@ -1,4 +1,5 @@
-"""Reads each solid body's mass properties from Fusion's physicalProperties."""
+"""Reads each solid body's mass properties from Fusion's physicalProperties, and each surface body's
+area."""
 
 from types import SimpleNamespace
 
@@ -117,4 +118,25 @@ def extract_bodies(design, ctx):
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
         if uneven:
             ctx.warn(uneven_note(comp.name, uneven))
+    return out
+
+
+def extract_surface_bodies(design, ctx):
+    """Each surface body, listed apart from the solids: it has no volume and no center. A body
+    without faces is loose curves, which come over as sketch curves."""
+    out = []
+    for comp in items(design.allComponents):
+        for body in items(comp.bRepBodies):
+            if getattr(body, "isSolid", True) or not items(getattr(body, "faces", None)):
+                continue
+            try:
+                row = {"name": str(body.name), "visible": bool(getattr(body, "isLightBulbOn", True)),
+                       "area_mm2": float(body.area) * units.CM2_TO_MM2}
+            except Exception as exc:
+                ctx.warn(f"Info: {getattr(comp, 'name', 'Component')}/{getattr(body, 'name', 'body')}: surface body not measured: {exc}")
+                continue
+            bounds = _bounds(body)
+            if bounds:
+                row["bounds_mm"] = bounds
+            out.append(row)
     return out

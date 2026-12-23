@@ -138,6 +138,22 @@ def _along(entry, eid, curve, weight=lambda x, y: 1.0):
     return points, whole, min(sides) < -1e-6 and max(sides) > 1e-6
 
 
+def _pick(edge):
+    """Where to point SolidCraft at an edge, in mm.
+
+    A closed edge has a seam, where Fusion may give its point. SolidCraft takes a pick there for the
+    seam of the face, which is not on the boundary. So a closed edge is picked 150 degrees round
+    from Fusion's seam, which also stays clear of a seam on the other side or a quarter turn away."""
+    if _corners(edge):
+        return units.point3_mm(edge.pointOnEdge)
+    vertex = edge.startVertex
+    seam = units.vector3(edge.pointOnEdge if vertex is None else vertex.geometry)
+    points = _curve_points(edge.geometry)
+    # On a circle, 150 degrees round is sin(75 degrees) of the way to the farthest point.
+    away = math.sin(math.radians(75)) * max(math.dist(seam, point) for point in points)
+    return [units.cm_to_mm(v) for v in min(points, key=lambda point: abs(math.dist(seam, point) - away))]
+
+
 # ---- extrude and revolve of open curves
 
 def is_surface(feature):
@@ -310,7 +326,7 @@ def extract_patch(feature, tid, name, suppressed, ctx):
         # adsk.fusion.SurfaceContinuityTypes: 0 is connected, without a tangent or a curvature.
         if any(int(value) != 0 for value in meets):
             _refuse(kind, name, "it is tangent to the faces beside it")
-        entry.update(body=bodies.pop(), edges=[units.point3_mm(edge.pointOnEdge) for edge in edges])
+        entry.update(body=bodies.pop(), edges=[_pick(edge) for edge in edges])
         origin, normal = outline[0], flat[1]
     else:
         sketch, ids = _sketch_curves(curves, ctx, f"{kind} {name}: the boundary")
@@ -544,7 +560,7 @@ def extract_extend(feature, tid, name, suppressed, ctx):
         _refuse(kind, name, "two of its edges meet, and how the corner is filled isn't stated")
     added = sum(_strip(edge, distance, bool(aligned), name) for edge in edges)
     return dict(id=tid, name=name, kind="surface_extend", suppressed=suppressed, body=str(body.name),
-                edges=[units.point3_mm(edge.pointOnEdge) for edge in edges],
+                edges=[_pick(edge) for edge in edges],
                 distance_mm=units.cm_to_mm(distance), neighbours=bool(aligned),
                 _surface=dict(area=float(body.area) + added, near=1e-3 * added))
 

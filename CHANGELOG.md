@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Remove the copy of a face that a Thicken is built from. It stayed in the design as an extra surface.
+- Compare surface bodies with Fusion, by their count, area, and box. The model now lists them, and a part of surfaces alone has a finished shape to fall back on. A design of surfaces alone was reported as not checked, and a wrong surface beside solids wasn't noticed.
+- Fix a Patch or Extend on the round edge of a tube, which SolidCraft refused because the exporter pointed at the seam of the tube.
 - Move the sketch of an extrude, revolve, or sweep into the step's component when it stands in another component that is placed differently, along with the model axis, path edge, and target that the step reads. Such a step was built in the wrong place. Where the placements don't prove where it lies, the part is kept as finished shape with a note that names the other component.
 - Export parts where they stand on screen, also when a move was never captured in the timeline and
   the export has to roll it to sort the steps.
