@@ -10,6 +10,7 @@ All notable changes to this project are listed here.
 - Fix a revolve or coil about a straight edge of a body, which Fusion states by its two ends. The revolve was kept as finished shape.
 - Read a step that reaches into another component with both where they stood at that step, also when one of them was moved later. A cut through two parts could be built in the wrong place. After a move that wasn't captured, or a turned joint, such a step is refused by name.
 - Build a large assembly once instead of twice. The design that was compared with Fusion is now the one the add-in saves, when the script only places finished shapes. It took as long again to build it for saving.
+- Pick a sketch region by a point inside it when a line runs along one of its sides, such as a line drawn twice. SolidCraft could name that side after the other line and refuse the step.
 - Fix Split Body by a flat face that isn't extended, which was written as a whole plane, and export a split whose pieces can't be told apart by their boxes, such as one along a slanted plane.
 - Export Split Body when its tool is a round face, a surface body, or an extended straight sketch line, and a split of two or more solid bodies at once, which becomes one split for each. A solid body as the tool stays refused.
 - Keep an extrude editable when it stands in one component and cuts or joins a body of a component that's moved or turned, or placed several times. It's exported with that part, with its sketch moved into the part's own frame. The part was kept as finished shape.

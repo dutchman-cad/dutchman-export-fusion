@@ -5671,6 +5671,28 @@ def test_a_region_alone_with_its_outer_curves_states_no_pick_point():
     assert all("pick_point" not in profile for profile in step["profiles"])
 
 
+@pytest.mark.parametrize("extra,picked", [(((0.5, 0), (1.5, 0)), True), (((2, 0), (3, 0)), False),
+                                          (((0, 0.5), (2, 0.5)), False)])
+def test_a_region_beside_a_line_that_runs_along_its_side_is_picked_by_a_point(extra, picked):
+    # A second line over part of one side: the side may be named after either of the two.
+    corners = [(0, 0), (2, 0), (2, 1), (0, 1)]
+    sides = list(zip(corners, corners[1:] + corners[:1])) + [extra]
+    lines = [fakes.sketch_line(a, b, f"doubled{i}") for i, (a, b) in enumerate(sides)]
+    for line, (a, b) in zip(lines, sides):
+        line.geometry = obj("Line3D", startPoint=pt(*a), endPoint=pt(*b))
+    sketch = fakes.fake_sketch("doubled", lines=lines)
+    outer = [_stroked(line, side) for line, side in zip(lines[:4], sides)]
+    profile = obj("Profile", parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=outer)])
+    sketch.profiles = [profile]
+    extrude = obj("ExtrudeFeature", profile=[profile], operation=3, hasTwoExtents=False,
+                  extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1.0)),
+                  taperAngle=fakes.param(0.0), bodies=[])
+    design = fakes.fake_design([fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Block")])
+    step = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert step["kind"] == "extrude", step
+    assert ("pick_point" in step["profiles"][0]) == picked
+
+
 def _region(*loops):
     """A profile whose loops are closed chains of straight pieces through the given corners."""
     return NS(profileLoops=[

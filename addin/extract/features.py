@@ -732,20 +732,55 @@ def _curve_id(piece, sketch, ctx):
     return None if eid is None else _line_under(piece, sketch, eid, ctx)
 
 
-def _pick_shared_outlines(profiles, refs, sketch, ctx):
-    """State `pick_point` for each region whose outer curves another region of its sketch has too.
+def _doubled_lines(sketch, ctx):
+    """The ids of the sketch lines that run along one another for part of their length.
 
-    Curves can't tell such regions apart, so SolidCraft has to pick them by a point inside.
+    SolidCraft may then name a piece of a region's boundary after the other line.
+    """
+    try:
+        lines = []
+        for line in items(sketch.sketchCurves.sketchLines):
+            if getattr(line, "isConstruction", False):
+                continue
+            a, b = line.geometry.startPoint, line.geometry.endPoint
+            lines.append((ctx.resolve(ctx.entity_ids, line), a.x, a.y, b.x, b.y))
+    except Exception:  # Without the lines' ends, the curve names stand as they are.
+        return set()
+    near = 1e-6  # cm
+    found = set()
+    for i, (first, ax, ay, bx, by) in enumerate(lines):
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        if length <= near:
+            continue
+        for second, cx, cy, ex, ey in lines[i + 1:]:
+            ends = ((cx - ax, cy - ay), (ex - ax, ey - ay))
+            if any(abs(x * dy - y * dx) > near * length for x, y in ends):
+                continue
+            low, high = sorted((x * dx + y * dy) / length for x, y in ends)
+            if min(high, length) - max(low, 0) > near:
+                found.update((first, second))
+    found.discard(None)
+    return found
+
+
+def _pick_shared_outlines(profiles, refs, sketch, ctx):
+    """State `pick_point` for each region that its curves don't name for certain: another region of
+    its sketch has the same outer curves, or one of its curves lies along another line.
+
+    SolidCraft has to pick such a region by a point inside.
     """
     try:
         outlines = [frozenset(_curve_id(piece, sketch, ctx) for loop in items(region.profileLoops)
                               if loop.isOuter for piece in items(loop.profileCurves))
                     for region in items(sketch.profiles)]
-    except Exception:  # The regions of a sketch can't always be listed; the loops stay as they are.
-        return
+    except Exception:  # The regions of a sketch can't always be listed.
+        outlines = []
+    doubled = _doubled_lines(sketch, ctx)
     for profile, ref in zip(profiles, refs):
         outer = frozenset(cid for loop in ref["loops"] if loop["outer"] for cid in loop["curves"])
-        if outlines.count(outer) < 2:
+        if outlines.count(outer) < 2 and not any(
+                cid in doubled for loop in ref["loops"] for cid in loop["curves"]):
             continue
         point = ref.get("point")
         if point is None:

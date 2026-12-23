@@ -133,6 +133,8 @@ one, it stays visible, and a note names it.
 - **Splines, ellipses, and conics:** they come over as exact splines. One that SolidCraft can't
   hold, such as a closed (periodic) spline, is left out of the sketch, and a step that uses it stays
   finished shape.
+- **Picking regions:** a region is named by the curves around it. When another region has the same
+  curves, or a line runs along one of them, it's picked by a point inside it.
 - **Text:** an extrude or emboss of text gets the outlines of the letters. You can't edit it as
   text. Text used by any other step stays finished shape.
 - **3D sketches:** they don't come over, and neither does a step that needs one.
