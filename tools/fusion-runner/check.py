@@ -303,13 +303,23 @@ def first_of_each(steps):
     return list(firsts.values())
 
 
-def without_names(step):
-    """The reason as it reads for any design: without the step's own name, type, and numbers."""
+def given_names(model):
+    """Names in the design that can't be mistaken for a word of a reason: ring:1, left plate, Body_2."""
+    names = {text.strip() for key, text in strings(model) if key in NAMES}
+    return sorted((name for name in names if len(name) > 2 and re.search(r"[\W\d_]", name)), key=len, reverse=True)
+
+
+def without_names(step, names=()):
+    """The reason as it reads for any design: without the step's own name and type, and with NAME for
+    every other name from the design."""
     reason = re.sub(rf"(?<!\w){re.escape(step['step'])}(?!\w)", "", step["reason"])
     if step["part"]:
         reason = re.sub(rf"(?<!\w){re.escape(step['part'])}(?!\w)", "", reason)
     if step["kind"]:
         reason = re.sub(rf"\b{re.escape(step['kind'])}\b", "", reason)
+    for name in names:
+        if name in reason:
+            reason = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "NAME", reason)
     return re.sub(r"^[\s:;,/]+|(?<=:)[\s:]*:", "", reason).strip()
 
 
@@ -320,11 +330,12 @@ def gaps(folder, paths):
         try:
             model = read_json(path)
             steps = list(blocked_steps(model))
+            names = given_names(model)
         except (NotCompared, AttributeError, KeyError, TypeError) as problem:
             unread.append(str(problem) if isinstance(problem, NotCompared) else f"{path}: {problem!r}")
             continue
         for step in steps:
-            reason = without_names(step)
+            reason = without_names(step, names)
             row = found.setdefault((step["kind"], re.sub(r"\d+(\.\d+)?", "#", reason)), {
                 "kind": step["kind"], "reason": reason, "steps": 0, "designs": set(),
                 "example": f"{path.relative_to(folder)}: {step['step']}"})
@@ -605,7 +616,9 @@ def result(name, target, stopped, cli):
     try:
         model = read_json(target)
         blocked = list(blocked_steps(model))
+        # A step that the exporter replaced by the finished shape is no longer in the timeline.
         row["steps"] = sum(shapes(item) for part in documents(model).values() for item in part.get("timeline") or [])
+        row["steps"] += sum(step["number"] is None for step in blocked)
         row["blocked"] = len(blocked)
         if blocked:
             row["first_problem"] = f"{blocked[0]['step']}: {blocked[0]['reason']}"

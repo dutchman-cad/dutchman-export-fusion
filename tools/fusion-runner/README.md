@@ -2,6 +2,8 @@
 
 A small Fusion add-in that takes jobs as JSON files and answers with JSON files. It runs no code from a job: a job names one action from a fixed list. It works on Windows and on a Mac with Apple silicon.
 
+An agent can do all of this on its own. To tell it something while it works, write it into the main chat. `/btw` is only for a side question: what you write there doesn't reach the work.
+
 ## Folders
 
 One base folder, for example `C:\fusion-round-1`:
@@ -116,14 +118,24 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 
 ## Windows (PowerShell)
 
-Unzip `fusion-runner.zip` into `$base\fusion-runner` first (with the base folder below: `C:\fusion-round-1\fusion-runner`), so that this README is `$base\fusion-runner\README.md`. Step 2 copies from there.
+Copy the folder `tools\fusion-runner` of the repository, or unzip `runner.zip`, to `$base\fusion-runner` first (with the base folder below: `C:\fusion-round-1\fusion-runner`), so that this README is `$base\fusion-runner\README.md`. Step 2 copies from there.
 
 Fusion must have been started once before, so that its `API` folder is there. Close Fusion before the first install.
+
+These lines are for the Windows PowerShell 5.1 that comes with Windows, and also work in PowerShell 7.
+
+- An agent often gets a new PowerShell for each command, and then `$base` and the others are empty. Save each block below as a script, or send it as one command.
+- Windows doesn't run script files by default. This does: `powershell -NoProfile -ExecutionPolicy Bypass -File C:\fusion-round-1\setup.ps1`
+- Letters such as `ü` or `é` in a path: save the script as UTF-8 with a byte-order mark. Without the mark, PowerShell 5.1 reads them wrong, and the runner doesn't find the folder.
+- A program that was just installed, such as `git`, `gh`, or `py`, isn't found in a PowerShell that was open before. Read the new path first: `$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')`
+
+### Install and start
 
 ```powershell
 $base   = 'C:\fusion-round-1'
 $source = 'D:\My Fusion files'      # or '' for designs in the data panel
 $addins = "$env:APPDATA\Autodesk\Autodesk Fusion 360\API\AddIns"
+$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 New-Item -ItemType Directory -Force "$base\download", "$base\jobs" | Out-Null
 
@@ -133,35 +145,62 @@ $rel = $all | Where-Object { -not $_.draft -and ($_.assets.name -like '*-windows
 if (-not $rel) { throw 'no release with a Windows download was found' }
 $zip = $rel.assets | Where-Object name -like '*-windows.zip'
 $sum = $rel.assets | Where-Object name -eq 'SHA256SUMS'
-Invoke-WebRequest $zip.browser_download_url -OutFile "$base\download\$($zip.name)"
-Invoke-WebRequest $sum.browser_download_url -OutFile "$base\download\SHA256SUMS"
+# Without -UseBasicParsing, PowerShell 5.1 can stop here and ask whether scripts in the page may run.
+Invoke-WebRequest $zip.browser_download_url -OutFile "$base\download\$($zip.name)" -UseBasicParsing
+Invoke-WebRequest $sum.browser_download_url -OutFile "$base\download\SHA256SUMS" -UseBasicParsing
 $want = ((Get-Content "$base\download\SHA256SUMS" | Where-Object { $_ -like "*$($zip.name)" }) -split '\s+')[0]
 $have = (Get-FileHash "$base\download\$($zip.name)" -Algorithm SHA256).Hash
 if (-not $want -or $have -ne $want) { throw 'the download does not match SHA256SUMS' }
 Expand-Archive "$base\download\$($zip.name)" "$base\download" -Force
-& "$base\download\$($zip.name -replace '\.zip$','')\bin\dutchman-export-fusion.exe" install-addin --json
+$said = & "$base\download\$($zip.name -replace '\.zip$','')\bin\dutchman-export-fusion.exe" install-addin --json
+if (-not ($said | ConvertFrom-Json).installed) { throw "the exporter was not installed: $said" }
 $rel.tag_name | Set-Content "$base\exporter-version.txt"      # the program itself only says 0.1.0
 
 # 2. The runner, from the folder where this README is
-$here = "$base\fusion-runner"
-Copy-Item "$here\DutchmanRunner" $addins -Recurse -Force
+Copy-Item "$base\fusion-runner\DutchmanRunner" $addins -Recurse -Force
 $set = @{ base = $base }; if ($source) { $set.source = $source }
 [IO.File]::WriteAllText("$addins\DutchmanRunner\settings.json", ($set | ConvertTo-Json))
 
-# 3. Start Fusion
-$fusion = Get-ChildItem "$env:LOCALAPPDATA\Autodesk\webdeploy\production\*\FusionLauncher.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
-Start-Process $fusion.FullName
+# 3. Start Fusion. Several folders have a FusionLauncher.exe; only the one with an .ini beside it starts Fusion.
+#    The two places: installed for one person, or for everyone on the computer.
+$ini = Get-ChildItem "$env:LOCALAPPDATA\Autodesk\webdeploy\production\*\FusionLauncher.exe.ini", "$env:ProgramFiles\Autodesk\webdeploy\production\*\FusionLauncher.exe.ini" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+if (-not $ini) { throw 'Fusion was not found: ask the person to start it from the Start menu' }
+Start-Process ($ini.FullName -replace '\.ini$', '')
+```
 
-# A job, and its answer
-'{"action": "state"}' | Set-Content "$base\jobs\s1.tmp" -Encoding ascii
-Rename-Item "$base\jobs\s1.tmp" 's1.json'
-Get-Content "$base\results\s1.json"
+If Fusion shows an error or doesn't start, ask the person to start it from the Start menu. That always works, and the runner starts with it.
 
-# End Fusion: the normal way (it asks about unsaved work itself) ...
+When the exporter was not installed because Fusion's API folder is missing, start Fusion once, sign in, close it, and run the block again. When Fusion runs but `heartbeat.json` doesn't appear, Fusion was open before the install, or it didn't load the runner: close it and start it again, or select **DutchmanRunner** once under **Utilities > Add-Ins** and press **Run**.
+
+### Send a job and wait for its answer
+
+```powershell
+$base = 'C:\fusion-round-1'
+$name = 's1'                        # a new name for each job
+$job  = '{"action": "state"}'
+$minutes = 5                        # how long this command waits; the job itself goes on
+[IO.File]::WriteAllText("$base\jobs\$name.tmp", $job)
+Rename-Item "$base\jobs\$name.tmp" "$name.json"
+$end = (Get-Date).AddMinutes($minutes)
+do {
+    Start-Sleep 2
+    $answer = Get-Content "$base\results\$name.json" -Raw -ErrorAction SilentlyContinue
+} while ((Get-Date) -lt $end -and (-not $answer -or ($answer | ConvertFrom-Json).state -eq 'running'))
+if ($answer) { $answer } else { 'no answer yet: see heartbeat.json' }
+```
+
+Write job files like this, not with `>` or `Set-Content -Encoding ascii`: `>` writes a kind of text that the runner can't read, and `ascii` turns `ü` into `?`. To wait longer for a job that was sent already, run the block again without the `WriteAllText` and `Rename-Item` lines.
+
+### End Fusion
+
+```powershell
+# The normal way (it asks about unsaved work itself) ...
 Get-Process Fusion360 -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
-# ... and hard, only under the condition above
+# ... and hard, only under the condition under Heartbeat
 Get-Process Fusion360 -ErrorAction SilentlyContinue | Stop-Process -Force
 ```
+
+### Change or remove
 
 A changed exporter: for Python-only changes, copy `addin\*` of the clone over `$addins\DutchmanExport`. After a Rust change, `cargo build --release -p dutchman-export-fusion` in the clone, then `target\release\dutchman-export-fusion.exe install-addin --json`, and then copy `addin\*` as well (the build doesn't always notice a change that is only in `addin\`).
 
@@ -169,7 +208,7 @@ Remove the runner: delete `$addins\DutchmanRunner`.
 
 ## Mac (zsh or bash)
 
-Unzip `fusion-runner.zip` into `$base/fusion-runner` first (with the base folder below: `~/fusion-round-1/fusion-runner`), so that this README is `$base/fusion-runner/README.md`. Step 2 copies from there.
+Copy the folder `tools/fusion-runner` of the repository, or unzip `runner.zip`, to `$base/fusion-runner` first (with the base folder below: `~/fusion-round-1/fusion-runner`), so that this README is `$base/fusion-runner/README.md`. Step 2 copies from there.
 
 Fusion must have been started once before. Close it before the first install. Save the lines up to step 3 as a script and run it with `bash`, because they stop at the first problem. For the later lines, set `base` and `addins` in your terminal as well. Files fetched with `curl` carry no download mark, so macOS doesn't stop the program.
 
@@ -225,7 +264,9 @@ pkill -9 -f 'Autodesk Fusion.app/Contents/MacOS/Autodesk Fusion'
 
 ## Check the exports outside of Fusion: `check.py`
 
-Plain Python 3.8 or newer, one file, nothing to install. On Windows `py -3 check.py ...`, on a Mac `python3 check.py ...`.
+Plain Python 3.8 or newer, one file, no packages. On Windows `py -3 check.py ...`, on a Mac `python3 check.py ...`.
+
+Windows comes without Python: `python` alone may only open the Microsoft Store. Install it once with `winget install -e --id Python.Python.3.12`, and then read the new path as described under Windows.
 
 ```
 check.py run EXPORTS WORK FOUND --exporter PROGRAM --solidcraft-cli PROGRAM [--before OLD_RESULTS.csv]
@@ -235,7 +276,7 @@ check.py words EXPORTS FILE [FILE ...] [--repo CLONE]
 
 - `run` takes every `*.model.json` below EXPORTS, copies it to WORK (the program writes notes into the file it reads, so the export stays as it is), builds it in SolidCraft, compares every body with Fusion, and writes `results.csv` and `gaps.csv` into FOUND. It makes the folders itself. Prints at most 10 lines. A design whose export and programs didn't change isn't built again. Exits with 0; with 1 when something got worse than in `--before`; with 2 when it couldn't run.
 - `one` compares one design and names the first step of each part that didn't come over.
-- `results.csv`: `design, steps, blocked, bodies, matches (yes, no, not compared), first_problem`. `gaps.csv`: `feature, reason, steps, designs, example`, most frequent first. A design that is wrong without any reason for it is the most serious kind and stands at the top of both.
+- `results.csv`: `design, steps, blocked, bodies, matches (yes, no, not compared), first_problem`. `gaps.csv`: `feature, reason, steps, designs, example`, most frequent first. In a reason, `NAME` stands for a name from the design. A design that is wrong without any reason for it is the most serious kind and stands at the top of both.
 - PROGRAM for `--exporter`: `<AddIns>/DutchmanExport/bin/dutchman-export-fusion` (`.exe` on Windows), or your own build.
 - `words` refuses a text, a `git diff`, or a model.json that has a name from a design in EXPORTS (design, component, body, step, sketch, parameter), a folder or the user name of this computer, an e-mail address, or a private body. Exit 0: may be sent. Exit 1: must not, and it says why. Exit 2: not checked, so don't send either. `--repo` is the clone: words it already has are public. EXPORTS must hold ONLY the person's designs, never the made-up parts.
 

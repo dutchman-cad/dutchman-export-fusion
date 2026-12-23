@@ -136,6 +136,27 @@ def test_steps_of_components_are_read_from_their_documents(loop):
 
 
 @needs_scripts
+def test_the_same_reason_with_other_names_is_one_gap(loop):
+    for name in ("ring", "left plate"):
+        value = model(blocked=[("R-Pattern1", "RectangularPatternFeature", f"can't pattern this; Occurrence {name}:1")])
+        value["components"] = [{"name": f"{name}:1"}]
+        loop.export(name, value)
+    assert loop.run()[0] == 0
+    assert [(row["reason"], row["designs"]) for row in loop.table("gaps.csv")] == [("can't pattern this; Occurrence NAME", "2")]
+
+
+@needs_scripts
+def test_a_step_that_became_stored_shape_counts_as_a_step(loop):
+    value = model()
+    value["timeline"] = [{"kind": "base_step", "name": "Bracket"}]
+    value["warnings"] = ["Bracket/Rib1: RibFeature: not supported yet; kept as stored geometry"]
+    loop.export("rib", value)
+    assert loop.run()[0] == 0
+    row = loop.table("results.csv")[0]
+    assert (row["steps"], row["blocked"]) == ("1", "1")
+
+
+@needs_scripts
 def test_a_folder_that_can_not_be_checked(loop):
     assert loop.run()[0] == 2
     loop.export("a", model())
