@@ -1316,6 +1316,18 @@ def _check_end_readable(exc, suppressed, read_only, *sides):
         raise Unsupported(lead + str(exc))
 
 
+def _two_distances(first, second):
+    """Return (extent, how far it starts from the profile plane) for two distance sides in mm.
+
+    A negative second distance points back into the first side: 15 and -5 run from 5 to 15.
+    """
+    if second < 0 < first + second:
+        return geometry.extrude_extent("one_side", first + second), -second
+    if first < 0 or second < 0:
+        raise Unsupported("two-sided extrude: only a negative second distance shorter than the first is supported")
+    return geometry.extrude_extent("two_sides", first, second), 0.0
+
+
 def extract_extrude(feature, tid, name, suppressed, ctx):
     read_only = getattr(ctx, "read_only", False)
     if read_only and not getattr(ctx, "linked_extrude_note", False):
@@ -1423,13 +1435,14 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
     extent = None
     gone = None  # (side, the other side's distance) when Fusion doesn't give the target
+    sides = None
     ends_on_model = False
     two = bool(getattr(feature, "hasTwoExtents", False))
     both_through = two and all(type_name(e) == "ThroughAllExtentDefinition" for e in (feature.extentOne, feature.extentTwo))
     if two and not both_through:
         e1, e2 = feature.extentOne, feature.extentTwo
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
-            extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
+            sides = (_dist_mm(e1), _dist_mm(e2))
         elif {type_name(e1), type_name(e2)} == {"DistanceExtentDefinition", "ToEntityExtentDefinition"}:
             distances = []
             for side, definition in enumerate((e1, e2)):
@@ -1453,9 +1466,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                         raise Unsupported("two-sided extrude: target plane lies opposite its stated side")
                     distances.append(resolved["distance_mm"])
             if gone is None:
-                extent = geometry.extrude_extent("two_sides", *distances)
+                sides = tuple(distances)
             else:
                 extent, gone = {"type": "two_sides"}, (gone, distances[0])
+        if sides:
+            extent, back = _two_distances(*sides)
+            start_offset += back
     else:
         defn = getattr(feature, "extentOne", None) or feature.extentDefinition
         kind = type_name(defn)
@@ -1555,6 +1571,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
+    if sides and extent["type"] != "two_sides" and (taper or taper2):
+        raise Unsupported("two-sided extrude: a negative second distance together with a taper is not supported yet")
     if two and extent["type"] != "two_sides" and (taper or taper2):
         # SolidCraft 0.61 exposes taper2 only for a distance second side;
         # through_all2 explicitly refuses draft. Do not replace through-all
@@ -1671,7 +1689,7 @@ def fill_through_all_end(feature, entry, frame):
                        - entry["start_offset_mm"], 6))
     extent = None
     if both and len(ends) == 2 and min(ends) < 0 < max(ends):
-        extent = geometry.extrude_extent("two_sides", max(ends), min(ends))
+        extent = geometry.extrude_extent("two_sides", max(ends), -min(ends))
     elif not both and len(ends) == 1:
         extent = geometry.extrude_extent("one_side", ends.pop())
     if extent is None:

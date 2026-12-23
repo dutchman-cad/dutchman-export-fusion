@@ -2545,6 +2545,46 @@ def test_extrude_independent_side_tapers(second):
     validate(extract_design(fakes.fake_app(), design))
 
 
+def two_distances(first, second, taper=0, start=None):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('DistanceExtentDefinition', distance=fakes.param(first))
+    ext.extentTwo = obj('DistanceExtentDefinition', distance=fakes.param(second))
+    ext.taperAngleOne = fakes.param(math.radians(taper))
+    ext.taperAngleTwo = fakes.param(0)
+    if start:
+        ext.startExtent = obj('OffsetStartDefinition', offset=fakes.param(start))
+    return extract_design(fakes.fake_app(), design)['timeline'][1]
+
+
+def test_negative_second_distance_starts_the_extrude_inside_the_first_side():
+    entry = two_distances(1.5, -.5)
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': pytest.approx(10), 'direction': 'positive'}
+    assert entry['start_offset_mm'] == pytest.approx(5)
+    assert 'taper2_deg' not in entry
+
+
+@pytest.mark.parametrize('first,second,taper,reason', [
+    (.5, -1.5, 0, 'only a negative second distance shorter than the first'),
+    (.5, -.5, 0, 'only a negative second distance shorter than the first'),
+    (-.5, 1.5, 0, 'only a negative second distance shorter than the first'),
+    (-.5, -1.5, 0, 'only a negative second distance shorter than the first'),
+    (1.5, -.5, 5, 'together with a taper'),
+])
+def test_other_negative_two_sided_distances_are_refused(first, second, taper, reason):
+    entry = two_distances(first, second, taper)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_negative_second_distance_adds_to_the_start_that_the_extrude_has():
+    # Fusion cuts from 7 to 14 mm: 23450.22 mm3 are left of a 40 x 30 x 20 mm block with a 10 mm circle.
+    entry = two_distances(1.2, -.5, start=.2)
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': pytest.approx(7), 'direction': 'positive'}
+    assert entry['start_offset_mm'] == pytest.approx(7)
+
+
 def test_extrude_modern_negative_extent_direction():
     design, _ = box_design()
     ext = design.timeline.item(1).entity

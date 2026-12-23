@@ -90,7 +90,7 @@ def extrude_extent(kind, d1_mm=None, d2_mm=None, symmetric_full_length=True, thr
 
     kind is one of: "one_side" (signed distance in d1_mm; a negative distance
     goes against the sketch normal), "symmetric", "two_sides" (d1 on the
-    positive side, d2 on the other), "through_all".
+    positive side, d2 on the other, neither of them negative), "through_all".
     Returns None for a kind that has no neutral form.
     """
     if kind == "one_side":
@@ -107,9 +107,9 @@ def extrude_extent(kind, d1_mm=None, d2_mm=None, symmetric_full_length=True, thr
         total = abs(d1_mm) if symmetric_full_length else 2 * abs(d1_mm)
         return {"type": "distance", "distance_mm": total, "direction": "symmetric"}
     if kind == "two_sides":
-        if not d1_mm or not d2_mm:
+        if not d1_mm or not d2_mm or d1_mm < 0 or d2_mm < 0:
             return None
-        return {"type": "two_sides", "distance_mm": abs(d1_mm), "distance2_mm": abs(d2_mm)}
+        return {"type": "two_sides", "distance_mm": d1_mm, "distance2_mm": d2_mm}
     if kind == "through_all":
         return {"type": "through_all", "direction": through_direction}
     return None
