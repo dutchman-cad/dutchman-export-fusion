@@ -9,6 +9,7 @@ import pytest
 import fakes
 from fakes import NS
 from extract import extract_design, features
+from extract import model as model_module
 from extract.assembly import matrix_mm
 from extract.runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, extract_preserving_design,
                             has_linked)
@@ -2727,6 +2728,97 @@ def test_the_looks_of_the_assembly_stay_when_the_linked_design_is_opened(monkeyp
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
     assert part['bodies'][0]['color'] == [0, 200, 0]
     assert part['timeline'][0]['visible'] is False
+
+
+def shade(red, green_, blue):
+    entry = NS(id='generic_diffuse', name='Color', value=NS(red=red, green=green_, blue=blue))
+    name = f'{red},{green_},{blue}'
+    return NS(id=name, name=name, appearanceProperties=[entry])
+
+
+RED, BLUE = [200, 0, 0], [0, 0, 200]
+
+
+def placed_block(*looks, own=None, around=(), material=None):
+    """The color of a part with the given overrides on its placements, on the occurrences around
+    each, innermost first, and of its own component."""
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    placements = []
+    for n, look in enumerate(looks):
+        above = None
+        for outer in reversed(around[n] if around else ()):
+            above = NS(appearance=outer and shade(*outer), assemblyContext=above)
+        placed = occurrence(f'Block:{n + 1}', leaf, 4 * n)
+        placed.appearance, placed.assemblyContext = look and shade(*look), above
+        placements.append(placed)
+    root.occurrences = root.allOccurrences = placements
+    leaf.appearance = own and shade(*own)
+    leaf.parentDesign = NS(rootComponent=NS(allOccurrencesByComponent=lambda _: placements),
+                           activeOccurrence=None, exportManager='manager')
+    for body in leaf.bRepBodies:
+        body.material = NS(appearance=material and shade(*material))
+        body.createForAssemblyContext = lambda occurrence: NS(appearance=None, faces=[])
+    part = linked_part(extract_design(fakes.fake_app(), design))
+    return part['bodies'][0].get('color'), [n for n in part['warnings'] if 'different colors' in n]
+
+
+def test_an_occurrence_color_wins_over_the_parts_own():
+    assert placed_block(RED, own=BLUE, material=[1, 1, 1]) == (RED, [])
+    assert placed_block(None, own=BLUE, material=[1, 1, 1]) == (BLUE, [])
+
+
+def test_an_occurrence_color_wins_through_nested_assemblies():
+    # Only an assembly around the part is painted.
+    assert placed_block(None, own=BLUE, around=[[None, RED]]) == (RED, [])
+    # The innermost override wins.
+    assert placed_block(None, own=BLUE, around=[[RED, [0, 200, 0]]]) == (RED, [])
+    assert placed_block(RED, own=BLUE, around=[[[0, 200, 0]]]) == (RED, [])
+
+
+@pytest.mark.parametrize('looks, color', [
+    ((RED, BLUE), RED),        # as many of each: the first placement's
+    ((BLUE, RED), BLUE),
+    ((RED, BLUE, BLUE), BLUE),
+])
+def test_one_part_in_two_colors_keeps_one_and_says_so(looks, color):
+    shown, notes = placed_block(*looks)
+    assert shown == color
+    assert len(notes) == 1 and notes[0].startswith('Info: Block: ') and 'Body1' in notes[0]
+
+
+def two_colors(host, leaf):
+    host.rootComponent.allOccurrences = host.rootComponent.occurrences
+    for placed, color in zip(host.rootComponent.occurrences, (RED, BLUE)):
+        placed.appearance = shade(*color)
+    for body in leaf.bRepBodies:
+        body.createForAssemblyContext = lambda occurrence: NS(appearance=None, faces=[])
+
+
+def test_two_colors_of_an_opened_linked_part_are_said(monkeypatch):
+    app, host, leaf, _, _ = openable(monkeypatch)
+    two_colors(host, leaf)
+    part = linked_part(open_and_extract(app, host))
+    assert part['bodies'][0]['color'] == RED
+    assert len([n for n in part['warnings'] if 'different colors' in n]) == 1
+    # Its stored shape carries the look too, for a part that ends up without body rows.
+    assert part['stored']['step_bodies'][0]['color'] == RED
+
+
+def test_a_part_that_cannot_be_read_keeps_the_color_of_its_stored_shape(monkeypatch):
+    record_steps(monkeypatch)
+    design, leaf = assembly_design()
+    leaf.bRepBodies = [stored_body()]
+    leaf.parentDesign = NS(exportManager='manager')
+    overridden_in_assembly(design, leaf)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('broken')
+
+    monkeypatch.setattr(model_module, '_extract_part', fail)
+    part = linked_part(extract_design(fakes.fake_app(), design))
+    assert part['bodies'] == []
+    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]
 
 
 @pytest.mark.parametrize('bulb, folder, hidden', [

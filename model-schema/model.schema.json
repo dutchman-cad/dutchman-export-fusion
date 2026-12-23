@@ -87,6 +87,18 @@
               "step_text": {
                 "type": "string",
                 "minLength": 1
+              },
+              "color": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "The color of a stored shape of a part without body rows."
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
               }
             }
           }
@@ -501,6 +513,18 @@
                   "step_text": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "color": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "The color of a stored shape of a part without body rows."
+                  },
+                  "opacity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
                   }
                 }
               }

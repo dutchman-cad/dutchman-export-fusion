@@ -3983,8 +3983,15 @@ fn paint_bodies(
     commands: &mut Vec<Value>,
 ) {
     let stored = arr_of(&model["stored"], "step_bodies");
+    // A part can be left without body rows, as a linked one with a step that can't be read.
+    // Its stored shape then says itself how it looks. A body's own row wins.
+    let shapes = arr_of(model, "timeline")
+        .iter()
+        .filter(|item| str_of(item, "kind") == Some("base_step"))
+        .flat_map(|item| arr_of(item, "step_bodies"))
+        .filter(|shape| shape.get("color").is_some() || shape.get("opacity").is_some());
     let mut painted = HashSet::new();
-    for body in arr_of(model, "bodies") {
+    for body in arr_of(model, "bodies").iter().chain(shapes) {
         let Some(name) = str_of(body, "name") else {
             continue;
         };
@@ -4533,6 +4540,29 @@ mod refusal_tests {
         let emitted = emit(&without).unwrap();
         assert!(emitted.sidecars.is_empty() && emitted.stored.is_empty());
         assert_eq!(emitted.warnings.len(), 2);
+    }
+
+    #[test]
+    fn a_stored_shape_without_body_rows_shows_the_look_it_carries() {
+        let mut part = json!({"schema": MODEL_SCHEMA, "source":{"document":"Block"},
+            "stored": stored_shape(), "bodies":[], "timeline":[]});
+        part["stored"]["step_bodies"][0]["color"] = json!([0, 200, 0]);
+        part["stored"]["step_bodies"][0]["opacity"] = json!(0.3);
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let looks = |part: &Value| {
+            let emitted = emit_with(part, &forced).unwrap();
+            appearances(arr_of(&emitted.script, "commands"))
+        };
+        assert_eq!(
+            looks(&part),
+            [json!({"bodies":["Seed"],"color":[0, 200, 0],"opacity":0.3})]
+        );
+        // The body's own row wins over what the stored shape carries.
+        part["bodies"] = json!([{"name":"Seed","color":[10, 10, 10]}]);
+        assert_eq!(
+            looks(&part),
+            [json!({"bodies":["Seed"],"color":[10, 10, 10]})]
+        );
     }
 
     #[test]
