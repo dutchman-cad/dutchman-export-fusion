@@ -1,0 +1,463 @@
+"""The action "build": draw a small made-up part in Fusion from a fixed list of steps.
+
+A job never brings code. It names steps from STEPS below, with numbers in mm and degrees; anything
+else is refused with the reason. The part is saved only as a .f3d file on this computer. It stays
+open, so that it can be exported next.
+"""
+import os
+import re
+
+NEAR_CM = 1e-3          # how far a given point may be off its face, edge, or plane
+MOST_STEPS = 200
+MOST_CURVES = 500
+LARGEST_MM = 10000.0
+OPERATIONS = {"new": "NewBodyFeatureOperation", "join": "JoinFeatureOperation",
+              "cut": "CutFeatureOperation", "intersect": "IntersectFeatureOperation"}
+PLANES = {"xy": "xYConstructionPlane", "xz": "xZConstructionPlane", "yz": "yZConstructionPlane"}
+AXES = {"x": "xConstructionAxis", "y": "yConstructionAxis", "z": "zConstructionAxis"}
+
+
+class Refused(Exception):
+    """Why the job isn't done."""
+
+
+# Reading a step
+
+def number(value, what, low=-LARGEST_MM, high=LARGEST_MM):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise Refused(f"{what} has to be a number from {low:g} to {high:g}")
+    return float(value)
+
+
+def size(value, what):
+    if number(value, what, 0.0) <= 0:
+        raise Refused(f"{what} has to be more than 0")
+    return float(value)
+
+
+def count(value, what):
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 200:
+        raise Refused(f"{what} has to be a whole number from 1 to 200")
+    return value
+
+
+def point(value, what):
+    if not isinstance(value, list) or len(value) != 3:
+        raise Refused(f"{what} has to be a point [x, y, z] in mm")
+    return [number(part, what) / 10.0 for part in value]
+
+
+def choice(value, options, what):
+    if not isinstance(value, str) or value not in options:
+        raise Refused(f"{what} has to be one of: {', '.join(options)}")
+    return options[value]
+
+
+def entries(value, what, most=MOST_CURVES):
+    if not isinstance(value, list) or not 1 <= len(value) <= most:
+        raise Refused(f"{what} has to be a list with 1 to {most} entries")
+    return value
+
+
+def target_path(job, base_folder):
+    name = job.get("name")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}", name) or name.endswith("."):
+        raise Refused("name may have only letters, digits, -, _, and ., at most 80 of them")
+    output = job.get("output", "made")
+    if not isinstance(output, str) or not output:
+        raise Refused("output has to be a folder below the base folder")
+    if output.replace("\\", "/").startswith("//"):  # Windows asks that computer as soon as the path is resolved
+        raise Refused("a job can't name another computer")
+    base = os.path.realpath(base_folder)
+    path = os.path.realpath(os.path.join(base, output.replace("\\", "/"), name + ".f3d"))
+    try:
+        inside = os.path.normcase(os.path.commonpath([base, path])) == os.path.normcase(base)
+    except ValueError:  # another drive
+        inside = False
+    if not inside:
+        raise Refused("output has to be a folder below the base folder")
+    if os.path.lexists(path):
+        raise Refused(f"{output}/{name}.f3d is there already; give the part another name")
+    return base, path
+
+
+class Builder:
+    """Draws the steps into one new design."""
+
+    def __init__(self, core, fusion, design):
+        self.core, self.fusion, self.design = core, fusion, design
+        self.components = {None: design.rootComponent}
+        self.sketches, self.features = {}, {}
+
+    # What a step points at
+
+    def component(self, step):
+        name = step.get("in")
+        if name not in self.components:
+            raise Refused(f"there is no component {name!r} before this step")
+        return self.components[name]
+
+    def keep(self, step, table, item, component):
+        name = step.get("id")
+        if name is None:
+            return
+        if not isinstance(name, str) or name in self.sketches or name in self.features or name in self.components:
+            raise Refused(f"the id {name!r} is not a text, or another step has it")
+        table[name] = item if component is None else (item, component)
+
+    def at(self, xyz):
+        return self.core.Point3D.create(*xyz)
+
+    def real(self, value):
+        return self.core.ValueInput.createByReal(value)
+
+    def angle(self, degrees):
+        return self.core.ValueInput.createByString(f"{degrees!r} deg")
+
+    def collection(self, items):
+        found = self.core.ObjectCollection.create()
+        for item in items:
+            found.add(item)
+        return found
+
+    def plane(self, component, name, what):
+        return getattr(component, choice(name, PLANES, what))
+
+    def axis(self, component, name, what):
+        return getattr(component, choice(name, AXES, what))
+
+    def on_surface(self, face, spot):
+        """Whether a point is on a face, inside its edges."""
+        measure = face.evaluator
+        ok, where = measure.getParameterAtPoint(spot)
+        if not ok or not measure.isParameterOnFace(where):
+            return False
+        ok, back = measure.getPointAtParameter(where)
+        return ok and back.distanceTo(spot) <= NEAR_CM
+
+    def on_edge(self, edge, spot):
+        measure = edge.evaluator
+        ok, where = measure.getParameterAtPoint(spot)
+        if not ok:
+            return False
+        ok, low, high = measure.getParameterExtents()
+        if not ok or not min(low, high) - 1e-9 <= where <= max(low, high) + 1e-9:
+            return False
+        ok, back = measure.getPointAtParameter(where)
+        return ok and back.distanceTo(spot) <= NEAR_CM
+
+    def flat_face(self, component, xyz):
+        spot = self.at(xyz)
+        found = [face for body in component.bRepBodies for face in body.faces
+                 if face.geometry.surfaceType == self.core.SurfaceTypes.PlaneSurfaceType and self.on_surface(face, spot)]
+        if len(found) != 1:
+            raise Refused(f"{len(found)} flat faces are at {self.mm(xyz)}; give a point inside exactly one")
+        return found[0]
+
+    def edges(self, component, step):
+        found = []
+        for given in entries(step.get("edges"), "edges"):
+            xyz = point(given, "a point on an edge")
+            here = [edge for body in component.bRepBodies for edge in body.edges if self.on_edge(edge, self.at(xyz))]
+            if len(here) != 1:
+                raise Refused(f"{len(here)} edges are at {self.mm(xyz)}; give a point on exactly one, not at a corner")
+            if here[0] not in found:
+                found.append(here[0])
+        return self.collection(found)
+
+    @staticmethod
+    def mm(xyz):
+        return "[" + ", ".join(f"{part * 10:g}" for part in xyz) + "]"
+
+    def profiles(self, step):
+        """(what to extrude or revolve, the component it's in)."""
+        name = step.get("sketch")
+        if name not in self.sketches:
+            raise Refused(f"there is no sketch {name!r} before this step")
+        sketch, component = self.sketches[name]
+        if component is not self.component(step):
+            raise Refused(f"the sketch {name!r} is in another component")
+        have, wanted = sketch.profiles, step.get("profile", 0)
+        if not have.count:
+            raise Refused(f"the sketch {name!r} has no closed area")
+        if wanted == "all":
+            return self.collection([have.item(n) for n in range(have.count)]), component
+        if isinstance(wanted, list):
+            spot = self.flat(sketch, point(wanted, "profile"))
+            inside = [have.item(n) for n in range(have.count) if self.in_profile(have.item(n), spot)]
+            if len(inside) != 1:
+                raise Refused(f"{len(inside)} areas of the sketch are at that point")
+            return inside[0], component
+        if isinstance(wanted, bool) or not isinstance(wanted, int) or not 0 <= wanted < have.count:
+            raise Refused(f"profile has to be \"all\", a point, or a number from 0 to {have.count - 1}")
+        return have.item(wanted), component
+
+    def in_profile(self, profile, spot):
+        """Inside the outer loop and outside of the holes: count the crossings of a line to the right."""
+        crossings = 0
+        for loop in profile.profileLoops:
+            for part in loop.profileCurves:
+                measure = part.geometry.evaluator
+                ok, low, high = measure.getParameterExtents()
+                ok2, points = measure.getStrokes(low, high, 1e-3)
+                if not ok or not ok2:
+                    raise Refused("Fusion can't measure that area; give its number")
+                for a, b in zip(points, points[1:]):
+                    if (a.y > spot.y) != (b.y > spot.y) and spot.x < a.x + (spot.y - a.y) / (b.y - a.y) * (b.x - a.x):
+                        crossings += 1
+        return crossings % 2 == 1
+
+    def flat(self, sketch, xyz):
+        """A point of the component in the sketch's own space, on its plane."""
+        spot = sketch.modelToSketchSpace(self.at(xyz))
+        if abs(spot.z) > NEAR_CM:
+            raise Refused(f"{self.mm(xyz)} is {abs(spot.z) * 10:g} mm away from the sketch's plane")
+        return self.core.Point3D.create(spot.x, spot.y, 0.0)
+
+    # The steps
+
+    def do_component(self, step):
+        x, y, z = point(step.get("at", [0, 0, 0]), "at")
+        where = self.core.Matrix3D.create()
+        where.translation = self.core.Vector3D.create(x, y, z)
+        if step.get("in") is not None:
+            raise Refused("a component can only be made in the top design")
+        self.keep(step, self.components, self.design.rootComponent.occurrences.addNewComponent(where).component, None)
+
+    def do_sketch(self, step):
+        component, on = self.component(step), step.get("on")
+        if isinstance(on, dict) and set(on) == {"face"}:
+            place = self.flat_face(component, point(on["face"], "face"))
+        elif isinstance(on, dict) and set(on) == {"plane", "offset"}:
+            make = component.constructionPlanes.createInput()
+            offset = self.real(number(on["offset"], "offset") / 10.0)
+            if not make.setByOffset(self.plane(component, on["plane"], "plane"), offset):
+                raise Refused("Fusion refused that plane")
+            place = component.constructionPlanes.add(make)
+        else:
+            place = self.plane(component, on, "on")
+        # Without the outline of the face: the job says what is drawn.
+        sketch = component.sketches.addWithoutEdges(place)
+        for shape in entries(step.get("draw"), "draw"):
+            self.draw(sketch, shape)
+        self.keep(step, self.sketches, sketch, component)
+
+    def draw(self, sketch, shape):
+        if not isinstance(shape, dict) or len(shape) != 1:
+            raise Refused("each entry of draw has to be one line, rectangle, circle, or arc")
+        (kind, given), curves = next(iter(shape.items())), sketch.sketchCurves
+        wanted = {"line": 2, "rectangle": 2, "circle": 2, "arc": 3}
+        if kind not in wanted:
+            raise Refused(f"draw doesn't know {kind!r}; it knows {', '.join(wanted)}")
+        if not isinstance(given, list) or len(given) != wanted[kind]:
+            raise Refused(f"{kind} needs {wanted[kind]} entries")
+        if kind == "circle":
+            curves.sketchCircles.addByCenterRadius(self.flat(sketch, point(given[0], "center")), size(given[1], "radius") / 10.0)
+            return
+        spots = [self.flat(sketch, point(one, kind)) for one in given]
+        if min(a.distanceTo(b) for n, a in enumerate(spots) for b in spots[:n]) <= NEAR_CM:
+            raise Refused(f"two points of a {kind} are the same")
+        if kind == "line":
+            # Lines that meet share a point: only then Fusion sees a closed area.
+            ends = [self.end_at(sketch, spot) for spot in spots]
+            curves.sketchLines.addByTwoPoints(*ends)
+        elif kind == "rectangle":
+            curves.sketchLines.addTwoPointRectangle(*spots)
+        else:
+            curves.sketchArcs.addByThreePoints(self.end_at(sketch, spots[0]), spots[1], self.end_at(sketch, spots[2]))
+
+    def end_at(self, sketch, spot):
+        for group in (sketch.sketchCurves.sketchLines, sketch.sketchCurves.sketchArcs):
+            for curve in group:
+                for end in (curve.startSketchPoint, curve.endSketchPoint):
+                    if end.geometry.distanceTo(spot) <= NEAR_CM:
+                        return end
+        return spot
+
+    def operation(self, step):
+        return getattr(self.fusion.FeatureOperations, choice(step.get("operation", "new"), OPERATIONS, "operation"))
+
+    def do_extrude(self, step):
+        profile, component = self.profiles(step)
+        distance = number(step.get("distance"), "distance")
+        if not distance:
+            raise Refused("distance has to be other than 0")
+        make = component.features.extrudeFeatures.createInput(profile, self.operation(step))
+        taper = self.angle(number(step.get("taper", 0), "taper", -89, 89))
+        ways = self.fusion.ExtentDirections
+        way = ways.PositiveExtentDirection if distance > 0 else ways.NegativeExtentDirection
+        if step.get("symmetric", False) is True:
+            ok = make.setSymmetricExtent(self.real(abs(distance) / 10.0), True, taper)
+        elif step.get("symmetric", False) is False:
+            extent = self.fusion.DistanceExtentDefinition.create(self.real(abs(distance) / 10.0))
+            ok = make.setOneSideExtent(extent, way, taper)
+        else:
+            raise Refused("symmetric has to be true or false")
+        self.made(ok, component.features.extrudeFeatures, make, step, component)
+
+    def do_revolve(self, step):
+        profile, component = self.profiles(step)
+        features = component.features.revolveFeatures
+        make = features.createInput(profile, self.axis(component, step.get("axis"), "axis"), self.operation(step))
+        turn = number(step.get("angle", 360), "angle", -360, 360)
+        if not turn:
+            raise Refused("angle has to be other than 0")
+        self.made(make.setAngleExtent(False, self.angle(turn)), features, make, step, component)
+
+    def do_fillet(self, step):
+        component, radius = self.component(step), size(step.get("radius"), "radius")
+        features = component.features.filletFeatures
+        make = features.createInput()
+        ok = make.addConstantRadiusEdgeSet(self.edges(component, step), self.real(radius / 10.0), True)
+        self.made(ok is not False, features, make, step, component)
+
+    def do_chamfer(self, step):
+        component, first = self.component(step), self.real(size(step.get("distance"), "distance") / 10.0)
+        features = component.features.chamferFeatures
+        make, edges = features.createInput2(), self.edges(component, step)
+        if "distance2" in step:
+            second = self.real(size(step["distance2"], "distance2") / 10.0)
+            ok = make.chamferEdgeSets.addTwoDistancesChamferEdgeSet(edges, first, second, False, True)
+        else:
+            ok = make.chamferEdgeSets.addEqualDistanceChamferEdgeSet(edges, first, True)
+        self.made(ok is not False, features, make, step, component)
+
+    def do_hole(self, step):
+        component, xyz = self.component(step), point(step.get("at"), "at")
+        wide = size(step.get("diameter"), "diameter")
+        if ("depth" in step) == ("through" in step) or step.get("through", True) is not True:
+            raise Refused("a hole needs either depth or \"through\": true")
+        face = self.flat_face(component, xyz)
+        sketch = component.sketches.addWithoutEdges(face)
+        dot = sketch.sketchPoints.add(self.flat(sketch, xyz))
+        features = component.features.holeFeatures
+        make = features.createSimpleInput(self.real(wide / 10.0))
+        ok = make.setPositionBySketchPoint(dot)
+        if "depth" in step:
+            ok = ok and make.setDistanceExtent(self.real(size(step["depth"], "depth") / 10.0))
+        else:
+            ok = ok and make.setAllExtent(self.fusion.ExtentDirections.PositiveExtentDirection)
+        before = sum(body.volume for body in component.bRepBodies)
+        self.made(ok, features, make, step, component)
+        if sum(body.volume for body in component.bRepBodies) >= before:
+            raise Refused("the hole takes nothing away")
+
+    def of(self, step, component):
+        found = []
+        for name in entries(step.get("of"), "of"):
+            if not isinstance(name, str) or name not in self.features:
+                raise Refused(f"there is no step with the id {name!r} that makes a shape before this one")
+            if self.features[name][1] is not component:
+                raise Refused(f"the step {name!r} is in another component")
+            found.append(self.features[name][0])
+        return self.collection(found)
+
+    def do_rectangular_pattern(self, step):
+        component = self.component(step)
+        features = component.features.rectangularPatternFeatures
+        spacing = self.fusion.PatternDistanceType.SpacingPatternDistanceType
+        make = features.createInput(self.of(step, component), self.axis(component, step.get("axis"), "axis"),
+                                    self.real(count(step.get("count"), "count")),
+                                    self.real(number(step.get("spacing"), "spacing") / 10.0), spacing)
+        ok = True
+        second = [key for key in ("axis2", "count2", "spacing2") if key in step]
+        if second:
+            if len(second) != 3:
+                raise Refused("a second direction needs axis2, count2, and spacing2")
+            ok = make.setDirectionTwo(self.axis(component, step["axis2"], "axis2"), self.real(count(step["count2"], "count2")),
+                                      self.real(number(step["spacing2"], "spacing2") / 10.0))
+        self.made(ok, features, make, step, component)
+
+    def do_circular_pattern(self, step):
+        component = self.component(step)
+        features = component.features.circularPatternFeatures
+        make = features.createInput(self.of(step, component), self.axis(component, step.get("axis"), "axis"))
+        make.quantity = self.real(count(step.get("count"), "count"))
+        make.totalAngle = self.angle(number(step.get("angle", 360), "angle", -360, 360))
+        make.isSymmetric = False
+        self.made(True, features, make, step, component)
+
+    def do_mirror(self, step):
+        component = self.component(step)
+        features = component.features.mirrorFeatures
+        make = features.createInput(self.of(step, component), self.plane(component, step.get("plane"), "plane"))
+        self.made(True, features, make, step, component)
+
+    def made(self, ok, features, make, step, component):
+        if not ok:
+            raise Refused("Fusion refused these values")
+        feature = features.add(make)
+        if feature is None:
+            raise Refused("Fusion made nothing of it")
+        if feature.healthState == self.fusion.FeatureHealthStates.ErrorFeatureHealthState:
+            raise Refused("Fusion marks the step as failed: " + (feature.errorOrWarningMessage or "it gave no reason"))
+        self.keep(step, self.features, feature, component)
+
+
+STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
+    "component": (Builder.do_component, {"at"}),
+    "sketch": (Builder.do_sketch, {"on", "draw"}),
+    "extrude": (Builder.do_extrude, {"sketch", "distance", "operation", "taper", "symmetric", "profile"}),
+    "revolve": (Builder.do_revolve, {"sketch", "axis", "angle", "operation", "profile"}),
+    "fillet": (Builder.do_fillet, {"edges", "radius"}),
+    "chamfer": (Builder.do_chamfer, {"edges", "distance", "distance2"}),
+    "hole": (Builder.do_hole, {"at", "diameter", "depth", "through"}),
+    "rectangular-pattern": (Builder.do_rectangular_pattern, {"of", "axis", "count", "spacing", "axis2", "count2", "spacing2"}),
+    "circular-pattern": (Builder.do_circular_pattern, {"of", "axis", "count", "angle"}),
+    "mirror": (Builder.do_mirror, {"of", "plane"}),
+}
+
+
+def look_over(steps):
+    """Refuse what can be told without Fusion before a design is opened for it."""
+    for place, step in enumerate(entries(steps, "steps", MOST_STEPS), 1):
+        kind = step.get("do") if isinstance(step, dict) else None
+        if not isinstance(kind, str) or kind not in STEPS:
+            raise Refused(f"step {place}: {kind!r} is not a step this can draw; it can draw: {', '.join(STEPS)}")
+        unknown = set(step) - STEPS[kind][1] - {"do", "id", "in"}
+        if unknown:
+            raise Refused(f"step {place} ({kind}): unknown field {', '.join(sorted(unknown))}")
+
+
+def measured(design):
+    rows = []
+    for component in design.allComponents:
+        for body in component.bRepBodies:
+            rows.append({"component": component.name, "name": body.name, "volume_mm3": round(body.volume * 1000, 4),
+                         "area_mm2": round(body.area * 100, 4)})
+    return rows
+
+
+def build(app, job, base_folder):
+    """Draw the job's steps in a new design and save it as a .f3d file below the base folder.
+
+    Returns {"file", "steps", "bodies"}. The new design is app.activeDocument and stays open. Raises
+    Refused with the reason; then the new design is closed again and there is no file.
+    """
+    import adsk.core as core
+    import adsk.fusion as fusion
+    look_over(job.get("steps"))
+    base, path = target_path(job, base_folder)
+    document = app.documents.add(core.DocumentTypes.FusionDesignDocumentType)
+    try:
+        design = fusion.Design.cast(document.products.itemByProductType("DesignProductType"))
+        design.designType = fusion.DesignTypes.ParametricDesignType
+        builder = Builder(core, fusion, design)
+        for place, step in enumerate(job["steps"], 1):
+            try:
+                STEPS[step["do"]][0](builder, step)
+            except Refused as why:
+                raise Refused(f"step {place} ({step['do']}): {why}") from None
+            except RuntimeError as why:  # how Fusion says no
+                raise Refused(f"step {place} ({step['do']}): Fusion says: {' '.join(str(why).split())}") from None
+        bodies = measured(design)
+        if not bodies:
+            raise Refused("the steps leave no body")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        export = design.exportManager
+        if not export.execute(export.createFusionArchiveExportOptions(path)) or not os.path.isfile(path):
+            raise Refused("Fusion did not write the .f3d file")
+        return {"file": os.path.relpath(path, base).replace(os.sep, "/"), "steps": design.timeline.count, "bodies": bodies}
+    except BaseException:
+        document.close(False)
+        raise
