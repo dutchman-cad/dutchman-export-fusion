@@ -39,6 +39,8 @@ pub struct Emitted {
     pub all_bodies_named: bool,
     /// The parts written as their `stored` shape instead of their steps.
     pub stored: Vec<StoredPart>,
+    /// In an assembly, the components of the parts that end with exactly one body.
+    pub single_body_parts: Vec<String>,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -2583,6 +2585,13 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
             "fallback_end": fallback_end,
         });
     }
+    let mut single_body_parts: Vec<String> = builder
+        .definitions
+        .iter()
+        .filter(|(doc, _)| arr_of(&assembly["documents"][doc.as_str()], "bodies").len() == 1)
+        .map(|(_, component)| component.clone())
+        .collect();
+    single_body_parts.sort();
     Ok(Emitted {
         script,
         warnings: builder.warnings,
@@ -2592,6 +2601,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         hidden_bodies: Vec::new(),
         all_bodies_named: false,
         stored: builder.stored,
+        single_body_parts,
     })
 }
 
@@ -3480,6 +3490,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         hidden_bodies,
         all_bodies_named,
         stored: Vec::new(),
+        single_body_parts: Vec::new(),
     };
     Ok((emitted, first_skip.filter(|_| body_lost)))
 }
