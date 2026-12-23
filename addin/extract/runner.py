@@ -637,24 +637,42 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     timeline = timeline_of(design)
     was_modified = _modified(app)
     stray.forget()
+    # Where everything stands is noted before anything is touched: opening a group can already undo a
+    # move that was never captured, and then nothing would show that a part had stood elsewhere.
+    stands = joint_poses(design), placements(design)
     # Positions in the timeline count the steps of open groups only, so the groups are open for the
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
-    stuck = []
+    stuck, elsewhere = [], []
     try:
-        model = _extract_guarded(app, design, extractor, open_linked, was_modified)
+        model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
     finally:
         stuck = collapse_groups(opened)
+        if opened:
+            # Closing a group can undo such a move once more.
+            elsewhere = put_back(*stands)
         stray.forget()
-        opened = timeline = None
+        opened = timeline = stands = None
         let_go(sys.exc_info()[1])
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(
             f"Info: the export opened these timeline groups and couldn't close them again: {', '.join(stuck)}")
+    if elsewhere and isinstance(model, dict):
+        model.setdefault("warnings", []).append(
+            f"Closing the timeline groups moved these in the open design, and they couldn't be put back: "
+            f"{', '.join(elsewhere)}. Undo in Fusion to bring them back.")
     return model
 
 
-def _extract_guarded(app, design, extractor, open_linked, was_modified):
+def put_back(poses, places):
+    """Put joints and occurrences back where they stood. Returns the names of those that stand elsewhere."""
+    # Joints first: they carry their parts along.
+    stuck = restore_joint_poses(poses) + restore_placements(places)
+    # Putting a part back can turn a joint again. This sets only what still differs.
+    return sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
+
+
+def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
     from . import stray
     if extractor is None:
         from .model import extract_design
@@ -663,7 +681,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified):
     from .common import timeline_of
     timeline = timeline_of(design)
     marker, count = timeline.markerPosition, timeline.count
-    poses, places = joint_poses(design), placements(design)
+    poses, places = stands
     before = None
     error = None
     try:
@@ -686,10 +704,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified):
         # A second restoration protects callers even if an extractor fails early.
         # The joints and placements are put back even when the marker can't be.
         marker_note = restore_marker(design, marker, count)
-        # Joints first: they carry their parts along.
-        stuck = restore_joint_poses(poses) + restore_placements(places)
-        # Putting a part back can turn a joint again. This sets only what still differs.
-        stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
+        stuck = put_back(poses, places)
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.
         raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, marker_note) from error

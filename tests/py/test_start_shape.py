@@ -1218,7 +1218,7 @@ class Placed:
 class Loosening(fakes.Timeline):
     """A timeline that loses every move that was never captured when it's rolled."""
 
-    __slots__ = ('occurrences', '_marker')
+    __slots__ = ('occurrences', '_marker', 'timelineGroups')
 
     @property
     def markerPosition(self):
@@ -1288,6 +1288,39 @@ STILL = [('Later', rounding('fillet', ('Plate', 1)), {'Plate': 3.9})]
 def with_later():
     sketch = top_sketch()
     return from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2.5}), *STILL, sketch=sketch)[0]
+
+
+class Shutter:
+    """A timeline group that undoes every move that was never captured when it is opened or closed."""
+
+    name = 'Group1'
+
+    def __init__(self, occurrences):
+        self.occurrences, self.closed = occurrences, True
+
+    @property
+    def isCollapsed(self):
+        return self.closed
+
+    @isCollapsed.setter
+    def isCollapsed(self, value):
+        self.closed = value
+        for occurrence in self.occurrences:
+            occurrence.loose = None
+
+
+def test_a_move_that_opening_a_timeline_group_undoes_is_exported_and_put_back():
+    design = stand(one_cut(), loose={'Arm': AT_END})
+    arm = next(o for o in design.root.occurrences if o.component.name == 'Arm')
+    group = Shutter(design.root.occurrences)
+    design.timeline.timelineGroups = [group]
+    app = NS(version='2.0.0', activeDocument=NS(name='assembly'))
+    model = extract_preserving_design(app, design)
+    assert 'error' not in model, model
+    row = next(o for o in model['assembly']['occurrences'] if o['name'] == 'Arm:1')
+    assert row['matrix_mm'][3] == 90
+    assert list(arm.transform2.asArray()) == AT_END
+    assert group.closed and not any('put back' in note for note in model['warnings'])
 
 
 def test_a_part_that_never_moved_gives_the_same_steps_as_before():
