@@ -312,6 +312,40 @@ def _revolve_plane_angle(definition, sketch, refs, axis_model):
     return roots[0]
 
 
+def _line_under(piece, sketch, eid, ctx):
+    """The id of the sketch line that a straight piece of a profile lies on.
+
+    Where separate sketch lines run along one straight line, Fusion names the first of them for
+    every piece. The ends of the piece say which one it is; `eid` stays when they don't.
+    """
+    def ends(line):
+        if type_name(line) != "Line3D":
+            return None
+        return [(p.x, p.y) for p in (line.startPoint, line.endPoint)]
+
+    def covers(line, piece):
+        (ax, ay), (bx, by) = line
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        near = 1e-6  # cm
+        return length > near and all(
+            abs((x - ax) * dy - (y - ay) * dx) <= near * length
+            and -near * length <= (x - ax) * dx + (y - ay) * dy <= length * (length + near)
+            for x, y in piece)
+
+    try:
+        wanted = ends(piece.geometry)
+        named = ends(piece.sketchEntity.geometry)
+        if not wanted or not named or covers(named, wanted):
+            return eid
+        found = {ctx.resolve(ctx.entity_ids, line) for line in items(sketch.sketchCurves.sketchLines)
+                 if not getattr(line, "isConstruction", False) and covers(ends(line.geometry), wanted)}
+    except Exception:  # Not every evaluated piece has ends; its name still counts.
+        return eid
+    found.discard(None)
+    return found.pop() if len(found) == 1 else eid
+
+
 def _profile_refs(profile_or_collection, ctx):
     """Return (sketch timeline id, [profile refs]) for one or more profiles."""
     profiles = items(profile_or_collection)
@@ -344,7 +378,7 @@ def _profile_refs(profile_or_collection, ctx):
                     label = str(getattr(curve, "name", "") or kind)
                     raise Unsupported(
                         f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available")
-                curves.append(eid)
+                curves.append(_line_under(pc, parent, eid, ctx))
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
         ref = {"loops": loops}
         # A centroid is an exact region pick only when it is inside that profile.
