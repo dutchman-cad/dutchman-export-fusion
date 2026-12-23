@@ -19,6 +19,18 @@ from test_fillet_faces import FRONT, LEFT, RIGHT, SIZE, TOP, Block, evaluator, x
 CELLS = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
 
+class At(float):
+    """A body's volume, with where the body stands on the x axis in its component."""
+
+    def __new__(cls, volume, x):
+        self = super().__new__(cls, volume)
+        self.x = x
+        return self
+
+    def __str__(self):
+        return f'{float(self):g} at {self.x}'
+
+
 class Design:
     """An assembly with the components in `parts`. Each step is (name, feature, owner, changes), where
     `changes` maps (component, body) to the body's volume after the step, or None when it is gone."""
@@ -77,7 +89,8 @@ class Design:
 
                 @property
                 def physicalProperties(self):
-                    return NS(volume=design.volume(part, name), area=1.0, centerOfMass=pt(0, 0, 0))
+                    volume = design.volume(part, name)
+                    return NS(volume=volume, area=1.0, centerOfMass=pt(getattr(volume, 'x', 0), 0, 0))
 
                 @property
                 def revisionId(self):
@@ -570,6 +583,43 @@ def test_removing_a_body_of_another_component_changes_nothing_here():
                           lambda body: sketch, lambda body: extrude, first=first))
     assert kinds(part) == ['sketch', 'extrude']
     assert any('only changes bodies of other components' in note for note in part['warnings'])
+
+
+def moved_there(after, **placed):
+    """A design whose Plate makes a body and then moves Arm's, which stands as `after` says."""
+    sketch, extrude = own_box()
+    matrix = [[1, 0, 0, 5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+
+    def move(body):
+        return Late('MoveFeature', inputEntities=lambda: [body('Body1', 'Arm')()],
+                    transform=NS(getCell=lambda row, column: matrix[row][column]))
+    first = ('Extrude1', elsewhere(), 'Arm', {('Arm', 'Body1'): At(1, 0)})
+    return plate(lambda body: sketch, lambda body: extrude,
+                 lambda body: ('Move1', move(body), 'Plate', {('Arm', 'Body1'): after}), first=first)
+
+
+def test_a_body_that_a_step_of_another_component_moves_is_stored_where_it_moved_to():
+    design = moved_there(At(1, 5))
+    arm = exported(design, 'Arm')
+    assert volumes(arm['timeline'][-1]) == [('Body1', '1 at 5')]
+    assert any("Move1: it stands in component Plate and also changes Body1 of this part" in note
+               for note in arm['warnings']), arm['warnings']
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude']
+    assert any('Move1: it only changes bodies of other components' in note for note in part['warnings'])
+
+
+@pytest.mark.parametrize('before, after, same', [
+    (((0, 0, 0), (0, 0, 0, 4, 3, 1)), ((2, 0, 0), (2, 0, 0, 6, 3, 1)), False),
+    (((0, 0, 0), (-2, -1, 0, 2, 1, 1)), ((0, 0, 0), (-1, -2, 0, 1, 2, 1)), False),  # turned about its center
+    (((0, 0, 0), (0, 0, 0, 4, 3, 1)), ((3e-7, 0, 0), (0, 0, 0, 4, 3, 1.00001)), True),
+    ((None, None), ((2, 0, 0), None), True),  # nothing to compare
+])
+def test_a_body_that_only_moved_counts_as_changed(before, after, same):
+    row = lambda place: {'Body1': [(1.0, 6.0, 6, *place)]}
+    assert shared_steps._changed(row(before), row(after)) == (set() if same else {'Body1'})
+    twins = lambda *places: {'Body1': [(1.0, 6.0, 6, *place) for place in places]}
+    assert shared_steps._changed(twins(before, after), twins(after, before)) == set()
 
 
 def test_a_step_on_a_body_of_another_component_keeps_the_finished_shape():
