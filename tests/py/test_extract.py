@@ -8,7 +8,7 @@ import re
 import pytest
 
 from extract import extract_design, features
-from extract.bodies import extract_bodies
+from extract.bodies import body_look, extract_bodies
 from extract.common import Context
 from extract.model import MODEL_SCHEMA
 
@@ -350,7 +350,7 @@ def test_chord_fillet_matches_shared_model():
 
 @pytest.mark.parametrize("kind, reason", [("BaseFeature", "body collection is unavailable"),
     ("Occurrence", "assembly occurrence"), ("MirrorFeature", "evaluated planar geometry"),
-    ("MoveFeature", "identity mapping")])
+    ("MoveFeature", "only bodies with a name, or faces")])
 def test_explicit_refusals(kind, reason):
     design, _ = box_design([fakes.timeline_object(obj(kind), kind)])
     model = extract_design(fakes.fake_app(), design)
@@ -606,8 +606,8 @@ def test_curvature_fillet_refuses_with_reason(feature_attrs, set_attrs, edge_set
     design, _ = box_design([fakes.timeline_object(fillet, "Fillet1")])
     model = extract_design(fakes.fake_app(), design)
     reason = model["timeline"][-1]["reason"]
-    assert "curvature (G2) fillet: exact Fusion section and radius mapping" in reason
-    assert "not supported yet (straight edges between planar faces only)" in reason
+    assert "curvature (G2) fillet: not supported yet" in reason
+    assert "SolidCraft's curvature fillet isn't the same shape as Fusion's" in reason
     assert model["timeline"][-1]["kind"] == "unsupported"
 
 
@@ -633,7 +633,7 @@ def test_split_by_anything_but_a_plane_is_refused_by_name(tool, named):
     design, _ = box_design([fakes.timeline_object(split, "Split1")])
     entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
     assert entry["kind"] == "unsupported"
-    assert entry["reason"].startswith("SplitBodyFeature Split1: split requires an evaluated plane")
+    assert entry["reason"].startswith("SplitBodyFeature Split1: split body: ")
     assert named in entry["reason"]
 
 
@@ -689,7 +689,7 @@ def test_multiple_fillet_sets_are_not_blanket_refused():
 
 def test_remove_body_has_specific_reason():
     design, _ = box_design([fakes.timeline_object(obj("RemoveFeature"), "RemoveBody-Body")])
-    assert "requires named BRepBody inputs" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
+    assert "Remove: Fusion doesn't give the removed body" in extract_design(fakes.fake_app(), design)["timeline"][-1]["reason"]
 
 
 def test_one_side_to_hole_reads_target_without_extent():
@@ -883,7 +883,7 @@ def test_sweep_extracts_named_sketch_path():
     assert entry["orientation"] == "perpendicular"
     for field in ("taperAngle",):
         setattr(feature, field, fakes.param(0.1))
-        with pytest.raises(Unsupported, match="verified exact"):
+        with pytest.raises(Unsupported, match="sweep with a taper angle"):
             extract_sweep(feature, "sweep", "Sweep", False, ctx)
         setattr(feature, field, fakes.param(0))
     feature.guideRail = NS()
@@ -916,7 +916,7 @@ def test_centered_thin_extrude_preserves_wall(monkeypatch, enum_name, short_memb
     for location in (18, 19):
         feature.thinExtrudeWallLocationOne = location
         refused = extract_design(fakes.fake_app(), design)
-        assert "wall orientation" in refused["timeline"][1]["reason"]
+        assert "only Wall Location Center" in refused["timeline"][1]["reason"]
 
     for location, reason in ((None, "location one is unavailable"),
                              (999, "not a recognized Fusion enum")):
@@ -980,7 +980,7 @@ def test_assembly_constraint_refusal_names_relationship(name):
     entry = model["timeline"][-1]
     assert entry["kind"] == "unsupported"
     assert f"AssemblyConstraintSet {name}" in entry["reason"]
-    assert "occurrence placement alone" in entry["reason"]
+    assert "the parts stay where they stand" in entry["reason"]
     validate(model)
 
 
@@ -1254,7 +1254,7 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
     ('PressPullFeature', 'resolved'),
     ('DraftFeature', 'draftType'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
-    ('EmbossFeature', 'profiles'), ('RuleFilletFeature', 'rule predicates'), ('FlangeFeature', 'flange definition'),
+    ('EmbossFeature', 'profiles'), ('RuleFilletFeature', "doesn't list the edges"), ('FlangeFeature', 'flange definition'),
 ])
 def test_feature_options_refuse_by_name(kind, option):
     design, _ = box_design([fakes.timeline_object(obj(kind), 'NamedEdit')])
@@ -1283,8 +1283,8 @@ def test_thread_cosmetic_and_modeled_are_distinguished(mode):
     ({'inputEntities': [obj('BRepBody', name='Solid'), obj('ExtrudeFeature', name='Seed')]},
      'pattern mixed body and feature selections'),
     ({'inputEntities': [obj('Sketch', name='Sketch')]}, 'unsupported selection types: Sketch'),
-    ({'inputEntities': None}, 'inputEntities unavailable'),
-    ({'inputEntities': []}, 'named seed selections'),
+    ({'inputEntities': None}, "Fusion doesn't give what it repeats"),
+    ({'inputEntities': []}, 'what it repeats has no name'),
     ({'directionOneEntity': obj('SketchArc')}, 'straight line'),
 ])
 def test_rectangular_pattern_unsupported_options(change, reason):
@@ -1513,9 +1513,9 @@ def test_tapped_hole_in_the_timeline_reads_its_cut_face():
 
 
 @pytest.mark.parametrize('kind, attrs, reason', [
-    ('CombineFeature', {}, 'target/tool'),
+    ('CombineFeature', {}, 'the target and every tool'),
     ('CombineFeature', {'isNewComponent': True}, 'new component'),
-    ('OffsetFacesFeature', {}, 'face selections'),
+    ('OffsetFacesFeature', {}, "doesn't give the picked faces"),
 ])
 def test_batch3_invalid_inputs_refuse(kind, attrs, reason):
     design, _ = box_design([fakes.timeline_object(obj(kind, **attrs), 'Invalid')])
@@ -1893,12 +1893,12 @@ def _refused_fillets():
         ('unread vertex', [_constant_set([no_vertex], .3), _variable_set(_straight_edge(*far), .1, .2)], {},
          "ConstantRadiusFilletEdgeSet 1: the vertices of its edges can't be read"),
         ('setback, one set', [_variable_set(_straight_edge(*upright), .1, .2)], setback,
-         'VariableRadiusFilletEdgeSet: setback corner'),
+         'variable radius fillet with setback corners'),
         ('setback, two sets', [_variable_set(_straight_edge(*upright), .1, .2),
                                _constant_set([_straight_edge(*far)], .3)], setback,
-         'setback fillet: multiple radius sets'),
+         'setback fillet with several radius sets'),
         ('middle radius', [_variable_set(_straight_edge(*upright), .1, .2, midRadii=[fakes.param(.3)])], {},
-         'intermediate radius interpolation unavailable'),
+         'radius points between the ends'),
         ('chord', [_constant_set([_straight_edge(*upright)], .3, isChordLength=True),
                    _constant_set([_straight_edge(*far)], .3)], {},
          'chord-length fillet multiple edge sets'),
@@ -2075,7 +2075,7 @@ def test_thicken_partial_surface_refuses_by_name():
     design, _ = box_design([fakes.timeline_object(feature, 'PartialThicken')])
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
-    assert 'PartialThicken' in entry['reason'] and 'partial surface' in entry['reason']
+    assert 'PartialThicken' in entry['reason'] and 'several picked faces' in entry['reason']
 
 
 def test_thicken_single_face_copies_exact_selection():
@@ -2620,7 +2620,7 @@ def test_split_face_refusal_names_tool(tool_type):
     entry = model["timeline"][-1]
     assert entry["kind"] == "unsupported"
     assert f"split face with {tool_type} tool" in entry["reason"]
-    assert "target-face selection are not supported yet" in entry["reason"]
+    assert "only one plane, flat face, or straight sketch line can be the splitting tool" in entry["reason"]
     assert design.timeline.markerPosition == marker
 
 
@@ -3678,7 +3678,7 @@ def test_extrude_evaluated_terminal_face(monkeypatch, surface, height):
     assert _extrude_to_entity(definition, profile, 0) == {
         'type': 'to_entity', 'point_mm': [20, 20, height * 10], 'extend_to_face': False}
     target.geometry = obj('NurbsSurface')
-    with pytest.raises(Unsupported, match='unsupported terminal surface NurbsSurface'):
+    with pytest.raises(Unsupported, match="SolidCraft can't end on this kind of face: NurbsSurface"):
         _extrude_to_entity(definition, profile, 0)
 
 
@@ -4805,11 +4805,59 @@ def test_the_color_comes_from_what_fusion_shows():
     assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 2)) == [0, 200, 0]
     mixed = [NS(appearance=_GREEN), NS(appearance=_BLACK)]
     assert _color(_steel_body(appearance=_BLACK, faces=mixed)) == [10, 10, 10]
-    # Faces beyond those read may look different, so they don't speak for the body.
-    assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 61)) == [160, 160, 160]
+    # Every face of these 61 is green, so Fusion shows the body green, however many there are.
+    assert _color(_steel_body(faces=[NS(appearance=_GREEN)] * 61)) == [0, 200, 0]
     body = _steel_body()
     del body.appearance
     assert _color(body) == [160, 160, 160]
+
+
+def _faces(*counted):
+    return [NS(appearance=look) for look, count in counted for _ in range(count)]
+
+
+@pytest.mark.parametrize('green, black, color', [
+    (9, 1, [0, 200, 0]),     # one face in ten may differ
+    (8, 2, [160, 160, 160]),  # more do, so the body keeps its own color
+    (55, 6, [0, 200, 0]),     # 61 faces, of which 6 may differ
+    (54, 7, [160, 160, 160]),
+    (4000, 1, [0, 200, 0]),
+])
+def test_nearly_all_faces_give_the_body_its_color(green, black, color):
+    for faces in (_faces((_GREEN, green), (_BLACK, black)), _faces((_BLACK, black), (_GREEN, green))):
+        assert _color(_steel_body(faces=faces)) == color
+
+
+class _Face:
+    reads = 0
+
+    def __init__(self, look):
+        self.look = look
+
+    @property
+    def appearance(self):
+        _Face.reads += 1
+        return self.look
+
+
+def test_reading_faces_stops_when_none_can_have_nearly_all():
+    _Face.reads = 0
+    faces = [_Face(_GREEN if n % 2 else _BLACK) for n in range(4000)]
+    component = fakes.obj("Component", name="Door", bRepBodies=[])
+    color = body_look(_steel_body(faces=faces), component, {}, {})[1]
+    # Half of them differ, which shows after about a fifth: 400 faces in 4000 may differ.
+    assert color == (160, 160, 160) and _Face.reads < 1000
+
+
+def test_placements_that_look_alike_read_all_faces_once():
+    _Face.reads = 0
+    faces = [_Face(_GREEN) for _ in range(500)]
+    body = _steel_body(faces=faces)
+    body.createForAssemblyContext = lambda occurrence: NS(appearance=_STEEL, faces=faces)
+    component = fakes.obj("Component", name="Door", bRepBodies=[body])
+    color = body_look(body, component, {}, {}, [NS(appearance=None)] * 8)[1]
+    # All 500 once, and the first 60 again for each of the other seven placements.
+    assert color == (0, 200, 0) and _Face.reads == 500 + 7 * 60
 
 
 def test_a_color_that_cannot_be_told_is_left_out():

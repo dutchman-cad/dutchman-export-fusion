@@ -265,23 +265,65 @@ def _touches(face, flat):
     return abs(abs(geometry.dot(flat.normal, face.origin) - flat.level) - face.radius) <= 1e-5
 
 
+def _joined(flat, travel):
+    """The traveling faces that run on from a flat face, directly or through one another."""
+    beside = {c.index: c for c in travel if c.body == flat.body}
+    found, queue = set(), [flat]
+    while queue:
+        for n in queue.pop().a.beside:
+            if n in beside and n not in found:
+                found.add(n)
+                queue.append(beside[n])
+    return found
+
+
 def _as_offset(changed):
     """(distance, the faces to offset, the rounds that travel along) when one offset explains all."""
+    return _offset_fit(changed)[0]
+
+
+def _gone(c):
+    return f"{round(units.cm_to_mm(_moved(c)), 4):g} mm"
+
+
+def _offset_fit(changed, stated=None):
+    """(_as_offset's answer, None), or (None, the first face that one offset doesn't explain).
+    `stated` is the step's own distance, only used to pick which face to name."""
+    for c in changed:
+        if c.motion[0] == "turn":
+            return None, f"a {c.a.kind} face turned"
     offsets = [c for c in changed if c.motion[0] == "offset"]
-    if not offsets or any(c.motion[0] == "turn" for c in changed):
-        return None
+    if not offsets:
+        if not changed:
+            return None, "no face differs"
+        return None, f"no face was offset, and a {changed[0].a.kind} face moved {_gone(changed[0])}"
     distance = offsets[0].motion[1]
+    wanted = distance if stated is None else stated
+    odd = next((c for c in offsets if abs(c.motion[1] - wanted) > 1e-5), None)
     if abs(distance) <= _LENGTH or any(abs(c.motion[1] - distance) > _LENGTH for c in offsets):
-        return None
+        odd = odd or next((c for c in offsets if abs(c.motion[1] - distance) > _LENGTH), offsets[0])
+        return None, f"a {odd.a.kind} face was offset by {round(units.cm_to_mm(odd.motion[1]), 4):g} mm"
     flats = [c for c in offsets if c.a.kind == "Plane"]
     travel = [c for c in changed if c.motion[0] == "shift"]
+    joined = [(f, _joined(f, travel)) for f in flats]
     for c in travel:
         # A round beside a pushed flat face moves as far as that face, and stays tangent to it.
-        if not any(f.body == c.body and _touches(c.a, f.a)
-                   and all(abs(distance * geometry.dot(u, f.a.normal) - v) <= 1e-5 for u, v in c.motion[1])
-                   for f in flats):
-            return None
-    return distance, offsets, travel
+        # One that only happens to touch the face's plane elsewhere would stay put in SolidCraft.
+        beside = [f for f, reached in joined if f.body == c.body and c.index in reached]
+        touched = [f for f in beside if _touches(c.a, f.a)]
+        if any(all(abs(distance * geometry.dot(u, f.a.normal) - v) <= 1e-5 for u, v in c.motion[1])
+               for f in touched):
+            continue
+        if not beside:
+            why = "doesn't run on from a pushed flat face"
+        elif c.a.kind not in ("Cylinder", "Sphere"):
+            why = "isn't a kind that can travel with a pushed flat face"
+        elif not touched:
+            why = "isn't tangent to the pushed flat face it runs on from"
+        else:
+            why = "moved another way than the pushed flat face beside it"
+        return None, f"a {c.a.kind} face moved {_gone(c)} and {why}"
+    return (distance, offsets, travel), None
 
 
 def _translation(changed):
@@ -415,19 +457,39 @@ def _rows(changed):
     return rows
 
 
+def _seen(changed):
+    """What differs after a step, for a refusal: how many faces of each kind went how far."""
+    if not changed:
+        return "no face differs"
+    counts = {}
+    for c in changed:
+        if c.motion[0] == "offset":
+            what = f"offset by {round(units.cm_to_mm(c.motion[1]), 4):g} mm"
+        elif c.motion[0] == "shift":
+            what = f"moved {round(units.cm_to_mm(_moved(c)), 4):g} mm"
+        else:
+            what = "turned"
+        counts[c.a.kind, what] = counts.get((c.a.kind, what), 0) + 1
+    rows = [f"{number} {kind} {what}" for (kind, what), number in sorted(counts.items())]
+    more = f", and {len(rows) - 8} more sorts" if len(rows) > 8 else ""
+    return ", ".join(rows[:8]) + more
+
+
 def offset_faces(before, after, distance, picked):
     """The points of the faces that an offset by `distance` cm moved, the `picked` ones first.
     `picked` holds (body name, face key) of the faces Fusion lists."""
     changed, matched = _changes(before, after)
-    found = _as_offset(changed)
+    found, why = _offset_fit(changed, distance)
     if not found or abs(found[0] - distance) > 1e-5:
-        raise Unsupported("the faces that differ after it aren't an offset by its distance")
+        why = why or f"a {found[1][0].a.kind} face was offset by {round(units.cm_to_mm(found[0]), 4):g} mm"
+        raise Unsupported("the faces that differ after it aren't an offset by its distance "
+                          f"of {round(units.cm_to_mm(distance), 4):g} mm: {why} (in all: {_seen(changed)})")
     faces = {(c.body, c.index): c for c in found[1]}
     chosen = []
     for name, key in picked:
         index = before[name].keys.get(key) if name in before else None
         if index is None or (name, index) not in faces:
-            raise Unsupported("a face it selects didn't move by its distance")
+            raise Unsupported(f"a face it selects didn't move by its distance: {_seen(changed)}")
         chosen.append((name, index))
     _prove(before, after, changed, matched)
     others = [where for where in faces if where not in chosen]

@@ -5,6 +5,14 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - State the volume and center of a solid body for which Fusion gives a volume of zero at its highest accuracy, by asking at the next one. Such a part couldn't be compared with Fusion.
+- Fix Fusion closing by itself when a design was closed some time after its export, or when an export read linked designs. The exporter now lets go of everything it read before a document can close.
+- Name the first face that doesn't fit and count the faces that differ in the refusal of a press or pull that took tangent faces along. Also refuse such a step when a rounding only touches the plane of a moved flat face without running on from it, because SolidCraft would leave that rounding where it was.
+- Say in plain words why a step stays finished shape, for steps such as extrude, sweep, fillet, chamfer, shape moves, remove, combine, thicken, and split, instead of naming internal fields.
+- Add a table of what keeps every kind of Fusion step editable or leaves it as finished shape ([docs/fusion-steps.md](docs/fusion-steps.md)). Correct the pages that said hems and contour flanges are exported, and that split faces are refused.
+- Keep the color and transparency of a part that comes over as a finished shape when the export lists none of its bodies, such as a part that can't be read. It showed the color in its STEP file.
+- Say when the placed copies of a linked part show different colors, also when its steps come from its opened design. A part has one color, and the other colors were dropped without a note.
+- Give a body the color of its faces when all, or at least nine in ten, have the same appearance, however many faces it has. A body with more than 60 painted faces arrived in its material's color.
+- Keep the colors of single faces on a body that comes over as a finished shape. This holds for a see-through body too, and for one that gets another color than its STEP file states. They were replaced by one color for the whole body.
 - The exporter now needs SolidCraft 0.62 or newer. SolidCraft 0.61 ignores which piece of a split body keeps the name.
 - Keep only the refused part of an assembly as a finished shape when other parts have the same name. Until now the exporter couldn't tell which part SolidCraft had stopped at, so the whole design wasn't built.
 - Export the color and transparency that an assembly gives a part linked from another design, such as a printed part that the assembly paints green. Until now only the linked design's own look was read, so such a part arrived in its material's gray.
@@ -81,6 +89,10 @@ All notable changes to this project are listed here.
 - Keep the steps after the last one that can't be exported. One such step used to turn its whole part into a finished shape. The part now starts from its bodies as they are just after that step, and every later step stays editable. The export list says which step it was, why, and how many steps the starting shape replaces.
 - Open linked designs that sit inside other linked designs too, so their parts keep editable steps. Fusion gives no reference to them on the occurrence, so they all stayed stored shapes. A design that still can't be used is named in one warning that gives the reason. It also lists the parts.
 - Keep the editable steps of a body that a linked design moved into a component under the one that made it. The steps were dropped, and the body stayed a stored shape. This needs the design opened, and the moved body to be exactly what those steps made.
+- Keep the steps that work on a moved body, such as cuts, fillets, and face offsets. They were refused as working on a body of another component, and the whole part became a stored shape.
+- Keep the editable steps of a body that was moved into a component under the one that made it in the same design, not only in a linked one.
+- Keep the steps when several components share the bodies that the component above them made. Each gets the steps and removes the bodies that aren't its own.
+- Keep the steps of a moved body when its component has been moved or turned since. Its placement carries the body with it.
 - Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
 - Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
 - Give a body that is rebuilt from its steps the color it has in the design. It came over in SolidCraft's blue-gray.

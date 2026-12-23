@@ -87,6 +87,18 @@
               "step_text": {
                 "type": "string",
                 "minLength": 1
+              },
+              "color": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "The color of a stored shape of a part without body rows."
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
               }
             }
           }
@@ -449,7 +461,8 @@
             "web",
             "sheet_unfold",
             "sheet_refold",
-            "base_mesh"
+            "base_mesh",
+            "rename_body"
           ]
         },
         "suppressed": {
@@ -501,6 +514,18 @@
                   "step_text": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "color": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "The color of a stored shape of a part without body rows."
+                  },
+                  "opacity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
                   }
                 }
               }
@@ -554,6 +579,26 @@
                 "rectangular_pattern",
                 "circular_pattern"
               ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "body",
+            "body_name"
+          ],
+          "properties": {
+            "kind": {
+              "const": "rename_body"
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body_name": {
+              "type": "string",
+              "minLength": 1
             }
           }
         },

@@ -30,7 +30,7 @@ real Fusion fixture reruns are still needed to confirm the affected designs.
 
 ## Sheet metal
 
-Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange` and `sheet.hem`:
+Fusion sheet metal exports through SolidCraft's `sheet.flange`:
 
 - A **base flange** becomes a SolidCraft base flange, with the thickness, bend radius, and
   K-factor of the active sheet metal rule and the side (side one or side two) of the profile.
@@ -40,10 +40,6 @@ Fusion sheet metal exports through SolidCraft 0.61's `sheet.flange` and `sheet.h
 - A **two-offsets width** becomes the edge flange's start and end setbacks, measured from the
   bend Fusion built. Unequal offsets need the edge to be on the outline of a base flange. See
   [the two-offsets mapping](docs/fusion-two-offsets-flange.md).
-- A **contour flange** that stands alone, on an open path of sketch lines with a distance width,
-  becomes a SolidCraft contour flange. An edge-attached one is refused.
-- A **single hem** on full straight edges becomes a SolidCraft hem with its length, gap, and
-  flip ([the hem derivation](docs/fusion-hem.md)).
 
 These stop with a named reason instead of an approximate shape: a centered base flange, the
 bend positions other than Inside, Start Edge, and Outside
@@ -54,7 +50,7 @@ where flange edges meet (other sizes and placements, tear, and weld reliefs are 
 yet; [why](docs/fusion-corner-reliefs.md)),
 corner overrides, a bend relief other than Tear where the sheet
 runs on past the bend (other than a two-offsets width's Straight relief from the base rule),
-closed, open, rolled, teardrop, double, and partial hems, and bends, unfold, refold, flat
+contour flanges, hems ([why](docs/fusion-hem.md)), bends, unfold, refold, flat
 pattern, and rule edits.
 
 ## Parts
@@ -137,66 +133,9 @@ which version it used. It needs SolidCraft 0.62 or newer. Set `SOLIDCRAFT_CLI` t
 
 ## What is covered today
 
-Mixed distance/to-entity extrudes export as two distance sides when the target is a parallel
-plane. Slanted and analytic curved face limits export with signed offsets when an interior target pick is inside the profile sweep. Body limits use the nearest positive evaluated ray hit from the profile centroid, falling back to loop vertices. Bodies with no hit and mixed point-target sides retain explicit refusals.
-
-Read from the timeline, in order:
-
-- **Sketch**: plane, lines, arcs, circles, and free points. Constraints and dimensions are
-  recorded in the model but not yet used when emitting.
-- **Extrude**: profiles chosen by sketch loop, or flat model faces in one plane, read just before
-  the feature uses them up; join, cut, new body, intersect; one side, symmetric,
-  two sides, or through all. Centered thin walls preserve their total thickness and
-  wall placement; unequal walls on two extents and unverified one-sided wall orientations
-  retain named refusals. Both Fusion wall-location enum spellings are accepted.
-  Distance-based two-sided extrudes preserve each side's taper,
-  including an explicitly zero second taper. Independent tapers on two through-all sides
-  are refused: SolidCraft 0.61 does not support taper on its `through_all2` side.
-  Sketch text exports as its outline curves.
-- **Revolve**: profile, a sketch line as the axis, angle.
-- **Fillet**: constant radius, or a variable radius along one open edge, edges referenced by a point on
-  each edge. Several constant sets stay one step. When a set has a variable radius, each set becomes a
-  step of its own, in Fusion's order. That is refused by name when two sets share a vertex, because
-  their corner depends on both being made together, and when a vertex or tangent chain can't be read.
-  Setback corners with a variable radius or several sets, middle radii, and several chord-length sets
-  are refused too.
-- **Chamfer**: equal distance, two distances, and distance and angle, edges referenced by a point
-  on each. Fusion puts the first distance on the first face of the edge (`edge.faces`) and its
-  Flip moves it to the second; the export resolves that to the face SolidCraft treats as first
-  (the one facing up most) and sets its flip to match. Edges that disagree, two faces that face up
-  equally (a vertical edge), or a second distance or angle that is not positive (or not under 180
-  degrees) are refused by name. So is a selection without edges, or one that holds something else;
-  the reason names what it holds.
-- **Hole**: simple, counterbore, and countersink. Placement uses single or multiple sketch points, a point, an edge, or the center of a circular edge. Extents support a depth, through all, or a perpendicular planar target. Sketch point positions use world coordinates; drill tips and stated counterbore or countersink dimensions are retained. Unsupported placements and hole types retain named refusals.
-  Holes that reach a planar target at different depths become one step per depth (shallowest first). A pattern
-  or mirror repeats every step; one is refused when a step it repeats has several holes. These are refused by name:
-  an offset from the target, a target that isn't a plane square to the hole, and a hole that doesn't start before
-  its target. A blind counterbore keeps its drill tip at the end of the narrow hole. A through counterbore leaves
-  the drill tip out, because it has no bottom.
-- **Copied body**: a body pasted in place, from the same component or, as a stored body, from another one.
-  Later chamfers, holes, shells, offset faces, cosmetic threads, and deleted faces are refused by name while
-  a point can't tell the copy from its source, and so are cut and pasted bodies
-  ([details](docs/fusion-copied-bodies.md)).
-- **Parameters**: user and model parameters with expression, value, and unit.
-- **Bodies**: volume, area, and center of mass from Fusion's physical properties, used to check the rebuild.
-
-Anything else becomes `{"kind":"unsupported","fusion_type":...}` in the model plus a warning, and
-is left out of the script. Suppressed features are left out too. In a Fusion part, the steps after the
-last such feature stay editable: the part starts from its bodies as they are just after it
-([details](docs/fusion-timeline-marker.md#a-step-that-cant-be-exported)).
-
-Rigid groups, motion links, canvases, and decals make no shape, so they don't cost a component its
-features. They aren't carried over, and a warning names each one.
-
-This is a first version. It has been exercised against hand-written models and recorded
-inputs, and it still needs more runs on real Fusion designs. Expect gaps and please report them.
-
-Cosmetic threads of every standard export as a resize of the cylinder (a shaft
-or a hole) by the amount Fusion resized it. Modeled threads receive a named refusal for both
-full-length and partial extents until their geometry matches Fusion.
-
-Coordinates are written as Fusion reports them, in millimeters. Sketch planes are passed to
-SolidCraft as explicit planes unless they are origin planes.
+[Which Fusion steps come over editable](docs/fusion-steps.md) lists every kind of step with what keeps it
+editable or leaves it as finished shape. It also covers joints, components,
+linked designs, colors, hidden things, and sketches.
 
 ## Linked components
 
@@ -244,7 +183,8 @@ sketch of their own. The shape doesn't depend on the fonts of the computer that 
 text can't be edited as text; the sketch's name keeps the words, and the export report says so.
 Several texts, and texts beside a sketch profile, work in one extrude. These are refused by name:
 outlines that touch, cross, or aren't closed, a text that lies on the material of another text or
-profile of the same extrude, a thin extrude of a text, and text in any feature other than an extrude.
+profile of the same extrude, a thin extrude of a text, and text in any feature other than an extrude
+or an emboss.
 
 ## Fusion threads
 
@@ -279,8 +219,8 @@ made, when where that body stands doesn't tell its name.
 Mirrors of faces are refused, and so are mirrors that mix occurrences with bodies or
 features.
 
-Single hems on full straight edges export to `sheet.hem`. Closed, open, rolled, teardrop,
-double, and partial hems retain named refusals. See [the hem derivation](docs/fusion-hem.md).
+Every kind of hem is refused by name: it isn't proven yet how Fusion's size and bend position map
+onto SolidCraft's hem. See [the hem notes](docs/fusion-hem.md).
 
 A split by a sketch arc cuts along the arc's whole cylinder, as Fusion does. SolidCraft
 gets a surface from the arc, splits the body with that face, and removes the surface. It
@@ -288,9 +228,8 @@ is exported when the two pieces prove that cut: one stands wholly inside the cyl
 one wholly outside. Pieces with faces other than flat faces and round faces along the
 cylinder are refused by name.
 
-Split-face features currently stop with a named refusal identifying the splitting
-tool's Fusion type. Exact tool projection, extension, and target-face selection
-are not supported yet; the exporter does not approximate the split.
+A split face is exported when one plane, flat face, or straight sketch line cuts right across
+flat faces of one body. Other splitting tools are refused by name, with the tool's Fusion type.
 
 Loft end conditions export exactly only when every section reports free continuity.
 Missing condition state and non-free conditions produce a named refusal identifying

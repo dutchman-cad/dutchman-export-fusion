@@ -41,20 +41,29 @@ def _bounds(body):
         return None
 
 
+def uneven_note(component_name, bodies):
+    return (f"Info: {component_name}: the placed copies of {', '.join(bodies)} show different "
+            "colors. A part has one color, so the most frequent one is used.")
+
+
 def placed_looks(component, placements):
-    """Each solid body's (opacity, color) as the exported assembly shows it, by name."""
-    looks, opacities, colors = {}, {}, {}
+    """Each solid body's (opacity, color) as the exported assembly shows it, by name, and the names
+    of the bodies whose placed copies show different colors."""
+    looks, uneven, opacities, colors = {}, [], {}, {}
     for body in items(getattr(component, "bRepBodies", None)):
         try:
             if getattr(body, "isSolid", True):
-                looks[str(body.name)] = body_look(body, component, opacities, colors, placements)[:2]
+                opacity, color, differs = body_look(body, component, opacities, colors, placements)
+                looks[str(body.name)] = opacity, color
+                if differs:
+                    uneven.append(str(body.name))
         except Exception:
             continue  # what was read from its own design stays
-    return looks
+    return looks, uneven
 
 
 def apply_looks(rows, looks):
-    """Give body rows that were read from a linked design the looks that the assembly shows."""
+    """Give body rows, or the bodies of a stored shape, the looks that the assembly shows."""
     for row in rows:
         if row.get("kind") == "mesh" or row.get("name") not in looks:
             continue
@@ -107,6 +116,5 @@ def extract_bodies(design, ctx):
             except Exception as exc:
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
         if uneven:
-            ctx.warn(f"Info: {comp.name}: the placed copies of {', '.join(uneven)} show different "
-                     "colors. A part has one color, so the most frequent one is used.")
+            ctx.warn(uneven_note(comp.name, uneven))
     return out
