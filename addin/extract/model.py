@@ -241,6 +241,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 entity = native(tobj.entity)
             return entity
 
+        share = None if suppressed else starts.shared.get(id(tobj))
+        ctx.own_part = ctx.cut_bodies = None
+
         try:
             if (ftype in _FEATURES or ftype == "Sketch") and not suppressed:
                 before = ftype not in _READ_AFTER
@@ -293,14 +296,28 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
                 ctx.named_bodies = starts.named_bodies(timeline)
+                if share is not None:
+                    ctx.own_part = starts.check_shared(share, tobj, ftype)
+                    ctx.cut_bodies = starts.changed_bodies() or None
                 options = {}
                 if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
                     if options["seeds"]:
                         entity = native(tobj.entity)
-                entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
-                if (ftype in ("FilletFeature", "ChamferFeature") and not suppressed and not read_only
-                        and features.only_smooth_edges(entity)):
+                try:
+                    entry = _FEATURES[ftype](entity, tid, name, suppressed, ctx, **options)
+                except features.NothingHere:
+                    # Fusion lists the edges of one component only. Work out this part's.
+                    if not ctx.cut_bodies:
+                        raise
+                    if ctx.body_copies:
+                        raise features.Unsupported("after a copied body, the model can't state which "
+                                                   "body it picks")
+                    entry = features.find_rounding(entity, tid, name,
+                                                   "fillet" if ftype == "FilletFeature" else "chamfer",
+                                                   ctx.cut_bodies)
+                if (ftype in ("FilletFeature", "ChamferFeature") and share is None and not suppressed
+                        and not read_only and features.only_smooth_edges(entity)):
                     finished("whether Fusion could make it")
                     if _failed(tobj):
                         ctx.warn(f"Info: {name}: Fusion shows it as failed, and its edges are smooth, so it "
@@ -308,10 +325,20 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         n -= 1
                         continue
                 changed, operand = None, entry.pop("_operand", None)
+                if share is not None and ctx.cut_bodies and ("_derived" in entry or starts.takes_cut(entry)):
+                    changed = [str(body.name) for body in ctx.cut_bodies]
+                    if "targets" in entry:
+                        entry["targets"] = changed
+                    if starts.key != share.owner:
+                        what = ("its edges are worked out from its faces" if "_derived" in entry
+                                else "only its cut is exported")
+                        starts.notes.append(f"Info: {name}: it stands in component {share.where}; "
+                                            f"on this part {what}")
                 if operand:
                     changed = _settle_primitive(tl, tobj, marker, starts.component, entry, operand, read_only)
                     entity = native(tobj.entity)
-                features.settle_copied_bodies(entity, entry, ctx)
+                if "_derived" not in entry:
+                    features.settle_copied_bodies(entity, entry, ctx)
                 if "_pattern" in entry and not suppressed and not read_only:
                     features.note_pattern_bodies(entity, entry, entry["_pattern"])
                 for snapshot in entry.pop("_path_sketches", []):
@@ -391,6 +418,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.settle_scale(finished("the bodies it scaled"), entry)
                 if "_draft" in entry:
                     features.settle_draft(finished("which way its faces lean"), entry)
+                if "_derived" in entry:
+                    finished("which edges it changed")
+                    features.settle_rounding(entry, starts.changed_bodies())
                 if "_rounded" in entry:
                     features.settle_fillet(finished("which edges it rounds"), entry)
                 if "_thread" in entry:
@@ -432,10 +462,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     ctx.split_patterns.add(name)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
-                entry["reason"] = f"{ftype}: no geometry-preserving timeline translation is available"
+                entry["reason"] = (f"{ftype}: no geometry-preserving timeline translation is available"
+                                   + starts.standing(share))
                 refuse(tobj, entry)
                 ctx.warn(f"{name}: {ftype} is not supported yet")
         except features.Unsupported as why:
+            if isinstance(why, features.NothingHere) and share is not None and starts.key not in share.changed:
+                ctx.warn(f"Info: {name}: {why}; the step is exported with the parts it changes")
+                n -= 1
+                continue
             entry = _unsupported(tid, name, suppressed, ftype)
             # Most refusals already start with "<type> <name>: "; never repeat it.
             reason, lead = str(why), f"{ftype} {name}: "
@@ -444,7 +479,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 problem = _fusion_problem(tobj)
                 if problem:
                     reason += f"; {problem}. Repair it in Fusion and export again to keep this step"
-            entry["reason"] = reason if reason.startswith(lead) else lead + reason
+            entry["reason"] = (reason if reason.startswith(lead) else lead + reason) + starts.standing(share)
             refuse(tobj, entry)
             ctx.warn(f"{name}: {ftype} skipped: {reason}")
         except Exception as exc:  # one bad feature must not lose the rest
@@ -452,6 +487,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             problem = _fusion_problem(tobj)
             entry["reason"] = (f"{ftype}: {problem}. Repair it in Fusion and export again to keep this step" if problem
                                else f"{ftype}: Fusion could not provide the evaluated feature geometry")
+            entry["reason"] += starts.standing(share)
             refuse(tobj, entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}{_place(exc)}")
         if not suppressed:

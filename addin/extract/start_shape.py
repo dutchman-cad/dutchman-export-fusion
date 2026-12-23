@@ -18,6 +18,10 @@ from .surfaces import ON_BODIES
 # Returned for a step that only moves or removes bodies of other components.
 SKIP = object()
 
+# The steps that another component's part can get: each selects its own edges, or cuts its own bodies.
+_SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
+_SHARED_CUTS = {"ExtrudeFeature", "RevolveFeature", "SweepFeature", "HoleFeature"}
+
 # Rows that neither use nor make a solid.
 _NO_BODY = {"sketch", "construction_plane", "empty_base", "base_wire", "base_mesh", "unsupported"}
 # Rows that use bodies and never make one. The emitter skips them by name when a body is unknown.
@@ -211,12 +215,46 @@ class StartShapes:
         self.component = components[0] if len(components) == 1 else None
         self.ctx, self.timeline, self.roll, self.read_only = ctx, timeline, roll, read_only
         self.given = getattr(design, "given", {})  # steps that another component's part gets
+        self.shared = getattr(design, "shared", {})  # steps that change bodies of several components
+        self.key = None if self.component is None or not self.shared else component_key(self.component)
         self.moved = False
         self.rows = []       # the exported rows that can use or make a body, in order
         self.made = set()    # names shown to come from one of those rows
         self.stored = set()  # names whose starting shape is written
         self.notes = []
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
+
+    def standing(self, share):
+        """What a note about a step of another component adds."""
+        if share is None or self.key == share.owner or share.where in ("", "unnamed"):
+            return ""
+        return f" (the step stands in component {share.where})"
+
+    def check_shared(self, share, tobj, ftype):
+        """Refuse a step that changes several parts' bodies when this part's share of it can't be
+        taken out. Returns this part's key, for readers that pick this part's selections."""
+        self.share_names = share.changed.get(self.key, set())
+        mine = ", ".join(sorted(self.share_names))
+        lead = f"it stands in component {share.where} and also changes {mine} of this part"
+        if share.unsure and mine:
+            raise features.Unsupported(f"{lead}, and Fusion didn't show the bodies around each step, "
+                                       "so it isn't known which step did it")
+        if self.key != share.owner and self.given.get(id(tobj)) != self.key:
+            if ftype not in _SHARED_EDGES | _SHARED_CUTS:
+                raise features.Unsupported(f"{lead}, and this kind of step can't be split")
+            if ftype in _SHARED_CUTS and self.key not in share.same_space:
+                raise features.Unsupported(f"{lead}, and the two components don't stand at the same "
+                                           "place, so its sketch can't be carried over")
+        return self.key if ftype in _SHARED_EDGES else None
+
+    def changed_bodies(self):
+        """The part's bodies, at the timeline's position, that the shared step `share` changes."""
+        return [body for body in self._present() or [] if _name(body) in self.share_names]
+
+    def takes_cut(self, entry):
+        """Whether the step cuts each body on its own, so a part takes the cut on its changed ones."""
+        return entry["kind"] == "hole" or (_operation(entry) in ("cut", "intersect")
+                                           and entry["kind"] not in ("combine", "thicken"))
 
     def cut_after(self, tobj, tid, name, reason, row):
         """Begin again behind a step that can't be exported. Its rows end before index `row`."""
@@ -465,6 +503,9 @@ class StartShapes:
         used = ([body for body in present or [] if _name(body) in changed] if changed
                 else used_bodies(entity, entry))
         elsewhere = [body for body in used or [] if self._elsewhere(body)]
+        share = self.shared.get(id(tobj))
+        theirs = share is not None and all(component_key(body.parentComponent) in share.changed
+                                           for body in elsewhere)
         if elsewhere:
             used = [body for body in used if not any(body is other for other in elsewhere)]
             names = ", ".join(sorted({_name(body) for body in elsewhere}))
@@ -475,17 +516,29 @@ class StartShapes:
                 self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
                                   "the step is exported with that part")
                 return SKIP
-            if not used or not (kind == "hole" or (_operation(entry) in ("cut", "intersect")
-                                                   and kind not in ("combine", "thicken"))):
+            if not used and theirs and self.key not in share.changed:
+                self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
+                                  "the step is exported with that part")
+                return SKIP
+            edges = theirs and kind in ("fillet", "chamfer")
+            cuts = self.takes_cut(entry)
+            if not used or not (edges or cuts):
                 raise features.Unsupported("it works on a body of another component: " + names)
-            # It cuts each body on its own, so this part's bodies are the same without the others.
+            # It works on each body on its own, so this part's bodies are the same without the others.
             if "targets" in entry:
                 entry["targets"] = [_name(body) for body in used]
-            self.notes.append(f"Info: {name}: it also cuts bodies of another component ({names}); "
-                              "only the cut in this part is exported")
+            self.notes.append(f"Info: {name}: it also {'changes' if edges else 'cuts'} bodies of another "
+                              f"component ({names}); only the {'edges' if edges else 'cut'} in this part "
+                              f"{'are' if edges else 'is'} exported")
         elif id(tobj) in self.given and self.ctx.body_copies:
             raise features.Unsupported("after a copied body, the model can't state which body a face offset "
                                        "of another component picks")
+        if share is not None:
+            unnamed = share.changed.get(self.key, set()) - {_name(body) for body in used or []}
+            if unnamed:
+                raise features.Unsupported(
+                    f"it changes {', '.join(sorted(unnamed))} of this part without selecting anything "
+                    "there, so it can't be split between the parts")
         if used is None:
             # Every body that is there belongs to the part, so storing one more is harmless. After
             # a step that makes bodies, it isn't known whether this one uses any other.

@@ -83,7 +83,8 @@ def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
     from .linked import References, Unusable, identity, made_above, read_linked
-    from .model import STORED_ONLY, _extract_part, attach_stored, note_stored_cost, MODEL_SCHEMA
+    from .shared_steps import share_steps
+    from .model import STORED_ONLY, _extract_part, _roll, attach_stored, note_stored_cost, MODEL_SCHEMA
     root = design.rootComponent
     documents, refusals, definitions = {}, [], {}
     stored_costs = []  # (STEP files, seconds) for each part's stored shape
@@ -192,7 +193,7 @@ def extract_assembly(app, design, later=None):
             unreadable.add(component_key(component))
         return design, timeline, True
 
-    def part_proxy(source, source_timeline, entries, component, given=None):
+    def part_proxy(source, source_timeline, entries, component, given=None, shared=None):
         """The design as one component's part is read from it."""
         proxy = SimpleNamespace(timeline=ComponentTimeline(source_timeline, entries),
                                 allComponents=[component],
@@ -200,6 +201,7 @@ def extract_assembly(app, design, later=None):
                                 userParameters=[] if is_direct(source) else getattr(source, 'userParameters', []),
                                 allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
         proxy.given = given or {}
+        proxy.shared = shared or {}
         proxy.findEntityByToken = getattr(source, 'findEntityByToken', lambda _: [])
         return proxy
 
@@ -247,7 +249,8 @@ def extract_assembly(app, design, later=None):
         definitions[key] = did
         source, source_timeline, read_only = source_design(component)
         documented[(key[0][1], str(getattr(component, 'id', None)))] = did
-        proxy = part_proxy(source, source_timeline, owned.get(key, []), component, given)
+        proxy = part_proxy(source, source_timeline, owned.get(key, []), component, given,
+                           None if read_only else shared)
         try:
             documents[did] = _extract_part(app, proxy, read_only=read_only, host=design)
         except Exception as exc:
@@ -719,6 +722,10 @@ def extract_assembly(app, design, later=None):
 
     occurrences = contents(root, set())
     place_joints()
+
+    marker = timeline.markerPosition
+    shared = share_steps(design, timeline, entries, owned, given,
+                         lambda item, before: _roll(timeline, item, before, marker), warnings.append)
     for occurrence, row, child in parts:
         try:
             row['document'] = definition(child)
@@ -740,6 +747,8 @@ def extract_assembly(app, design, later=None):
         linked_owned, linked_given, said = {}, {}, ([], [], [])
         entries_read = [tl.item(i) for i in range(marker)]
         collect(entries_read, source.rootComponent, linked_owned, *said, linked_given)
+        linked_shared = share_steps(source, tl, entries_read, linked_owned, linked_given,
+                                    lambda item, before: _roll(tl, item, before, marker), said[1].append)
 
         # The entries made_above() looks up by identity are the ones collected.
         marked = ComponentTimeline(tl, entries_read)
@@ -751,7 +760,8 @@ def extract_assembly(app, design, later=None):
                 found = made_above(source, marked, linked_owned, component)
                 if found:
                     above, entries = found
-            part = _extract_part(app, part_proxy(source, tl, entries, component, linked_given))
+            part = _extract_part(app, part_proxy(source, tl, entries, component, linked_given,
+                                                 linked_shared))
             if tl.count > marker:
                 part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             return part, above
