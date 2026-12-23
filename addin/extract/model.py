@@ -288,6 +288,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                             snapshot = extract_sketch(parent, sid, str(parent.name), False, ctx)
                             timeline.append(snapshot)
                             ctx.sketch_entries[sid] = snapshot
+                if ftype == "FlangeFeature" and not suppressed:
+                    carried = features.carried_base_sketch(entity, tid + "_profile", ctx, read_only)
+                    if carried:
+                        timeline.append(carried)
+                        ctx.sketch_entries[carried["id"]] = carried
                 if ftype == "SweepFeature" and not suppressed:
                     # A path sketch may not have its own earlier timeline entry.
                     for index, path_entry in enumerate(items(entity.path)):
