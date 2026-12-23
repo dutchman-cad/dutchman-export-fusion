@@ -2565,12 +2565,30 @@ def test_negative_second_distance_starts_the_extrude_inside_the_first_side():
     assert 'taper2_deg' not in entry
 
 
+@pytest.mark.parametrize('first,second,start,length', [
+    # Measured in Fusion, from the heights of the ends of a cut.
+    (1.5, -.5, 5, 10), (.5, -1.5, 5, 10),
+    # The barrels of a hinge, 7 mm wide: Fusion drew them from -44 to -37 mm and from -22 to -15 mm.
+    (-4.4, 3.7, -44, 7), (-1.5, 2.2, -22, 7),
+])
+def test_two_distances_on_one_side_of_the_sketch_run_from_the_nearer_to_the_farther(first, second, start, length):
+    entry = two_distances(first, second)
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': pytest.approx(length), 'direction': 'positive'}
+    assert entry['start_offset_mm'] == pytest.approx(start)
+    assert 'taper2_deg' not in entry
+
+
+def test_two_negative_distances_run_to_both_sides_the_other_way_round():
+    # Measured in Fusion: -15 and -5 run from -15 to 5.
+    entry = two_distances(-1.5, -.5)
+    assert entry['extent'] == {'type': 'two_sides', 'distance_mm': pytest.approx(5), 'distance2_mm': pytest.approx(15)}
+    assert entry['start_offset_mm'] == 0
+
+
 @pytest.mark.parametrize('first,second,taper,reason', [
-    (.5, -1.5, 0, 'only a negative second distance shorter than the first'),
-    (.5, -.5, 0, 'only a negative second distance shorter than the first'),
-    (-.5, 1.5, 0, 'only a negative second distance shorter than the first'),
-    (-.5, -1.5, 0, 'only a negative second distance shorter than the first'),
+    (.5, -.5, 0, 'it has no thickness'),
     (1.5, -.5, 5, 'together with a taper'),
+    (-1.5, -.5, 5, 'together with a taper'),
 ])
 def test_other_negative_two_sided_distances_are_refused(first, second, taper, reason):
     entry = two_distances(first, second, taper)

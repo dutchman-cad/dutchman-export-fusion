@@ -1319,13 +1319,18 @@ def _check_end_readable(exc, suppressed, read_only, *sides):
 def _two_distances(first, second):
     """Return (extent, how far it starts from the profile plane) for two distance sides in mm.
 
-    A negative second distance points back into the first side: 15 and -5 run from 5 to 15.
+    The shape runs from the first distance to the second one with its sign turned, whichever of them
+    is negative: 15 and 5 run from -5 to 15, 15 and -5 from 5 to 15, 5 and -15 the same, -5 and 15
+    from -15 to -5, and -15 and -5 from -15 to 5.
     """
-    if second < 0 < first + second:
-        return geometry.extrude_extent("one_side", first + second), -second
-    if first < 0 or second < 0:
-        raise Unsupported("two-sided extrude: only a negative second distance shorter than the first is supported")
-    return geometry.extrude_extent("two_sides", first, second), 0.0
+    if not first or not second:
+        return None, 0.0
+    low, high = sorted((first, -second))
+    if high - low <= 1e-6:
+        raise Unsupported("two-sided extrude: its two distances end at the same place, so it has no thickness")
+    if low < 0 < high:
+        return geometry.extrude_extent("two_sides", high, -low), 0.0
+    return geometry.extrude_extent("one_side", high - low), low
 
 
 def extract_extrude(feature, tid, name, suppressed, ctx):
@@ -1468,6 +1473,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             if gone is None:
                 sides = tuple(distances)
             else:
+                if distances[0] <= 0:
+                    raise Unsupported("two-sided extrude: Fusion doesn't give the object that one side ends at, and "
+                                      "the other side's distance isn't positive")
                 extent, gone = {"type": "two_sides"}, (gone, distances[0])
         if sides:
             extent, back = _two_distances(*sides)
@@ -1571,8 +1579,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
-    if sides and extent["type"] != "two_sides" and (taper or taper2):
-        raise Unsupported("two-sided extrude: a negative second distance together with a taper is not supported yet")
+    if sides and min(sides) < 0 and (taper or taper2):
+        raise Unsupported("two-sided extrude: a negative distance together with a taper is not supported yet")
     if two and extent["type"] != "two_sides" and (taper or taper2):
         # SolidCraft 0.61 exposes taper2 only for a distance second side;
         # through_all2 explicitly refuses draft. Do not replace through-all
