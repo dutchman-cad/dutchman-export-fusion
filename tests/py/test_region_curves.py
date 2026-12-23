@@ -226,6 +226,63 @@ def test_a_curve_of_an_unknown_kind_is_named():
                for w in result['warnings'])
 
 
+def evaluated(points, kind, **ends):
+    """A piece's geometry that Fusion can evaluate: `points` run from one end to the other."""
+    points = [pt(*p) for p in points]
+    last = len(points) - 1
+    return fakes.curve3d(kind, evaluator=NS(
+        getParameterExtents=lambda: (True, 0.0, 1.0),
+        getStrokes=lambda low, high, tolerance: (True, points),
+        getPointAtParameter=lambda t: (True, points[round(t * last)])), **ends)
+
+
+def half_disc(extra_line):
+    """A half disc of 10 mm radius, with a line beside it."""
+    base = line((-1, 0), (1, 0), 'base')
+    dome = obj('SketchArc', token='dome', centerSketchPoint=NS(geometry=pt(0, 0)),
+               startSketchPoint=NS(geometry=pt(1, 0)), endSketchPoint=NS(geometry=pt(-1, 0)),
+               radius=1, isConstruction=False, geometry=NS(normal=pt(0, 0, 1)))
+    sketch = fakes.fake_sketch('s', [base, extra_line], arcs=[dome])
+    sketch.name = 'Outline'
+    over = [(math.cos(math.pi * n / 90), math.sin(math.pi * n / 90)) for n in range(91)]
+    pieces = [NS(sketchEntity=dome, geometry=evaluated(over, 'Arc3D', startPoint=pt(1, 0), endPoint=pt(-1, 0))),
+              NS(sketchEntity=base, geometry=evaluated([(-1, 0), (0, 0), (1, 0)], 'Line3D',
+                                                       startPoint=pt(-1, 0), endPoint=pt(1, 0)))]
+    return sketch, pieces
+
+
+def chord(half_angle, token='chord'):
+    """A line with both ends on the half disc's arc, at its top."""
+    x, y = math.sin(half_angle), math.cos(half_angle)
+    return line((x, y), (-x, y), token)
+
+
+@pytest.mark.parametrize('half_angle', [0.005, 2e-6])  # 0.1 mm and 4e-5 mm long
+def test_a_leftover_line_on_an_arc_picks_the_region_by_a_point(half_angle):
+    sketch, pieces = half_disc(chord(half_angle))
+    result = model(sketch, region(sketch, pieces))
+    assert outline(result) == ['a1', 'l1']
+    assert ids(result) == ['l1', 'l2']  # the line stays
+    x, y = result['timeline'][1]['profiles'][0]['pick_point']
+    assert math.hypot(x, y) < 9 and y > 1
+    assert result['warnings'] == []
+
+
+def test_a_line_across_the_region_away_from_its_sides_keeps_the_curve_pick():
+    sketch, pieces = half_disc(chord(0.6))
+    result = model(sketch, region(sketch, pieces))
+    assert 'pick_point' not in result['timeline'][1]['profiles'][0]
+
+
+def test_an_arc_that_fusion_names_as_the_leftover_line_is_listed_as_the_arc():
+    bit = chord(0.005)
+    sketch, pieces = half_disc(bit)
+    pieces[0].sketchEntity = bit
+    result = model(sketch, region(sketch, pieces))
+    assert outline(result) == ['a1', 'l1']
+    assert 'pick_point' in result['timeline'][1]['profiles'][0]
+
+
 def speck(length_mm, at=(4, 0), token='speck'):
     x, y = at
     return line((x, y), (x + length_mm / 10, y), token)

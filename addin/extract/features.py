@@ -834,9 +834,46 @@ def _doubled_lines(sketch, ctx):
     return found
 
 
+def _runs_along(profile, sketch, ctx):
+    """Whether another curve of the sketch runs within tolerance along a side of the region, such
+    as a short leftover line whose ends are both on an arc.
+
+    SolidCraft can then take that curve into the region's outline, or cut the side where it ends.
+    """
+    from .text import _samples
+    rows, _built = _rows(sketch, ctx)
+    if not rows:
+        return False
+    try:
+        sides = [(outline_check.piece_points(piece), _curve_id(piece, sketch, ctx))
+                 for loop in items(profile.profileLoops) for piece in items(loop.profileCurves)]
+    except Exception:  # _profile_refs has said what it couldn't read.
+        return False
+    middles = {}
+    for other, (kind, row) in rows.items():
+        samples = _samples(kind, row)
+        middle = ([(a + b) / 2 for a, b in zip(*samples)] if len(samples) == 2 else samples[len(samples) // 2])
+        middles[other] = (samples[0], middle, samples[-1])
+    tried = set()
+    for points, eid in sides:
+        # Both ends alone don't tell an arc from its chord.
+        if len(points) < 3:
+            continue
+        for other, row in rows.items():
+            if other == eid:
+                continue
+            if _holds_points(row, points):
+                return True  # it is drawn under the side
+            if eid in rows and (eid, other) not in tried:
+                tried.add((eid, other))
+                if _holds_points(rows[eid], middles[other]):
+                    return True  # it lies on the side's curve
+    return False
+
+
 def _pick_shared_outlines(profiles, refs, sketch, ctx):
     """State `pick_point` for each region that its curves don't name for certain: another region of
-    its sketch has the same outer curves, or one of its curves lies along another line.
+    its sketch has the same outer curves, or another curve runs along one of its sides.
 
     SolidCraft has to pick such a region by a point inside.
     """
@@ -849,7 +886,8 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
     doubled = _doubled_lines(sketch, ctx)
     for profile, ref in zip(profiles, refs):
         outer = frozenset(cid for loop in ref["loops"] if loop["outer"] for cid in loop["curves"])
-        if outlines.count(outer) < 2 and not any(
+        along = _runs_along(profile, sketch, ctx)
+        if outlines.count(outer) < 2 and not along and not any(
                 cid in doubled for loop in ref["loops"] for cid in loop["curves"]):
             continue
         point = ref.get("point")
@@ -861,6 +899,9 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
             point = inside and [units.cm_to_mm(value) for value in inside]
         if point:
             ref["pick_point"] = point
+        elif along:
+            ctx.warn(f"sketch {getattr(sketch, 'name', '')}: a curve runs along a side of a region, and no "
+                     "point inside the region was found to pick it by, so SolidCraft may take another outline")
 
 
 def _interior_point(profile):

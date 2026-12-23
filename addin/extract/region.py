@@ -53,6 +53,9 @@ def piece_points(piece):
         geometry = piece.geometry
         ends = _ends(geometry)
         points = list(ends or ())
+        if ends and type_name(geometry) == "Line3D":
+            points.append(tuple((a + b) / 2 for a, b in zip(*ends)))
+            return points
     except Exception:  # check_closed says when a piece can't be read
         return []
     try:
