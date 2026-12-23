@@ -100,9 +100,10 @@ them without saving afterwards. [Details](fusion-assemblies.md#opening-a-linked-
 
 ## Colors
 
-Each body gets the color and see-through setting that Fusion shows. A body rebuilt from its steps
-has one color, so colors of single faces are lost there, and a note says so. Placements of one part
-with different colors get the most common one. Decals and canvases don't come over.
+Each body gets the color and see-through setting that Fusion shows. A face with an appearance of its
+own keeps its color too, up to 2,000 such faces for each body. A note names the faces whose color
+can't be placed. Placements of one part with different colors get the most common one. Decals and
+canvases don't come over.
 
 ## Hidden things
 

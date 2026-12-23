@@ -169,10 +169,14 @@ fn write_script(emitted: &mut Emitted, output: &Path) -> Result<Vec<PathBuf>, St
             .map_err(|e| format!("cannot write STEP sidecar {}: {e}", sidecar.path))?;
         written.push(destination);
     }
-    let mut text = serde_json::to_string_pretty(&emitted.script).map_err(|e| e.to_string())?;
-    text.push('\n');
-    std::fs::write(output, text).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+    write_commands(&emitted.script, output)?;
     Ok(written)
+}
+
+fn write_commands(script: &Value, output: &Path) -> Result<(), String> {
+    let mut text = serde_json::to_string_pretty(script).map_err(|e| e.to_string())?;
+    text.push('\n');
+    std::fs::write(output, text).map_err(|e| format!("cannot write {}: {e}", output.display()))
 }
 
 /// Persist emitter diagnostics in the same model the add-in and private report read, and
@@ -240,8 +244,22 @@ fn run_complete(
         }
         written = files;
         // The script is written, so the export goes on even if it can't be checked.
-        let report = validate::run(model_path, output, cli, &emitted.part_of_component)
-            .unwrap_or_else(|problem| validate::not_run(&problem));
+        let report = loop {
+            let report = validate::run(model_path, output, cli, &emitted.part_of_component)
+                .unwrap_or_else(|problem| validate::not_run(&problem));
+            // A color of single faces never decides how a part is written.
+            let note = report.json["failed_step"]
+                .as_u64()
+                .and_then(|step| usize::try_from(step).ok())
+                .and_then(|step| {
+                    validate::drop_face_color(&mut emitted.script, step, last_problem(&report.json))
+                });
+            let Some(note) = note else {
+                break report;
+            };
+            emitted.infos.push(note);
+            write_commands(&emitted.script, output)?;
+        };
         if report.ok {
             break (emitted, report);
         }

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the colors of single faces, such as the white glass of a display on a dark body. A note said that they were lost, and now only names the ones that are.
 - Remove the copy of a face that a Thicken is built from. It stayed in the design as an extra surface.
 - Compare surface bodies with Fusion, by their count, area, and box. The model now lists them, and a part of surfaces alone has a finished shape to fall back on. A design of surfaces alone was reported as not checked, and a wrong surface beside solids wasn't noticed.
 - Fix a Patch or Extend on the round edge of a tube, which SolidCraft refused because the exporter pointed at the seam of the tube.

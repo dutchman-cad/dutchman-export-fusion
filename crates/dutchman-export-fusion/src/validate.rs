@@ -258,6 +258,27 @@ fn failed_step(stderr: &str) -> Option<usize> {
     })
 }
 
+/// A color of single faces that SolidCraft can't place stops its script like any failing step,
+/// but says nothing about the shape: take that step out of the script. Gives what to say about
+/// it, or nothing when the step is another one.
+pub fn drop_face_color(script: &mut Value, step: usize, problem: &str) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let at = step.checked_sub(1)?;
+    let command = commands.get(at)?;
+    if command["command"] != "appearance.assign" {
+        return None;
+    }
+    let faces = command["params"]["faces"].as_array()?.len();
+    let body = command["params"]["body"]
+        .as_str()
+        .unwrap_or("a body")
+        .to_string();
+    commands.remove(at);
+    Some(format!(
+        "{body}: the color of {faces} single faces couldn't be placed, so they have the body's color: {problem}"
+    ))
+}
+
 fn add_once(names: &mut Vec<String>, name: &str) {
     if !names.iter().any(|n| n == name) {
         names.push(name.to_string());
@@ -866,6 +887,19 @@ fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_face_color_that_stops_the_script_is_taken_out() {
+        let color = json!({"command": "appearance.assign", "params": {"bodies": ["Body1"], "color": [1, 2, 3]}});
+        let faces = json!({"command": "appearance.assign", "params": {"body": "Body1", "faces": [[1, 2, 3]], "color": [4, 5, 6]}});
+        let mut script = json!({"commands": [color.clone(), faces]});
+        assert_eq!(drop_face_color(&mut script, 1, "no"), None);
+        assert_eq!(drop_face_color(&mut script, 0, "no"), None);
+        assert_eq!(drop_face_color(&mut script, 3, "no"), None);
+        let note = drop_face_color(&mut script, 2, "no face there").unwrap();
+        assert!(note.starts_with("Body1: ") && note.ends_with("no face there"));
+        assert_eq!(script, json!({"commands": [color]}));
+    }
 
     #[test]
     fn separate_lumps_are_compared_as_the_one_body_fusion_has() {
