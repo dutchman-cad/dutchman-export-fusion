@@ -225,19 +225,12 @@ fn emit_cylinder_split(
         .get(need_str(cylinder, "sketch", name)?)
         .ok_or_else(|| format!("{name}: the sketch of the arc is not in the timeline before it"))?;
     let keep = need_val(item, "keep_name_at", name)?;
-    let others: Vec<&str> = arr_of(item, "result_bodies")
-        .iter()
-        .filter_map(|result| str_of(result, "name"))
-        .filter(|made| *made != body)
-        .collect();
-    let [other] = others.as_slice() else {
-        return Err(format!("{name}: a split by an arc needs two named pieces"));
-    };
+    let other = other_piece(item, name, body)?;
     let tool = format!("__split_tool_{index}");
     let second = format!("{body} (1)");
     if named_bodies.contains(&tool)
         || named_bodies.contains(&second)
-        || named_bodies.contains(*other)
+        || named_bodies.contains(other)
     {
         return Err(format!("{name}: input or result body identity collision"));
     }
@@ -253,11 +246,65 @@ fn emit_cylinder_split(
             "tool": {"body": tool, "point": need_val(cylinder, "point", name)?}}),
     ));
     out.push(cmd("solid.remove", json!({"bodies": [tool]})));
-    if *other != second {
+    if other != second {
         out.push(cmd("body.rename", json!({"body": second, "name": other})));
     }
     named_bodies.insert(body.to_string());
-    named_bodies.insert((*other).to_string());
+    named_bodies.insert(other.to_string());
+    Ok(())
+}
+
+/// The name of the piece that a split in two doesn't leave under the body's own name.
+fn other_piece<'a>(item: &'a Value, name: &str, body: &str) -> Result<&'a str, String> {
+    let others: Vec<&str> = arr_of(item, "result_bodies")
+        .iter()
+        .filter_map(|result| str_of(result, "name"))
+        .filter(|made| *made != body)
+        .collect();
+    let [other] = others.as_slice() else {
+        return Err(format!("{name}: a split needs two named pieces"));
+    };
+    Ok(other)
+}
+
+/// A split that states which piece keeps the body's name: by a face of a body, by a whole surface
+/// body, or by a plane.
+fn emit_named_split(
+    item: &Value,
+    named_bodies: &mut HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "split")?;
+    let body = need_str(item, "body", name)?;
+    let other = other_piece(item, name, body)?;
+    let mut params = json!({"body": body, "keep_name_at": need_val(item, "keep_name_at", name)?});
+    match (item.get("tool"), item.get("plane")) {
+        (Some(tool), None) => {
+            let sheet = need_str(item, "tool_sheet", name)?;
+            if !matches!(sheet, "extended" | "faces" | "body") {
+                return Err(format!("{name}: unknown tool_sheet {sheet}"));
+            }
+            params["tool"] = json!({"body": need_str(tool, "body", name)?,
+                "point": need_val(tool, "point", name)?});
+            params["tool_sheet"] = json!(sheet);
+        }
+        (None, Some(plane)) => params["plane"] = plane.clone(),
+        _ => {
+            return Err(format!(
+                "{name}: a split needs one tool: a face, a body, or a plane"
+            ))
+        }
+    }
+    let second = format!("{body} (1)");
+    if named_bodies.contains(&second) || named_bodies.contains(other) {
+        return Err(format!("{name}: input or result body identity collision"));
+    }
+    out.push(cmd("solid.split_body", params));
+    if other != second {
+        out.push(cmd("body.rename", json!({"body": second, "name": other})));
+    }
+    named_bodies.insert(body.to_string());
+    named_bodies.insert(other.to_string());
     Ok(())
 }
 
@@ -3567,6 +3614,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "split" if item.get("cylinder").is_some() => {
                     emit_cylinder_split(item, index, &sketches, &mut named_bodies, &mut commands)?;
                 }
+                "split" if item.get("keep_name_at").is_some() => {
+                    emit_named_split(item, &mut named_bodies, &mut commands)?;
+                }
                 "split" => {
                     let body = need_str(item, "body", "split")?;
                     let keep = item.get("keep_side").map(|v| v.as_str().unwrap_or(""));
@@ -4962,6 +5012,60 @@ mod body_name_tests {
             remove.insert("bodies".into(), json!([removed]));
         }
         model
+    }
+
+    #[test]
+    fn a_split_by_a_face_names_the_piece_that_keeps_the_name() {
+        let item = json!({"name": "Split1", "body": "Body1", "keep_name_at": [1.0, 2.0, 3.0],
+            "tool": {"body": "Cutter", "point": [4.0, 5.0, 6.0]}, "tool_sheet": "faces",
+            "result_bodies": [{"name": "Body1"}, {"name": "Body4"}]});
+        let (mut named, mut out) = (HashSet::new(), Vec::new());
+        emit_named_split(&item, &mut named, &mut out).expect("split");
+        assert_eq!(
+            out,
+            [
+                cmd(
+                    "solid.split_body",
+                    json!({"body": "Body1", "keep_name_at": [1.0, 2.0, 3.0],
+                        "tool": {"body": "Cutter", "point": [4.0, 5.0, 6.0]}, "tool_sheet": "faces"})
+                ),
+                cmd("body.rename", json!({"body": "Body1 (1)", "name": "Body4"})),
+            ]
+        );
+        assert!(named.contains("Body1") && named.contains("Body4"));
+    }
+
+    #[test]
+    fn a_named_split_needs_one_tool_and_two_pieces() {
+        let plane = json!({"origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]});
+        let tool = json!({"body": "Cutter", "point": [4.0, 5.0, 6.0]});
+        let pieces = json!([{"name": "Body1"}, {"name": "Body1 (1)"}]);
+        let base = json!({"name": "Split1", "body": "Body1", "keep_name_at": [1.0, 2.0, 3.0],
+            "result_bodies": pieces});
+        let refused = |edit: &dyn Fn(&mut Value)| {
+            let mut item = base.clone();
+            edit(&mut item);
+            emit_named_split(&item, &mut HashSet::new(), &mut Vec::new()).is_err()
+        };
+        assert!(refused(&|_| {}));
+        assert!(refused(&|item| {
+            item["plane"] = plane.clone();
+            item["tool"] = tool.clone();
+        }));
+        assert!(refused(&|item| {
+            item["tool"] = tool.clone();
+            item["tool_sheet"] = json!("whole");
+        }));
+        assert!(refused(&|item| {
+            item["plane"] = plane.clone();
+            item["result_bodies"] = json!([{"name": "Body1"}]);
+        }));
+        // A plane alone is enough, and the second piece already has the right name.
+        let mut item = base.clone();
+        item["plane"] = plane.clone();
+        let mut out = Vec::new();
+        emit_named_split(&item, &mut HashSet::new(), &mut out).expect("split");
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

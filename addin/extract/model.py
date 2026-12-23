@@ -393,7 +393,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if copied and copied not in starts.named_bodies(timeline + ([start] if start else [])):
                         raise features.Unsupported(f"no exported step names its source body {copied}")
                 starts.check_bodies(entry, start, timeline)
-                if entry["kind"] in surfaces.ON_BODIES:
+                if entry["kind"] in surfaces.ON_BODIES or "_split" in entry:
                     starts.check_named(entry, start, timeline)
                 if start is not None:
                     timeline.append(start)
@@ -449,6 +449,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.settle_shell(finished("the box of the shelled body"), entry)
                 if "_split_face" in entry:
                     features.settle_split_face(finished("the pieces it made"), entry)
+                if "_split" in entry:
+                    features.settle_split(finished("the pieces it made"), entry, ctx)
+                if "_plane" in entry:
+                    features.settle_plane_split(finished("the pieces it made"), entry)
+                if entry.get("kind") == "split":
+                    # A face that is written as the tool is on a body that a step has to name.
+                    for row in (entry, *entry.get("_more_steps", [])):
+                        if "tool" in row:
+                            starts.check_named(row, start, timeline)
                 if "_cylinder" in entry:
                     features.settle_split_arc(finished("the pieces it made"), entry)
                 if "_scale" in entry:
@@ -489,7 +498,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 split = [n for n in named if n in ctx.split_patterns]
                 if split:
                     raise features.Unsupported(f"it repeats {split[0]}, a symmetric pattern that is exported in two halves")
-                if entry.get("kind") == "split" and not suppressed:
+                if entry.get("kind") == "split" and not suppressed and "result_bodies" not in entry:
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 more_steps = entry.pop("_more_steps", [])
                 if not suppressed:

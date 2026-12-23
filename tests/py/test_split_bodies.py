@@ -1,6 +1,7 @@
 """The bodies a split works on, which Fusion gives only just before the step."""
 
 import math
+import sys
 
 import pytest
 
@@ -45,14 +46,6 @@ def test_the_split_body_is_read_just_before_the_step():
     assert (row["kind"], row["body"]) == ("split", "Body1")
     assert [body["name"] for body in row["result_bodies"]] == ["Body1", "Body2"]
     validate(model)
-
-
-def test_a_split_of_two_bodies_is_refused_by_name():
-    model = split_model("Body1", "Lid")
-    assert "Split1" in " ".join(model["warnings"])
-    assert any("split of 2 bodies at once (Body1, Lid): only a split of one body can be exported" in note
-               for note in model["warnings"])
-    assert not any(row["kind"] == "split" for row in model["timeline"])
 
 
 # A 40 x 30 x 10 mm block split by a quarter arc of radius 8 mm, in cm as Fusion gives it.
@@ -251,3 +244,387 @@ def test_a_partial_arc_edge_is_measured_over_its_own_angles():
 def test_a_line_edge_is_measured_at_its_nearest_point():
     check = dict(center=[0.0, 0.0, 0.0], axis=[0.0, 0.0, 1.0], radius=8.0)
     assert _edge_reach(line((-1, .5, 0), (2, .5, 1)), check, pytest.fail) == pytest.approx((5, math.hypot(20, 5)))
+
+
+# A 40 x 30 x 10 mm block, Body1, split by another body's face, by a whole body, or by a sketch line.
+# Cutter is a body that a step before the split makes. Fusion gives lengths in cm.
+
+OUTSIDE, ON = 2, 1
+
+
+def round_face(body=None, kind="Cylinder"):
+    return obj("BRepFace", geometry=obj(kind), pointOnFace=pt(1.2, .7, .4), body=body)
+
+
+def cut_piece(name, volume, low=(0, 0, 0), high=(4, 3, 1), seen=OUTSIDE):
+    """A piece whose first face point is the other piece's too, and whose second is its own."""
+    body = fakes.fake_body(name, volume, 25.0, (1, 1.5, .5))
+    body.boundingBox = NS(minPoint=pt(*low), maxPoint=pt(*high))
+    shared, own = pt(2, 1, .5), pt(float(len(name)), volume, .25)
+    body.faces = [NS(pointOnFace=shared), NS(pointOnFace=own)]
+    body.pointContainment = lambda point: ON if point == (2, 1, .5) else seen
+    return body
+
+
+class ToolSplit(Split):
+    @property
+    def splitBodies(self):
+        if self.design.timeline.markerPosition != self.at:
+            raise RuntimeError("3 : Didn't roll editing feature back.")
+        return self.before
+
+    @property
+    def bodies(self):
+        return self.after if self.design.timeline.markerPosition > self.at else []
+
+
+class Part(NS):
+    """The component, whose bodies change at the split."""
+
+    @property
+    def bRepBodies(self):
+        marker = self.design.timeline.markerPosition
+        if marker > self.split.at:
+            return self.later
+        # Each body appears after its own step: Extrude1 is at 1.
+        return [body for n, body in enumerate(self.earlier, 1) if marker > n]
+
+
+@pytest.fixture(autouse=True)
+def points(monkeypatch):
+    core = NS(Point3D=NS(create=lambda x, y, z: (x, y, z)))
+    monkeypatch.setitem(sys.modules, "adsk", NS(core=core))
+    monkeypatch.setitem(sys.modules, "adsk.core", core)
+
+
+def tool_body(solid=False, faces=None, name="Cutter"):
+    body = fakes.fake_body(name, 0.0, 9.0, (1, 1, .5))
+    body.objectType, body.isSolid = "adsk::fusion::BRepBody", solid
+    body.faces = [round_face(body)] if faces is None else faces
+    body.boundingBox = NS(minPoint=pt(0, 0, 0), maxPoint=pt(1, 1, 1))
+    return body
+
+
+def tool_model(tool, extended=False, before=None, after=None, consumed=False, suppressed=False, cutter=None,
+               unnamed_cutter=False):
+    """Extrude2 makes Cutter; Split1 splits Body1, or the bodies `before`, with `tool`."""
+    cutter = cutter or (tool if getattr(tool, "name", None) else getattr(tool, "body", None)) or tool_body()
+    before = before or [cut_piece("Body1", 12.0)]
+    after = after or [cut_piece("Body1", 9.0), cut_piece("Body2", 3.0)]
+    part = Part(earlier=[*before, cutter], later=[*after] + ([] if consumed else [cutter]))
+    for body in (*before, cutter):
+        body.parentComponent = part
+    if hasattr(tool, "parentSketch"):
+        tool.parentSketch.parentComponent = part
+    def extrude(body):
+        return obj("ExtrudeFeature", profile=fakes.profile_for(fakes.box_sketch()), operation=3, hasTwoExtents=False,
+                   extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(.6)),
+                   taperAngle=fakes.param(0.0), bodies=[body])
+
+    # One step makes each body: Extrude1 the first, and one more each of the others.
+    others = [fakes.timeline_object(extrude(body), f"Extrude{n}") for n, body in enumerate([*before[1:], cutter], 2)]
+    if unnamed_cutter:
+        others[-1].entity.operation = 0
+    step = ToolSplit(splittingTool=tool, before=before, after=after, parentComponent=part,
+                     isSplittingToolExtended=extended, at=2 + len(others))
+    design, _ = box_design([*others, fakes.timeline_object(step, "Split1", suppressed)])
+    design.timeline.item(1).entity.bodies = [before[0]]
+    step.design = part.design = design
+    part.split = step
+    design.allComponents = [part]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model
+
+
+def rows_of(model, kind):
+    return [row for row in model["timeline"] if row["kind"] == kind]
+
+
+@pytest.mark.parametrize("extended, sheet", [(True, "extended"), (False, "faces")])
+def test_a_split_by_a_cylinder_face(extended, sheet):
+    cutter = tool_body(solid=True)
+    model = tool_model(round_face(cutter), extended, cutter=cutter)
+    row = split_row(model)
+    assert (row["kind"], row["body"], row["tool_sheet"]) == ("split", "Body1", sheet), row
+    assert row["tool"] == {"body": "Cutter", "point": [12, 7, 4]}
+    # The first face point of Body1 lies on Body2 too.
+    assert row["keep_name_at"] == pytest.approx([50, 90, 2.5])
+    assert [body["name"] for body in row["result_bodies"]] == ["Body1", "Body2"]
+    assert "plane" not in row and "_split" not in row
+
+
+@pytest.mark.parametrize("extended, kind, sheet", [(False, "NurbsSurface", "body"), (False, "Cylinder", "body"),
+                                                   (True, "Cylinder", "extended"), (True, "Plane", "extended")])
+def test_a_split_by_a_surface_body(extended, kind, sheet):
+    cutter = tool_body()
+    cutter.faces = [round_face(cutter, kind)]
+    row = split_row(tool_model(cutter, extended))
+    assert (row["kind"], row["tool_sheet"]) == ("split", sheet), row
+    assert row["tool"] == {"body": "Cutter", "point": [12, 7, 4]}
+
+
+def test_a_tool_that_the_split_uses_up_is_removed():
+    model = tool_model(tool_body(), consumed=True)
+    assert split_row(model)["kind"] == "split"
+    assert model["timeline"][-1]["name"] == "Split1_remove"
+    assert rows_of(model, "remove")[0]["bodies"] == ["Cutter"]
+
+
+def two_bodies():
+    def lid(volume, high):
+        return placed("Lid", volume, (0, 0, 2), high)
+
+    before = [cut_piece("Body1", 12.0), cut_piece("Lid", 6.0, (0, 0, 2), (4, 3, 2.5))]
+    after = [placed("Body1", 9.0, (0, 0, 0), (3, 3, 1)), lid(4.5, (3, 3, 2.5)),
+             placed("Body3", 3.0, (3, 0, 0), (4, 3, 1)), placed("Body4", 1.5, (3, 0, 2), (4, 3, 2.5))]
+    return dict(before=before, after=after)
+
+
+@pytest.mark.parametrize("plane", [False, True])
+def test_two_bodies_are_one_split_each(plane):
+    cutter = tool_body()
+    tool = obj("ConstructionPlane", geometry=obj("Plane", origin=pt(3, 0, 0), normal=pt(1, 0, 0))) if plane else cutter
+    model = tool_model(tool, cutter=cutter, **two_bodies())
+    rows = rows_of(model, "split")
+    assert [(row["name"], row["body"]) for row in rows] == [("Split1_s1", "Body1"), ("Split1_s2", "Lid")], model
+    assert [[body["name"] for body in row["result_bodies"]] for row in rows] == [["Body1", "Body3"], ["Lid", "Body4"]]
+    assert all(("plane" in row) == plane and ("keep_name_at" in row) != plane for row in rows)
+
+
+def test_boxes_tell_equal_pieces_apart():
+    bodies = two_bodies()
+    bodies["before"][1] = cut_piece("Lid", 12.0, (0, 0, 2), (4, 3, 3))
+    bodies["after"][1] = cut_piece("Lid", 9.0, (0, 0, 2), (3, 3, 3))
+    bodies["after"][3] = cut_piece("Body4", 3.0, (3, 0, 2), (4, 3, 3))
+    rows = rows_of(tool_model(tool_body(), **bodies), "split")
+    assert [body["name"] for body in rows[1]["result_bodies"]] == ["Lid", "Body4"]
+
+
+def sketch_line(extended=True, **kw):
+    sketch = NS(xDirection=pt(1, 0, 0), yDirection=pt(0, 1, 0))
+    line = obj("SketchLine", worldGeometry=NS(startPoint=pt(3, 0, 0), endPoint=pt(3, 3, 0)), parentSketch=sketch)
+    return tool_model(line, extended, **kw)
+
+
+def test_an_extended_sketch_line_splits_along_its_plane():
+    row = split_row(sketch_line())
+    assert row["plane"] == {"origin": [30, 0, 0], "normal": [1, 0, 0]}, row
+    assert row["keep_name_at"] == pytest.approx([50, 90, 2.5])
+    assert "tool" not in row
+
+
+def refused(model, *words):
+    reason = refusal(model)
+    for word in words:
+        assert word in reason, reason
+    assert not rows_of(model, "split")
+
+
+def test_a_solid_body_as_the_tool_is_refused():
+    refused(tool_model(tool_body(solid=True)), "BRepBody Cutter", "a solid body")
+
+
+def test_a_tool_body_of_unknown_kind_is_refused():
+    refused(tool_model(tool_body(solid=None)), "doesn't say whether it is solid")
+
+
+@pytest.mark.parametrize("faces", [["Cylinder", "Plane"], ["NurbsSurface"]])
+def test_an_extended_surface_body_that_is_not_one_simple_face_is_refused(faces):
+    cutter = tool_body()
+    cutter.faces = [round_face(cutter, kind) for kind in faces]
+    refused(tool_model(cutter, True), "a surface body that is extended")
+
+
+def test_a_surface_body_without_faces_is_refused():
+    refused(tool_model(tool_body(faces=[])), "without faces")
+
+
+@pytest.mark.parametrize("shape", ["NurbsSurface", "Sphere", "Torus"])
+def test_an_extended_face_that_solidcraft_continues_differently_is_refused(shape):
+    cutter = tool_body()
+    refused(tool_model(round_face(cutter, shape), True, cutter=cutter), f"BRepFace ({shape}) that is extended")
+
+
+@pytest.mark.parametrize("tool", ["face", "body", "line"])
+def test_a_tool_whose_extension_is_not_said_is_refused(tool):
+    cutter = tool_body()
+    if tool == "line":
+        refused(sketch_line(None), "doesn't say whether it is extended")
+    else:
+        picked = round_face(cutter) if tool == "face" else cutter
+        refused(tool_model(picked, None, cutter=cutter), "doesn't say whether it is extended")
+
+
+def test_a_sketch_line_that_is_not_extended_is_refused():
+    refused(sketch_line(False), "SketchLine (Line3D) that isn't extended")
+
+
+def test_a_face_of_an_unknown_body_is_refused():
+    refused(tool_model(round_face()), "BRepFace (Cylinder)", "which body it is on")
+
+
+def test_a_tool_of_another_component_is_refused():
+    cutter = tool_body()
+    face = round_face(tool_body(name="Cutter"))
+    face.body.parentComponent = NS(bRepBodies=[])
+    refused(tool_model(face, cutter=cutter), "in the component of the split")
+
+
+def test_a_tool_body_name_that_two_bodies_have_is_refused():
+    cutter = tool_body(name="Body1")
+    refused(tool_model(cutter), "doesn't name exactly one body")
+
+
+def test_a_tool_body_that_no_step_names_is_refused():
+    # Extrude2 gives its body no name in the export, as when Fusion doesn't say which one is new.
+    model = tool_model(tool_body(), unnamed_cutter=True)
+    refused(model, "Cutter")
+
+
+def test_a_surface_body_to_be_split_is_refused():
+    sheet = cut_piece("Body1", 12.0)
+    sheet.isSolid = False
+    refused(tool_model(tool_body(), before=[sheet]), "split of a solid body")
+
+
+def test_a_tool_split_of_a_suppressed_step_is_refused():
+    refused(tool_model(tool_body(), suppressed=True), "the timeline isn't there")
+
+
+@pytest.mark.parametrize("after, words", [
+    ([cut_piece("Body1", 6.0), cut_piece("Body2", 3.0), cut_piece("Body3", 3.0)], "3 bodies from 1"),
+    ([cut_piece("Body1", 9.0), cut_piece("Body1", 3.0)], "the same name"),
+    ([cut_piece("Body7", 9.0), cut_piece("Body2", 3.0)], "no piece keeps the name of Body1"),
+    ([cut_piece("Body1", 9.0), cut_piece("Body2", 2.0)], "which piece is the rest of Body1"),
+    ([cut_piece("Body1", 9.0, seen=ON), cut_piece("Body2", 3.0, seen=ON)], "no point tells"),
+])
+def test_pieces_that_cannot_be_told_apart_are_refused(after, words):
+    refused(tool_model(tool_body(), after=after), words)
+
+
+def test_a_piece_in_several_lumps_is_refused():
+    pieces = [cut_piece("Body1", 9.0), cut_piece("Body2", 3.0)]
+    pieces[1].lumps = NS(count=2)
+    refused(tool_model(tool_body(), after=pieces), "several lumps")
+
+
+def test_several_bodies_and_a_tool_that_is_used_up_are_refused():
+    refused(tool_model(tool_body(), consumed=True, **two_bodies()), "uses up its tool Cutter")
+
+
+def test_several_bodies_and_a_tool_on_one_of_them_are_refused():
+    bodies = two_bodies()
+    face = round_face(bodies["before"][0])
+    refused(tool_model(face, cutter=tool_body(), **bodies), "one of the several bodies it splits")
+
+
+def test_two_bodies_split_by_a_sketch_arc_are_refused():
+    arc = obj("SketchArc", parentSketch=NS())
+    refused(tool_model(arc, **two_bodies()), "split of 2 bodies at once (Body1, Lid)", "sketch arc")
+
+
+# A U of 50 x 40 x 10 mm, open toward +Y: two arms 15 mm wide on a base 10 mm deep. Its cutter is a
+# small flat face at y = 30 mm that spans the left arm only.
+
+def placed(name, volume, low, high, center=None, **kw):
+    """A piece with its center of mass where it belongs, by default the middle of its box."""
+    body = cut_piece(name, volume, low, high, **kw)
+    body.physicalProperties.centerOfMass = pt(*(center or [(a + b) / 2 for a, b in zip(low, high)]))
+    return body
+
+
+def flat_face(body, origin=(.7, 3, .5), normal=(0, 1, 0)):
+    return obj("BRepFace", geometry=obj("Plane", origin=pt(*origin), normal=pt(*normal)),
+               pointOnFace=pt(*origin), body=body)
+
+
+def u_body():
+    return placed("Body1", 10.5, (0, 0, 0), (5, 4, 1), (2.5, 1.7, .5))
+
+
+def arm_tip_and_rest():
+    """What the small face leaves: the end of the left arm, and all else, which reaches past the plane."""
+    return [placed("Body1", 9.0, (0, 0, 0), (5, 4, 1), (2.7, 1.5, .5)),
+            placed("Body2", 1.5, (0, 3, 0), (1.5, 4, 1))]
+
+
+def test_a_small_flat_face_that_is_not_extended_is_written_as_the_face():
+    cutter = tool_body(solid=True)
+    model = tool_model(flat_face(cutter), False, cutter=cutter, before=[u_body()], after=arm_tip_and_rest())
+    row = split_row(model)
+    assert (row["kind"], row["tool_sheet"]) == ("split", "faces"), row
+    assert row["tool"] == {"body": "Cutter", "point": [7, 30, 5]}
+    assert row["keep_name_at"] == pytest.approx([50, 90, 2.5])
+    assert [body["name"] for body in row["result_bodies"]] == ["Body1", "Body2"]
+    assert "plane" not in row and "_plane" not in row
+
+
+def test_the_same_face_extended_stays_a_plane():
+    # The whole plane cuts both arms: two ends and the rest.
+    after = [placed("Body1", 7.5, (0, 0, 0), (5, 3, 1)), placed("Body2", 1.5, (0, 3, 0), (1.5, 4, 1)),
+             placed("Body3", 1.5, (3.5, 3, 0), (5, 4, 1))]
+    cutter = tool_body(solid=True)
+    row = split_row(tool_model(flat_face(cutter), True, cutter=cutter, before=[u_body()], after=after))
+    assert row["plane"] == {"origin": [7, 30, 5], "normal": [0, -1, 0]}, row
+    assert "tool" not in row and "keep_name_at" not in row
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_a_flat_face_that_cuts_right_through_stays_a_plane(extended):
+    after = [placed("Body1", 9.0, (0, 0, 0), (3, 3, 1)), placed("Body2", 3.0, (3, 0, 0), (4, 3, 1))]
+    cutter = tool_body(solid=True)
+    face = flat_face(cutter, (3, 1, .5), (1, 0, 0))
+    row = split_row(tool_model(face, extended, cutter=cutter, after=after))
+    assert row["plane"] == {"origin": [30, 10, 5], "normal": [-1, 0, 0]}, row
+    assert "tool" not in row and "keep_name_at" not in row
+
+
+def tilted_pieces():
+    """Two pieces of the block on either side of a tilted cut, so each box reaches over the plane."""
+    return [placed("Body1", 9.0, (0, 0, 0), (3.6, 3, 1)), placed("Body2", 3.0, (2.4, 0, 0), (4, 3, 1))]
+
+
+TILTED = dict(origin=pt(3, 1.5, 0), normal=pt(.8, .6, 0))
+
+
+def test_a_tilted_construction_plane_names_its_pieces_by_a_point():
+    plane = obj("ConstructionPlane", geometry=obj("Plane", **TILTED))
+    row = split_row(tool_model(plane, after=tilted_pieces()))
+    assert row["plane"]["origin"] == [30, 15, 0], row
+    assert row["keep_name_at"] == pytest.approx([50, 90, 2.5])
+    assert "tool" not in row
+
+
+def test_a_tilted_face_that_is_not_extended_is_written_as_the_face():
+    cutter = tool_body(solid=True)
+    face = flat_face(cutter, (3, 1.5, .5), (.8, .6, 0))
+    row = split_row(tool_model(face, False, cutter=cutter, after=tilted_pieces()))
+    assert (row["tool_sheet"], row["tool"]["body"]) == ("faces", "Cutter"), row
+    assert "plane" not in row
+
+
+def test_two_bodies_by_a_tilted_plane_name_their_pieces_by_points():
+    bodies = two_bodies()
+    bodies["after"] = [placed("Body1", 9.0, (0, 0, 0), (3.6, 3, 1)), placed("Lid", 4.5, (0, 0, 2), (3.6, 3, 2.5)),
+                       placed("Body3", 3.0, (2.4, 0, 0), (4, 3, 1)), placed("Body4", 1.5, (2.4, 0, 2), (4, 3, 2.5))]
+    plane = obj("ConstructionPlane", geometry=obj("Plane", **TILTED))
+    rows = rows_of(tool_model(plane, **bodies), "split")
+    assert [row["body"] for row in rows] == ["Body1", "Lid"]
+    assert all("plane" in row and "keep_name_at" in row for row in rows), rows
+
+
+@pytest.mark.parametrize("case, words", [
+    ("no body", "which body it is on"),
+    ("no point", "no point tells its two pieces apart"),
+    ("three pieces", "doesn't leave two pieces"),
+])
+def test_a_face_that_is_not_extended_and_cannot_be_written_is_refused(case, words):
+    cutter = tool_body(solid=True)
+    face, after = flat_face(None if case == "no body" else cutter), arm_tip_and_rest()
+    if case == "no point":
+        for piece in after:
+            piece.pointContainment = lambda point: ON
+    if case == "three pieces":
+        after.append(placed("Body3", 1.0, (3.5, 3, 0), (5, 4, 1)))
+    refused(tool_model(face, False, cutter=cutter, before=[u_body()], after=after), words)
