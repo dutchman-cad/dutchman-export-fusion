@@ -298,12 +298,242 @@ def test_another_body_without_a_step_is_kept_too():
 
 
 def test_a_skipped_step_stores_no_starting_shape():
-    # A pattern of faces is refused with its own reason; the part is its finished shape, as before.
+    # A pattern of faces is refused with its own reason; the part is its finished shape.
     bad = Late('RectangularPatternFeature', inputEntities=lambda: [obj('BRepFace')])
-    part = exported(plate(lambda body: ('Pattern1', bad, 'Plate', {}), grow(2)))
+    part = exported(plate(grow(2), lambda body: ('Pattern1', bad, 'Plate', {})))
     assert kinds(part) == ['base_step']
     assert volumes(part['timeline'][0]) == [('Body1', '2')]
     assert notes(part) == []
+
+
+REASON = 'SomethingFeature: no geometry-preserving timeline translation is available'
+
+
+def odd(name='Odd1', **changes):
+    """A step of a kind that can't be exported. It gives each body in `changes` the volume there."""
+    return lambda body: (name, obj('SomethingFeature'), 'Plate',
+                         {('Plate', key): volume for key, volume in changes.items()})
+
+
+def rows(part):
+    return [(row['kind'], row['name']) for row in part['timeline']]
+
+
+def said(part):
+    """The part's notes, without the one each refused step gets where it is read."""
+    return [note for note in part['warnings'] if not note.endswith(' is not supported yet')]
+
+
+def boxed(*steps, body='Body1'):
+    """A design whose Plate makes a body of volume 1 with its own sketch and extrude first."""
+    sketch, extrude = own_box(body)
+    return plate(lambda _: extrude, *steps, first=sketch), sketch[1]
+
+
+def finished(part, *bodies):
+    """The part is one finished shape, as it is without any step after the refused one."""
+    assert rows(part) == [('base_step', 'Plate')]
+    assert volumes(part['timeline'][0]) == list(bodies)
+    assert 'stored' not in part
+
+
+def test_steps_after_a_refused_first_step_are_kept():
+    part = exported(plate(odd(Body1=2), grow(3), grow(4, 'Offset2')))
+    assert rows(part) == [('base_step', 'Odd1 start'), ('offset_faces', 'Offset1'), ('offset_faces', 'Offset2')]
+    assert volumes(part['timeline'][0]) == [('Body1', '2')]
+    assert said(part) == [f'Plate/Odd1: {REASON}; 1 step up to and including this one is kept as stored geometry, '
+                          'and the 2 steps after it stay editable']
+    assert volumes(part['stored']) == [('Body1', '4')]
+
+
+def test_steps_after_a_refused_step_in_the_middle_are_kept():
+    design, _ = boxed(grow(2), odd(Body1=3), grow(4, 'Offset2'))
+    part = exported(design)
+    assert rows(part) == [('base_step', 'Odd1 start'), ('offset_faces', 'Offset2')]
+    assert volumes(part['timeline'][0]) == [('Body1', '3')]
+    assert said(part) == [f'Plate/Odd1: {REASON}; 4 steps up to and including this one are kept as stored geometry, '
+                          'and the 1 step after it stays editable']
+    assert volumes(part['stored']) == [('Body1', '4')]
+
+
+def test_a_refused_last_step_keeps_the_finished_shape():
+    design, _ = boxed(grow(2), odd(Body1=3))
+    part = exported(design)
+    finished(part, ('Body1', '3'))
+    assert said(part) == [f'Plate/Odd1: {REASON}; kept as stored geometry']
+
+
+@pytest.mark.parametrize('last', [
+    lambda body: ('Sketch2', fakes.box_sketch('late'), 'Plate', {}),
+    lambda body: ('Base1', Late('BaseFeature', bodies=lambda: [body('Body1')()]), 'Plate', {}),
+])
+def test_what_changes_no_body_after_the_refused_step_keeps_the_finished_shape(last):
+    design, _ = boxed(odd(Body1=3), last)
+    part = exported(design)
+    finished(part, ('Body1', '3'))
+    assert said(part) == [f'Plate/Odd1: {REASON}; kept as stored geometry']
+
+
+def test_only_the_last_of_two_refused_steps_counts():
+    design, _ = boxed(odd(Body1=2), grow(3), odd('Odd2', Body1=4), grow(5, 'Offset2'))
+    part = exported(design)
+    assert rows(part) == [('base_step', 'Odd2 start'), ('offset_faces', 'Offset2')]
+    assert volumes(part['timeline'][0]) == [('Body1', '4')]
+    assert said(part) == [f'Plate/Odd2: {REASON}; 5 steps up to and including this one are kept as stored geometry, '
+                          'and the 1 step after it stays editable']
+    # The first refused step is still named, where it was read.
+    assert 'Odd1: SomethingFeature is not supported yet' in part['warnings']
+
+
+def test_a_suppressed_step_that_cannot_be_exported_cuts_nothing():
+    design, _ = boxed(odd(), grow(2))
+    design.timeline.item(2).isSuppressed = True
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', 'unsupported', 'offset_faces']
+
+
+def test_an_earlier_sketch_that_a_later_step_uses_is_kept():
+    sketch = fakes.box_sketch('shared')
+    design, _ = boxed(lambda body: ('Shared', sketch, 'Plate', {}), odd(Body1=2),
+                      lambda body: ('Cut1', cut(body('Body1'), sketch=sketch), 'Plate', {('Plate', 'Body1'): 1.5}))
+    part = exported(design)
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Odd1 start'), ('extrude', 'Cut1')]
+    kept, start, last = part['timeline']
+    assert last['sketch'] == kept['id'] and last['targets'] == ['Body1']
+    assert volumes(start) == [('Body1', '2')]
+    # The first sketch, the extrude, and the refused step; the kept sketch isn't one of them.
+    assert said(part) == [f'Plate/Odd1: {REASON}; 3 steps up to and including this one are kept as stored geometry, '
+                          'and the 1 step after it stays editable']
+
+
+def repeat(*names):
+    return Late('RectangularPatternFeature', patternDistanceType=1, quantityOne=fakes.param(3),
+                distanceOne=fakes.param(2), directionOneEntity=NS(geometry=NS(direction=pt(1, 0, 0))),
+                inputEntities=lambda: [obj('ExtrudeFeature', name=name) for name in names])
+
+
+def test_a_later_pattern_of_an_earlier_feature_moves_the_cut_behind_it():
+    design, _ = boxed(odd(Body1=2), grow(3), lambda body: ('Pattern1', repeat('Own'), 'Plate', {('Plate', 'Body1'): 4}),
+                      grow(5, 'Offset2'))
+    part = exported(design)
+    assert rows(part) == [('base_step', 'Pattern1 start'), ('offset_faces', 'Offset2')]
+    assert volumes(part['timeline'][0]) == [('Body1', '4')]
+    reason = 'it repeats Own, which is part of the shape stored after Odd1, not a step of its own'
+    assert said(part) == [
+        f'Pattern1: RectangularPatternFeature skipped: {reason}',
+        f'Plate/Pattern1: RectangularPatternFeature Pattern1: {reason}; 5 steps up to and including this one are '
+        'kept as stored geometry, and the 1 step after it stays editable']
+
+
+def test_a_later_pattern_of_a_later_feature_is_kept():
+    sketch = fakes.box_sketch('shared')
+    design, _ = boxed(lambda body: ('Shared', sketch, 'Plate', {}), odd(Body1=2),
+                      lambda body: ('Cut1', cut(body('Body1'), sketch=sketch), 'Plate', {('Plate', 'Body1'): 1.5}),
+                      lambda body: ('Pattern1', repeat('Cut1'), 'Plate', {('Plate', 'Body1'): 1}))
+    part = exported(design)
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Odd1 start'), ('extrude', 'Cut1'),
+                          ('rectangular_pattern', 'Pattern1')]
+    assert part['timeline'][-1]['parameters']['features'] == ['Cut1']
+
+
+def test_both_bodies_are_stored_when_the_refused_step_touched_one():
+    first = ('Extrude1', elsewhere(), 'Arm', {('Plate', 'Body1'): 1, ('Plate', 'Body2'): 7})
+    part = exported(plate(odd(Body1=2), lambda body: ('Offset1', offset(body('Body2')), 'Plate', {('Plate', 'Body2'): 8}),
+                          first=first))
+    assert rows(part) == [('base_step', 'Odd1 start'), ('offset_faces', 'Offset1')]
+    assert volumes(part['timeline'][0]) == [('Body1', '2'), ('Body2', '7')]
+    assert said(part) == [f'Plate/Odd1: {REASON}; 1 step up to and including this one is kept as stored geometry, '
+                          'and the 1 step after it stays editable']
+
+
+def test_a_body_that_arrives_after_the_refused_step_is_stored_where_it_is_used():
+    part = exported(plate(odd(Body1=2), lambda body: ('Extrude2', elsewhere(), 'Arm', {('Plate', 'Late'): 5}),
+                          lambda body: ('Offset1', offset(body('Late')), 'Plate', {('Plate', 'Late'): 6})))
+    assert rows(part) == [('base_step', 'Odd1 start'), ('base_step', 'Offset1 start'), ('offset_faces', 'Offset1')]
+    assert [volumes(row) for row in part['timeline'][:2]] == [[('Body1', '2')], [('Late', '5')]]
+
+
+def test_a_name_that_no_kept_row_gives_moves_the_cut_behind_the_step():
+    # Fusion names the copy Body2, and no row says so; a cut that names it can't be told to work.
+    sketch = fakes.box_sketch('shared')
+    design, _ = boxed(lambda body: ('Shared', sketch, 'Plate', {}), odd(Body1=2),
+                      lambda body: ('Pattern1', pattern(body('Body1')), 'Plate', {('Plate', 'Body2'): 2}),
+                      lambda body: ('Cut1', cut(body('Body2'), sketch=sketch), 'Plate', {('Plate', 'Body2'): 1}),
+                      grow(3))
+    part = exported(design)
+    assert rows(part) == [('base_step', 'Cut1 start'), ('offset_faces', 'Offset1')]
+    assert volumes(part['timeline'][0]) == [('Body1', '2'), ('Body2', '1')]
+    assert any('Cut1: ' in note and 'it works on Body2, and neither the shape stored after Odd1 nor a step after '
+               'that has a body of that name' in note for note in part['warnings'])
+
+
+def test_a_hem_on_a_stored_shape_moves_the_cut_behind_it(monkeypatch):
+    from extract import model
+    monkeypatch.setitem(model._FEATURES, 'HemFeature', lambda feature, tid, name, suppressed, ctx: dict(
+        id=tid, name=name, kind='sheet_hem', suppressed=suppressed,
+        parameters=dict(name=name, edges=[[0, 0, 0]], length=5, gap=0, flip=False)))
+    design, _ = boxed(odd(Body1=2), lambda body: (
+        'Hem1', Late('HemFeature', edges=lambda: [obj('BRepEdge', body=body('Body1')())]), 'Plate',
+        {('Plate', 'Body1'): 3}), grow(4))
+    part = exported(design)
+    assert rows(part) == [('base_step', 'Hem1 start'), ('offset_faces', 'Offset1')]
+    assert volumes(part['timeline'][0]) == [('Body1', '3')]
+    assert any("a stored shape has no sheet metal rule" in note for note in part['warnings'])
+
+
+def test_a_refused_step_before_any_body_needs_no_stored_shape():
+    sketch, extrude = own_box()
+    part = exported(plate(lambda body: sketch, lambda body: extrude,
+                          first=('Odd1', obj('SomethingFeature'), 'Plate', {})))
+    assert kinds(part) == ['sketch', 'extrude']
+    assert said(part) == [f'Plate/Odd1: {REASON}; 1 step up to and including this one leaves no body and is left out, '
+                          'and the 2 steps after it stay editable']
+
+
+@pytest.mark.parametrize('raises', [False, True])
+def test_a_refused_roll_to_the_cut_keeps_the_finished_shape(raises):
+    design, _ = boxed(odd(Body1=2), grow(3))
+    entry = design.timeline.item(2)
+    plain = entry.rollTo
+
+    def roll(before):
+        if before:
+            return plain(before)
+        if raises:
+            raise RuntimeError("Didn't roll editing feature back")
+        return False
+    entry.rollTo = roll
+    part = exported(design)
+    finished(part, ('Body1', '3'))
+    assert said(part) == [
+        "Info: Plate/Odd1: the steps after it couldn't be kept: Fusion couldn't roll its timeline to just after it",
+        f'Plate/Odd1: {REASON}; kept as stored geometry']
+
+
+def test_a_shape_that_cannot_be_stored_at_the_cut_keeps_the_finished_shape():
+    design, _ = boxed(odd(Body1=2), grow(3))
+    export = design.export
+
+    def fail_when_rolled_back(options):
+        if design.timeline.markerPosition != design.timeline.count:
+            raise RuntimeError('no STEP file')
+        return export(options)
+    design.exportManager.execute = fail_when_rolled_back
+    part = exported(design)
+    finished(part, ('Body1', '3'))
+    assert said(part) == ["Info: Plate/Odd1: the steps after it couldn't be kept: no STEP file",
+                          f'Plate/Odd1: {REASON}; kept as stored geometry']
+
+
+def test_a_linked_design_that_is_only_read_in_place_is_not_cut():
+    from extract.model import _extract_part
+    design = plate(odd(Body1=2), grow(3), parts=('Plate', 'Arm'))
+    proxy = NS(timeline=design.timeline, allComponents=[design.parts['Plate']], userParameters=[], allParameters=[])
+    for entry in design.timeline._items:
+        entry.rollTo = lambda before: pytest.fail('a linked timeline was rolled')
+    part = _extract_part(fakes.fake_app(), proxy, read_only=True, host=design)
+    assert rows(part) == [('base_step', 'Plate')]
+    assert not any('stay editable' in note or "couldn't be kept" in note for note in part['warnings'])
 
 
 def test_removing_a_body_of_another_component_changes_nothing_here():

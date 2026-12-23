@@ -4,6 +4,9 @@ A part is written with the steps of its own component. Its bodies can come from 
 feature of another component, or a component made from, mirrored from, or copied with its bodies.
 SolidCraft then has no body to work on. The body is written as it is just before the first step
 that uses it, never as it is at the end: the step would then be applied twice.
+
+A step that can't be exported cuts the part's timeline in the same way: all bodies are stored as
+they are just after it, and only the steps after it are exported, on top of those.
 """
 
 from types import SimpleNamespace
@@ -121,6 +124,64 @@ def _needs_body(entry):
             or entry["kind"] in ("combine", "sheet_flange"))
 
 
+def _changes_body(entry):
+    """Whether a row is a real step on a body, not a finished shape or something without a shape."""
+    return not (entry.get("suppressed") or entry["kind"] in _NO_BODY or entry["kind"] == "base_step"
+                or entry.get("parameters", {}).get("components"))
+
+
+def _named_sketches(value):
+    """The ids of the sketches that a row, or a part of one, works with."""
+    if isinstance(value, dict):
+        own = {value[key] for key in ("sketch", "path_sketch") if isinstance(value.get(key), str)}
+        return own.union(*map(_named_sketches, value.values()))
+    return set().union(*map(_named_sketches, value)) if isinstance(value, list) else set()
+
+
+def _sketch_ids(entry):
+    """The ids under which a row offers sketches to later rows."""
+    if entry.get("suppressed"):
+        return set()
+    if entry["kind"] == "base_wire":
+        return {sketch["id"] for sketch in entry["sketches"]}
+    return {entry["id"]} if entry["kind"] == "sketch" else set()
+
+
+def _named_inputs(entry):
+    """The names of the bodies a row states that it works on."""
+    names = []
+    for owner in (entry, entry.get("parameters", {})):
+        names += owner.get("bodies") or []
+        names += [owner.get("body"), owner.get("target")]
+        names += owner.get("tools") or []
+        if _operation(entry) != "new":
+            names += owner.get("targets") or []
+    faces = entry.get("source_faces") or []
+    copies = {face["body_name"] for face in faces}  # thicken makes these itself
+    names += [face["body"] for face in faces]
+    names += [name for name in entry.get("surface_bodies") or [] if name not in copies]
+    return [name for name in dict.fromkeys(names) if name]
+
+
+def _sheet_edge_bodies(feature):
+    """The names of the bodies whose edges a flange or hem stands on; None for one that isn't said."""
+    try:
+        definitions = items(getattr(getattr(feature, "definition", None), "edgeDefinitions", None))
+        edges = [getattr(each, "edge", None) for each in definitions] or items(getattr(feature, "edges", None))
+        return {getattr(getattr(edge, "body", None), "name", None) for edge in edges} or {None}
+    except (AttributeError, RuntimeError):
+        return {None}
+
+
+def _count(number, what="step"):
+    return f"{number} {what}{'' if number == 1 else 's'}"
+
+
+def _features(rows):
+    """How many timeline features the rows come from; one feature can take several rows."""
+    return len({row["id"].split("_")[0] for row in rows if not row.get("suppressed")})
+
+
 def _name(body):
     return str(getattr(body, "name", "") or "")
 
@@ -150,6 +211,116 @@ class StartShapes:
         self.made = set()    # names shown to come from one of those rows
         self.stored = set()  # names whose starting shape is written
         self.notes = []
+        self.cut = None      # the last step that can't be exported, when the part is cut behind it
+
+    def cut_after(self, tobj, tid, name, reason, row):
+        """Begin again behind a step that can't be exported. Its rows end before index `row`."""
+        self.cut = SimpleNamespace(tobj=tobj, tid=tid, name=name, reason=reason, row=row,
+                                   names=None, start=None, why=None)
+        self.rows, self.made, self.stored, self.notes = [], set(), set(), []
+
+    def _bodies_at_cut(self):
+        if self.component is None:
+            raise features.Unsupported("the design has more than one component")
+        if not self.roll(self.cut.tobj, False):
+            raise features.Unsupported("Fusion couldn't roll its timeline to just after it")
+        present = self._present()
+        if present is None:
+            raise features.Unsupported("Fusion couldn't show the bodies just after it")
+        names = [_name(body) for body in present]
+        if "" in names or len(set(names)) != len(names):
+            raise features.Unsupported("the bodies just after it can't be told apart by name")
+        return present, names
+
+    def read_cut(self):
+        """Read which bodies stand behind the cut, once a later item of the timeline is reached."""
+        if self.cut is None or self.cut.names is not None or self.cut.why:
+            return
+        try:
+            self.cut.names = self._bodies_at_cut()[1]
+            self.stored = set(self.cut.names)
+        except Exception as exc:
+            self.cut.why = str(exc) or type(exc).__name__
+
+    def active(self):
+        """Whether later steps go on top of the shapes behind the cut."""
+        return self.cut is not None and self.cut.names is not None and not self.cut.why
+
+    def named_bodies(self, timeline):
+        """The body names known to SolidCraft after these rows."""
+        if not self.active():
+            return features.named_bodies(timeline)
+        stored = {"kind": "base_step", "step_bodies": [{"name": name} for name in self.cut.names]}
+        return features.named_bodies([stored] + timeline[self.cut.row:])
+
+    def check_references(self, feature, entry, timeline):
+        """Refuse a step behind the cut that repeats or stands on something the cut took away."""
+        if not self.active() or entry.get("suppressed"):
+            return
+        later = [row for row in timeline[self.cut.row:] if not row.get("suppressed")]
+        steps = {row["name"] for row in later if row["kind"] not in _NO_BODY}
+        repeated = [*(entry.get("features") or []), *(entry.get("parameters", {}).get("features") or [])]
+        gone = [name for name in dict.fromkeys(repeated) if name not in steps]
+        if gone:
+            raise features.Unsupported(f"it repeats {', '.join(gone)}, which is part of the shape stored "
+                                       f"after {self.cut.name}, not a step of its own")
+        known = set().union(*map(_sketch_ids, timeline))
+        if _named_sketches(entry) - known:
+            raise features.Unsupported("a sketch it uses couldn't be exported")
+        if entry["kind"] in ("sheet_flange", "sheet_hem", "sheet_unfold", "sheet_refold"):
+            sheets = {row.get("body_name") for row in later if row["kind"] in ("sheet_face", "sheet_contour")}
+            if not _sheet_edge_bodies(feature) <= sheets - {None}:
+                raise features.Unsupported("it isn't certain that it stands on sheet metal made after "
+                                           f"{self.cut.name}, and a stored shape has no sheet metal rule")
+
+    def check_bodies(self, entry, start, timeline):
+        """Refuse a step behind the cut that names a body SolidCraft doesn't have by that name."""
+        if not self.active() or entry.get("suppressed"):
+            return
+        known = self.named_bodies(timeline + ([start] if start else []))
+        unknown = [name for name in _named_inputs(entry) if name not in known]
+        if unknown:
+            raise features.Unsupported(f"it works on {', '.join(unknown)}, and neither the shape stored after "
+                                       f"{self.cut.name} nor a step after that has a body of that name")
+
+    def store_cut(self, timeline):
+        """Store the shapes behind the cut, when a step that works on them or makes a body is left."""
+        if not self.cut or not any(map(_changes_body, timeline[self.cut.row:])):
+            self.cut = None
+            return
+        if not self.active():
+            return
+        try:
+            present, names = self._bodies_at_cut()
+            if names != self.cut.names:
+                raise features.Unsupported("Fusion showed other bodies just after it the second time")
+            if present:
+                self.cut.start = self._store(present, self.cut.tid + "_start", self.cut.name + " start")
+        except Exception as exc:
+            self.cut.why = str(exc) or type(exc).__name__
+
+    def after_cut(self, timeline):
+        """The rows of the part from the cut on, with the earlier sketches they use, or None when
+        the part has to stay its finished shape."""
+        if self.cut is None:
+            return None
+        owner = getattr(self.component, "name", "Component")
+        if self.cut.why:
+            self.ctx.warn(f"Info: {owner}/{self.cut.name}: the steps after it couldn't be kept: {self.cut.why}")
+            return None
+        before, later = timeline[:self.cut.row], timeline[self.cut.row:]
+        used = _named_sketches(later)
+        kept = [row for row in before if _sketch_ids(row) & used]
+        start = [self.cut.start] if self.cut.start else []
+        ids = {row["id"] for row in kept}
+        gone = _features([row for row in before if row["id"] not in ids])
+        outcome = (("is" if gone == 1 else "are") + " kept as stored geometry" if start
+                   else ("leaves" if gone == 1 else "leave") + " no body and " + ("is" if gone == 1 else "are")
+                   + " left out")
+        after = _features(later)
+        self.ctx.warn(f"{owner}/{self.cut.name}: {self.cut.reason}; {_count(gone)} up to and including this one "
+                      f"{outcome}, and the {_count(after)} after it {'stays' if after == 1 else 'stay'} editable")
+        return kept + start + later
 
     def _present(self):
         """The component's bodies at the timeline's current position, or None."""
@@ -346,7 +517,7 @@ class StartShapes:
     def leftovers(self):
         """In a part that starts from stored shapes: its other bodies that no step makes or uses,
         as they are at the end. Without them the part would come out without those bodies."""
-        if not self.stored or not self.rows[0].names:
+        if not (self.stored or self.cut) or not self.rows or not self.rows[0].names:
             return []
         named = set().union(self.stored, *(_named_by(row.entry) for row in self.rows))
         found = []

@@ -52,7 +52,8 @@ def test_restore_after_refused_read():
     entries[1].rollTo = roll
     result = extract_timeline(design, Context())
     assert all(e['kind'] == 'unsupported' for e in result)
-    assert positions == [0, 2]
+    # The marker comes from just after the refused step, where its bodies are read, then from the end.
+    assert positions == [1, 2]
     assert design.timeline.markerPosition == 2
 
 
@@ -482,7 +483,8 @@ def test_marker_returns_after_a_result_read_fails():
             return getattr(good, name)
     good = _extrude(0, NS(direction=0, **THROUGH))
     design = fakes.fake_design([fakes.timeline_object(Broken(), 'Boss'),
-                                fakes.timeline_object(_extrude(0, DISTANCE), 'Next')])
+                                fakes.timeline_object(_extrude(0, DISTANCE), 'Next')],
+                               bodies=[NS(name='Plate')])
     result = extract_timeline(design, Context())
     refused = [entry['name'] for entry in result if entry['kind'] == 'unsupported']
     assert refused == ['Boss']

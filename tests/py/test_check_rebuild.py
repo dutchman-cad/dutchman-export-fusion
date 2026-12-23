@@ -217,6 +217,20 @@ def test_steps_replaced_by_stored_geometry_are_named(check):
     assert totals["stored"] == 1
 
 
+@pytest.mark.parametrize("first,outcome", [
+    ([item("base_step", "Loft1 start")], "3 steps up to and including this one are kept as stored geometry"),
+    ([], "1 step up to and including this one leaves no body and is left out"),
+])
+def test_steps_after_a_refused_one_are_counted_and_the_refused_one_is_named(check, first, outcome):
+    model = design(*first, item("extrude", "Extrude2"), item("fillet", "Fillet1"), warnings=[
+        f"Part/Loft1: LoftFeature Loft1: not exact; {outcome}, and the 2 steps after it stay editable"])
+    code, rows, totals, _ = check(part=model)
+    assert code == 0
+    assert counts(rows["part"]) == ("rebuilt", 2, 1, 0, 0)
+    assert rows["part"]["named_steps"] == [{"step": "Part/Loft1", "reason": "LoftFeature Loft1: not exact"}]
+    assert totals["stored"] == len(first)
+
+
 def test_an_assembly_with_one_bad_part(check):
     parts = {"c1": design(source={"document": "Lid"}), "c2": design(source={"document": "Base"}, built=[body(volume=900.0)])}
     model = design(bodies=[], assembly={"documents": parts, "occurrences": [], "refusals": []})
