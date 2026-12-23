@@ -182,6 +182,77 @@ def test_mixed_component_body_mirror_still_refused():
     assert not any('mirror of components skipped' in warning for warning in model['warnings'])
 
 
+def mirror_in_timeline(design, leaf, inputs, readable=True, stuck=False):
+    """A mirror at the end of the timeline that states its inputs only just before it, as Fusion does."""
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    at = len(entries)
+
+    class Mirror:
+        objectType, entityToken, parentComponent = 'adsk::fusion::MirrorFeature', 'mirror-1', leaf
+        mirrorPlane = NS(geometry=NS(origin=fakes.pt(0, 0, 0), normal=fakes.pt(1, 0, 0)))
+
+        @property
+        def inputEntities(self):
+            if not readable or design.timeline.markerPosition != at:
+                raise RuntimeError("3 : Didn't roll editing feature back.")
+            return inputs
+
+    class Stuck(fakes.Timeline):
+        __slots__ = ('left',)
+
+        @property
+        def markerPosition(self):
+            return self.left
+
+        @markerPosition.setter
+        def markerPosition(self, value):
+            if getattr(self, 'left', None) == at:
+                raise RuntimeError('3 : the marker stays')
+            self.left = value
+
+    design.timeline = (Stuck if stuck else fakes.Timeline)(entries + [fakes.timeline_object(Mirror(), 'Mirror1')])
+    return at + 1
+
+
+def test_a_mirror_states_its_inputs_just_before_it():
+    design, leaf = assembly_design()
+    end = mirror_in_timeline(design, leaf, [fakes.obj('BRepBody', name='Body1')])
+    model = extract_design(fakes.fake_app(), design)
+    part, = model['assembly']['documents'].values()
+    assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude', 'mirror']
+    assert part['timeline'][-1]['bodies'] == ['Body1']
+    assert not any('Mirror1' in warning for warning in model['warnings'])
+    assert design.timeline.markerPosition == end
+    validate(model)
+
+
+def test_a_mirror_of_components_states_its_inputs_just_before_it():
+    design, leaf = assembly_design()
+    end = mirror_in_timeline(design, leaf, [fakes.obj('Occurrence', component=leaf)])
+    model = extract_design(fakes.fake_app(), design)
+    part, = model['assembly']['documents'].values()
+    assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude']
+    assert any('Mirror1: mirror of components skipped' in warning for warning in model['warnings'])
+    assert design.timeline.markerPosition == end
+
+
+def test_a_mirror_whose_inputs_stay_unreadable_is_refused_in_its_component():
+    design, leaf = assembly_design()
+    end = mirror_in_timeline(design, leaf, [], readable=False)
+    model = extract_design(fakes.fake_app(), design)
+    part, = model['assembly']['documents'].values()
+    assert any('Mirror1' in warning and "Didn't roll editing feature back" in warning for warning in part['warnings'])
+    assert not any('component ownership is unavailable' in warning for warning in model['warnings'])
+    assert design.timeline.markerPosition == end
+
+
+def test_an_export_stops_when_the_marker_stays_before_a_mirror():
+    design, leaf = assembly_design()
+    mirror_in_timeline(design, leaf, [fakes.obj('BRepBody', name='Body1')], stuck=True)
+    with pytest.raises(Exception, match="couldn't put its timeline marker back after Mirror1"):
+        extract_design(fakes.fake_app(), design)
+
+
 def test_unreadable_captured_position_keeps_warning():
     class UnreadableEntry:
         name = 'Position1'

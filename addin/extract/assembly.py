@@ -96,6 +96,33 @@ def _offset_home(feature, owner):
     return home if home != here and home[0] == here[0] else None
 
 
+class MarkerStuck(Exception):
+    """Fusion didn't put the timeline marker back, so nothing after it shows the whole design."""
+
+
+def _mirror_inputs(entry, entity, timeline):
+    """What a mirror repeats, or None when Fusion doesn't give it. Fusion can refuse to state it
+    anywhere but just before the step. `timeline` is None for one that must not be rolled."""
+    from .model import _roll
+    if timeline is None:
+        try:
+            return items(entity.inputEntities)
+        except RuntimeError:
+            return None
+    marker = timeline.markerPosition
+    try:
+        if _roll(timeline, entry, True, marker):
+            entity = native(entry.entity)  # the older object goes stale when the marker moves
+        return items(entity.inputEntities)
+    except RuntimeError:
+        return None
+    finally:
+        try:
+            timeline.markerPosition = marker
+        except RuntimeError as exc:
+            raise MarkerStuck(f"Fusion couldn't put its timeline marker back after {entry.name}: {exc}") from exc
+
+
 class ComponentTimeline:
     """Filter the design timeline while forwarding rollback to Fusion's real marker."""
     def __init__(self, timeline, entries):
@@ -148,7 +175,8 @@ def extract_assembly(app, design, later=None):
     owned = {}
     given = {}  # id of a face offset's timeline entry -> the other component whose part gets the step
 
-    def collect(entries, owner_root, owned, notes, warnings, refusals, given=None):
+    def collect(entries, owner_root, owned, notes, warnings, refusals, given=None, rolls=None):
+        """`rolls` is the timeline of the entries when it may be rolled."""
         for entry in entries:
             if getattr(entry, 'isGroup', False):
                 notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
@@ -160,7 +188,10 @@ def extract_assembly(app, design, later=None):
                     notes.append(f"Info: {owner_root.name}/{entry.name}: {kind} timeline item skipped; placements and joints read separately")
                     continue
                 if kind == 'MirrorFeature':
-                    selections = items(entity.inputEntities)
+                    # Without them the step stays with its component, where it is read again or refused.
+                    selections = _mirror_inputs(entry, entity, rolls)
+                    if rolls is not None:
+                        entity = native(entry.entity)
                     if selections and all(type_name(e) == 'Occurrence' for e in selections):
                         # Component mirrors create occurrences with their own component
                         # bodies. contents() exports those evaluated placements; this
@@ -205,10 +236,12 @@ def extract_assembly(app, design, later=None):
                     if home is not None:
                         owned.setdefault(home, []).append(entry)
                         given[id(entry)] = home
+            except MarkerStuck:
+                raise
             except Exception as exc:
                 warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
 
-    collect(entries, root, owned, notes, warnings, refusals, given)
+    collect(entries, root, owned, notes, warnings, refusals, given, timeline)
     external_designs = {}
     unreadable = set()
     said_by_file = {}  # linked design's file id -> what collecting its timeline said
@@ -960,7 +993,7 @@ def extract_assembly(app, design, later=None):
         entries_read = [tl.item(i) for i in range(marker)]
         for entry in entries_read:
             refuse_collapsed(entry)
-        collect(entries_read, source.rootComponent, linked_owned, *said, linked_given)
+        collect(entries_read, source.rootComponent, linked_owned, *said, linked_given, tl)
         linked_shared = share_steps(source, tl, entries_read, linked_owned, linked_given,
                                     lambda item, before: _roll(tl, item, before, marker), said[1].append)
 
