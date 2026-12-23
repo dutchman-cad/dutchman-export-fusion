@@ -30,8 +30,9 @@ both senses with them:
 2. When Fusion gives no transforms, the elements' faces must be exactly the
    seed's faces moved to each instance: same surface type, area, and centroid.
 
-A circular pattern's faces are also compared when its transforms fit neither
-sense.
+A circular pattern is different. The `transform` of its elements gives a turn
+that isn't where the copy is, so it never places one. Its faces do; see
+[Circular patterns](#circular-patterns).
 
 When both senses fit, as for a full turn, either is right. When neither fits, or
 the positions can't be read, the pattern is refused with that reason. A pattern
@@ -46,7 +47,7 @@ What Fusion gives may not be a line: a flat face, a round face, or nothing. The
 - A direction is the line from the seed to an instance that is one step of the
   stated distance away.
 - An axis is the line that one turned instance turned about. The stated angle
-  and count give the step.
+  and count give the step, and the faces then have to show the copies there.
 
 The line, the count, and the stated distance (or angle) then say where every
 instance should be. Each one must be there, to 1e-5 cm. Its rotation must match
@@ -56,6 +57,40 @@ instances didn't show. An unreadable first direction with one instance does
 nothing, so only the second one is exported.
 
 A line whose two ends are the same point is still refused.
+
+## Circular patterns
+
+The stated axis, angle, and count say where SolidCraft puts each copy. We take
+the seed's faces just before the pattern, and look for them at those places just
+after it:
+
+1. In the faces of the `patternElements`, or
+2. in the new faces of the component's bodies.
+
+Every copy needs every face, with the same surface type, area, and centroid, and
+there can be no other copy. When the faces fit two ways that give different
+shapes, such as for a seed centered on the axis, the pattern is refused.
+
+A symmetric pattern is one SolidCraft pattern with `alignment` set to `center`.
+We haven't confirmed whether Fusion's angle covers both sides or each one, nor
+which side gets the odd copy of an even count, so the faces decide. A symmetric
+full turn is a plain full turn.
+
+Suppressed elements become SolidCraft's `skip`. The copies to skip are the ones
+whose faces are missing, and there must be as many of them as Fusion says are
+suppressed.
+
+A plain pattern on a construction axis keeps the axis's stated direction when
+Fusion gives no faces at all. A symmetric pattern, one with suppressed elements,
+and one along an edge that has to show its direction are refused then.
+
+These are refused by name:
+
+- faces that aren't where the angle and count put the copies
+- copies that Fusion gives no faces for, when they have to be shown
+- faces that fit more than one direction
+- a symmetric pattern of components, or one with suppressed elements
+- a suppressed pattern step that would have to be shown
 
 ## Symmetric directions
 
@@ -72,9 +107,8 @@ These are refused by name:
 
 - an even count whose instances don't show this
 - a symmetric direction together with a second direction
-- symmetry in a circular pattern
 - symmetry in a path pattern
-- suppressed elements
+- suppressed elements of a rectangular or path pattern
 - a feature that repeats a symmetric pattern
 
 ## Patterns of faces

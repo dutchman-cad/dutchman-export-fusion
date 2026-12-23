@@ -4147,9 +4147,18 @@ def _edge_pattern(**changes):
 
 
 def _ring(axis, **changes):
-    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed')], axis=axis, quantity=fakes.param(3),
+    """A pattern whose elements, as Fusion's do, have faces where the copies are."""
+    seed = obj('ExtrudeFeature', name='Seed', faces=[fakes.face('Plane', 1, (4, 1, 0))])
+    values = dict(inputEntities=[seed], axis=axis, quantity=fakes.param(3),
                   totalAngle=fakes.param(math.pi), suppressedElementsIds=[])
     values.update(changes)
+    picked = values['inputEntities'][0]
+    like = picked if hasattr(picked, 'centroid') else seed.faces[0]
+    center = [like.centroid.x, like.centroid.y, like.centroid.z]
+    for element in values.get('patternElements') or []:
+        at = [sum(element.transform.getCell(r, c) * center[c] for c in range(3)) + element.transform.getCell(r, 3)
+              for r in range(3)]
+        element.faces = [obj('BRepFace', geometry=like.geometry, area=like.area, centroid=pt(*at))]
     return obj('CircularPatternFeature', **values)
 
 
@@ -4267,7 +4276,7 @@ def test_circular_pattern_about_an_edge_full_turn_and_refusals(axis):
     # Either sense gives the same four instances, so nothing has to be settled.
     entry, = _pattern_items(_ring(axis, quantity=fakes.param(4), totalAngle=fakes.param(2 * math.pi)))
     assert (entry['parameters']['count'], entry['parameters']['angle']) == (4, 360)
-    assert "doesn't give the positions" in _refusal(_ring(axis))
+    assert "doesn't give the faces" in _refusal(_ring(axis))
     # Copies that keep their orientation aren't turned ones.
     slid = fakes.pattern_elements([fakes.shift(0), fakes.shift(3, -3), fakes.shift(6)])
     assert "aren't where" in _refusal(_ring(axis, patternElements=slid))
