@@ -910,6 +910,46 @@ def test_emboss_that_is_not_proven_is_refused(change, reason):
     assert reason in entry['reason']
 
 
+def _fill(volume=6.0, inside=0, **change):
+    # The left half of the 4 x 3 x 1 cm box, cut off by a plane at x = 2 cm.
+    half = NS(minPoint=pt(0, 0, 0), maxPoint=pt(2, 3, 1))
+    cell = NS(isSelected=True, cellBody=NS(volume=6.0, boundingBox=half, pointContainment=lambda point: inside,
+                                           physicalProperties=NS(centerOfMass=pt(1, 1.5, .5))))
+    feature = obj('BoundaryFillFeature', operation=3, isRemoveTools=False,
+                  tools=[obj('BRepBody', name='Body1'),
+                         obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))],
+                  bRepCells=[cell, NS(isSelected=False)],
+                  bodies=[NS(name='Body2', volume=volume, boundingBox=half)])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    design, _ = box_design([fakes.timeline_object(feature, 'Fill1')])
+    design.timeline.item(1).entity.bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))]
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_boundary_fill_of_a_body_and_a_plane():
+    model, entry = _fill()
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['body_name'] == 'Body2'
+    assert entry['parameters'] == {'tools': ['Body1'], 'planes': [{'base': 'YZ', 'offset_mm': 20}],
+                                   'cells': [[10, 15, 5]], 'remove_tools': False}
+    assert '_fill' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'volume': 5.0}, 'not its selected cells'),
+    ({'inside': 2}, 'not inside'),
+    ({'operation': 0}, 'new body'),
+    ({'tools': [obj('BRepBody', name='Elsewhere')]}, 'no exported step names'),
+])
+def test_boundary_fill_that_is_not_proven_is_refused(change, reason):
+    _, entry = _fill(**change)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
 def _two_sided_shell(inside, outside, after):
     # The 40 x 30 x 10 mm box, opened on its top.
     body = NS(name='Body1', boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(4, 3, 1)))

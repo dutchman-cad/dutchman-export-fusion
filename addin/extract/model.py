@@ -295,6 +295,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     # The bend the width is measured from only exists after the feature.
                     features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
                 entry.pop("_width", None)
+                if "_fill" in entry:
+                    features.settle_boundary_fill(finished("the body it makes"), entry)
                 if "_emboss" in entry:
                     features.settle_emboss(finished("where the emboss landed"), entry)
                 if "_shell" in entry:
@@ -529,6 +531,7 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull
 _FEATURES["ScaleFeature"] = features.extract_scale
+_FEATURES["BoundaryFillFeature"] = features.extract_boundary_fill
 
 _FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=features.refuse_cut_paste_body)
 

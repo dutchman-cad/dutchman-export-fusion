@@ -425,6 +425,7 @@
             "emboss",
             "draft",
             "scale",
+            "boundary_fill",
             "loft",
             "rib",
             "web",
@@ -573,6 +574,9 @@
         },
         {
           "$ref": "#/$defs/scale"
+        },
+        {
+          "$ref": "#/$defs/boundary_fill"
         },
         {
           "$ref": "#/$defs/loft"
@@ -1908,6 +1912,27 @@
           "required": [
             "bodies",
             "origin"
+          ]
+        }
+      }
+    },
+    "boundary_fill": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "boundary_fill"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Tool bodies by name, axis planes with offsets in mm, and a point inside each cell.",
+          "required": [
+            "tools",
+            "planes",
+            "cells",
+            "remove_tools"
           ]
         }
       }

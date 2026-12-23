@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export boundary fills as editable steps when they make a new body from bodies and planes square to an axis.
 - Export embosses and debosses on one flat face. Fusion was asked for the faces the step made instead of the face it wraps onto, so they were skipped as wrapping across several faces. Text, offsets, and rotations stay stored shapes.
 - Export shells to both sides as editable steps, when the two thicknesses are equal. With different thicknesses they stay stored shapes.
 - Export split faces as editable steps, when the tool is a plane, a flat face, or a straight line that cuts right across. Other splitting tools stay stored shapes.
