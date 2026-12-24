@@ -2132,30 +2132,37 @@ def _fillet_ways(sets):
     """Other ways to write a fillet of plain radii, for a SolidCraft that refuses it as one step: the edges
     that go in before those that stick out, and one step for each set. `sets` are (radius in mm, edges).
     Gives [[(name suffix, edge sets of the step)]].
+    """
+    try:
+        rows = [(radius, [(units.point3_mm(edge.pointOnEdge), edge) for edge in edges]) for radius, edges in sets]
+    except (AttributeError, RuntimeError, TypeError):
+        return []
+    try:
+        return rounding_ways([(radius, [(point, _sticks_out(edge)) for point, edge in edges])
+                              for radius, edges in rows])
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError, Unsupported):
+        # Without knowing which way each edge goes, the sets can still be made one by one.
+        return rounding_ways([(radius, [(point, None) for point, _ in edges]) for radius, edges in rows])
+
+
+def rounding_ways(rows):
+    """The ways of _fillet_ways(), for sets of (radius in mm, [(point on an edge in mm, whether the edge
+    sticks out, or None when that isn't known)]).
 
     Rounds that meet can come out different when they are made one after another. The converter only takes
     a way whose finished body matches Fusion's.
     """
-    try:
-        rows = [(radius, [(units.point3_mm(edge.pointOnEdge), edge) for edge in edges])
-                for radius, edges in sets if edges]
-    except (AttributeError, RuntimeError, TypeError):
-        return []
+    rows = [(radius, edges) for radius, edges in rows if edges]
     points = [point for _, edges in rows for point, _ in edges]
     if len(points) < 2 or any(geometry.close(p, q) for p, q in itertools.combinations(points, 2)):
         return []
 
     def chosen(wanted):
-        kept = [(radius, [{"point": point} for point, edge in edges if wanted(edge)]) for radius, edges in rows]
+        kept = [(radius, [{"point": point} for point, out in edges if out is wanted]) for radius, edges in rows]
         return [{"radius_mm": radius, "edges": edges} for radius, edges in kept if edges]
     ways = []
-    try:
-        out = [(edge, _sticks_out(edge)) for _, edges in rows for _, edge in edges]
-        if {way for _, way in out} == {True, False}:
-            ways.append([(suffix, chosen(lambda edge, side=side: any(edge is own and way is side for own, way in out)))
-                         for suffix, side in (("concave", False), ("convex", True))])
-    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError, Unsupported):
-        pass  # without knowing which way each edge goes, the sets can still be made one by one
+    if {out for _, edges in rows for _, out in edges} == {True, False}:
+        ways.append([("concave", chosen(False)), ("convex", chosen(True))])
     if len(rows) > 1:
         apart = [(f"s{n}", [{"radius_mm": radius, "edges": [{"point": point} for point, _ in edges]}])
                  for n, (radius, edges) in enumerate(rows, 1)]
@@ -4840,6 +4847,17 @@ def _edges_meet(ends, count):
                for own in ends for point in own)
 
 
+def _past_corners(start, end, corners, distance):
+    """The middle (cm) of what the cuts of `corners` leave of a straight edge, or None when nothing is left.
+    Each cut takes twice the chamfer's `distance` from its end of the edge."""
+    cut = [2 * distance if any(geometry.close(at, corner) for corner in corners) else 0.0 for at in (start, end)]
+    length = math.dist(start, end)
+    if length <= sum(cut) + 1e-6:
+        return None
+    share = (cut[0] + length - cut[1]) / 2 / length
+    return [a + share * (b - a) for a, b in zip(start, end)]
+
+
 def _flat_corners(edges, distance, ctx):
     """How to cut the flats of a default corner in SolidCraft, for the edges of one equal-distance set:
     the corners (mm), a point on each edge (mm) that is still there once the corners are cut off, and the
@@ -4884,19 +4902,25 @@ def _flat_corners(edges, distance, ctx):
                 corners.append(at)
         points = []
         for edge, _, (start, end) in rows:
-            cut = [2 * distance if any(geometry.close(at, corner) for corner in corners) else 0.0
-                   for at in (start, end)]
-            if not any(cut):
+            if not any(geometry.close(at, corner) for at in (start, end) for corner in corners):
                 points.append(units.point3_mm(edge.pointOnEdge))
                 continue
-            length = math.dist(start, end)
-            if length <= sum(cut) + 1e-6:
+            middle = _past_corners(start, end, corners, distance)
+            if middle is None:
                 return None
-            share = (cut[0] + length - cut[1]) / 2 / length
-            points.append([units.cm_to_mm(a + share * (b - a)) for a, b in zip(start, end)])
+            points.append([units.cm_to_mm(v) for v in middle])
     except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
         return None
     return ([[units.cm_to_mm(v) for v in at] for at in corners], points, names.pop()) if corners else None
+
+
+def cut_corners(row, corners, points, body):
+    """Make a chamfer's `row` cut the flats of `corners` first. All points are in mm, and `points` are on
+    what is left of its edges. The chamfer without the flats stays as a second way to write the row."""
+    plain = {key: value for key, value in row.items() if key != "_more_steps"}
+    plain["body"] = body
+    row.update(flat_corners=corners, edges=points, body=body, other_ways=[
+        {"steps": [plain], "if_shape_differs": True, "note": flat_corner_note(row["name"])}])
 
 
 def _cut_flat_corners(entry, feature, sets, ctx):
@@ -4924,12 +4948,8 @@ def _cut_flat_corners(entry, feature, sets, ctx):
     if not any(found):
         return False
     for row, cut in zip(rows, found):
-        if cut is None:
-            continue
-        row["flat_corners"], points, row["body"] = cut
-        plain = {key: value for key, value in row.items() if key not in ("_more_steps", "flat_corners")}
-        row["edges"] = points
-        row["other_ways"] = [{"steps": [plain], "if_shape_differs": True, "note": flat_corner_note(row["name"])}]
+        if cut is not None:
+            cut_corners(row, *cut)
     return True
 
 

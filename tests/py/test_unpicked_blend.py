@@ -403,6 +403,17 @@ def test_two_radii_of_one_fillet_stay_one_step():
                  prism(*cut(BOX, {2: (.2, .2), 3: (.3, .3)}, rounded=True)))
     assert [(each['radius_mm'], each['edges']) for each in row['edge_sets']] == [
         (pytest.approx(2), [{'point': [20, 30, 10]}]), (pytest.approx(3), [{'point': [20, 0, 10]}])]
+    # Both edges stick out, so the one other way is a step for each radius.
+    way, = row['other_ways']
+    assert [step['name'] for step in way['steps']] == ['Step1_s1', 'Step1_s2']
+
+
+def test_a_fillet_of_edges_that_go_in_and_stick_out_has_another_way():
+    row, = steps(fillet(radius(.2)), prism(STEP), prism(*cut(STEP, {2: (.2, .2), 3: (.2, .2)}, rounded=True)))
+    assert len(row['edge_sets'][0]['edges']) == 2
+    way, = row['other_ways']
+    assert [(step['name'], step['edge_sets'][0]['edges']) for step in way['steps']] == [
+        ('Step1_concave', [{'point': [20, 20, 10]}]), ('Step1_convex', [{'point': [20, 30, 10]}])]
 
 
 def test_a_fillet_of_an_edge_that_goes_in():
@@ -423,10 +434,31 @@ def test_the_corner_where_three_rounds_meet():
     assert sorted(each['point'] for each in own['edges']) == [[20, 30, 10], [40, 15, 10], [40, 30, 5]]
 
 
-def test_the_flat_where_three_chamfers_meet_has_a_note():
+MITERED = [[20, 30, 10], [40, 15, 10], [40, 30, 5]]
+
+
+def test_the_flat_where_three_chamfers_meet_is_cut_off_first():
+    # The flat x + y + z = 2d of a corner at (40, 30, 10) mm, for a distance of 2 mm.
     model = run(chamfer(equal(.2)), corner(), corner(.2, chamfered=True))
     row, = model['timeline'][2:]
-    assert (row['kind'], sorted(row['edges'])) == ('chamfer', [[20, 30, 10], [40, 15, 10], [40, 30, 5]])
+    assert (row['kind'], row['body'], row['distance_mm']) == ('chamfer', 'Body1', pytest.approx(2))
+    assert row['flat_corners'] == [pytest.approx([40, 30, 10])]
+    assert sorted(row['edges']) == [pytest.approx([18, 30, 10]), pytest.approx([40, 13, 10]), pytest.approx([40, 30, 3])]
+    way, = row['other_ways']
+    assert way['if_shape_differs'] is True and 'chamfered edges meet' in way['note']
+    assert sorted(way['steps'][0]['edges']) == MITERED
+    assert not any('chamfered edges meet' in text for text in model['warnings'])
+
+
+def test_a_flat_that_stands_somewhere_else_has_a_note():
+    after = corner(.2, chamfered=True)
+    flat = next(face for face in after.faces if face.tempId == 9)
+    for at in (flat.pointOnFace, flat.geometry.origin):
+        at.x -= .02
+    model = run(chamfer(equal(.2)), corner(), after)
+    row, = model['timeline'][2:]
+    assert (row['kind'], sorted(row['edges'])) == ('chamfer', MITERED)
+    assert 'flat_corners' not in row and 'other_ways' not in row
     assert sum('chamfered edges meet' in text for text in model['warnings']) == 1
 
 

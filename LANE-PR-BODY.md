@@ -12,6 +12,9 @@
   steps, the edges that go in before those that stick out, and then as one step for each edge set. A way is
   kept only when the finished bodies match Fusion's volume, area, and box. The report names the new steps.
 
+The corner cut and the second ways for fillets also work when Fusion doesn't give the picked edges and they're
+worked out from the shape. The flat then has to stand in the finished shape where the cut puts it.
+
 ## How it works
 
 A row in `model.json` can have `other_ways`. The converter tries them before the versions of the whole part
