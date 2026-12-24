@@ -536,6 +536,7 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
     };
     match command["command"].as_str().unwrap_or("") {
         "solid.split_body" => Makes::Copies(Some(1)),
+        "solid.move" if sources > 0 && is_true("copy") => Makes::Copies(Some(sources)),
         "solid.mirror" if sources > 0 && !is_true("combine") => Makes::Copies(Some(sources)),
         "solid.pattern.rectangular" | "solid.pattern.circular"
             if sources > 0 && !is_true("join") =>
@@ -699,6 +700,33 @@ impl BodyNames {
             .extend(str_of(params, "name").map(str::to_string));
         Ok(())
     }
+}
+
+/// A move that copies leaves its bodies where they are and makes one more of each. Its copies need
+/// a name each, in the order of `bodies`.
+fn copy_names(
+    item: &Value,
+    name: &str,
+    count: usize,
+    params: &mut Map<String, Value>,
+) -> Result<(), String> {
+    match item.get("copy") {
+        None | Some(Value::Bool(false)) => return Ok(()),
+        Some(Value::Bool(true)) => {}
+        Some(_) => return Err(format!("{name}: copy must be true or false")),
+    }
+    let names = arr_of(item, "body_names");
+    let stated = names
+        .iter()
+        .all(|name| name.as_str().map_or(false, |name| !name.is_empty()));
+    if names.len() != count || !stated {
+        return Err(format!(
+            "{name}: a move that copies has to name each of its {count} copies"
+        ));
+    }
+    params.insert("copy".into(), json!(true));
+    params.insert("body_names".into(), json!(names));
+    Ok(())
 }
 
 fn cmd(id: &str, params: Value) -> Value {
@@ -2467,11 +2495,13 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
         }
     }
     for command in commands {
+        // The name of a skipped copy is empty, and stays empty.
         let listed = command["params"]["body_names"].as_array();
         for name in ["name", "body_name"]
             .iter()
             .filter_map(|key| command["params"][*key].as_str())
             .chain(listed.into_iter().flatten().filter_map(Value::as_str))
+            .filter(|name| !name.is_empty())
         {
             let qualified = parameters
                 .get(name)
@@ -3993,17 +4023,22 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         }
                     }
                     for source in arr_of(item, "source_faces") {
-                        let point = need_val(source, "point", "thicken source face")?;
-                        if point.as_array().map_or(true, |p| {
-                            p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
-                        }) {
+                        // The copy is one sheet of all these faces.
+                        let mut points = vec![need_val(source, "point", "thicken source face")?];
+                        points.extend(arr_of(source, "other_points"));
+                        if !points.iter().all(|point| is_triple(point)) {
                             return Err(format!("thicken {name}: source face point required"));
+                        }
+                        // Thickened to one side from here, it covers both sides of the faces.
+                        let distance = source.get("distance_mm").cloned().unwrap_or(json!(0));
+                        if !distance.is_number() {
+                            return Err(format!("thicken {name}: source face distance required"));
                         }
                         commands.push(cmd(
                             "surface.offset",
                             json!({
                                 "body": need_str(source, "body", "thicken source face")?,
-                                "faces": [point], "distance": 0, "chain": false,
+                                "faces": points, "distance": distance, "chain": false,
                                 "body_name": need_str(source, "body_name", "thicken source face")?
                             }),
                         ));
@@ -4414,6 +4449,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if kind == "move" {
                         params.insert("matrix".into(), need_val(item, "matrix", name)?.clone());
                         params.insert("name".into(), json!(name));
+                        copy_names(item, name, bodies.len(), &mut params)?;
                     }
                     commands.push(cmd(
                         if kind == "move" {

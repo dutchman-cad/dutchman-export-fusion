@@ -4,7 +4,7 @@ import os
 import re
 
 from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
-from . import places, region, unread
+from . import placed_copies, places, region, thickening, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -134,7 +134,7 @@ def _unsupported(tid, name, suppressed, fusion_type):
 # These hold their own evaluated result, or are refused or skipped whatever the timeline shows, so
 # they read the same at the end of the timeline. Every other type reads faces, edges, points,
 # profiles, or bodies, which later features can change or consume.
-_READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence", "CutPasteBody",
+_READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence",
                       *features.SHEET_METAL_REFUSALS}
 
 # These take sketch profiles, of which the feature names only those that still exist.
@@ -405,6 +405,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                     face_moves.inner_points(entry, features.items(state[0].bRepBodies))
+                if "_cut_paste" in entry:
+                    state = entry.pop("_cut_paste")
+                    entry = placed_copies.settle_cut(finished("where the body went"), entry, state, ctx)
+                    changed = placed_copies.taken(entry)
+                    if not _roll(tl, tobj, True, marker):
+                        raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                   "this feature")
+                    rolled_after, entity = False, native(tobj.entity)
                 if "_lost_profile" in entry:
                     changed = unread.settle_extrude(finished("the faces it left"), entry, lost)
                     if changed is unread.NOTHING:
@@ -463,11 +471,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                                [] if suppressed or rolled_after
                                                else features.part_bodies(entity, ctx))
                 starts.check_bodies(entry, start, timeline)
-                if entry["kind"] in surfaces.ON_BODIES or "_split" in entry:
+                if entry["kind"] in surfaces.ON_BODIES or "_split" in entry or "_copied" in entry:
                     starts.check_named(entry, start, timeline)
+                if ftype == "CutPasteBody":
+                    for step in [entry, *entry.get("_more_steps", [])]:
+                        starts.check_named(step, start, timeline)
                 if start is not None:
                     timeline.append(start)
-                if ("body_name" in entry and not suppressed and operand is None
+                if ("body_name" in entry and not suppressed and operand is None and ftype != "CutPasteBody"
                         and entry.get("operation") not in ("join", "cut", "intersect")):
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
@@ -525,6 +536,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.check_moved_faces(finished("where it moved the faces"), moved)
                 if "_lost_move" in entry:
                     unread.settle_move(finished("where it moved the bodies"), entry, entry.pop("_lost_move"))
+                if "_copied" in entry:
+                    finished("the copies it made")
+                    placed_copies.settle_copy(entry, entry.pop("_copied"), ctx)
+                if "_thicken" in entry:
+                    thickening.settle(finished("the body it makes"), entry, entry.pop("_thicken"))
                 if "_surface" in entry:
                     surfaces.settle(finished("the surface it leaves"), entry)
                 if "_fill" in entry:
@@ -861,7 +877,7 @@ _FEATURES["BoundaryFillFeature"] = features.extract_boundary_fill
 _FEATURES.update(PatchFeature=surfaces.extract_patch, StitchFeature=surfaces.extract_stitch,
                  TrimFeature=surfaces.extract_trim, ExtendFeature=surfaces.extract_extend)
 
-_FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=features.refuse_cut_paste_body)
+_FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=placed_copies.read_cut)
 
 _FEATURES["DeleteFaceFeature"] = features.extract_delete_faces
 

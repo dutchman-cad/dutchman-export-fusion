@@ -23,6 +23,7 @@ SKIP = object()
 _SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
 _SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it changes
 _SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
+_SHARED_LOSSES = {"CutPasteBody"}       # worked out from each part's own bodies too
 _SHARED_CUTS = {"ExtrudeFeature", "RevolveFeature", "SweepFeature", "HoleFeature"}
 
 # Rows that neither use nor make a solid.
@@ -41,6 +42,11 @@ _PICKS = {
     "circular_pattern": ("inputEntities",), "move": ("inputEntities",),
     "remove": ("bodies", "entity"), "split": ("splitBodies", "splitBody", "bodies"), "hole": ("participantBodies",),
 }
+
+
+def _only_uses(entry):
+    """Whether the row uses bodies and makes none. A move that copies makes one of each."""
+    return entry["kind"] in _ONLY_USE and not entry.get("copy")
 
 
 def _operation(entry):
@@ -135,7 +141,7 @@ def used_bodies(feature, entry):
 
 def _needs_body(entry):
     """Whether a step can't do anything without a body, told from its row alone."""
-    if _makes_only(entry) or entry["kind"] in _ONLY_USE:
+    if _makes_only(entry) or _only_uses(entry):
         return False
     return (_operation(entry) in ("cut", "intersect") or entry["kind"] in _PICKS
             or entry["kind"] in ("combine", "sheet_flange", *ON_BODIES))
@@ -305,7 +311,7 @@ class StartShapes:
             if ftype in _SHARED_FACES and not alone:
                 raise features.Unsupported(f"{lead}; one face offset that changes bodies of several "
                                            "components can't be split between their parts")
-            if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_CUTS:
+            if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_LOSSES | _SHARED_CUTS:
                 raise features.Unsupported(f"{lead}, and this kind of step can't be split")
             if ftype in _SHARED_CUTS and self.key in share.strayed and not moved:
                 raise features.Unsupported(f"{lead}, and this component or the one it stands in was "
@@ -554,7 +560,7 @@ class StartShapes:
         kind = entry["kind"]
         if self.component is None or kind in _NO_BODY or entry.get("suppressed"):
             return None
-        makers = [row for row in self.rows if row.entry["kind"] not in _ONLY_USE]
+        makers = [row for row in self.rows if not _only_uses(row.entry)]
         row = SimpleNamespace(tobj=tobj, entity=entity, entry=entry, names=None)
         if self.read_only:
             if not makers and _needs_body(entry):
@@ -582,7 +588,7 @@ class StartShapes:
         if elsewhere:
             used = [body for body in used if not any(body is other for other in elsewhere)]
             names = ", ".join(sorted({_name(body) for body in elsewhere}))
-            if not used and kind in _ONLY_USE:
+            if not used and _only_uses(entry):
                 return SKIP
             home = self.given.get(id(tobj))
             if not used and home is not None and all(component_key(body.parentComponent) == home for body in elsewhere):
