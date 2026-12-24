@@ -6287,10 +6287,7 @@ mod body_name_tests {
                 .find(|command| command["command"] == "solid.combine")
                 .expect("combine");
             assert_eq!(combine["params"]["target"], format!("Block{end}"));
-            assert_eq!(
-                combine["params"]["tools"],
-                json!([format!("Arm Block tool{end}")])
-            );
+            assert_eq!(combine["params"]["tools"], json!([format!("Arm Block tool{end}")]));
         }
     }
 

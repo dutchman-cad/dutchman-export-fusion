@@ -1496,13 +1496,16 @@ def test_a_combine_that_uses_up_a_tool_removes_it_from_its_own_part(owner):
 
 def test_a_component_whose_only_body_is_used_up_is_named_without_a_warning():
     design = combined(('Combine1', combine(PLATE, ARM, keep=False), 'Arm', {PLATE: 3.5, ARM: None}))
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch']
+    said = [note for note in arm['warnings'] if 'Combine1' in note]
+    assert said and all(note.startswith('Info: ') for note in said)
     model = extract_preserving_design(fakes.fake_app(), design)
-    said = [note for note in model['warnings'] if 'Arm/Combine1' in note]
-    assert said and all(note.startswith('Info: ') and 'into Body1 of component Plate' in note for note in said)
+    assert not any('Combine1' in note for note in model['warnings'])
 
 
 def test_the_tool_is_stored_as_it_is_just_before_the_step_for_each_combine():
-    grown = lambda body: offset(body('Arm'))
+    grown = lambda body: offset(lambda: body('Arm'))
     design = combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5}), ('Offset1', grown, 'Arm', {ARM: 5}),
                       ('Combine2', combine(PLATE, ARM), 'Plate', {PLATE: 3.2}), ('Offset2', grown, 'Arm', {ARM: 6}))
     part = exported(design)
@@ -1617,7 +1620,7 @@ def test_a_combine_with_a_component_moved_without_a_captured_position_is_refused
 
 def test_a_tool_takes_the_place_it_has_at_the_step():
     design = stand(combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5}),
-                            ('Offset1', lambda body: offset(body('Plate')), 'Plate', {PLATE: 3.6})),
+                            ('Offset1', lambda body: offset(lambda: body('Plate')), 'Plate', {PLATE: 3.6})),
                    Arm=moved_after(5, TURNED, AT_END))
     part = guarded(design)
     assert kinds(part)[2:5] == ['base_step', 'move', 'combine'], part['warnings']
@@ -1639,3 +1642,15 @@ def test_a_combine_across_components_in_a_linked_design_is_refused(case):
     with pytest.raises(features.Unsupported, match="linked design's timeline is never rolled"
                        if case == 'the step' else 'linked from another design'):
         combine_across.divide(starts, feature, entry, None, Context(), set())
+
+
+def test_a_combine_on_a_body_that_later_moved_into_a_component_goes_with_it():
+    top = ('Root', 'Body1')
+    design = combined(('Combine1', combine(top, ARM), 'Arm', {top: 3.5}),
+                      ('Plate:1', lambda body: obj('Occurrence'), None, {top: None, PLATE: 3.5}),
+                      ('Offset1', lambda body: offset(lambda: body('Arm')), 'Arm', {ARM: 5}),
+                      bodies=(('Root', 'Body1', 4), ('Arm', 'Body1', 3)))
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', 'base_step', 'combine'], part['warnings']
+    assert volumes(part['timeline'][2]) == [(COPY, '3')]
+    assert kinds(exported(design, 'Arm')) == ['sketch', 'extrude', 'offset_faces']

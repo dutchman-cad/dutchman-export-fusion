@@ -148,10 +148,10 @@ def _free_name(wanted, taken):
     return name
 
 
-def _lent(starts, bodies, target, share, entry, ctx):
+def _lent(starts, bodies, target, share, entry):
     """This part's share of a step that changes a body of another component: the rows and the names
     of its bodies that the step uses up, or None when it uses up none."""
-    names = [str(body.name) for body in bodies]
+    names = list(dict.fromkeys(str(body.name) for body in bodies))
     where = _owner(target)
     goes = set() if share is None else share.changed.get(component_key(where), set())
     lead = f"it changes {target.name} of component {_title(where)}"
@@ -166,7 +166,6 @@ def _lent(starts, bodies, target, share, entry, ctx):
     left = sorted(set(names) - share.changed.get(starts.key, set()))
     if left:
         _refuse(f"{lead} and uses up its tools, but Fusion still shows {', '.join(left)} after it")
-    share.combined_into = str(target.name), _title(where)  # for a component that is left without a body
     starts.notes.append(f"Info: {entry['name']}: it combines {', '.join(names)} into a body of another component: "
                         f"{target.name}; the step is exported with that part, and here it only removes the tool")
     return {"id": entry["id"], "name": entry["name"], "kind": "remove", "suppressed": False,
@@ -192,10 +191,11 @@ def divide(starts, feature, entry, share, ctx, known):
     paths = [path_of(raw) for raw in raws]
     own = [body for body, other in zip(bodies, foreign) if not other]
     own_names = [str(body.name) for body in own]
-    if len(set(own_names)) != len(own_names):
+    # A part that only lends a tool can lend it through several of its occurrences.
+    if not foreign[0] and len(set(own_names)) != len(own_names):
         _refuse("Combine: two of its bodies have the same name")
     placed = {path for path, other in zip(paths, foreign) if not other and path is not None}
-    if len(placed) > 1:
+    if not foreign[0] and len(placed) > 1:
         _refuse("it combines bodies that it reaches through different occurrences of one component")
     if not any(foreign):
         return [], entry, None
@@ -211,7 +211,7 @@ def divide(starts, feature, entry, share, ctx, known):
     ctx.split_steps[entry["name"]] = _NOT_REPEATED
     target, name, tid = bodies[0], entry["name"], entry["id"]
     if foreign[0]:
-        lent = _lent(starts, own, target, share, entry, ctx)
+        lent = _lent(starts, own, target, share, entry)
         return None if lent is None else ([], *lent)
 
     # Everything Fusion has to say is read before the first file is written, as that can make its
