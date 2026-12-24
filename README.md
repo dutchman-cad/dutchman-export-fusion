@@ -52,20 +52,19 @@ Fusion sheet metal exports through SolidCraft's `sheet.flange`:
   K-factor of the active sheet metal rule and the side (side one or side two) of the profile.
 - An **edge flange** on one or more full edges becomes an edge flange with its height, the
   height datum (inner faces, outer faces, tangent to bend), angle, bend radius (the rule's, or
-  the feature's override), flip, and the bend position Inside, Start Edge, or Outside.
-- A **two-offsets width** becomes the edge flange's start and end setbacks, measured from the
-  bend Fusion built. Unequal offsets need the edge to be on the outline of a base flange. See
-  [the two-offsets mapping](docs/fusion-two-offsets-flange.md).
+  the feature's override), flip, and any of Fusion's bend positions
+  ([how](docs/fusion-bend-positions.md)).
+- A **symmetric, two-sided, or two-offsets width** becomes the edge flange's start and end setbacks,
+  measured from the bend Fusion built. Unequal setbacks need the edge to be on the outline of a base
+  flange. See [how a width is read](docs/fusion-two-offsets-flange.md).
 
-These stop with a named reason instead of an approximate shape: a centered base flange, the
-bend positions other than Inside, Start Edge, and Outside
-([why](docs/fusion-bend-positions.md)), a height up to an object, symmetric/two-sided
-widths (not supported yet), a corner relief other than the rule's trim-to-bend at placement No,
+These stop with a named reason instead of an approximate shape: a centered base flange,
+a height up to an object, a width narrower than the edge where flange edges meet, a corner relief other than the rule's trim-to-bend at placement No,
 or its square or round relief at Intersection
 where flange edges meet (other sizes and placements, tear, and weld reliefs are not supported
 yet; [why](docs/fusion-corner-reliefs.md)),
 corner overrides, a bend relief other than Tear where the sheet
-runs on past the bend (other than a two-offsets width's Straight relief from the base rule),
+runs on past the bend (other than a Straight relief beside a width narrower than the edge),
 contour flanges, hems ([why](docs/fusion-hem.md)), bends, unfold, refold, flat
 pattern, and rule edits.
 

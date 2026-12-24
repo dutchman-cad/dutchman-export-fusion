@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Check where each SolidCraft sheet.flange position puts the bend, on a 40 x 30 x 2 mm sheet.
+"""Check where each SolidCraft sheet.flange position puts the bend, on a 40 x 30 mm sheet.
 
 For each position, bend angle, flip and picked face it flanges the front edge of the sheet,
 then compares the volume and bounding box with the closed-form values. It measures only
 SolidCraft: it shows what a Fusion bend position would have to build to map onto each one.
 
-It passes on SolidCraft 0.61.0 and 0.62.0 (bounding box within 1e-6 mm, volume within 1e-6
-relative).
+The five positions pass on SolidCraft 0.61.0 and 0.62.0 (bounding box within 1e-6 mm, volume
+within 1e-6 relative). Fusion's Tangent to Side and Legacy, each a position and an offset, are
+checked on a 1 mm sheet as well; they haven't been run yet.
 
     python3 scripts/measure-flange-positions.py --cli path/to/solidcraft-cli
 """
@@ -17,7 +18,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-LENGTH, WIDTH, THICKNESS, RADIUS, HEIGHT = 40, 30, 2, 2, 12
+LENGTH, WIDTH, RADIUS, HEIGHT = 40, 30, 2, 12
+THICKNESS = 2
 OUTER = RADIUS + THICKNESS
 # How far inside the picked edge each position starts the bend, for a bend angle in radians.
 INSET = {
@@ -26,6 +28,14 @@ INSET = {
     'middle': lambda a: OUTER * math.tan(a / 2) / 2,
     'material_outside': lambda a: RADIUS * math.tan(a / 2),
     'tangent': lambda a: OUTER * math.sin(min(a, math.pi / 2)),
+    # Fusion's own, as the add-in writes them (docs/fusion-bend-positions.md).
+    'Tangent to Side': lambda a: OUTER,
+    'Legacy': lambda a: RADIUS * math.tan(a / 2) + THICKNESS / math.sin(a),
+}
+# The position and the offset that the add-in writes for Fusion's own.
+WRITTEN = {
+    'Tangent to Side': ('tangent', lambda a: -OUTER * (1 - math.sin(min(a, math.pi / 2)))),
+    'Legacy': ('material_outside', lambda a: -THICKNESS / math.sin(a)),
 }
 
 
@@ -54,12 +64,15 @@ def expected(position, angle, down):
 
 
 def main():
+    global THICKNESS, OUTER
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', type=Path, required=True)
     cli = parser.parse_args().cli.resolve()
     out = Path(tempfile.mkdtemp(prefix='flange-positions-'))
     cases, failed, worst_volume, worst_box = 0, 0, 0.0, 0.0
-    for position in INSET:
+    for thickness, position in [(2, name) for name in INSET] + [(1, name) for name in WRITTEN]:
+        THICKNESS, OUTER = thickness, RADIUS + thickness
+        name, offset = WRITTEN.get(position, (position, lambda a: 0.0))
         for angle in (60, 90, 120):
             for flip in (False, True):
                 for pick in (0, THICKNESS):
@@ -72,14 +85,15 @@ def main():
                         dict(command='sheet.flange', params=dict(type='base', sketch='S', rule='R')),
                         dict(command='sheet.flange', params=dict(
                             type='edge', edges=[[LENGTH / 2, 0, pick]], height=HEIGHT, angle=angle,
-                            radius=RADIUS, position=position, flip=flip, bend_relief_shape='tear')),
+                            radius=RADIUS, position=name, offset=offset(math.radians(angle)), flip=flip,
+                            bend_relief_shape='tear')),
                         dict(command='inspect.measure', params={})]
                     script, results = out / 's.json', out / 'r.json'
                     script.write_text(json.dumps(dict(commands=commands)))
                     results.unlink(missing_ok=True)
                     run = subprocess.run([str(cli), 'run', str(script), '--results', '--json-out', str(results)],
                                          capture_output=True, text=True)
-                    label = f'{position} {angle} flip={flip} face={pick}'
+                    label = f'{position} T={thickness} {angle} flip={flip} face={pick}'
                     cases += 1
                     if run.returncode:
                         failed += 1

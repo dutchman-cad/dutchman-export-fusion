@@ -71,7 +71,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | Extend (`ExtendFeature`) | A natural extension of straight edges of flat faces, or of the round end of a cylinder. | Tangent or perpendicular extension, or two edges that meet. | |
 | Base feature, imported body (`BaseFeature`) | Never: it has no steps. Its bodies come over as they are, and later steps stay editable. A base feature of loose curves comes over as sketch curves. | Always. | |
 | Construction plane (`ConstructionPlane`) | Sketches on it keep their place. SolidCraft gets no plane object. | | |
-| Flange (`FlangeFeature`) | A base flange with its thickness to one side. An edge flange on straight full edges, or with two offsets, with a distance for its height. [More](fusion-two-offsets-flange.md). | The thickness is centered. The height goes to an object. The width is symmetric or two-sided. A [bend position](fusion-bend-positions.md), bend relief, or [corner relief](fusion-corner-reliefs.md) that isn't supported. | |
+| Flange (`FlangeFeature`) | A base flange with its thickness to one side. An edge flange on straight edges, with any width and [bend position](fusion-bend-positions.md), and with a distance for its height. [Every option](#flange-options). | The thickness is centered. The height goes to an object. A bend relief or [corner relief](fusion-corner-reliefs.md) that isn't supported. | |
 | Contour flange (`ContourFlangeFeature`) | Not yet. | Always. It isn't proven which side the sheet goes to. | |
 | Hem (`HemFeature`) | Not yet. | Always. It isn't proven how the size and position of a hem map. | |
 | Bend (`BendFeature`) | Never. SolidCraft has no such step. | Always. | |
@@ -90,6 +90,52 @@ shape up to there. An extrude with straight sides is recognized by its side face
 For a revolve, sweep, loft, or drafted or thin extrude, only Fusion's message says so, and it's
 understood only when Fusion is set to English. In another language, such a step comes over with the
 profiles that are left, so repair steps with a warning before you export.
+
+## Flange options
+
+What the add-in reads of a flange, and what it writes in SolidCraft. T is the thickness, R the inner
+bend radius, and a the bend angle. The rule is the sheet metal rule that is active just after the step.
+
+A base flange becomes `sheet.flange` with `type` `base`, and its rule becomes `sheet.manage_rules`:
+
+| Fusion's option | As the add-in reads it | SolidCraft | Exported? |
+| --- | --- | --- | --- |
+| Profiles | `definition.profiles` | `sketch`, `profiles` | Yes. |
+| Orientation | `definition.orientation` | `flip` | Side one and side two. Centered is refused. |
+| Body | the name of the one body in `bodies` | `body_name` | Yes. No body, several bodies, or a body without a name is refused. |
+| Thickness, bend radius, K-factor | the rule's `thickness`, `bendRadius`, `kFactor` | the rule's `thickness`, `bend_radius`, `k_factor` | Yes. An override of the radius on a base flange is refused. |
+| Miter gap | the rule's `gap` | the rule's `gap` | Yes. |
+| Straight relief | the rule's `reliefShape` 0, `reliefWidth`, `reliefDepth` | the rule's `bend_relief_shape` `rectangular`, `relief_width`, `relief_depth` | Yes. Refused without both sizes. |
+
+An edge flange becomes `sheet.flange` with `type` `edge`:
+
+| Fusion's option | As the add-in reads it | SolidCraft | Exported? |
+| --- | --- | --- | --- |
+| Edges | `edgeDefinitions`, `edge` | `edges` | Yes. |
+| Height | `extentType` 0, `distance` | `height` | Yes. A height up to an object is refused. |
+| Height datum | `heightDatumType`: 0 inner faces, 1 outer faces, 2 tangent to bend | `height_from`: `inner`, `outer`, `tangent` | Yes. |
+| Angle, flip | `angle`, `isFlipped` | `angle`, `flip` | Yes. |
+| Bend radius | the rule's, or `bendRadiusOverride` | `radius` | Yes. |
+| Bend position Inside | `bendPositionType` 2 | `position` `inside` | Yes. The bend starts (R + T) tan(a/2) inside the edge. |
+| Start Edge | 3 | `outside` | Yes. It starts at the edge. |
+| Outside | 1 | `material_outside` | Yes. It starts R tan(a/2) inside. |
+| Tangent to Side | 4 | `tangent`, and below 90 degrees an `offset` of -(R + T)(1 - sin(a)) | Yes, when the bend that Fusion made starts R + T inside the edge. |
+| Legacy | 0 | `material_outside` with an `offset` of -T / sin(a) | Yes, when the bend that Fusion made starts R tan(a/2) + T / sin(a) inside the edge. |
+| Width: full edge | `widthType` 0 | no setbacks | Yes. |
+| Width: symmetric, two-sided, two offsets | 1, 2, 3; measured on the bend that Fusion made | `start_setback`, `end_setback` | Yes. [Unequal setbacks](fusion-two-offsets-flange.md#which-end-is-the-start) only on the outline of a base flange. Refused where flange edges meet at a corner. |
+| Widths that differ between the edges | the same | one `sheet.flange` for each width | Yes. No two of the edges may meet at a corner. |
+| Bend relief Tear | `reliefShape` 1, or `bendReliefOverride` | `bend_relief_shape` `tear` | Yes. |
+| Straight, beside a partial width | 0, with the sizes of the rule or the override | `rectangular`; the sizes go on the rule of the sheet | Yes, with [these limits](fusion-two-offsets-flange.md#straight-relief-body-rule). |
+| Straight, on a full edge | 0 | nothing is cut at a free corner | Only where the sheet ends with the edge. |
+| Round | 2 | not proven | Only on a full edge where the sheet ends with the edge. |
+| Corner relief trim-to-bend | `twoBendReliefShape` 3, placement 0 | `corner_relief_shape` `notch` | Yes. Only with bend position Inside or Start Edge. |
+| Square and round corner relief | 1 and 0, placement 1 (Intersection) | `rectangular` and `round`, `corner_relief` | Yes. Only with bend position Inside and a height from the outer faces. The size of a square one is at least T + R. That of a round one is at least 2(T + R). |
+| Tear and weld corner relief, other placements | 2, 4, 5, 6 | nothing that matches | [Refused](fusion-corner-reliefs.md). |
+| Overrides of a corner relief | `twoBendCornerOverride`, `threeBendCornerOverride` | not proven | Refused. |
+| Corners without a miter | `isMiteredCorners` | not proven | Refused where flange edges meet. |
+
+A bend relief belongs to the whole flange in what the add-in reads. No separate one for each edge is
+known.
 
 ## Joints
 
