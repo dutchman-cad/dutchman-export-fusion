@@ -95,9 +95,7 @@ def line_hits(surface, point, way):
         height = geometry.dot([o - p for o, p in zip(units.vector3(surface.origin), point)], normal)
         slope = geometry.dot(way, normal)
         if abs(slope) < 1e-9:
-            if abs(height) <= NEAR:
-                raise Unsupported("the tool runs along a flat face")
-            return []
+            return []  # `crossings` finds where a tool meets a face that stands along `way`
         steps = [height / slope]
     elif kind in ("Cylinder", "Sphere"):
         out = [p - o for p, o in zip(point, units.vector3(surface.origin))]
@@ -107,8 +105,6 @@ def line_hits(surface, point, way):
             out, across = _square_to(out, axis), _square_to(across, axis)
         radius, a = float(surface.radius), geometry.dot(across, across)
         if a < 1e-12:
-            if abs(math.hypot(*out) - radius) <= NEAR:
-                raise Unsupported("the tool runs along a round face")
             return []
         b, c = geometry.dot(out, across), geometry.dot(out, out) - radius ** 2
         inside = b * b - a * c
@@ -118,6 +114,39 @@ def line_hits(surface, point, way):
     else:
         raise Unsupported(f"where the tool meets a {kind or 'face of unknown shape'} can't be worked out")
     return [[p + step * w for p, w in zip(point, way)] for step in steps]
+
+
+def crossings(surface, way, a, b):
+    """Where the straight piece from a to b meets a surface that stands along the unit vector `way`, so
+    that a cut along `way` meets it in straight lines. None for a surface that doesn't stand so."""
+    kind = type_name(surface)
+    if kind == "Plane":
+        normal = geometry.normalize(units.vector3(surface.normal))
+        if abs(geometry.dot(normal, way)) >= 1e-9:
+            return None
+        first, last = (geometry.dot([p - o for p, o in zip(point, units.vector3(surface.origin))], normal)
+                       for point in (a, b))
+        if abs(first) <= NEAR and abs(last) <= NEAR and math.dist(a, b) > 2 * NEAR:
+            raise Unsupported("its curves run along a flat face")
+        shares = [first / (first - last)] if first != last else []
+    elif kind == "Cylinder":
+        axis = geometry.normalize(units.vector3(surface.axis))
+        if abs(geometry.dot(axis, way)) < 1 - 1e-9:
+            return None
+        out = _square_to([p - o for p, o in zip(a, units.vector3(surface.origin))], axis)
+        across = _square_to([q - p for p, q in zip(a, b)], axis)
+        size = geometry.dot(across, across)
+        if size < 1e-18:
+            return []
+        middle, radius = geometry.dot(out, across), float(surface.radius)
+        if all(abs(math.hypot(*(o + t * v for o, v in zip(out, across))) - radius) <= NEAR / 10 for t in (0, .5, 1)):
+            raise Unsupported("its curves run along a round face")
+        inside = middle ** 2 - size * (geometry.dot(out, out) - radius ** 2)
+        shares = [] if inside < 0 else [(-middle + side * math.sqrt(inside)) / size for side in (-1, 1)]
+    else:
+        return None
+    room = NEAR / max(math.dist(a, b), NEAR)
+    return [[p + t * (q - p) for p, q in zip(a, b)] for t in shares if -room <= t <= 1 + room]
 
 
 def _square_to(vector, axis):
@@ -213,15 +242,31 @@ class Swept:
             if any(_clearance([*self._down(point), 0.0], drawn) > TOUCH for point in spots(chain, 9)):
                 raise Unsupported("an edge it makes isn't where its curves cut along the normal of their sketch")
         for run, count in reaching:
-            for u, v in spots(run, count):
-                start = [o + u * a + v * b for o, a, b in zip(self.origin, self.x, self.y)]
-                for face, outline in zip(faces, outlines):
-                    for hit in line_hits(face.geometry, start, self.normal):
-                        if _clearance(hit, outline) <= TOUCH:
-                            continue
-                        found = on_face(face, hit, outline)
-                        if found is None:
-                            raise Unsupported("Fusion doesn't let the pieces it makes be measured")
-                        if found:
-                            raise Unsupported("SolidCraft would also cut where Fusion didn't: its curves, or "
-                                              "their straight continuation, cross a piece")
+            chain = [self._up(point) for point in run]
+            starts = [self._up(point) for point in spots(run, count)]
+            for face, outline in zip(faces, outlines):
+                for hit in self._hits(face.geometry, chain, starts, outline):
+                    if _clearance(hit, outline) <= TOUCH:
+                        continue
+                    found = on_face(face, hit, outline)
+                    if found is None:
+                        raise Unsupported("Fusion doesn't let the pieces it makes be measured")
+                    if found:
+                        raise Unsupported("SolidCraft would also cut where Fusion didn't: its curves, or "
+                                          "their straight continuation, cross a piece")
+
+    def _up(self, point):
+        return [o + point[0] * a + point[1] * b for o, a, b in zip(self.origin, self.x, self.y)]
+
+    def _hits(self, surface, chain, starts, outline):
+        """Points where the swept run meets the whole surface of a face, as high as its outline."""
+        met = [crossings(surface, self.normal, a, b) for a, b in zip(chain, chain[1:])]
+        if None in met:
+            return [hit for start in starts for hit in line_hits(surface, start, self.normal)]
+        heights = [geometry.dot(point, self.normal) for edge in outline for point in edge]
+        low, high, hits = min(heights, default=0), max(heights, default=0), []
+        for start in (point for points in met for point in points):
+            level = geometry.dot(start, self.normal)
+            hits += [[s + (low + (high - low) * n / 34 - level) * w for s, w in zip(start, self.normal)]
+                     for n in range(1, 34)]
+        return hits
