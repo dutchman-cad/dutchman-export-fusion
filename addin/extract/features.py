@@ -22,6 +22,10 @@ class TargetGone(Unsupported):
     """Fusion doesn't give what an extrude ends at."""
 
 
+class BothWays(Unsupported):
+    """What an extrude ends at lies on both sides of its profile."""
+
+
 # A point has no outside, so only the finished extrude shows which way its offset went.
 POINT_OFFSET = "to-entity offset: a point doesn't say which way its offset goes"
 
@@ -189,7 +193,7 @@ def _target_hit(target, body, profile, start_offset, direction, offset=False):
                     _travel, point, face = min(reached, key=lambda hit: hit[0])
                     sides.append((point, face, way))
             if len(sides) > 1:
-                raise Unsupported("to-entity extrude: the target lies on both sides of the profile")
+                raise BothWays("to-entity extrude: the target lies on both sides of the profile")
             if sides:
                 if not (offset and _grazes(*sides[0][:2], n)):
                     return sides[0]
@@ -1502,6 +1506,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     draft_from = start_offset
     gone = None  # (side, the other side's distance, why) when only the finished extrude shows an end
     sides = heights = None
+    either = None  # the extents both ways when the object lies on both sides
     swapped = False  # whether the second side is the one that ends on a slanted or curved face
     ends_on_model = False
     bare = ()  # the ways in which nothing of a through-all cut's bodies lies
@@ -1534,6 +1539,11 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             except TargetGone as exc:
                 _check_end_readable(exc, suppressed, read_only)
                 extent, gone = {"type": "distance"}, (None, None, str(exc))
+            except BothWays:
+                if suppressed or read_only:
+                    raise
+                either = extrude_ends.either_way(defn, profiles[0], start_offset)
+                extent = either[1]
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
@@ -1625,6 +1635,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         **({"_last_faces": extrude_ends.last_faces(feature, profiles, start_offset)}
            if ends_on_model and not (suppressed or read_only) else {}),
         **({"_end_heights": heights} if heights else {}),
+        **({"_either_way": either} if either else {}),
         **({"_walls": walls} if walls else {}),
         **({"_object_end": proof} if proof else {}),
         "body_name": None,  # the timeline reader fills it in once the feature has made its body

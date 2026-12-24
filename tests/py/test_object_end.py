@@ -532,6 +532,21 @@ def test_an_offset_is_not_taken_where_the_face_runs_along_the_extrude(monkeypatc
         features._extrude_to_entity(definition, profile, 0)
 
 
+@pytest.mark.parametrize("way", [1, -1])
+def test_an_object_on_both_sides_is_taken_where_the_end_faces_are(monkeypatch, way):
+    # The profile stands in the middle of a tube, so its wall is 20 mm away both ways.
+    body, faces, profile, _calls = _ray_setup(monkeypatch, [2, -2])
+    either = extrude_ends.either_way(obj(ENTRY, entity=body), profile, 0.0)
+    end = obj("BRepFace", pointOnFace=pt(2, 2, 2 * way), body=NS(parentComponent=_component(HOME)),
+              vertices=[NS(geometry=pt(x, 0, 1.9 * way)) for x in (0, 4)])
+    feature, entry = NS(parentComponent=_component(HOME), endFaces=[end]), {}
+    extrude_ends.settle_way(feature, entry, either)
+    assert entry["extent"]["point_mm"] == [20, 20, 20 * way]
+    end.vertices[0].geometry.z = -1.9 * way
+    with pytest.raises(features.Unsupported, match="don't show which way"):
+        extrude_ends.settle_way(feature, entry, either)
+
+
 def _slope(lift=0.0, side=1):
     """A face on the plane z = 2 + lift + 0.75 y, in cm, with its solid below it (or above, for -1)."""
     normal = (0, -.6 * side, .8 * side)

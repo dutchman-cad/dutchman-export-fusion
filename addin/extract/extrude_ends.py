@@ -191,6 +191,29 @@ def end_heights(profile, start_offset, sides):
     return {"frame": _frame(profile), "ends": sorted((start_offset + sides[0], start_offset - sides[1]))}
 
 
+def either_way(definition, profile, start_offset):
+    """The extents of a one-sided extrude to an object on both sides of its profile, by the way it goes,
+    and what `settle_way` needs to choose between them."""
+    found = {way: _extrude_to_entity(definition, profile, start_offset, way) for way in (1, -1)}
+    return {**found, "frame": _frame(profile), "start": start_offset}
+
+
+def settle_way(feature, entry, either):
+    """Take the way that the end faces of the finished extrude lie on. Fusion doesn't state it."""
+    lead = "to-entity extrude: the target lies on both sides of the profile, and "
+    origin, normal = either["frame"]
+    try:
+        heights = [geometry.dot([a - b for a, b in zip(units.point3_mm(point), origin)], normal) - either["start"]
+                   for face in _step_faces(feature, "endFaces")
+                   for point in (face.pointOnFace, *(vertex.geometry for vertex in items(face.vertices)))]
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        raise Unsupported(lead + "the end faces of the extrude can't be read") from None
+    ways = [way for way in (1, -1) if heights and all(way * height > _LEVEL for height in heights)]
+    if len(ways) != 1:
+        raise Unsupported(lead + "the end faces don't show which way it goes")
+    entry["extent"] = either[ways[0]]
+
+
 def _step_faces(feature, *keys):
     """The faces of the finished step, which have to be on bodies of its own component."""
     from .object_end import _of_the_step

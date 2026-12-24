@@ -484,6 +484,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 frame, last = entry.pop("_ends_on_model", None), entry.pop("_last_faces", None)
                 if frame and not suppressed:
                     features.fill_through_all_end(finished("where its through-all side ends"), entry, frame, last)
+                either = entry.pop("_either_way", None)
+                if either:
+                    extrude_ends.settle_way(finished("which way it goes to its object"), entry, either)
                 heights = entry.pop("_end_heights", None)
                 if heights:
                     extrude_ends.check_heights(finished("where its two sides end"), heights)
