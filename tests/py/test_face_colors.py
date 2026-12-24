@@ -406,6 +406,16 @@ def test_a_body_that_is_lit_all_over_has_the_color_of_its_light():
     assert min(row["color"]) >= 250
 
 
+def test_a_lit_body_with_one_color_in_the_file_gets_one_color():
+    faces = [face(DISPLAY, at=at) for at in ((1, 1, 0), (1, 1, 1), (1, 0, .5), (1, 3, .5), (0, 1, .5))]
+    unproven = face(DISPLAY, at=(2, 1, .5), on=False)
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF]))
+    row, notes = alone(shaped(SIZE, ORANGE, *faces), writer, (ORANGE, BLUE, DISPLAY))
+    assert min(row["color"]) >= 250 and "face_colors" not in row and notes == []
+    # A face without a sure point costs no note: the file has one color for all of them.
+    assert alone(shaped(SIZE, ORANGE, *faces, unproven), writer, (ORANGE, BLUE, DISPLAY))[1] == []
+
+
 def test_a_face_at_the_border_of_two_colors_is_named():
     faces = [face(ORANGE, at=(1, 0, 1)), face(ORANGE, at=(1, 1, 0))]
     writer = Writer(mesh(corners(SIZE), [BLACK_3MF, WHITE_3MF], {2: 1, 3: 1}))
