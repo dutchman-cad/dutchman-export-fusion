@@ -5438,6 +5438,11 @@ def named_bodies(timeline):
             names.discard(entry["body"])
         elif kind == "surface_stitch":
             names -= set(entry["bodies"])
+        elif kind == "boundary_fill":
+            fill = entry["parameters"]
+            names -= set(fill["tools"] if fill["remove_tools"] else ())
+            if fill.get("operation") == "join":
+                names -= set(fill["participants"][1:])  # they become part of the first one
         elif kind == "rename_body":
             names.discard(entry["body"])
         names |= {body["name"] for key in ("step_bodies", "result_bodies") for body in entry.get(key, [])}
@@ -6609,87 +6614,6 @@ def settle_scale(feature, entry):
         expected = volume * factors[0] * factors[1] * factors[2]
         if abs(new_volume - expected) > 1e-4 * abs(expected):
             raise Unsupported(f'ScaleFeature {name}: the volume of {body_name} does not follow its factors')
-
-
-def extract_boundary_fill(feature, tid, name, suppressed, ctx):
-    """A new body from the selected cells between bodies and planes. settle_boundary_fill proves it
-    from the volume and box of those cells."""
-    if suppressed:
-        raise Unsupported(f'BoundaryFillFeature {name}: a suppressed fill has no result to check')
-    if int(_required(feature, 'operation')) != 3:
-        raise Unsupported(f'BoundaryFillFeature {name}: only a fill that makes a new body is supported')
-    bodies, planes = [], []
-    for picked in _raw(_required(feature, 'tools')):
-        tool = native(picked)
-        if type_name(tool) == 'BRepBody':
-            if str(tool.name) not in ctx.named_bodies:
-                raise Unsupported(f'BoundaryFillFeature {name}: no exported step names its tool body {tool.name}')
-            bodies.append(str(tool.name))
-            continue
-        plane = getattr(tool, 'geometry', None)
-        if type_name(plane) == 'Plane':
-            plane = _plane_there(_reference(picked, feature, ctx, f'BoundaryFillFeature {name}: a tool plane'),
-                                 plane)
-        normal = geometry.normalize(units.vector3(plane.normal)) if type_name(plane) == 'Plane' else [0, 0, 0]
-        axis = next((i for i in range(3) if abs(normal[i]) > 1 - 1e-9), None)
-        if axis is None:
-            raise Unsupported(f'BoundaryFillFeature {name}: a tool is neither a body nor a plane square to an axis')
-        planes.append(dict(base=('YZ', 'XZ', 'XY')[axis], offset_mm=units.point3_mm(plane.origin)[axis]))
-    if not bodies:
-        raise Unsupported(f'BoundaryFillFeature {name}: SolidCraft needs a body among the tools')
-    tries, volume, boxes = [], 0.0, []
-    for cell in items(_required(feature, 'bRepCells')):
-        if not cell.isSelected:
-            continue
-        solid = cell.cellBody
-        box = _box(solid, f'BoundaryFillFeature {name}')
-        # A cell is a temporary body. Fusion answers wrongly whether a point is inside one, and can
-        # end when asked again, so its points are checked on the body that the step makes.
-        tries.append([units.vector3(solid.physicalProperties.centerOfMass),
-                      [(low + high) / 2 for low, high in zip(*box)]])
-        volume += float(solid.volume)
-        boxes.append(box)
-    if not tries:
-        raise Unsupported(f'BoundaryFillFeature {name}: no selected cells')
-    entry = _native_item(tid, name, suppressed, 'boundary_fill', dict(
-        tools=bodies, planes=planes, cells=[], remove_tools=bool(_required(feature, 'isRemoveTools'))))
-    entry['_fill'] = dict(volume=volume, tries=tries, boxes=boxes, box=[[pick(box[side][axis] for box in boxes) for axis in range(3)]
-                                              for side, pick in enumerate((min, max))])
-    return entry
-
-
-def _point_in_cell(made, tries, box, others, name):
-    """A point in one cell, in cm: the cell's center of mass, or else the middle of its box.
-    SolidCraft picks the cell by it. The point is inside the body `made` of all selected cells and
-    outside the boxes of the other ones, so no other cell can hold it."""
-    import adsk.core
-    codes = []
-    for point in tries:
-        codes.append(int(made.pointContainment(adsk.core.Point3D.create(*point))))
-        # adsk.fusion.PointContainment: 0 is inside.
-        if codes[-1] == 0 and not any(all(low - 1e-6 <= v <= high + 1e-6 for low, v, high in zip(other[0], point, other[1]))
-                                      for other in others):
-            return point
-    shown = lambda values: [round(v, 4) for v in values]
-    raise Unsupported(f'BoundaryFillFeature {name}: no point is proven inside a selected cell (in cm: center of mass '
-                      f'{shown(tries[0])} has containment {codes[0]}, the middle of the box {shown(tries[1])} has '
-                      f'{codes[1]}, box {shown(box[0])} to {shown(box[1])})')
-
-
-def settle_boundary_fill(feature, entry):
-    name, check = entry['name'], entry.pop('_fill')
-    made = items(_required(feature, 'bodies'))
-    if len(made) != 1:
-        raise Unsupported(f'BoundaryFillFeature {name}: it made {len(made)} bodies, and only one can be named')
-    box = _box(made[0], f'BoundaryFillFeature {name}')
-    if (abs(float(made[0].volume) - check['volume']) > 1e-4 * check['volume']
-            or not all(geometry.close(now, expected, 1e-4) for now, expected in zip(box, check['box']))):
-        raise Unsupported(f'BoundaryFillFeature {name}: the body it made is not its selected cells')
-    boxes = check['boxes']
-    entry['parameters']['cells'] = [
-        [units.cm_to_mm(v) for v in _point_in_cell(made[0], tries, boxes[i], boxes[:i] + boxes[i + 1:], name)]
-        for i, tries in enumerate(check['tries'])]
-    entry['body_name'] = str(made[0].name)
 
 
 def _loft_chain(path, ctx):

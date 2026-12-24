@@ -642,6 +642,10 @@ impl BodyNames {
             "surface.stitch" => arr_of(params, "bodies").get(1..).unwrap_or(&[]),
             "solid.combine" if params["keep_tools"] == false => arr_of(params, "tools"),
             "solid.boundary_fill" if params["remove_tools"] == true => arr_of(params, "tools"),
+            // The others become part of the first one.
+            "solid.boundary_fill" if params["operation"] == "join" => {
+                arr_of(params, "participants").get(1..).unwrap_or(&[])
+            }
             _ => &[],
         };
         for body in gone.iter().filter_map(Value::as_str) {
@@ -1754,8 +1758,8 @@ fn emit_surface_step(
         "surface_trim" => {
             let mut params = json!({"name": name, "body": need_str(item, "body", name)?,
                 "keep": surface_points(item, "keep", name)?});
-            match (item.get("plane"), item.get("curves")) {
-                (Some(plane), None) => {
+            match (item.get("plane"), item.get("curves"), item.get("tool")) {
+                (Some(plane), None, None) => {
                     if !["origin", "normal"]
                         .iter()
                         .all(|key| plane.get(*key).is_some_and(is_triple))
@@ -1764,13 +1768,21 @@ fn emit_surface_step(
                     }
                     params["plane"] = plane.clone();
                 }
-                (None, Some(tool)) => {
+                (None, Some(tool), None) => {
                     let (sketch, curves) = sketch_curves(tool)?;
                     params["curves"] = json!({"sketch": sketch, "curves": curves});
                 }
+                // Another surface body, which cuts as it is and never past its end.
+                (None, None, Some(tool)) => {
+                    let sheet = need_str(tool, "body", name)?;
+                    if Some(sheet) == body || !named_bodies.contains(sheet) {
+                        return Err(format!("{name}: no exported step names its tool {sheet}"));
+                    }
+                    params["tool"] = json!({"body": sheet});
+                }
                 _ => {
                     return Err(format!(
-                        "{name}: a trim needs either a plane or sketch curves"
+                        "{name}: a trim needs one tool: a plane, sketch curves, or a surface body"
                     ))
                 }
             }
@@ -1785,12 +1797,21 @@ fn emit_surface_step(
                 .get("neighbours")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| format!("{name}: missing neighbours"))?;
-            out.push(cmd(
-                "surface.extend",
-                json!({"name": name, "body": need_str(item, "body", name)?,
-                    "edges": surface_points(item, "edges", name)?, "distance": distance,
-                    "mode": "natural", "neighbours": neighbours}),
-            ));
+            let mut params = json!({"name": name, "body": need_str(item, "body", name)?,
+                "edges": surface_points(item, "edges", name)?, "distance": distance});
+            match str_of(item, "mode").unwrap_or("natural") {
+                "natural" => {
+                    params["mode"] = json!("natural");
+                    params["neighbours"] = json!(neighbours);
+                }
+                // A strip of its own that leaves the edge straight on, square to it.
+                "tangent" => {
+                    params["mode"] = json!("law");
+                    params["angle"] = json!(0);
+                }
+                other => return Err(format!("{name}: unknown extension {other}")),
+            }
+            out.push(cmd("surface.extend", params));
         }
     }
     Ok(())
@@ -4263,6 +4284,10 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                                 .get(id)
                                 .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
                             params.insert("sketch".into(), json!(sketch));
+                            if item.get("loops").and_then(Value::as_bool) == Some(true) {
+                                // Curves that meet cut as one run instead of each on its own.
+                                params.insert("loops".into(), json!(true));
+                            }
                         }
                         _ => {
                             return Err(
@@ -4303,15 +4328,50 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             "{name}: every tool body needs the name an exported step gave it"
                         ));
                     }
+                    let operation = str_of(p, "operation").unwrap_or("new");
+                    let participants = arr_of(p, "participants");
+                    match operation {
+                        "new" if participants.is_empty() => {}
+                        "join" | "cut" if !participants.is_empty() => {}
+                        _ => {
+                            return Err(format!(
+                                "{name}: a fill makes a new body, or names the bodies it joins or cuts"
+                            ))
+                        }
+                    }
+                    if participants
+                        .iter()
+                        .any(|b| b.as_str().map_or(true, |n| !named_bodies.contains(n)))
+                    {
+                        return Err(format!(
+                            "{name}: every body it changes needs the name an exported step gave it"
+                        ));
+                    }
                     let mut planes = Vec::new();
                     for (number, plane) in arr_of(p, "planes").iter().enumerate() {
+                        let made = format!("{name} plane {}", number + 1);
+                        if plane.get("base").is_none() {
+                            // A plane that isn't square to an axis is stated by a point and its normal.
+                            if !["origin", "normal"]
+                                .iter()
+                                .all(|key| plane.get(*key).is_some_and(is_triple))
+                            {
+                                return Err(format!("{name}: a plane needs an origin and a normal"));
+                            }
+                            commands.push(cmd(
+                                "construct.plane.offset",
+                                json!({"base": {"origin": plane["origin"], "normal": plane["normal"]},
+                                    "offset": 0, "name": made}),
+                            ));
+                            planes.push(made);
+                            continue;
+                        }
                         let base = need_str(plane, "base", "boundary_fill plane")?;
                         let offset = need_num(plane, "offset_mm", "boundary_fill plane")?;
                         if offset == 0.0 {
                             planes.push(base.to_string());
                             continue;
                         }
-                        let made = format!("{name} plane {}", number + 1);
                         commands.push(cmd(
                             "construct.plane.offset",
                             json!({"base": base, "offset": offset, "name": made}),
@@ -4319,8 +4379,11 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         planes.push(made);
                     }
                     let mut params = json!({"name": name, "tools": tools, "planes": planes,
-                        "cells": need_val(p, "cells", "boundary_fill")?, "operation": "new",
+                        "cells": need_val(p, "cells", "boundary_fill")?, "operation": operation,
                         "remove_tools": p.get("remove_tools").and_then(Value::as_bool).unwrap_or(false)});
+                    if !participants.is_empty() {
+                        params["participants"] = json!(participants);
+                    }
                     if let Some(body) = str_of(item, "body_name") {
                         params["body_name"] = json!(body);
                     }

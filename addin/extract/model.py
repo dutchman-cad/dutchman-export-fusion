@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
+from . import boundary_fill, face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -528,7 +528,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_surface" in entry:
                     surfaces.settle(finished("the surface it leaves"), entry)
                 if "_fill" in entry:
-                    features.settle_boundary_fill(finished("the body it makes"), entry)
+                    boundary_fill.settle_boundary_fill(finished("the body it makes"), entry)
                 if "_emboss" in entry:
                     for note in features.settle_emboss(finished("where the emboss landed"), entry):
                         ctx.warn(note)
@@ -857,7 +857,7 @@ _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.ext
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull
 _FEATURES["ScaleFeature"] = features.extract_scale
-_FEATURES["BoundaryFillFeature"] = features.extract_boundary_fill
+_FEATURES["BoundaryFillFeature"] = boundary_fill.extract_boundary_fill
 _FEATURES.update(PatchFeature=surfaces.extract_patch, StitchFeature=surfaces.extract_stitch,
                  TrimFeature=surfaces.extract_trim, ExtendFeature=surfaces.extract_extend)
 
