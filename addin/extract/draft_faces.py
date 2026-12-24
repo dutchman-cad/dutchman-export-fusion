@@ -477,6 +477,11 @@ def _solve(feature, state, name):
         if not fits:
             _why_not(one, groups, state, name)
         if len(fits) > 1:
+            # Two sides that meet in a corner: one tilts a little into the finished face, and the other
+            # reaches it only by a turn of about 90 degrees around the corner edge. That's no draft.
+            least = min(abs(fit.turn) for _, fit in fits)
+            fits = [row for row in fits if abs(row[1].turn) <= max(2 * least, _TURN)]
+        if len(fits) > 1:
             _refuse(name, f"the finished face at {_place(one.point)} can come from more than one of the drafted faces")
         fits[0][0].fits.append(fits[0][1])
     if state.chain and state.strange:
