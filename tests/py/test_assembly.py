@@ -2001,46 +2001,250 @@ def test_an_opened_linked_design_says_a_rigid_group_once(monkeypatch, seen_by_th
     assert ('Fusion names none of its members' if seen_by_the_assembly else 'only in its own design') in said[0]
 
 
-def test_a_subassembly_in_a_rigid_group_needs_its_parts_named():
+def pair_of_blocks(leaf, name='Outer', own=False):
+    """A component with two blocks inside, and a body of its own when asked for."""
+    return NS(name=name, entityToken=name.lower(), bRepBodies=list(leaf.bRepBodies) if own else [],
+              occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
+
+
+def warned(notes):
+    return [note for note in notes if not note.startswith('Info:')]
+
+
+def test_a_rigid_group_says_which_parts_of_a_subassembly_it_leaves_out():
     design, leaf = four_blocks()
-    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
     root = design.rootComponent
+    outer = pair_of_blocks(leaf)
     root.occurrences.append(at('Outer:1', outer))
     placed = root.occurrences[-1]
     inner = [seen_in(placed, o) for o in outer.occurrences]
     entries = list(design.timeline._items)
-    with_group(design, [root.occurrences[0], placed, *inner])
-    assert pairs(exported(design)[0]) == [('Group1', 'Block:1', 'Outer:1/Block:1'), ('Group1 (2)', 'Block:1', 'Outer:1/Block:2')]
-    for named, count in (([], 2), (inner[:1], 3)):
+    lead = ("Root/Group1: the rigid group holds Outer:1 but doesn't name every part inside it, and no joint makes "
+            'these follow it: ')
+    first, second = ('Group1', 'Block:1', 'Outer:1/Block:1'), ('Group1 (2)', 'Block:1', 'Outer:1/Block:2')
+    for named, joints, loose in ((inner, [first, second], None), (inner[:1], [first], 'Outer:1/Block:2'),
+                                 ([], [], 'Outer:1/Block:1, Outer:1/Block:2')):
         design.timeline = fakes.Timeline(entries)
         with_group(design, [root.occurrences[0], placed, *named])
-        assert lost_group(design) == (
-            f"1 of its {count} members can't be told: the group doesn't name every part inside it: Outer:1")
+        made, notes = exported(design)
+        assert pairs(made) == joints
+        assert warned(notes) == ([lead + loose] if loose else [])
+
+
+@pytest.mark.parametrize('inner_first', [True, False])
+def test_a_group_inside_a_subassembly_ties_its_parts_to_the_group_that_holds_it(inner_first):
+    design, leaf = four_blocks()
+    root, outer = design.rootComponent, pair_of_blocks(leaf)
+    root.occurrences.append(at('Outer:1', outer))
+    placed = root.occurrences[-1]
+
+    def inside():
+        with_group(design, [placed, *(seen_in(placed, o) for o in outer.occurrences)], owner=outer, name='Inside')
+    if inner_first:
+        inside()
+    with_group(design, [root.occurrences[0], placed])
+    if not inner_first:
+        inside()
+    joints, notes = exported(design)
+    linked = {frozenset(pair[1:]) for pair in pairs(joints)}
+    blocks = 'Block:1', 'Outer:1/Block:1', 'Outer:1/Block:2'
+    assert len(joints) == len(linked) == 2 and set().union(*linked) == set(blocks)
+    assert warned(notes) == []
+
+
+def test_two_bare_subassemblies_in_one_group_are_joined_through_their_parts():
+    design, leaf = four_blocks()
+    root = design.rootComponent
+    root.occurrences = [at(f'{name}:1', pair_of_blocks(leaf, name)) for name in ('Left', 'Right')]
+    with_group(design, root.occurrences)
+    for placed in root.occurrences:
+        owner = placed.component
+        with_group(design, [placed, seen_in(placed, owner.occurrences[0])], owner=owner, name='Inside')
+    joints, notes = exported(design)
+    assert [set(pair[1:]) for pair in pairs(joints)] == [{'Left:1/Block:1', 'Right:1/Block:1'}]
+    # The second block of each stands free, and the outer group names the subassembly around it.
+    assert [note.rpartition(': ')[2] for note in warned(notes)] == ['Left:1/Block:2', 'Right:1/Block:2']
+
+
+@pytest.mark.parametrize('own', [True, False])
+@pytest.mark.parametrize('nested', [True, False])
+def test_a_rigid_group_can_hold_the_component_it_is_in(own, nested):
+    design, leaf = four_blocks()
+    root, outer = design.rootComponent, pair_of_blocks(leaf, own=own)
+    context = None
+    root.occurrences = [at('Outer:1', outer, TURN_Z), at('Outer:2', outer, TURN_X)]
+    if nested:
+        top = NS(name='Top', entityToken='top', bRepBodies=[], occurrences=root.occurrences)
+        root.occurrences = [at('Top:1', top)]
+        context = root.occurrences[0]
+    container = NS(name='Outer:2', component=outer, assemblyContext=context)
+    with_group(design, [container, *(seen_in(container, o) for o in outer.occurrences)], owner=outer)
+    joints, notes = exported(design)
+    expected = []
+    for name in ('Outer:1', 'Outer:2'):
+        path = f'Top:1/{name}' if nested else name
+        if own:
+            expected += [(f'{path}/Group1', f'{path}/Outer geometry', f'{path}/Block:1'),
+                         (f'{path}/Group1 (2)', f'{path}/Outer geometry', f'{path}/Block:2')]
+        else:
+            expected.append((f'{path}/Group1', f'{path}/Block:1', f'{path}/Block:2'))
+    assert pairs(joints) == expected
+    assert not any('Group1' in note for note in warned(notes))
+
+
+@pytest.mark.parametrize('own', [True, False])
+def test_a_rigid_group_of_only_its_component_and_one_part(own):
+    design, leaf = four_blocks()
+    root, outer = design.rootComponent, pair_of_blocks(leaf, own=own)
+    root.occurrences = [at('Outer:1', outer)]
+    with_group(design, [root.occurrences[0], seen_in(root.occurrences[0], outer.occurrences[0])], owner=outer)
+    joints, notes = exported(design)
+    assert pairs(joints) == ([('Outer:1/Group1', 'Outer:1/Outer geometry', 'Outer:1/Block:1')] if own else [])
+    assert ('Info: Outer:1/Group1: the rigid group needs no joint of its own; without bodies of their own, these '
+            'members are only places: Outer:1' in notes) is not own
+    assert not any('Group1' in note for note in warned(notes))
+
+
+@pytest.mark.parametrize('named', [True, False])
+def test_a_part_held_to_a_grounded_subassembly_is_grounded(named):
+    design, leaf = four_blocks()
+    root, outer = design.rootComponent, pair_of_blocks(leaf)
+    placed = at('Outer:1', outer, grounded=True)
+    root.occurrences = [placed]
+    members = [seen_in(placed, o) for o in outer.occurrences]
+    with_group(design, [placed, *members] if named else members, owner=outer)
+    list_occurrences(design)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    children = model['assembly']['occurrences'][0]['children']
+    assert [row['grounded'] for row in children] == [named, False]
+    assert ('Info: Outer:1/Block:1: grounded, because a rigid group holds it to Outer:1, which is grounded in Fusion'
+            in model['warnings']) is named
+
+
+@pytest.mark.parametrize('grouped', ['container and part', 'part only', 'none'])
+def test_a_joint_on_a_bare_subassembly_goes_to_a_part_held_to_it(grouped):
+    design, leaf = four_blocks()
+    root, outer = design.rootComponent, pair_of_blocks(leaf)
+    root.occurrences = [at('Base:1', leaf), at('Outer:1', outer)]
+    base, placed = root.occurrences
+    root.joints = [free_hinge(placed, base, frame_at(1, 2, 3), frame_at(1, 2, 3))]
+    blocks = [seen_in(placed, o) for o in outer.occurrences]
+    if grouped != 'none':
+        with_group(design, [placed, *blocks] if grouped == 'container and part' else blocks, owner=outer)
+    joints, notes = exported(design)
+    found = [pair for pair in pairs(joints) if pair[0] == 'Hinge']
+    if grouped == 'container and part':
+        assert found == [('Hinge', 'Base:1', 'Outer:1/Block:1')]
+        assert joints[0]['b']['point'] == [10, 20, 30]
+        assert ('Info: Root/Hinge: Outer:1 holds no bodies of its own, so the joint is on Outer:1/Block:1, '
+                'which a rigid group holds to it') in notes
+    else:
+        assert found == []
+        assert any(note.startswith('Info: Root/Hinge: cannot be tied to one placed part') for note in notes)
+
+
+def linked_group(members, own=False):
+    """A linked design placed twice, whose top component has a rigid group of these members."""
+    design, leaf, linked = linked_fixture()
+    frame = pair_of_blocks(leaf, 'Frame', own)
+    fakes.component_document([frame, leaf], 'linked')
+    frame.parentDesign.rootComponent = frame
+    group = fakes.obj('RigidGroup', name='Group1', parentComponent=frame, occurrences=members(frame))
+    entry = fakes.timeline_object(group, 'Group1')
+    frame.parentDesign.timeline = ReadOnlyTimeline(fakes.Timeline(linked.timeline.entries + [entry]))
+    design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
+    return design, frame, group, entry
+
+
+@pytest.mark.parametrize('own', [True, False])
+def test_a_linked_group_names_its_component_when_it_is_seen_from_the_assembly(own):
+    design, frame, group, _ = linked_group(lambda frame: [None, *frame.occurrences], own)
+    group.createForAssemblyContext = lambda placed: NS(
+        occurrences=[placed, *(seen_in(placed, o) for o in frame.occurrences)])
+    joints, notes = exported(design)
+    expected = []
+    for path in ('Frame:1', 'Frame:2'):
+        expected.append((f'{path}/Group1', f'{path}/Block:1', f'{path}/Block:2'))
+        if own:
+            expected.append((f'{path}/Group1 (2)', f'{path}/Block:1', f'{path}/Frame geometry'))
+    assert pairs(joints) == expected
+    assert not any('Group1' in note for note in warned(notes))
+
+
+@pytest.mark.parametrize('seen', ['nothing', 'refused', 'still nameless', 'another member', 'two nameless'])
+def test_a_linked_group_with_a_nameless_member_says_that_it_is_missing(seen):
+    count = 2 if seen == 'two nameless' else 1
+    design, frame, group, _ = linked_group(lambda frame: [*frame.occurrences, *[None] * count])
+
+    def view(placed):
+        if seen == 'refused':
+            raise RuntimeError('Fusion refused')
+        last = dict([('still nameless', None), ('another member', NS(name='Block:9', component=frame.occurrences[0].component,
+                                                                     assemblyContext=placed))]).get(seen, placed)
+        return NS(occurrences=[*(seen_in(placed, o) for o in frame.occurrences), last])
+    if seen != 'nothing':
+        group.createForAssemblyContext = view
+    joints, notes = exported(design)
+    assert pairs(joints) == [(f'{f}/Group1', f'{f}/Block:1', f'{f}/Block:2') for f in ('Frame:1', 'Frame:2')]
+    what = '2 of them' if count == 2 else 'it'
+    assert [note for note in warned(notes) if 'Group1' in note] == [
+        f"Frame/Group1: in {f}: the rigid group is exported only in part, and nothing holds the rest to it "
+        f"({count} of its {2 + count} members can't be told: Fusion names no part for {what}, and one without a name "
+        'can be Frame itself)' for f in ('Frame:1', 'Frame:2')]
+
+
+def test_a_group_that_fusion_marks_is_not_exported_in_part():
+    design, _, _, entry = linked_group(lambda frame: [*frame.occurrences, None])
+    entry.healthState, entry.errorOrWarningMessage = 1, 'A part is lost'
+    joints, notes = exported(design)
+    assert joints == []
+    lost = [note for note in warned(notes) if 'Group1' in note]
+    assert len(lost) == 2 and all('Fusion marks it with a warning: "A part is lost"' in note for note in lost)
+
+
+def test_a_mirrored_part_is_held_but_is_not_the_part_the_others_hang_on():
+    design, _ = four_blocks()
+    blocks = design.rootComponent.occurrences
+    blocks[0].transform2 = NS(asArray=lambda: MIRROR)
+    with_group(design, blocks[:3])
+    joints, notes = exported(design)
+    assert pairs(joints) == [('Group1', 'Block:2', 'Block:1'), ('Group1 (2)', 'Block:2', 'Block:3')]
+    assert warned(notes) == []
+
+
+@pytest.mark.parametrize('case, reason, held', [
+    ('gone', 'missing occurrence: Block:9', ('Block:1', 'Block:3')),
+    ('same name', 'cannot be tied to one placed part, two occurrences share the name: Block:1', ('Block:2', 'Block:3')),
+    ('nameless', 'Fusion names no part for it, and one without a name can be Root itself', ('Block:1', 'Block:2'))])
+def test_a_rigid_group_holds_the_members_it_can_tell_and_names_the_other(case, reason, held):
+    design, leaf = four_blocks()
+    blocks = design.rootComponent.occurrences
+    members = dict([('gone', [blocks[0], at('Block:9', leaf), blocks[2]]), ('nameless', [*blocks[:2], None])]).get(
+        case, blocks[:3])
+    if case == 'same name':
+        blocks[3].name = 'Block:1'
+    with_group(design, members)
+    joints, notes = exported(design)
+    assert pairs(joints) == [('Group1', *held)]
+    assert ("Root/Group1: the rigid group is exported only in part, and nothing holds the rest to it "
+            f"(1 of its 3 members can't be told: {reason})") in notes
 
 
 @pytest.mark.parametrize('case, reason', [
-    ('mirrored', "1 of its 3 members can't be told: mirrored placement: Block:2"),
     ('suppressed', "1 of its 3 members can't be told: suppressed placement: Block:2"),
-    ('gone', "1 of its 3 members can't be told: missing occurrence: Block:9"),
-    ('same name', "1 of its 3 members can't be told: cannot be tied to one placed part, two occurrences share the name: Block:1"),
-    ('nameless', "1 of its 3 members can't be told: Fusion names no part for it"),
+    ('gone', "1 of its 2 members can't be told: missing occurrence: Block:9"),
     ('one', 'it names 1 placed part, and holding takes two'),
     ('none', 'Fusion names none of its members'),
     ('unreadable', 'its members could not be read: Fusion refused')])
-def test_a_rigid_group_with_a_member_that_cannot_be_told_keeps_its_note(case, reason):
+def test_a_rigid_group_that_cannot_be_told_keeps_its_note(case, reason):
     design, leaf = four_blocks()
     blocks = design.rootComponent.occurrences
     members = blocks[:3]
-    if case == 'mirrored':
-        blocks[1].transform2 = NS(asArray=lambda: MIRROR)
-    elif case == 'suppressed':
+    if case == 'suppressed':
         blocks[1].isSuppressed = True
     elif case == 'gone':
-        members = [blocks[0], at('Block:9', leaf), blocks[2]]
-    elif case == 'same name':
-        blocks[3].name = 'Block:1'
-    elif case == 'nameless':
-        members = [*blocks[:2], None]
+        members = [blocks[0], at('Block:9', leaf)]
     elif case in ('one', 'none'):
         members = blocks[:1] if case == 'one' else []
     group = with_group(design, members)

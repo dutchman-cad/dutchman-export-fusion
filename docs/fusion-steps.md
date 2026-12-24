@@ -115,8 +115,8 @@ skipped, and the export list says why: ball joints away from rest, for example, 
 position doesn't fit where its parts stand. [Details](fusion-assemblies.md#joints-inside-a-component).
 
 A rigid group comes over as rigid joints from one of its parts to each other one, so the parts are
-held where they stand. When a member can't be told, such as a mirrored part, or a subassembly whose
-parts the group doesn't name, the group isn't exported. A warning says why.
+held where they stand. A group can also hold the component it's in, or a subassembly without bodies of
+its own. When a member can't be told, the others are still held, and a warning says what is missing.
 [Details](fusion-assemblies.md#rigid-groups).
 
 ## Components
