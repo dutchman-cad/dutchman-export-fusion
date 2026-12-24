@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import geometry, places, scratch, stray, units
+from . import geometry, places, scratch, stray, threads, units
 from . import region as outline_check
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
@@ -2961,8 +2961,11 @@ def settle_tapped_hole(feature, entry, state, read_only):
         raise Unsupported(unread) from None
     # A modeled thread has helical faces; a cosmetic one leaves the faces of a plain hole.
     if not state["stated_cosmetic"] and not (kinds and kinds <= {"Cylinder", "Plane", "Cone"}):
+        thread = entry.get("thread", {})
+        size = " ".join(filter(None, (thread.get("designation"), thread.get("class"))))
         raise Unsupported(f"HoleFeature {entry['name']}: modeled or unknown tapped thread geometry; its faces are "
-                          + (", ".join(sorted(k or "unknown" for k in kinds)) or "not given"))
+                          + (", ".join(sorted(k or "unknown" for k in kinds)) or "not given")
+                          + (f"; the thread is {size}" if size else ""))
     if "counterbore_diameter_mm" in entry:
         counterbore = entry["counterbore_diameter_mm"] / 20
         radii = [r for r in radii if abs(r - counterbore) > 1e-6]
@@ -6125,16 +6128,17 @@ def _native_item(tid, name, suppressed, kind, parameters):
 
 
 def _partial_thread(feature, name, faces):
-    """Length, offset, and start point of a thread over part of a cylinder.
+    """Length, offset, and start point of a thread over part of a cylinder, or None when several
+    faces don't share them.
 
     Fusion's high end is taken to be the one further along the cylinder's axis.
     """
     def refuse(why):
         raise Unsupported(f'ThreadFeature {name}: partial length {why}')
 
-    # solid.thread takes one start point, so it cannot name one for every face.
-    if len(faces) != 1:
-        refuse('on several faces')
+    if len(faces) > 1:
+        return threads.on_several([_partial_thread(feature, name, [face]) for face in faces],
+                                  [_thread_cylinder(face, name) for face in faces], refuse)
     length = units.cm_to_mm(param_value(_required(feature, 'threadLength')))
     offset = units.cm_to_mm(param_value(_required(feature, 'threadOffset')))
     if not (math.isfinite(length) and math.isfinite(offset) and length > 0 and offset >= 0):
@@ -6205,17 +6209,15 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     if cls:
         p['class'] = str(cls)
     full = _required(feature, 'isFullLength')
-    if not full:
-        p.update(_partial_thread(feature, name, faces))
-        if modeled:
-            raise Unsupported(f'ThreadFeature {name}: modeled partial thread shape is unverified '
-                              '(Fusion has 8 faces; SolidCraft has 24)')
     if modeled:
-        raise Unsupported(f'ThreadFeature {name}: modeled full-length thread shape is unverified '
-                          '(M10x1.5 6g volume +0.63%; area -2.3% versus Fusion)')
+        # The numbers are in docs/fusion-partial-thread.md.
+        raise Unsupported(f"ThreadFeature {name}: modeled {'full-length' if full else 'partial'} thread shape is "
+                          f"unverified: {' '.join(filter(None, (p['designation'], p.get('class'))))}, {p['hand']}-hand. "
+                          "SolidCraft's groove isn't Fusion's: it leaves 0.5% more volume on a measured M20x2.5 rod")
+    partial = {} if full else _partial_thread(feature, name, faces)
 
-    # Cosmetic solid.thread is metadata only. Fusion resizes the entire cylinder, even for a
-    # partial thread, and settle_thread measures by how much once the step is done.
+    # Cosmetic solid.thread only labels the cylinder. Fusion resizes all of it, even for a partial
+    # thread, and settle_thread measures by how much once the step is done.
     if suppressed:
         raise Unsupported(f'ThreadFeature {name}: a suppressed thread has no resized cylinder to measure')
     if getattr(ctx, 'read_only', False):
@@ -6225,6 +6227,11 @@ def extract_thread(feature, tid, name, suppressed, ctx):
                  faces=[units.point3_mm(inner_point(face)) for face in faces], distance_mm=None,
                  _thread=[_thread_cylinder(face, name) for face in faces])
     _state_owners(entry, _bodies_picked(faces, feature, ctx))
+    if partial is None:
+        ctx.warn(f"Info: {name}: its cylinders get their size, but not the label {p['designation']}: the thread covers "
+                 "only part of several faces that don't start at the same end")
+    else:
+        entry['_label'] = threads.label(info, picks, {**p, **partial})
     return entry
 
 
@@ -6249,6 +6256,7 @@ def settle_thread(feature, entry):
     classes is needed, so this holds for every standard. Returns the rows it takes, one per amount;
     none when every cylinder already had the size of its thread."""
     name, before = entry['name'], entry.pop('_thread')
+    entry.pop('_label', None)
     owners = entry.pop('_owners', None) or [entry.get('body')] * len(before)
     # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`,
     # in the same order.

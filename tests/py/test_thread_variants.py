@@ -8,6 +8,7 @@ from test_extract import validate
 from extract.common import Context
 from extract.features import extract_thread, settle_thread, _partial_thread, Unsupported
 from extract.model import MODEL_SCHEMA
+from extract.threads import label_step
 
 
 def face(name='Shaft', radius=1, x=0, inside=False, axis=1):
@@ -88,6 +89,13 @@ def shaft(edges=None, axis=1):
               edges=[rim(4), rim(0)] if edges is None else edges)
 
 
+def wide():
+    """A thicker cylinder on the axis of shaft()."""
+    face = shaft([rim(4, radius=1.5), rim(0, radius=1.5)])
+    face.geometry.radius = 1.5
+    return face
+
+
 def partial(**kw):
     values = dict(inputCylindricalFaces=[shaft()], isFullLength=False, threadLocation=HIGH,
                   threadLength=fakes.param(1.5), threadOffset=fakes.param(.5))
@@ -126,7 +134,7 @@ def test_partial_length_passes_model_schema(thread_enum):
 
 
 @pytest.mark.parametrize('changes,reason', [
-    (dict(inputCylindricalFaces=[shaft(), shaft()]), 'on several faces'),
+    (dict(inputCylindricalFaces=[shaft(), wide()]), 'on faces of different radius'),
     (dict(threadLength=fakes.param(0)), 'needs a positive length'),
     (dict(threadOffset=fakes.param(-.1)), 'needs a positive length'),
     (dict(threadLocation=None), 'start end is unavailable'),
@@ -144,6 +152,61 @@ def test_partial_length_without_fusion_enum_is_refused(monkeypatch):
     monkeypatch.setitem(sys.modules, 'adsk', None)
     with pytest.raises(Unsupported, match='partial length start end enum is unavailable'):
         extract(partial())
+
+
+def test_a_partial_thread_on_two_halves_of_a_cylinder_is_one_step(thread_enum):
+    halves = [shaft([rim(4, kind='Arc3D'), rim(0, kind='Arc3D')]) for _ in range(2)]
+    halves[1].pointOnFace = fakes.pt(-1, 0, 2)
+    ctx = Context()
+    item = extract_thread(partial(inputCylindricalFaces=halves), 't', 'Thread1', False, ctx)
+    stated = item['_label']['parameters']
+    assert (stated['length'], stated['offset'], stated['from']) == (15, 5, [10, 0, 40]) and ctx.warnings == []
+    after = [shaft(), shaft()]
+    for half in after:
+        half.geometry.radius = .989525
+    row, = settle_thread(NS(faces=after), item)
+    assert row['distance_mm'] == pytest.approx(-.10475) and row['faces'] == [[10, 0, 20], [-10, 0, 20]]
+
+
+def test_a_partial_thread_that_starts_at_several_ends_keeps_its_size_without_a_label(thread_enum):
+    apart = shaft([rim(9), rim(5)])
+    beside = shaft([rim(4, x=5), rim(0, x=5)])
+    beside.geometry.origin = fakes.pt(5, 0, 0)
+    for other in (apart, beside):
+        ctx = Context()
+        item = extract_thread(partial(inputCylindricalFaces=[shaft(), other]), 't', 'Thread1', False, ctx)
+        assert len(item['_thread']) == 2 and '_label' not in item
+        assert 'not the label M20x2.5' in ctx.warnings[0]
+
+
+@pytest.mark.parametrize('inside,nominal,body,change', [
+    # M10x1.5: a shaft shows its major diameter (6g), a hole its minor (6H). Both were drawn at 10 mm.
+    (False, .5, .4925, -.075), (True, .5, .4263, .737),
+])
+def test_the_label_goes_on_the_cylinder_at_its_new_size(inside, nominal, body, change):
+    info = NS(threadType='ISO Metric profile', threadDesignation='M10x1.5', threadClass='6H' if inside else '6g',
+              isRightHanded=False)
+    after, ctx = face(radius=body, inside=inside), Context()
+    after.pointOnFace = fakes.pt(body, 0, .1)
+    item = extract(thread(inputCylindricalFaces=[face(radius=nominal, inside=inside)], threadInfo=info))
+    stated = item['_label']
+    row, = settle_thread(NS(faces=[after]), item)
+    assert row['distance_mm'] == pytest.approx(change) and '_label' not in row
+    label = label_step(NS(faces=[after]), item, stated, True, ctx)
+    assert (label['kind'], label['id'], label['name']) == ('thread', 't_label', 'Thread1 (cosmetic)')
+    p = label['parameters']
+    assert p['faces'] == [{'body': 'Shaft', 'point': [pytest.approx(body * 10), 0, 1]}]
+    assert (p['standard'], p['designation'], p['class'], p['hand'], p['modeled']) == (
+        'ISO Metric profile', 'M10x1.5', info.threadClass, 'left', False)
+    assert 'length' not in p and ctx.warnings == []
+    validate(dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version='test', document='thread'),
+                  units='mm', parameters=[], timeline=[row, label], bodies=[], warnings=[]))
+
+
+def test_a_label_without_a_point_is_left_out_with_a_note():
+    ctx, item = Context(), extract(thread())
+    assert label_step(NS(faces=[]), item, item['_label'], True, ctx) is None
+    assert 'no point on them' in ctx.warnings[0]
 
 
 def test_modeled_partial_shape_refused(thread_enum):
@@ -226,7 +289,8 @@ def test_a_thread_in_a_linked_design_is_refused():
         extract_thread(thread(), 't', 'Thread1', False, ctx)
 
 
-def test_the_timeline_reads_the_size_just_after_the_thread():
+@pytest.mark.parametrize('after,kinds', [(.98, ['offset_faces', 'thread']), (1, ['thread'])])
+def test_the_timeline_reads_the_size_just_after_the_thread(after, kinds):
     from extract import extract_design
     from test_extract import box_design
     design, _ = box_design()
@@ -241,9 +305,14 @@ def test_the_timeline_reads_the_size_just_after_the_thread():
         'threadInfo': thread().threadInfo,
         # As in Fusion: the input reads only before the step, and the faces it made only after it.
         'inputCylindricalFaces': property(lambda self: before(3)),
-        'faces': property(lambda self: [face('Body1', radius=.98)] if design.timeline.markerPosition >= 3 else [])})()
+        'faces': property(lambda self: [face('Body1', radius=after)] if design.timeline.markerPosition >= 3 else [])})()
     design.timeline = fakes.Timeline(entries + [fakes.timeline_object(feature, 'Thread1')])
     model = extract_design(fakes.fake_app(), design)
     validate(model)
-    assert model['timeline'][-1]['kind'] == 'offset_faces'
-    assert model['timeline'][-1]['distance_mm'] == pytest.approx(-.2)
+    rows = model['timeline'][-len(kinds):]
+    assert [row['kind'] for row in rows] == kinds
+    assert [row['kind'] for row in model['timeline']].count('offset_faces') == len(kinds) - 1
+    assert rows[-1]['parameters']['designation'] == 'M20x2.5'
+    assert rows[-1]['name'] == ('Thread1 (cosmetic)' if len(rows) == 2 else 'Thread1')
+    if len(rows) == 2:
+        assert rows[0]['distance_mm'] == pytest.approx(-.2)

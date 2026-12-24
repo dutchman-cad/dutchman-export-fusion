@@ -1594,6 +1594,48 @@ fn thread_cosmetic_matches_golden() {
 }
 
 #[test]
+fn a_thread_label_is_written_as_solidcraft_names_it_or_left_out_with_a_note() {
+    let model = |standard: &str, designation: &str, body: &str| {
+        json!({"schema":"dutchman-export.model/1", "timeline":[
+            {"kind":"sketch", "id":"s", "name":"Sketch1", "plane":{"origin":[0,0,0], "x_dir":[1,0,0], "y_dir":[0,1,0]},
+             "circles":[{"id":"c1", "center":[0,0], "radius_mm":5}]},
+            {"kind":"extrude", "id":"e", "name":"Extrude1", "sketch":"s", "operation":"new", "body_name":"Body1",
+             "profiles":[{"loops":[{"outer":true, "curves":["c1"]}]}],
+             "extent":{"type":"distance", "distance_mm":20.0, "direction":"positive"}},
+            {"kind":"thread", "id":"t", "name":"Thread1 (cosmetic)", "parameters":{"standard":standard,
+             "designation":designation, "class":"6g", "hand":"left", "modeled":false,
+             "faces":[{"body":body, "point":[5,0,10]}]}}]})
+    };
+    for (standard, designation, written) in [
+        ("ISO Metric profile", "M10x1.5", "M10x1.5"),
+        ("ANSI Unified Screw Threads", "10-24 UNC", "#10-24 UNC"),
+    ] {
+        let emitted = emit(&model(standard, designation, "Body1")).unwrap();
+        let labels = commands_named(&emitted.script, "solid.thread");
+        assert_eq!(labels.len(), 1, "{:?}", emitted.warnings);
+        assert_eq!(labels[0]["designation"], written);
+        assert_eq!(labels[0]["name"], "Thread1 (cosmetic)");
+        assert_eq!(labels[0]["class"], "6g");
+        assert_eq!(labels[0]["hand"], "left");
+        assert!(labels[0].get("standard").is_none());
+    }
+    for (standard, body) in [
+        ("ISO Pipe Threads", "Body1"),
+        ("ISO Metric profile", "Body9"),
+    ] {
+        let emitted = emit(&model(standard, "M10x1.5", body)).unwrap();
+        assert!(commands_named(&emitted.script, "solid.thread").is_empty());
+        assert_eq!(commands_named(&emitted.script, "solid.extrude").len(), 1);
+        let notes: Vec<_> = emitted
+            .warnings
+            .iter()
+            .filter(|note| note.starts_with("Info: Thread1") && note.contains("isn't carried over"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", emitted.warnings);
+    }
+}
+
+#[test]
 fn thread_modeled_matches_golden() {
     check("thread_modeled");
 }

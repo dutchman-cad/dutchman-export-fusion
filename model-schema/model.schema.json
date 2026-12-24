@@ -2217,7 +2217,13 @@
             "faces",
             "designation",
             "modeled"
-          ]
+          ],
+          "properties": {
+            "standard": {
+              "type": "string",
+              "description": "The CAD program's name for the thread's standard. With it, a cosmetic thread is a label: its designation is the CAD program's, and it is left out with a note when SolidCraft doesn't take it."
+            }
+          }
         }
       }
     },

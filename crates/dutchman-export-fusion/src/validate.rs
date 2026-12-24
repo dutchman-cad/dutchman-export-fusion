@@ -287,11 +287,62 @@ fn remove_thread(command: &mut Value) {
     }
 }
 
+/// Whether a command only labels a cylinder with a cosmetic thread, which changes no shape.
+fn is_thread_label(command: &Value) -> bool {
+    command["command"] == "solid.thread" && command["params"]["modeled"] == false
+}
+
+/// Takes the thread labels that `wanted` picks out of the script, and gives their names.
+fn remove_labels(
+    commands: &mut Vec<Value>,
+    mut wanted: impl FnMut(usize, &Value) -> bool,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut index = 0;
+    commands.retain(|command| {
+        let drop = is_thread_label(command) && wanted(index, command);
+        index += 1;
+        if drop {
+            let name = command["params"]["name"].as_str().unwrap_or("a thread");
+            names.push(name.to_string());
+        }
+        !drop
+    });
+    names
+}
+
+/// The label of a cosmetic thread that SolidCraft doesn't take stops the script, and says nothing
+/// about the shape: take it out. One whose size SolidCraft doesn't know goes wherever it is; any
+/// other problem is a fault of this one cylinder. Gives what to say about it, or nothing when the
+/// step is another one.
+pub fn drop_thread_label(script: &mut Value, step: usize, problem: &str) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let at = step.checked_sub(1)?;
+    let failed = commands.get(at).filter(|command| is_thread_label(command))?;
+    let key = |command: &Value| {
+        let params = &command["params"];
+        (params["designation"].clone(), params["class"].clone())
+    };
+    let wanted = key(failed);
+    let alone = ["fit", "face", "body", "Body", "end"]
+        .iter()
+        .any(|word| problem.contains(word));
+    let names = remove_labels(commands, |index, command| {
+        index == at || (!alone && key(command) == wanted)
+    });
+    Some(format!(
+        "{}: the label of the cosmetic thread {} couldn't be kept; the cylinder has the diameter Fusion gave it: {problem}",
+        names.join(", "),
+        wanted.0.as_str().unwrap_or("")
+    ))
+}
+
 /// Without SolidCraft nobody has tried the cosmetic threads, and one that it refuses would stop
 /// the script later. Leaves them all out. Gives what to say about it, or nothing without a thread.
 pub fn drop_untried_threads(script: &mut Value) -> Option<String> {
-    let mut holes = Vec::new();
-    for command in script.get_mut("commands")?.as_array_mut()?.iter_mut() {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let mut holes = remove_labels(commands, |_, _| true);
+    for command in commands.iter_mut() {
         if command["command"] == "solid.hole" && command["params"]["thread"].is_string() {
             holes.push(
                 command["params"]["name"]
@@ -304,7 +355,7 @@ pub fn drop_untried_threads(script: &mut Value) -> Option<String> {
     }
     (!holes.is_empty()).then(|| {
         format!(
-            "{}: the cosmetic thread is left out, because SolidCraft wasn't there to try it; the hole has the diameter Fusion cut",
+            "{}: the cosmetic thread is left out, because SolidCraft wasn't there to try it; the diameter is the one Fusion gave it",
             holes.join(", ")
         )
     })
@@ -1007,6 +1058,33 @@ mod tests {
             script,
             json!({"commands": [plain("A"), given[1], plain("C"), plain("D")]})
         );
+    }
+
+    #[test]
+    fn a_thread_label_that_solidcraft_refuses_is_taken_out() {
+        let label = |name: &str, size: &str, modeled: bool| {
+            json!({"command": "solid.thread", "params": {"name": name, "designation": size,
+                "class": "6g", "modeled": modeled}})
+        };
+        let given = [
+            label("A", "M6x1", false),
+            label("B", "M8x1.25", false),
+            label("C", "M6x1", false),
+            label("D", "M6x1", true),
+        ];
+        let mut script = json!({"commands": given});
+        assert_eq!(drop_thread_label(&mut script, 4, "unknown thread"), None);
+        assert_eq!(drop_thread_label(&mut script, 0, "unknown thread"), None);
+        let mut one = script.clone();
+        let note = drop_thread_label(&mut one, 1, "it does not fit a 9 mm shaft").unwrap();
+        assert!(note.starts_with("A: ") && note.contains("M6x1"), "{note}");
+        assert_eq!(one, json!({"commands": [given[1], given[2], given[3]]}));
+        let note = drop_thread_label(&mut script, 1, "unknown thread").unwrap();
+        assert!(note.starts_with("A, C: "), "{note}");
+        assert_eq!(script, json!({"commands": [given[1], given[3]]}));
+        let note = drop_untried_threads(&mut script).unwrap();
+        assert!(note.starts_with("B: "), "{note}");
+        assert_eq!(script, json!({"commands": [given[3]]}));
     }
 
     #[test]
