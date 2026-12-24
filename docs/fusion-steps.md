@@ -162,7 +162,8 @@ An imported STEP file can give a design many appearances with the same internal 
 copies of one library appearance. Fusion's API can then name the wrong one for a part of a linked
 design. For the bodies with such an appearance, the add-in has Fusion write a 3MF file into a
 temporary folder, reads the colors on screen from it, and deletes it. That makes the export of such
-a design longer. A body that can't be found in that file with certainty gets its material's color,
+a design longer. For a large assembly it can take many minutes, and Fusion doesn't respond
+meanwhile. A body that can't be found in that file with certainty gets its material's color,
 and a note names it and says why. See-through settings still come from the API.
 
 ## Hidden things

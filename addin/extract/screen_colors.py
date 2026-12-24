@@ -221,7 +221,7 @@ def read_shapes(path, deadline=math.inf):
                     if size > MAX_BYTES:
                         raise Unknown("its file is too large")
                     if time.monotonic() > deadline:
-                        raise Unknown("reading the colors took too long")
+                        raise Unknown("getting the colors took too long")
                     parser.Parse(chunk, not chunk)
                     if not chunk:
                         return reader.shapes
@@ -395,7 +395,7 @@ class ScreenColors:
             started = time.monotonic()
             try:
                 if self._spent > MAX_SECONDS:
-                    raise Unknown("reading the colors took too long")
+                    raise Unknown("getting the colors took too long")
                 self._files[key] = self._write(key, geometry, inside)
             except Unknown as why:
                 self._files[key] = why

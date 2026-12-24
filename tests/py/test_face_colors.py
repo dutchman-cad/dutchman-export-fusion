@@ -467,8 +467,8 @@ def test_without_a_sure_color_the_material_is_used_and_said(writer, reason):
 
 
 @pytest.mark.parametrize("limit, reason", [("MAX_BYTES", "its file is too large"),
-                                           ("MAX_SECONDS", "reading the colors took too long"),
-                                           ("MAX_READ_SECONDS", "reading the colors took too long")])
+                                           ("MAX_SECONDS", "getting the colors took too long"),
+                                           ("MAX_READ_SECONDS", "getting the colors took too long")])
 def test_the_file_is_limited(monkeypatch, limit, reason):
     monkeypatch.setattr(screen_colors, limit, -1)
     row, notes = alone(shaped(SIZE, ORANGE), Writer(mesh(corners(SIZE), [BLACK_3MF])))
