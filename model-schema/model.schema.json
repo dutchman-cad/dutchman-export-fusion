@@ -2528,6 +2528,44 @@
               }
             }
           }
+        },
+        "continuity": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "enum": [
+              "g0",
+              "g1",
+              "g2",
+              "g3"
+            ]
+          },
+          "description": "How the loft meets the straight extrusion of its first and its last section: g0 only passes through the section, and g1 leaves it square to its plane."
+        },
+        "leave": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "angle": {
+                "type": "number",
+                "minimum": -85,
+                "maximum": 85
+              },
+              "strength": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 3
+              }
+            }
+          },
+          "description": "How the loft leaves its first section and arrives at its last one, against the loft without it: degrees that it turns outward, and a factor on its length. Null is as without it. Not together with a continuity above g0."
         }
       }
     },

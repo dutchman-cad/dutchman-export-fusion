@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
+from . import face_moves, features, loft_ends, object_end, primitive_operation, surfaces, unpicked_offset
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -529,6 +529,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     surfaces.settle(finished("the surface it leaves"), entry)
                 if "_fill" in entry:
                     features.settle_boundary_fill(finished("the body it makes"), entry)
+                if "_loft" in entry:
+                    loft_ends.settle(finished("the walls it makes"), entry)
                 if "_emboss" in entry:
                     for note in features.settle_emboss(finished("where the emboss landed"), entry):
                         ctx.warn(note)
