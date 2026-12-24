@@ -10,7 +10,7 @@ import math
 
 from . import geometry, units
 from .common import items, type_name
-from .features import Unsupported, _clearance
+from .features import Unsupported, _clearance, inner_point
 
 NEAR = 1e-4   # two places that count as one
 TOUCH = 2e-4  # how far a measured point may be from an edge or a tool that it is on
@@ -165,6 +165,39 @@ def prove_sheet(sheet, pieces, before):
                 raise Unsupported("Fusion doesn't let the faces of its tool be measured")
             if not found:
                 raise Unsupported("it cuts past the end of its tool, and SolidCraft cuts with the tool as it is")
+
+
+def prove_within(one, other, body, point):
+    """Refuse a split of a solid into `one` and `other` where the extension of its tool did any of the
+    cutting. The tool is the face of `body` at `point`, or all of its faces when `point` is None.
+
+    A wall that the split made is on both pieces. It lies wholly on the tool as it is when a point
+    inside it does, and no outer edge of the tool runs through it."""
+    import adsk.core
+    faces = items(body.faces)
+    if point is None:
+        bounds = [edge for edge in items(body.edges) if len(items(edge.faces)) == 1]
+    else:
+        faces = [face for face in faces if on_face(face, point)]
+        bounds = [edge for face in faces for edge in items(face.edges)]
+        if len(faces) != 1:
+            raise Unsupported("its tool can't be found again just after it")
+    bounds = [place for chain in (curve_points(edge.geometry) for edge in bounds)
+              for place in [*chain, *spots(chain, 33)]]
+    walls = 0
+    for wall in items(one.faces):
+        inside = units.vector3(inner_point(wall))
+        if int(other.pointContainment(adsk.core.Point3D.create(*inside))) != 1:
+            continue
+        walls += 1
+        found, outline = [on_face(face, inside) for face in faces], edge_chains(wall)
+        crossed = [on_face(wall, place, outline) for place in bounds if _clearance(place, outline) > TOUCH]
+        if True not in found and None in found or None in crossed:
+            raise Unsupported("Fusion doesn't let the face it made be measured")
+        if True not in found or True in crossed:
+            raise Unsupported("it cuts past the edge of its tool")
+    if not walls:
+        raise Unsupported("no face shows where it cut")
 
 
 # ---- sketch curves as the tool

@@ -55,7 +55,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | Delete (of faces) (`DeleteFaceFeature`) | The deleted faces can be read, and the gap heals. | Fusion doesn't give the deleted faces. | |
 | Thicken (`ThickenFeature`) | One face or whole surface bodies get one thickness (one side or symmetric) with sharp corners. | Several faces are picked one by one. Chain Selection is on. A solid body is thickened. The corners are rounded. | |
 | Split Face (`SplitFaceFeature`) | One plane, flat face, or straight sketch line cuts right across flat or cylindrical faces. All the curves of one sketch cut flat, cylindrical, or spherical faces along the sketch's normal. Faces of several bodies take one step for each body. | Any other tool, or other faces. A cut doesn't cross a face. Only some curves of the sketch are the tool. The curves, or their straight continuation, would cut where Fusion didn't. | Open linked designs (for a linked part). |
-| Split Body (`SplitBodyFeature`) | A body is cut by a plane or flat face. A solid body is cut into two pieces by a round face, a surface body, an extended straight sketch line, or a sketch arc. Two or more solid bodies cut at once become one split each. [More](#split-body). | A solid body is the tool. A surface body of several faces, or a sphere, torus, or spline face, is extended. A sketch line isn't extended. A cut leaves more than two pieces of a body. Another sketch curve is the tool. | Open linked designs (for a tool other than a plane, and for several bodies). |
+| Split Body (`SplitBodyFeature`) | A body is cut by a plane or flat face. A solid body is cut into two pieces by a round face, a surface body, an extended straight sketch line, or a sketch arc. Two or more solid bodies cut at once become one split each. [More](#split-body). | A solid body is the tool. A surface body of several faces, or a sphere, torus, or spline face, is extended and cuts past its edge. A sketch line isn't extended. A cut leaves more than two pieces of a body. Another sketch curve is the tool. | Open linked designs (for a tool other than a plane, and for several bodies). |
 | Boundary Fill (`BoundaryFillFeature`) | It fills cells between solid bodies and planes at any angle. The cells become a new body, join a body, or are cut out of the tools they are in. | No body is among the tools, or one is a surface body. A join changes two bodies that stay apart. A cut changes a body that isn't a tool, or leaves it in separate pieces. No point inside a cell can be proven. | Open linked designs (for a join or a cut). |
 | Move/Copy (`MoveFeature`) | Bodies move or turn. If Fusion has lost what the move refers to, the faces of the bodies have to show it. Flat faces move straight out, between faces that only change length. | Create Copy is on. Components are moved. The faces turn or are curved. | Open linked designs (for faces). |
 | Remove (`RemoveFeature`) | It removes bodies that an exported step names. | A body has no name that an earlier step gave it. | |
@@ -179,9 +179,9 @@ Fusion's switch for an extended tool decides what cuts:
 | Tool | Extended | Not extended |
 |---|---|---|
 | Cylinder or cone face | The whole surface. | The face as it is. |
-| Sphere, torus, or spline face | Refused. | The face as it is. |
+| Sphere, torus, or spline face | The face as it is, when the pieces show that the cut stays on it. Otherwise refused. | The face as it is. |
 | Surface body of one flat, cylinder, or cone face | The whole surface. | The body as it is. |
-| Other surface bodies | Refused. | The body as it is. |
+| Other surface bodies | The body as it is, when the pieces show that the cut stays on it. Otherwise refused. | The body as it is. |
 | Straight sketch line | The plane through the line. | Refused. |
 | Sketch arc | The arc and its tangents at both ends. | The arc as it is drawn. |
 

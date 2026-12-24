@@ -3830,7 +3830,8 @@ def _before_split(body):
 
 
 # Surfaces that SolidCraft runs on by itself when it extends a tool face, as Fusion does. It continues
-# a bounded surface, such as a spline's, straight past its edges, which isn't Fusion's extension.
+# a bounded surface, such as a spline's, straight past its edges, which isn't Fusion's extension. Such a
+# tool is written as it is when the pieces show that the cut stays on it.
 _RUNS_ON = ("Cylinder", "Cone")
 _CURVED = (*_RUNS_ON, "Sphere", "Torus", "EllipticalCylinder", "EllipticalCone", "NurbsSurface")
 
@@ -3897,13 +3898,14 @@ def _split_face_tool(feature, face):
     if body is None:
         raise Unsupported(f"split body: its tool is {what}, and Fusion doesn't say which body it is on")
     extended = _extended(feature, what)
-    if extended and shape not in _RUNS_ON:
-        raise Unsupported(f"split body: its tool is {what} that is extended, and SolidCraft doesn't continue "
-                          "that surface the way Fusion does")
     name = _tool_body_name(feature, body, what)
     # Not extended, SolidCraft's "faces" cuts with the picked face exactly as it is.
-    return {"tool": {"body": name, "point": units.point3_mm(face.pointOnFace)},
-            "tool_sheet": "extended" if extended else "faces"}, name
+    fields = {"tool": {"body": name, "point": units.point3_mm(face.pointOnFace)},
+              "tool_sheet": "extended" if extended and shape in _RUNS_ON else "faces"}
+    if extended and shape not in _RUNS_ON:
+        fields["_within"] = dict(point=units.vector3(face.pointOnFace), why=(
+            f"its tool is {what} that is extended, and SolidCraft doesn't continue that surface the way Fusion does"))
+    return fields, name
 
 
 def _split_surface(feature, body):
@@ -3917,20 +3919,36 @@ def _split_surface(feature, body):
     faces = items(body.faces)
     if not faces:
         raise Unsupported(f"split body: its tool is {what} without faces")
-    sheet = "body"
+    sheet, within = "body", {}
     if _extended(feature, what):
         # SolidCraft cuts with a whole surface body only as it is. One face that runs on by itself
         # is the same as that face extended.
         if len(faces) != 1 or type_name(faces[0].geometry) not in ("Plane", *_RUNS_ON):
-            raise Unsupported(f"split body: its tool is {what}, a surface body that is extended, and only "
-                              "one flat, cylinder, or cone face can be extended the way Fusion does")
-        sheet = "extended"
-    return {"tool": {"body": name, "point": units.point3_mm(faces[0].pointOnFace)}, "tool_sheet": sheet}, name
+            within["_within"] = dict(point=None, why=(
+                f"its tool is {what}, a surface body that is extended, and only one flat, cylinder, or cone face "
+                "can be extended the way Fusion does"))
+        else:
+            sheet = "extended"
+    return {"tool": {"body": name, "point": units.point3_mm(faces[0].pointOnFace)}, "tool_sheet": sheet,
+            **within}, name
+
+
+def _within_tool(feature, within, tool, keep, other, refuse):
+    """A tool that Fusion extends cuts the same as it is when the cut never goes past its edge."""
+    from . import cuts
+    found = [body for body in items(_required(feature, "parentComponent").bRepBodies) if str(body.name) == tool]
+    if len(found) != 1:
+        refuse(f"{within['why']}; the tool is gone after it, so it isn't known that it cuts no farther than "
+               "its edge")
+    try:
+        cuts.prove_within(keep, other, found[0], within["point"])
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError, Unsupported) as why:
+        refuse(f"{within['why']}; {why if isinstance(why, Unsupported) else 'its pieces cannot be measured'}")
 
 
 def settle_split(feature, entry, ctx):
     """One step for each body split, with its two pieces, from the bodies just after the step."""
-    check = entry.pop("_split")
+    check, within = entry.pop("_split"), entry.pop("_within", None)
     name = entry["name"]
 
     def refuse(why):
@@ -3962,6 +3980,8 @@ def settle_split(feature, entry, ctx):
             refuse(f"the volumes and boxes don't tell which piece is the rest of {body}")
         other = fits[0]
         others = [piece for piece in others if piece is not other]
+        if within:
+            _within_tool(feature, within, check["tool"], keep, other, refuse)
         row = {"body": body, "result_bodies": [results[str(keep.name)], results[str(other.name)]]}
         if check["keep"]:
             row["keep_name_at"] = _point_only_on(keep, other) or refuse(
