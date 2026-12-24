@@ -6231,9 +6231,10 @@ mod body_name_tests {
     #[test]
     fn the_pieces_of_a_stored_body_keep_clear_of_the_other_names() {
         let file = |name: &str, count: usize| {
-            let solids: String = (0..count)
+            let solids = (0..count)
                 .map(|n| format!("#{}=MANIFOLD_SOLID_BREP('{name}',#1);\n", n + 10))
-                .collect();
+                .collect::<Vec<_>>()
+                .concat();
             json!({"name": name, "step_text": format!("DATA;\n{solids}ENDSEC;")})
         };
         let item = json!({"step_bodies": [file("Block", 2), file("Block (2)", 1)]});

@@ -788,7 +788,7 @@ mod tests {
         let cli = folder.path().join("cli");
         let body = |volume: u32| {
             format!(
-                "echo '{{\"bodies\":[{{\"name\":\"Seed\",\"volume_mm3\":{volume},\"area_mm2\":600}}]}}'"
+                "echo '{{\"bodies\":[{{\"name\":\"Seed\",\"volume_mm3\":{volume},\"area_mm2\":600,\"center_of_mass\":[5,5,5]}}]}}'"
             )
         };
         std::fs::write(
@@ -804,7 +804,8 @@ mod tests {
         let seed: Value =
             serde_json::from_str(include_str!("../../../tests/models/base_step.json")).unwrap();
         let model = json!({"schema": "dutchman-export.model/1", "source": {"document": "Block"},
-            "bodies": [{"name": "Seed", "volume_mm3": 1000, "area_mm2": 600}],
+            "bodies": [{"name": "Seed", "volume_mm3": 1000, "area_mm2": 600,
+                "center_of_mass_mm": [5, 5, 5]}],
             "stored": seed["timeline"][0], "timeline": [
             {"kind":"sketch", "id":"s", "name":"Outline", "plane":{"standard":"XY"}},
             {"kind":"extrude", "name":"Raise", "sketch":"s", "body_name":"Seed",
