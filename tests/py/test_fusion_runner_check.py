@@ -233,6 +233,22 @@ def test_not_checked_is_never_a_yes(loop):
     assert loop.capsys.readouterr().err.count("don't send anything") == 3
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="every folder can be read here")
+def test_a_folder_of_exports_that_can_not_be_read_is_not_left_out(loop):
+    text = loop.folder / "issue.md"
+    text.write_text("fine", encoding="utf-8")
+    loop.export("a", model())
+    closed = loop.folder / "exports" / "closed"
+    closed.mkdir()
+    closed.chmod(0)
+    try:
+        assert check.main(["words", str(loop.folder / "exports"), str(text)]) == 2
+    finally:
+        closed.chmod(0o700)
+    assert "don't send anything" in loop.capsys.readouterr().err
+    assert check.main(["words", str(loop.folder / "exports"), str(text)]) == 0
+
+
 HUNK = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-frobWidth = 1\n+size = 1\n"
 
 
@@ -289,7 +305,7 @@ def words(loop, names, text, file="issue.md"):
     path, clone = loop.folder / file, loop.folder / "clone"
     path.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
     clone.mkdir(exist_ok=True)
-    (clone / "README.md").write_text("A plate, a lever, an M10 thread, two parts, a design.", encoding="utf-8")
+    (clone / "README.md").write_text("A plate, a lever, a shell, an M10 thread, two parts, a design.", encoding="utf-8")
     code = check.main(["words", str(loop.folder / "exports"), str(path), "--repo", str(clone)])
     return code, loop.capsys.readouterr().out.replace(str(path), file).splitlines()
 
@@ -328,6 +344,9 @@ def test_a_private_name_is_refused_also_beside_an_ordinary_one(loop):
     ("Shell 200", "SHELL-200", True), ("Shell 200", "shell200", True), ("Shell 200", "shell 2000", False), ("M10", "M10x1", True),
     ("M10", "M100", False), ("12", "It is 12 wide.", True), ("12", "Extrude12 is 112 wide.", False), ("AB", "ab, c", True),
     ("AB", "a b, cab", False),
+    ("Plate v3", "The plate fails.", True), ("Shell v3", "The shell fails.", True), ("Shell v3", "See shell V3.", True),
+    ("Part v12", "See part v12.", True), ("Plate_v3", "The plate fails.", True), ("Shell (200)", "The shell 200 fails.", True),
+    ("Part (12)", "See part 12.", True), ("Shell 200.", "The shell 200 fails.", True), ("Shell (200)", "The shell fails.", False),
 ])
 def test_what_is_a_whole_word(loop, name, text, found):
     assert words(loop, [name], text)[0] == (3 if found else 0)
@@ -353,6 +372,7 @@ def test_a_console_without_a_letter_still_gets_every_place(loop):
 @pytest.mark.parametrize("name, listed", [
     ("Shell 200", True), ("Hole Pattern 40", True), ("Part 40", True), ("Shell_200", True),
     ("Shell1", False), ("R-Pattern1", False), ("Base Flange2", False), ("Body1", False), ("Body1 (2)", False),
+    ("Shell (200)", True), ("Part (12)", True), ("Part", False), ("Component1:2", False),
 ])
 def test_a_name_like_a_step_of_fusions_with_a_number_apart_is_listed(named, loop, name, listed):
     assert not named(name, f"It is {name} here.")
@@ -372,6 +392,8 @@ def test_a_design_that_was_not_exported_is_private_too(loop):
     text.write_text("A plain plate.", encoding="utf-8")
     assert check.main(["words", str(exports), str(text)]) == 0
     (exports / "designs.jsonl").write_text('{"key": \n' + json.dumps(lines[0]) + "\n", encoding="utf-8")
+    assert check.main(["words", str(exports), str(text)]) == 2
+    (exports / "designs.jsonl").write_bytes(b'{"design": "Gr\xf6\xdfe"}\n' + json.dumps(lines[0]).encode() + b"\n")
     assert check.main(["words", str(exports), str(text)]) == 2
     (exports / "designs.jsonl").write_text("", encoding="utf-8")
     assert check.main(["words", str(exports), str(text)]) == 2

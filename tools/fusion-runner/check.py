@@ -29,6 +29,7 @@ import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
 import csv
+import fnmatch
 import getpass
 import glob
 import hashlib
@@ -414,6 +415,8 @@ CJK_RUN = re.compile(f"[{CJK}]+")
 # name itself is always under one of these too.
 NAMES = {"name", "document", "body_name", "body", "bodies", "sketch", "component", "label", "text"}
 TEXTS = {".py", ".rs", ".md", ".json", ".toml", ".yml", ".sh", ".txt"}
+# A saved document's name in Fusion ends in its version: "Plate v3".
+VERSION = re.compile(r"(?i)[\s_-]+v\d+$")
 # What Fusion calls things by itself, in English.
 OURS = re.compile(r"(?i)(?:untitled|root|body|sketch|extrude|component|plane|axis|point|d|part|rule|user)"
                   r"[ _]?\(?\d*\)?(?::\d+)?$")
@@ -452,10 +455,17 @@ def bodies(model):
             yield from bodies(document)
 
 
+def files_in(folder, pattern):
+    """The files with such a name in the folder and all below it. A folder that can't be read is an error, not left out."""
+    def stop(problem):
+        raise problem
+    return sorted(Path(at) / name for at, _, names in os.walk(folder, onerror=stop) for name in fnmatch.filter(names, pattern))
+
+
 def read_models(folder):
     """The names and bodies of the private designs, also of those that weren't exported."""
     names, shapes = set(), []
-    for path in sorted(folder.rglob("*.model.json")):
+    for path in files_in(folder, "*.model.json"):
         try:
             model = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as problem:
@@ -463,11 +473,11 @@ def read_models(folder):
         names.update(text for key, text in strings(model) if key in NAMES)
         names.update((path.name[: -len(".model.json")], *path.relative_to(folder).parent.parts))
         shapes += bodies(model)
-    for path in sorted(folder.rglob("designs.jsonl")):
-        lines = path.read_text(encoding="utf-8").split("\n")
+    for path in files_in(folder, "designs.jsonl"):
+        lines = path.read_bytes().split(b"\n")
         for number, text in enumerate(lines, 1):
             try:
-                line = json.loads(text) if text.strip() else {}
+                line = json.loads(text.decode("utf-8")) if text.strip() else {}
                 names.update(line[key] for key in ("design", "project") if isinstance(line.get(key), str))
                 key = line.get("key") or ""
             except (ValueError, AttributeError) as problem:
@@ -522,21 +532,22 @@ class Terms:
         self.whole = {}        # names of ordinary words and numbers without their spaces: the name
         self.inside = set()    # looked for without word limits: scripts without spaces, and long names
         self.ordinary = set()  # one public word, very short, or like a step of Fusion's: a person decides
-        for name in names:
-            name = re.sub(r":\d+$", "", name.strip())
+        names = {re.sub(r":\d+$", "", name.strip()) for name in names}
+        for name in names | {VERSION.sub("", name) for name in names}:
             flat = plain(name)
             tight = flat.replace(" ", "")
             if not tight:
                 continue
-            # Fusion puts its number right behind the word: Shell1. A person can have written "Shell 200".
-            typed = re.search(r"[\W_]\d+$", name)
+            digits = any(char.isdigit() for char in tight)
+            # Fusion puts its number right behind the word: Shell1, and Body1 (2) for a copy. A person can have written
+            # "Shell 200" or "Shell (200)", and only a document has a version: "Shell v3".
+            typed = digits and (VERSION.search(name) or not re.search(r"[^\W\d_]\d+(?: ?\(\d+\))?$", name))
             if OURS.match(name):
                 if typed:
                     self.ordinary.add(flat)
                 continue
             self.inside.update(CJK_RUN.findall(flat))
             parts = set(WORD.findall(CJK_RUN.sub(" ", flat)))
-            digits = any(char.isdigit() for char in tight)
             # Fusion numbers its own steps: Extrude12, R-Pattern1, Base Flange 2.
             if digits and re.fullmatch(r"(?:[a-z] )?[^\W\d_]+(?: [^\W\d_]+)* ?\d+(?: \d+)?", flat) and parts and parts <= FUSION_WORDS:
                 if typed:
@@ -808,7 +819,7 @@ def run_all(args):
     exports, work = args.exports.resolve(), args.work.resolve()
     if work == exports or exports in work.parents or work in exports.parents:
         raise NotCompared("EXPORTS and WORK have to be two separate folders")
-    sources = sorted(exports.rglob("*.model.json"))
+    sources = files_in(exports, "*.model.json")
     if not sources:
         raise NotCompared(f"there is no .model.json file in {args.exports}")
     before = read_table(args.before) if args.before else {}
