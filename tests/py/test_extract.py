@@ -1586,8 +1586,11 @@ def test_iso_thread_reader_refuses_unverified_geometry(modeled):
 
 
 def _wall(at, normal):
-    """A flat face through `at` (cm) with that outward normal."""
-    return NS(pointOnFace=pt(*at), geometry=obj('Plane'),
+    """A flat face through `at` (cm) with that outward normal, 3 cm along y and from z = 0 to 1 cm."""
+    corners = [pt(at[0] - ((y - at[1]) * normal[1] + (z - at[2]) * normal[2]) / normal[0], y, z)
+               for y, z in ((0, 0), (3, 0), (3, 1), (0, 1))]
+    return NS(pointOnFace=pt(*at), geometry=obj('Plane'), vertices=[NS(geometry=corner) for corner in corners],
+              edges=[NS(geometry=obj('Line3D'), faces=[]) for _ in corners],
               evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
 
 
@@ -1630,13 +1633,14 @@ def test_draft_with_two_sides_and_faces_on_one_side():
 
 
 @pytest.mark.parametrize('made, change, reason', [
-    # Two sides split a face at the neutral plane.
-    ([_leaning(5, .75, .5), _leaning(-10, .25, .5)], {}, '1 faces became 2'),
+    # Turned about a line at half height, and not about the one on the neutral plane.
+    ([_leaning(5, .75, .5), _leaning(-10, .25, .5)], {}, 'turn about its line'),
     ([_leaning(4)], {}, 'not the angle of the feature'),
     ([_leaning(5, hinge=.5)], {}, 'turn about its line'),
-    ([_leaning(5)], {'draftType': 1}, 'parting-line'),
-    ([_leaning(5)], {'inputFaces': [NS(geometry=obj('Cylinder'))]}, 'only flat faces'),
-    ([_leaning(5)], {'inputFaces': [_wall((4, 1.5, .5), (.8, 0, .6))]}, 'not square'),
+    ([_leaning(5)], {'draftType': 2}, 'unknown type'),
+    ([_leaning(5)], {'draftType': 1, 'plane': None}, 'pull direction of this parting-line draft'),
+    ([_leaning(5)], {'inputFaces': [NS(geometry=obj('Torus'))]}, 'only flat faces'),
+    ([_leaning(5)], {'inputFaces': [_wall((4, 1.5, .5), (.8, 0, .6))]}, 'turn about its line'),
 ])
 def test_draft_that_is_not_proven_is_refused(made, change, reason):
     _, entry = _draft(made, **change)

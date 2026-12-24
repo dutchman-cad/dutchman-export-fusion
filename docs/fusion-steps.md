@@ -47,7 +47,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | Rule fillet (`RuleFilletFeature`) | Fusion lists the edges that the step rounds, and they pass the fillet rules above. | Fusion lists no edges. | |
 | Chamfer (`ChamferFeature`) | Equal distance, two distances, or distance and angle. Several equal-distance sets work when they are well apart. A face can be picked with equal distance. | Sets touch or are very close. A mitered or blended corner joins two chamfered edges. The first distance can't be told which face it is on, such as between two faces that face up equally. | |
 | Shell (`ShellFeature`) | You removed at least one face. The wall goes inside, outside, or both with equal thickness. | No face is removed. The corners are rounded. The two thicknesses differ. | |
-| Draft (`DraftFeature`) | A fixed plane, flat faces square to it, and one angle. | A parting line, a curved face, a face that splits, or different angles. | |
+| Draft (`DraftFeature`) | Flat faces, also ones that lean already, and cylinders and cones along the pull direction. It goes from a fixed plane or a parting line, and has one or two angles. Tangent faces come along. A face with two sides takes a face split and a draft for each side. [More](#draft). | A face is on another surface. A cylinder or cone meets a parting line that isn't square to its axis. The parting line crosses a face along more than one line. A finished face isn't exactly the plane or cone that the angle gives. A face has two sides, and no exported step names its body. | Open linked designs (for a linked part). |
 | Scale (`ScaleFeature`) | Bodies are scaled about a point by one factor, or by one for each axis. | Something other than a body is scaled, or no exported step names the body. | |
 | Combine (`CombineFeature`) | Join, cut, or intersect of named bodies. Keep Tools may be on or off. | New Component is on, or two bodies have the same name. | |
 | Offset Face (`OffsetFacesFeature`) | Picked faces move by one distance. Faces tangent to them that moved too come along, and so does a rounding that slides along a flat neighbor that stays. A chamfer that moved with a flat face takes an offset of its own. A picked face may merge with one on the same surface. Faces of several bodies take one step for each body. When Fusion doesn't give the picked faces, they're the ones that moved by the step's distance, as the bodies on either side of it in the timeline show. | It can't be told which faces moved. Without Fusion's list of picked faces: a face appears or vanishes, the change isn't one offset by the step's distance, or a linked design that wasn't opened. One step changes faces in several components. Another body touches the picked face, and no exported step names the face's body. In a linked design that wasn't opened, a freeform face, or a face whose place before the step can't be worked out. | Open linked designs, when tangent faces move too. |
@@ -90,6 +90,22 @@ shape up to there. An extrude with straight sides is recognized by its side face
 For a revolve, sweep, loft, or drafted or thin extrude, only Fusion's message says so, and it's
 understood only when Fusion is set to English. In another language, such a step comes over with the
 profiles that are left, so repair steps with a warning before you export.
+
+## Draft
+
+The add-in compares the faces just after the step with the planes and cones that its angle gives, and
+refuses the step when one of them is something else.
+
+- The angle is how far a face leans from the pull direction in the end. SolidCraft's Draft turns a
+  face by its angle instead. For a face that leaned by 3 degrees before a draft of 5 degrees, the
+  exported angle is 2 degrees, with a note. Its pull direction then lies in the face.
+- A cylinder along the pull direction becomes a cone. It keeps its radius at the neutral plane or
+  parting line.
+- SolidCraft's Draft has one angle and never splits a face. A step with two sides, or with faces that
+  need different angles, comes over as several steps. A pattern or mirror can repeat the drafts, but
+  not a face split, so it's refused then.
+- A parting line isn't exported as a line. The add-in takes it from where each finished face meets the
+  face before it, and writes planes through it.
 
 ## Joints
 

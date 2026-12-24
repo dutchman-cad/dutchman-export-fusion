@@ -305,6 +305,8 @@ def extract_draft(feature, tid, name, suppressed, ctx):
         _refuse(name, f"it is a draft of an unknown type (number {kind})")
     if suppressed:
         _refuse(name, "a suppressed draft has no faces that show which way it leans")
+    if getattr(ctx, "read_only", False):
+        _refuse(name, "a linked design's timeline isn't rolled, so the faces before the draft can't be read")
     try:
         picked = features._required(feature, "plane")
     except Unsupported:
@@ -569,7 +571,9 @@ def _pick(face, side, hinge, tilted, pull, name):
 
 
 def _steps(parts, state, name):
-    """The face splits and drafts, as (fields, body name), in the order they are made."""
+    """The face splits and drafts, as (kind, body name, fields), in the order they are made."""
+    if not any(abs(part[3].turn) > 1e-9 for part in parts):
+        _refuse(name, "it leaves every face as it was, so it changes nothing")
     pull, hinges = state.pull, [part[4] for part in parts]
     shared = (dict(origin=state.neutral, normal=pull) if state.neutral is not None else _shared_plane(hinges, pull))
 
@@ -594,8 +598,6 @@ def _steps(parts, state, name):
         row = drafts.setdefault((face.owner, key(cut["origin"], cut["normal"]), key(way), round(angle, 9)),
                                 dict(cut=cut, way=way, angle=angle, parts=[]))
         row["parts"].append((group, face, side, fit, hinge))
-    if not drafts:
-        _refuse(name, "its faces lean by its angle already, so it changes nothing")
     steps = [("split_face", owner, row) for (owner, _), row in splits.items()]
     tilted = []
     for (owner, *_), row in drafts.items():
