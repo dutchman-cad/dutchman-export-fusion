@@ -548,6 +548,9 @@ def extract_assembly(app, design, later=None):
             if dropped and not read_only:
                 said = {found.group(1) for found in map(_SAID_OF.match, part['warnings']) if found}
                 for entry in handed:
+                    share = shared.get(id(entry))
+                    if share is not None and share.owner != key:
+                        continue  # the component it stands in says what became of it
                     if entry.name in dropped - said and not getattr(entry, 'isSuppressed', False):
                         left_out[id(entry)] = _left_out(entry, component)
 

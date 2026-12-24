@@ -24,6 +24,7 @@ _SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
 _SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it changes
 _SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
 _SHARED_CUTS = {"ExtrudeFeature", "RevolveFeature", "SweepFeature", "HoleFeature"}
+_SHARED_COMBINES = {"CombineFeature"}  # divided by combine_across
 
 # Rows that neither use nor make a solid.
 _NO_BODY = {"sketch", "construction_plane", "empty_base", "base_wire", "base_mesh", "unsupported"}
@@ -237,6 +238,7 @@ class StartShapes:
         self.rows = []       # the exported rows that can use or make a body, in order
         self.made = set()    # names shown to come from one of those rows
         self.stored = set()  # names whose starting shape is written
+        self.lent = set()    # names given to stored tools of other components
         self.notes = []
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
 
@@ -305,7 +307,7 @@ class StartShapes:
             if ftype in _SHARED_FACES and not alone:
                 raise features.Unsupported(f"{lead}; one face offset that changes bodies of several "
                                            "components can't be split between their parts")
-            if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_CUTS:
+            if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_CUTS | _SHARED_COMBINES:
                 raise features.Unsupported(f"{lead}, and this kind of step can't be split")
             if ftype in _SHARED_CUTS and self.key in share.strayed and not moved:
                 raise features.Unsupported(f"{lead}, and this component or the one it stands in was "
@@ -530,17 +532,20 @@ class StartShapes:
             pass
         return "it was moved, copied, mirrored, or inserted into this part"
 
-    def _store(self, bodies, tid, name, where):
+    def _store(self, bodies, tid, name, where, component=None):
         """The shapes at the current position, as the row a base feature gets. `where` names that
-        position: a shape that another reading of the part wrote there isn't written again."""
+        position: a shape that another reading of the part wrote there isn't written again.
+        `component` holds the bodies when it isn't this part's own."""
         for body in bodies:
             if getattr(body, "isSolid", True) is False:
                 raise features.Unsupported(f"{_name(body)} is a surface, not a solid")
+        if component is not None:  # its bodies can have the names of this part's
+            where = (*where, component_key(component))
         known = {} if where[1] is None else self.ctx.shapes  # without a place, nothing can be shared
         missing = [body for body in bodies if (*where, _name(body)) not in known]
         written = {}
         if missing:
-            entry = features.extract_base(SimpleNamespace(bodies=missing, parentComponent=self.component),
+            entry = features.extract_base(SimpleNamespace(bodies=missing, parentComponent=component or self.component),
                                           tid, name, False, self.ctx)
             if entry["kind"] != "base_step":
                 raise features.Unsupported("it has no solid")

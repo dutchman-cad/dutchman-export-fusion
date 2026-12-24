@@ -28,8 +28,8 @@ moves, so the feature is fetched again after each roll, and values that are need
 side, such as the profile's plane, are kept as plain numbers.
 
 A feature costs one roll, or two when it also needs a result: the name of a new body, a
-through-all end, an extrude's end or taper that its settings leave open, a sheet rule, a flange
-width, or split bodies. All results share the second roll.
+through-all end, a sheet rule, a flange width, the bodies that a Combine across components leaves, or split
+bodies. The end or taper of an extrude needs it too, when its settings leave it open. All results share the second roll.
 An extrude or a revolve that joins, cuts, or intersects makes no body to name, so it costs one.
 
 The marker is reset after a refused roll and once at the end of extraction,
@@ -87,7 +87,8 @@ The part is kept as its finished shape, with the reason, when:
 - Fusion can't roll to that position or can't write the shape there.
 - The body is a surface, or its STEP file doesn't hold exactly one solid.
 - Two bodies have the same name, and only one of them comes from a step of the part.
-- The step works on a body of another component. A move or removal of only such
+- The step works on a body of another component. A Combine is
+  [divided between the parts](fusion-combine.md) instead. A move or removal of only such
   bodies is skipped instead, and a cut keeps the bodies of this part. A step of
   another component that changes this part's bodies is exported here. That
   includes an extrude from a component that stands elsewhere, when it changes no
