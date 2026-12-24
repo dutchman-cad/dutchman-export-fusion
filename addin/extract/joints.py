@@ -12,6 +12,8 @@ ANGLES = dict(revolute=(0,), cylindrical=(0,), pin_slot=(0,), planar=(2,), ball=
 LENGTH = 1e-4  # mm
 ANGLE = 1e-3   # degrees
 MISMATCH = 'joint position does not match where the parts stand'
+OUTSIDE = "its parts stand outside the joint's limits"
+AS_BUILT_OUTSIDE = 'as-built joint stands outside its limits'
 CUSTOM = 3  # JointDirections.CustomJointDirection
 # The member that says which axis of its frame a joint turns or slides along, or stands square to.
 AXIS = dict(revolute='rotationAxis', cylindrical='rotationAxis', pin_slot='rotationAxis',
@@ -51,13 +53,16 @@ def origin(geometry, occurrence, turn=None):
     """The frame of one joint side. `turn` is the placement that turns its axes, and only its axes:
     Fusion states the origin in the top design's space and the axes in the part's own space.
     """
-    # A JointOrigin is its JointGeometry moved by offsets along the geometry's own axes. Flips and
-    # angles reorient the frame by a convention that is not read back here: refuse those.
+    # A JointOrigin is its JointGeometry moved by offsets along the geometry's own axes. A flip
+    # reverses its Z and an angle turns it about Z. See changed_origin() for what that leaves open.
+    flipped = False
     if hasattr(geometry, 'geometry'):
-        angle = _param(getattr(geometry, 'angle', None), 1)
-        if abs(angle) > 1e-12 or getattr(geometry, 'isFlipped', False):
-            raise ValueError('JointOrigin with a flip or angle is not supported')
+        change = changed_origin(geometry)
+        flipped = change == 'flip'
         offsets = [_param(getattr(geometry, k, None), 10) for k in ('offsetX', 'offsetY', 'offsetZ')]
+        if change and any(abs(o) > 0 for o in offsets):
+            raise ValueError(f"JointOrigin with a {change} and an offset is not supported: Fusion doesn't say "
+                             'whether the offset counts before or after it')
         geometry = geometry.geometry
     else:
         offsets = [0.0, 0.0, 0.0]
@@ -69,7 +74,18 @@ def origin(geometry, occurrence, turn=None):
     if any(abs(o) > 0 for o in offsets):
         y = _cross(z, x)
         point = [point[i] + offsets[0]*x[i] + offsets[1]*y[i] + offsets[2]*z[i] for i in range(3)]
+    if flipped:
+        z = [-v + 0.0 for v in z]
     return dict(occurrence=str(required(occurrence, 'name')), point=point, z=z, x=x)
+
+
+def changed_origin(geometry):
+    """'flip' or 'angle' for a JointOrigin whose X axis isn't the one of its geometry, else None."""
+    if not hasattr(geometry, 'geometry'):
+        return None
+    if getattr(geometry, 'isFlipped', False):
+        return 'flip'
+    return 'angle' if abs(_param(getattr(geometry, 'angle', None), 1)) > 1e-12 else None
 
 
 def side_path(joint, member):
@@ -178,7 +194,7 @@ def seat(row):
             slide[0], slide[1], turn = values
         elif kind == 'revolute':
             turn = values[0]
-    slide[2] += row['offset']
+    slide = [slide[0] + row.get('offset_x', 0.0), slide[1] + row.get('offset_y', 0.0), slide[2] + row['offset']]
     apart = [p - q for p, q in zip(moving['point'], fixed['point'])]
     for along, stated in zip((x, y, axis), slide):
         if abs(_dot(apart, along) - stated) > LENGTH:
@@ -382,17 +398,39 @@ def inside_limits(row, values):
     that is inside the joint's limits."""
     found = list(values)
     for channel in ANGLES.get(row['type'], ()):
-        bounds, angle = row['limits'][channel], values[channel]
+        if row['limits'][channel] is not None:
+            found[channel] = _turn_inside(row['limits'][channel], values[channel])
+    return found
+
+
+def _turn_inside(bounds, angle):
+    first = math.ceil((bounds[0] - ANGLE - angle) / 360)
+    last = math.floor((bounds[1] + ANGLE - angle) / 360)
+    if first > last:
+        raise ValueError(OUTSIDE)
+    if first < last:
+        raise ValueError("its limits allow more than one turn, and its parts don't show which one it is on")
+    return angle + 360*first
+
+
+def keep_inside(row):
+    """Refuse a joint whose value is past its own limits. SolidCraft moves such a value to the limit,
+    and the part with it. An angle may be a whole turn away, which is the same position."""
+    values, limits = row.get('values') or [], list(row.get('limits') or [])
+    angles = ANGLES.get(row['type'], ())
+    for channel, (value, bounds) in enumerate(zip(values, limits)):
         if bounds is None:
             continue
-        first = math.ceil((bounds[0] - ANGLE - angle) / 360)
-        last = math.floor((bounds[1] + ANGLE - angle) / 360)
-        if first > last:
-            raise ValueError("its parts stand outside the joint's limits")
-        if first < last:
-            raise ValueError("its limits allow more than one turn, and its parts don't show which one it is on")
-        found[channel] = angle + 360*first
-    return found
+        slack = ANGLE if channel in angles else LENGTH
+        if not bounds[0] - slack <= value <= bounds[1] + slack:
+            if channel not in angles:
+                raise ValueError(OUTSIDE)
+            value = _turn_inside(bounds, value)
+            row['values'] = values = values[:channel] + [value] + values[channel+1:]
+        # Rounding must not put the part past a limit either.
+        limits[channel] = [min(bounds[0], value), max(bounds[1], value)]
+    if limits:
+        row['limits'] = limits
 
 
 def agrees(row, stated):
@@ -413,17 +451,28 @@ def extract_joint(joint, as_built=False, top=False, notes=None):
 def finish(row):
     """Check a joint's position, and write it the way SolidCraft expects."""
     sideways = row.pop('_sideways', None)
+    locked = row.pop('_locked', False)
     if not row['as_built']:
         try:
-            return seat(row)
+            row = seat(row)
         except ValueError as exc:
             if sideways:
                 raise ValueError(f"{exc}; the joint sets {', '.join(sideways)}, which the model can't state") from None
             raise
+        keep_inside(row)
+        if locked:
+            row['limits'] = [[value, value] for value in row['values']]
+        return row
+    if row.pop('_held', False):
+        row['b'] = dict(row['a'], occurrence=row['b']['occurrence'])
     values = row.pop('values', [])
     motion = row.pop('_motion', None)
     if any(abs(v) > 1e-9 for v in values):
         row['limits'] = rebase(row['type'], motion, row['limits'], values)
+    elif any(bounds and not bounds[0] - 1e-9 <= 0 <= bounds[1] + 1e-9 for bounds in row.get('limits') or []):
+        raise ValueError(AS_BUILT_OUTSIDE)
+    if locked:
+        row['limits'] = [[0.0, 0.0] for _ in values]
     return row
 
 
@@ -446,7 +495,7 @@ def rebase(kind, motion, limits, values):
         if bounds is not None:
             lo, hi = bounds[0] - value, bounds[1] - value
             if lo > 1e-9 or hi < -1e-9:
-                raise ValueError('as-built joint stands outside its limits')
+                raise ValueError(AS_BUILT_OUTSIDE)
             bounds = [min(lo, 0.0), max(hi, 0.0)]  # rounding must not put zero outside
         moved.append(bounds)
     return moved
@@ -462,10 +511,230 @@ def has_custom_slide(joint):
     return getattr(motion, 'jointType', None) == 2 and getattr(motion, 'slideDirection', None) == CUSTOM
 
 
+HEALTHY, FAILED, ROLLED_BACK = 0, 2, 4  # FeatureHealthStates
+
+
+def health(joint):
+    """Fusion's health state of a joint, or None when it doesn't give one."""
+    for holder in (lambda: joint.timelineObject, lambda: joint):
+        try:
+            return int(holder().healthState)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+    return None
+
+
+def refuse_broken(joint):
+    """Refuse a joint that holds nothing in Fusion as the design stands."""
+    state = health(joint)
+    if state == ROLLED_BACK:
+        raise ValueError('it is rolled back past the timeline marker, so it holds nothing')
+    if state == FAILED:
+        try:
+            said = str(joint.errorOrWarningMessage or '')
+        except (AttributeError, RuntimeError):
+            said = ''
+        said = ' '.join(said.split())
+        raise ValueError('Fusion shows it as failed, so what it holds is not known' + (f' ({said})' if said else ''))
+
+
+def is_locked(joint):
+    try:
+        return getattr(joint, 'isLocked', False) is True
+    except RuntimeError:
+        return False
+
+
+def lock(row, notes):
+    """A locked joint doesn't move until it is unlocked. Its limits can say so: both ends are set to
+    where it stands, once that is known. What they were is named."""
+    row['_locked'] = True
+    angles = ANGLES.get(row['type'], ())
+    own = [f"{bounds[0]:.6g} to {bounds[1]:.6g} {'degrees' if i in angles else 'mm'}"
+           for i, bounds in enumerate(row['limits']) if bounds]
+    notes.append('it is locked in Fusion, so its limits hold it where it stands'
+                 + (f"; its own limits ({', '.join(own)}) were left out" if own else ''))
+
+
+def stated_directions(motion, member, turn, *occurrences):
+    """The direction that the motion states, once for each space it could be stated in: the top
+    design's, the joint's component's, and the two parts'. Empty when Fusion doesn't state it or
+    when the placements aren't known. Which space it is isn't confirmed."""
+    placement = getattr(turn, 'placement', None)
+    if placement is None:
+        return []
+    try:
+        direction = unit(motion, member)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return []  # a joint that needs it is refused by name
+    through = getattr(turn, 'through', None)
+    return [direction] + [turned(matrix, direction) for matrix in
+                          ([through] if through else []) + [placement(part) for part in occurrences]]
+
+
+def one_direction(readings):
+    """The direction, when every space it could be stated in gives the same one, else None."""
+    if readings and all(math.dist(readings[0], other) <= 1e-7 for other in readings):
+        return readings[0]
+    return None
+
+
+def confirmed(readings, axes):
+    """The stated direction along one of these axes, or None when none is, or two readings differ."""
+    found = [z for z in readings if any(abs(abs(_dot(z, axis)) - 1) <= 1e-10 for axis in axes)]
+    return one_direction(found)
+
+
+def settle_turn(row, readings):
+    """The axis of a joint that turns, when its two sides name different ones as the parts stand.
+
+    The parts turn about one line. It passes through both origins, which seat() checks, and the
+    direction that Fusion states for the motion says which side's axis it follows.
+    """
+    fixed, moving = row['a'], row['b']
+    if abs(abs(_dot(fixed['z'], moving['z'])) - 1) <= 1e-7:
+        return
+    z = confirmed(readings, (fixed['z'], moving['z']))
+    if z is not None:
+        along_direction((fixed, moving), z)
+
+
+def settle_slide(row, shift, readings):
+    """The direction of a slider whose two sides name different ones as the parts stand.
+
+    A slider never turns its parts, so either could be meant. The travel shows it when it is long
+    enough to tell them apart. `shift` is the joint's offset, which isn't travel.
+    """
+    fixed, moving = row['a'], row['b']
+    choices = [fixed['z'], moving['z']]
+    if math.dist(*choices) <= 1e-7:
+        z = choices[0]
+    else:
+        travel = [p - q - o for p, q, o in zip(moving['point'], fixed['point'], shift)]
+        misses = [math.dist(travel, [row['values'][0]*v for v in z]) for z in choices]
+        if min(misses) > LENGTH:
+            raise ValueError(MISMATCH)
+        if max(misses) > 10*LENGTH:
+            z = choices[misses.index(min(misses))]
+        else:
+            z = confirmed(readings, choices)
+            if z is None:
+                raise ValueError('its two sides give different slide directions, and it stands too close to '
+                                 "zero to show which one it uses. Fusion's stated direction doesn't settle it")
+    if z is fixed['z']:
+        moving.update(z=list(z), x=list(fixed['x']))
+    else:
+        along_direction((fixed, moving), z)
+    row['angle'] = 0.0  # it is in the way the parts stand, which this pair of axes keeps
+
+
+def spread_offset(row, shift):
+    """State the joint's offset along the axes of the frame as it is written."""
+    fixed = row['a']
+    z, x = fixed['z'], fixed['x']
+    along = [_dot(shift, axis) for axis in (x, _cross(z, x), z)]
+    along = [0.0 if abs(v) <= 1e-9 else v for v in along]
+    row['offset'] = along[2]
+    row.update({name: v for name, v in zip(('offset_x', 'offset_y'), along) if v})
+
+
+def check_flipped_origin(row, geometry, across, readings):
+    """Refuse a joint origin with a flip or an angle where that leaves the motion open.
+
+    `geometry` holds the two sides as Fusion gives them, the fixed one first. The moving side only
+    has to have its axis on the same line. The fixed one says which way is positive, too.
+    """
+    changes = [changed_origin(side) for side in geometry]
+    if row['type'] in ('rigid', 'ball') or not any(changes):
+        return
+    if across:
+        raise ValueError(f'JointOrigin with {"a flip" if "flip" in changes else "an angle"} is not supported where '
+                         "its X or Y axis is a direction of the motion: Fusion's axes for it aren't confirmed")
+    if changes[0] != 'flip':
+        return
+    z = confirmed(readings, [row['a']['z']])
+    if z is not None:
+        row['a']['z'] = z
+        return
+    slid = dict(slider=0, cylindrical=1).get(row['type'])
+    if row['as_built'] or slid is None or abs(row['values'][slid]) <= 10*LENGTH:
+        raise ValueError("JointOrigin with a flip is not supported here: Fusion doesn't state which way "
+                         'the joint counts as positive')
+    # Standing away from zero, it shows its direction: seat() compares it with the parts.
+
+
+def set_axes(row, motion, turn, sides, geometry, top, shift):
+    """Give both frames of a joint the axes SolidCraft moves along, and check what they leave open."""
+    kind, fixed, moving = row['type'], row['a'], row['b']
+    as_built = row['as_built']
+    axis, across = frame_axes(kind, motion)
+    if kind in ('rigid', 'ball'):
+        return
+    readings = stated_directions(motion, AXIS[kind] + 'Vector', turn, *sides)
+    offset, angle = row.get('offset', 0.0), row.get('angle', 0.0)
+    if axis not in (2, CUSTOM) or across != (axis + 1) % 3:
+        for frame in (fixed, moving):
+            frame.update(acting(frame, axis, across))
+    check_flipped_origin(row, geometry, kind in ACROSS or axis != 2, readings)
+    if axis == CUSTOM:
+        if kind == 'slider':
+            if not top and one_direction(readings) is None:
+                raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not '
+                                 'supported yet for a joint inside a component')
+            custom_axis((fixed, moving), motion)
+            if not as_built:
+                row['angle'] = 0.0
+        else:
+            z = one_direction(readings)
+            if z is None:
+                raise ValueError(f"custom {AXIS[kind]} of a {_said(kind)} joint: it can't be told in whose space "
+                                 "Fusion states its direction")
+            along_direction((fixed, moving), z)
+    if kind == 'planar' and across != 0:
+        # The second slide follows from the other two axes, and only its value shows its sign.
+        bounds, second = row['limits'][1], row['values'][1]
+        if bounds and abs(bounds[0] + bounds[1]) > 1e-9 and (as_built or abs(second) <= 10*LENGTH):
+            raise ValueError("planar joint with a limit on its secondary slide: Fusion doesn't state which "
+                             'way that slide counts as positive')
+    if as_built:
+        return
+    if kind == 'slider':
+        if axis != CUSTOM and (axis != 2 or abs(abs(_dot(fixed['z'], moving['z'])) - 1) > 1e-7):
+            settle_slide(row, shift, readings)
+        elif axis == 2 and math.dist(shift, [offset*v for v in fixed['z']]) <= 1e-9:
+            return  # its offset is along the slide already
+        spread_offset(row, shift)
+        return
+    if axis != 2 and (abs(angle) > 1e-9 or (kind != 'planar' and abs(offset) > 1e-9)):
+        raise ValueError(f"{_said(kind)} joint about another axis than Z with an offset or an angle: Fusion "
+                         "doesn't say through which of its two points that axis runs")
+    if kind == 'planar':
+        if axis != 2 or math.dist(shift, [offset*v for v in fixed['z']]) > 1e-9:
+            spread_offset(row, shift)
+        return
+    if kind in ('revolute', 'cylindrical'):
+        settle_turn(row, readings)
+
+
+def hold_as_it_stands(row, joint, notes):
+    """A rigid joint that Fusion solved holds its parts where they stand, whatever its frames say. When
+    they don't fit that place, it becomes an as-built joint, which states nothing else."""
+    if row['type'] != 'rigid' or row['as_built'] or health(joint) != HEALTHY:
+        return row
+    try:
+        seat(dict(row, a=dict(row['a']), b=dict(row['b'])))
+        return row
+    except ValueError as exc:
+        notes.append(f'its stated frames were left out ({exc}); it holds the parts where they stand')
+    return dict(name=row['name'], type='rigid', a=row['a'], b=row['b'], as_built=True, _held=True)
+
+
 def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
     """A joint as Fusion states it, not checked yet. See origin() for turn."""
     if getattr(joint, 'isSuppressed', False):
         return None
+    notes = [] if notes is None else notes
+    refuse_broken(joint)
     motion = required(joint, 'jointMotion')
     kind = int(required(motion, 'jointType'))
     if kind < 0 or kind >= len(TYPES):
@@ -473,6 +742,7 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
     a, b = getattr(joint, 'occurrenceOne', None), getattr(joint, 'occurrenceTwo', None)
     if a is None or b is None:
         raise ValueError(f'{TYPES[kind]} joint root-component endpoint: root-local origin frames are not mapped yet')
+    geometry = ()
     if holds_only(joint, as_built):
         # Side `a` is occurrenceTwo; its part's own frame is stated in the space of the placements.
         placement = getattr(turn, 'placement', None)
@@ -482,11 +752,12 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
         frame = required(joint, 'geometry')
         matrix = turn(frame, a, b) if callable(turn) else turn
         oa, ob = origin(frame, a, matrix), origin(frame, b, matrix)
+        geometry = frame, frame
     else:
-        oa = origin(required(joint, 'geometryOrOriginOne'), a,
-                    turn(required(joint, 'geometryOrOriginOne'), a) if callable(turn) else turn)
-        ob = origin(required(joint, 'geometryOrOriginTwo'), b,
-                    turn(required(joint, 'geometryOrOriginTwo'), b) if callable(turn) else turn)
+        one, two = required(joint, 'geometryOrOriginOne'), required(joint, 'geometryOrOriginTwo')
+        oa = origin(one, a, turn(one, a) if callable(turn) else turn)
+        ob = origin(two, b, turn(two, b) if callable(turn) else turn)
+        geometry = two, one
     row = dict(name=str(joint.name), type=TYPES[kind], a=ob, b=oa, as_built=as_built)
     limits = []
     values = []
@@ -505,14 +776,17 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
         if not math.isfinite(value):
             raise ValueError('nonfinite joint position')
         values.append(value)
+    if limits:
+        row.update(limits=limits, values=values)
+        if row['type'] == 'ball':
+            free_ball(row, notes)
+        if is_locked(joint):
+            lock(row, notes)
     if as_built:
-        if any(abs(v) > 1e-9 for v in values):
+        if any(abs(v) > 1e-9 for v in row.get('values', [])):
             rebase(row['type'], motion, limits, values)  # validate before mapping the slide axis
         row['_motion'] = motion
-    if limits:
-        row['limits'] = limits
-    if values:
-        row['values'] = values
+    shift = [0.0]*3
     if not as_built:
         row['flip'] = bool(required(joint, 'isFlipped'))  # checked below, then set by seat()
         for source, target, scale in [('offset', 'offset', 10), ('angle', 'angle', 180/math.pi)]:
@@ -520,33 +794,18 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
             if not math.isfinite(value):
                 raise ValueError(f'nonfinite {source}')
             row[target] = value
-        # Newer joints can also be moved and tilted across their axis.
+        # Newer joints can also be moved and tilted across their axis. Moving a slider or a planar
+        # joint so only shifts it. Any other joint would turn about another line.
+        across = [_param(getattr(joint, member, None), 10) for member in ('offsetX', 'offsetY')]
+        z, x = ob['z'], ob['x']
+        if row['type'] not in ('slider', 'planar'):
+            across = [0.0, 0.0]
+        shift = [across[0]*p + across[1]*q + row['offset']*r for p, q, r in zip(x, _cross(z, x), z)]
         sideways = [label for member, label in (('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y'),
                                                 ('angleX', 'an angle about X'), ('angleY', 'an angle about Y'))
-                    if abs(_param(getattr(joint, member, None), 1)) > 1e-9]
+                    if abs(_param(getattr(joint, member, None), 1)) > 1e-9
+                    and not (member.startswith('offset') and row['type'] in ('slider', 'planar'))]
         if sideways:
             row['_sideways'] = sideways
-    if kind == 2:
-        direction = getattr(motion, 'slideDirection', None)
-        if direction is None:
-            raise ValueError('slider slideDirection is unavailable')
-        if direction == CUSTOM and not top:
-            raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not '
-                             'supported yet for a joint inside a component')
-        if direction not in (0, 1, 2, CUSTOM):
-            raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not supported yet')
-        if direction != 2:
-            # These act in the original joint frame, before the slide-axis change.
-            # Passing them through would instead apply them about/along the slide axis.
-            if not as_built and (row['flip'] or row['offset'] != 0 or row['angle'] != 0):
-                raise ValueError('non-Z slider with flip, origin offset, or angle is not supported yet; slider along X/Y with a joint offset or angle is not supported')
-        if direction == CUSTOM:
-            custom_axis((ob, oa), motion)
-        elif direction != 2:
-            for frame in (oa, ob):
-                x, z = frame['x'], frame['z']
-                y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2],
-                     z[0]*x[1]-z[1]*x[0]]
-                # Cyclic permutations preserve handedness and positive travel.
-                frame['x'], frame['z'] = (y, x) if direction == 0 else (z, y)
-    return row
+    set_axes(row, motion, turn, (a, b), geometry, top, shift)
+    return hold_as_it_stands(row, joint, notes)

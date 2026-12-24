@@ -767,12 +767,8 @@ def extract_assembly(app, design, later=None):
     def axis_reader(joint, prefix=(), back=None):
         """Resolve proven part axes; refuse unproven competing frames by name. `prefix` is the placement
         the joint is read through, and `back` undoes it for a joint stated in the component's space."""
-        from .joints import _param, occurrence_path, turned, vector
-        kind = int(joint.jointMotion.jointType)
-        rigid = kind == 0
-        # X only marks zero for a hinge or a slide along Z. Elsewhere it is a slide direction, or
-        # what the angles are measured from.
-        uses_x = kind in (4, 5, 6) or (kind == 2 and getattr(joint.jointMotion, 'slideDirection', None) != 2)
+        from .joints import _param, axes_used, occurrence_path, turned, vector
+        rigid = int(joint.jointMotion.jointType) == 0
 
         def placement(occurrence):
             chain = occurrence_path(occurrence)
@@ -782,6 +778,8 @@ def extract_assembly(app, design, later=None):
 
         def resolve(geometry, occurrence, other=None):
             primary = placement(occurrence)
+            # Only an as-built joint has one frame for both sides, and then `other` is given.
+            uses_z, uses_x = axes_used(joint, other is not None)
             candidates = []
             reason = None
             shifted = False
@@ -793,7 +791,7 @@ def extract_assembly(app, design, later=None):
                 # These move the frame along X and Y, on both sides alike, so the parts can't show
                 # a wrong direction.
                 shifted = any(abs(_param(getattr(geometry, name, None), 10)) > 0
-                              for name in ('offsetX', 'offsetY'))
+                              for name in ('offsetX', 'offsetY') + (() if uses_z else ('offsetZ',)))
             try:
                 entity = getattr(raw, 'entityOne', None)
                 context = getattr(entity, 'assemblyContext', None)
@@ -812,12 +810,15 @@ def extract_assembly(app, design, later=None):
             elif other is not None:
                 candidates.append(placement(other))
                 reason = reason or 'as-built geometry owner is unavailable'
-            axes = [vector(raw.primaryAxisVector)] + ([vector(raw.secondaryAxisVector)] if uses_x or shifted else [])
+            axes = (([vector(raw.primaryAxisVector)] if uses_z or shifted else [])
+                    + ([vector(raw.secondaryAxisVector)] if uses_x or shifted else []))
             if not rigid and any(math.dist(turned(primary, axis), turned(candidate, axis)) > 1e-6
                                  for candidate in candidates for axis in axes):
                 raise ValueError(reason)
             return primary
         resolve.placement = placement
+        # The placement of the joint's component, or what undoes it for a joint read in its space.
+        resolve.through = back or (stands[prefix][0] if prefix else None)
         return resolve
 
     def read_through(key, joint, as_built, sides):
