@@ -64,7 +64,8 @@ neither usable steps nor a stored shape, is left out of its mirrored placements 
 
 Sketches in the mirrored component aren't mirrored. An edit to one of its steps changes
 the shape that is then mirrored, and doesn't change the component that isn't mirrored.
-Joints on a mirrored placement are skipped.
+Joints on a mirrored placement are skipped. A rigid group holds it all the same, because it needs no
+frame from Fusion.
 
 ## Joints inside a component
 
@@ -110,7 +111,7 @@ A joint in a component is skipped with a note that says which of these applies:
 - **missing occurrence**: a side has no occurrence, or names one that isn't there. Fusion
   gives no occurrence for a side on the component's own geometry.
 - **cannot be tied to one placed part**: a side is a subassembly without geometry of its
-  own, or two occurrences share one name.
+  own that no [rigid group](#rigid-groups) holds to its parts, or two occurrences share one name.
 - **suppressed placement**: the component or the part on one side is suppressed.
 - **placement was not exported**: the transform or component could not be read; the reason
   is included.
@@ -159,20 +160,40 @@ skipped with "joint axes are not parallel where the parts stand".
 A rigid group becomes rigid as-built joints from one of its parts to each other one, so a
 group of N parts gets N - 1 joints. All of them use the frame of that one part, taken from
 its placement, so no part moves. The one part is the first that is grounded, or that sits in
-a grounded subassembly. Without one it's the first member. The joints are named after the
+a grounded subassembly. Without one it's the first member that isn't mirrored. The joints are named after the
 group: `Group1`, `Group1 (2)`, and so on. Two parts that already have a rigid joint get no
 second one.
 
 A group inside a component or a linked design holds its parts in every placement of that
 component. A group of the top design holds the one copy that Fusion names.
 
-A group is written whole or not at all. It keeps its warning, with the number of members
-that can't be told, when a member is mirrored, suppressed, missing, or not exported, when
-two occurrences share its name, or when it's a subassembly with parts that the group doesn't
-name. SolidCraft gets the parts of a subassembly without the subassembly. A guess about which
-of them the group holds could free a part that Fusion holds. It could also lock one that moves.
-Fusion's list holds occurrences only, so a member that is the top component itself wouldn't
-show there.
+A group can hold the component it's in. Its other parts are then held to that component's own
+bodies. The name of that member is the component's own occurrence, not a part inside it.
+
+SolidCraft gets the parts of a subassembly without the subassembly. So a member that is a
+subassembly is held like this:
+
+- **With bodies of its own:** they are one part, and that part gets the joint.
+- **Without bodies of its own:** it's only a place. When another group holds parts to that place,
+  one of them gets the joint. A joint on such a subassembly goes to that part too, and a note
+  names it.
+- **Grounded in Fusion:** one part that the group holds to it is grounded, with a note.
+- **With parts that the group doesn't name:** those parts get no joint from the group, because they
+  could still move inside the subassembly. A warning names the ones that nothing else joins to it.
+
+A member can't be told when it's missing or not exported, or when two occurrences share its name.
+The others are still held together, and a warning gives the number of missing members with the reasons.
+The group isn't exported at all when fewer than two members are left, when a member is suppressed, or
+when Fusion marks a group with such a member with a warning or an error.
+
+Fusion can list a member without an occurrence. In a linked design this can be the design's top
+component, which has none there. The exporter then reads the group through a placement of that
+component. It takes that list only when it names the same members and the component in place of the
+one without a name. Otherwise the warning says that a member is missing. For a group of the open
+design's top component there is no such placement.
+
+`scripts/probe-rigid-groups.py` lists what Fusion gives for each group of the open design. It only
+reads.
 
 ## Limits and rest values
 

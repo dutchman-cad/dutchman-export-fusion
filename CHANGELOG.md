@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a rigid group that holds the component it's in, a mirrored part, or a subassembly without naming every part inside it. Such a group was refused. A joint on a subassembly without bodies of its own now goes to a part that a rigid group holds to it. A warning names each part that a group leaves loose.
 - Export a two-sided extrude whose one side has a distance of exactly 0. It was refused, although it's only a plain extrude to the other side.
 - Export an Offset Face step when Fusion doesn't give its picked faces if the bodies on either side of it in the timeline show which faces moved by the step's distance. Such a step was refused. It's still refused when a face appears or vanishes, or when the faces of the solid bodies show another change.
 - Export as a distance an extrude to an object that Fusion doesn't give, when the finished extrude proves it: flat end faces that are parallel to the sketch, are at one height, and cover the whole profile. Such a step was refused with "target entity is unavailable". A slanted, curved, stepped, or partial end, and an end in a body of another component, are still refused, with the reason.
@@ -63,7 +64,7 @@ All notable changes to this project are listed here.
 - Export parts where they stand on screen, also when a move was never captured in the timeline and
   the export has to roll it to sort the steps.
 - Notice when an export would leave a surface body changed in the open design.
-- Export a rigid group as rigid joints that hold its parts where they stand. Parts inside a component or a linked design are held too. Its parts could be dragged apart. A group with a member that can't be told, such as a subassembly whose parts it doesn't name, keeps its warning, which now says how many.
+- Export a rigid group as rigid joints that hold its parts where they stand. Parts inside a component or a linked design are held too. Its parts could be dragged apart. When a member can't be told, the others are still held, and a warning says how many are missing and why.
 - Hide the sketches of a part that's hidden, and the profiles that were taken from a face.
 - Export a sheet metal base flange whose sketch stands in another component than the flange, as Fusion can leave it when the flange and its body end up in the root component. It was refused, and the part stayed finished shape.
 - Name each timeline step that no part gets, such as a step of a component that holds no body or isn't written. It was left out without a word.

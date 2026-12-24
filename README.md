@@ -171,7 +171,7 @@ owner (exported in the root component). Construction axes and points have no mod
 schema item, so they are skipped with an Info note. Joint frames still use Fusion's
 evaluated geometry, including frames referencing construction planes.
 Grounding is read only for top-level occurrences; nested occurrences export as
-not grounded. Supported joint types are unchanged. Joints inside a component are
+not grounded, unless a rigid group holds one to a grounded subassembly. Supported joint types are unchanged. Joints inside a component are
 exported once for each placement of it, at the position it has there; one whose position
 doesn't fit where its parts stand is skipped. A rigid joint whose two axes aren't parallel
 is exported when both origins are at one point and it has no offset or angle; any other

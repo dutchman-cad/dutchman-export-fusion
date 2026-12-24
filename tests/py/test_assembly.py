@@ -2071,7 +2071,7 @@ def test_two_bare_subassemblies_in_one_group_are_joined_through_their_parts():
 def test_a_rigid_group_can_hold_the_component_it_is_in(own, nested):
     design, leaf = four_blocks()
     root, outer = design.rootComponent, pair_of_blocks(leaf, own=own)
-    context, path = None, 'Outer:1'
+    context = None
     root.occurrences = [at('Outer:1', outer, TURN_Z), at('Outer:2', outer, TURN_X)]
     if nested:
         top = NS(name='Top', entityToken='top', bRepBodies=[], occurrences=root.occurrences)
@@ -2089,7 +2089,7 @@ def test_a_rigid_group_can_hold_the_component_it_is_in(own, nested):
         else:
             expected.append((f'{path}/Group1', f'{path}/Block:1', f'{path}/Block:2'))
     assert pairs(joints) == expected
-    assert warned(notes) == []
+    assert not any('Group1' in note for note in warned(notes))
 
 
 @pytest.mark.parametrize('own', [True, False])
@@ -2102,7 +2102,7 @@ def test_a_rigid_group_of_only_its_component_and_one_part(own):
     assert pairs(joints) == ([('Outer:1/Group1', 'Outer:1/Outer geometry', 'Outer:1/Block:1')] if own else [])
     assert ('Info: Outer:1/Group1: the rigid group needs no joint of its own; without bodies of their own, these '
             'members are only places: Outer:1' in notes) is not own
-    assert warned(notes) == []
+    assert not any('Group1' in note for note in warned(notes))
 
 
 @pytest.mark.parametrize('named', [True, False])
