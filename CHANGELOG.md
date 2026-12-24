@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export more corners, and more fillets that SolidCraft refuses. The small flat where three equal, square chamfers meet at Fusion's default corner comes over as a corner cut before the chamfer, and a blended corner of two edges is exported. A refused fillet with constant radii is tried as two steps, the edges that go in before those that stick out, and then as one step for each edge set. Such a way only counts when the finished bodies match Fusion's. A shell that opens a face running smoothly into its neighbor is now refused with that reason, because SolidCraft makes another shape there.
 - Export a chamfer with a mitered corner where its edges meet. It was refused, although SolidCraft makes the same shape. Where three or more edges meet at a default corner, Fusion cuts a small flat that SolidCraft leaves out, and the report now names it.
 - Use the colors on screen also when Fusion takes minutes to write their file, as for a large assembly of linked designs. The finished file was thrown away after three minutes, so most parts got the gray of their material.
 - Name the right difference when bodies of several parts differ from Fusion. A body could be compared with the one of another part, so the note gave a size that was far off. When Fusion itself gives no volume for a body, the note now says that instead of a percentage.

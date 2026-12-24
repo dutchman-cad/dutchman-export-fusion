@@ -516,6 +516,24 @@ def test_walls_of_another_thickness_are_refused():
     assert "no wall of the step's thickness" in refusal(shell(.15), hollow(), hollow(.1, 0, (TOP,)))
 
 
+def smooth_top():
+    """The block, with a side that turns up at its top edge, so that it runs smoothly into the top."""
+    block = hollow()
+    side, top = block.faces[1], block.faces[5]
+    side.evaluator = NS(getNormalAtPoint=lambda at: (True, pt(0, 0, 1) if at.z == 1 else pt(1, 0, 0)))
+    block.edges = [NS(faces=[top, side], pointOnEdge=pt(4, 1.5, 1))]
+    return block
+
+
+def test_an_opened_face_that_runs_smoothly_into_its_neighbor_is_refused():
+    for opened in ((TOP,), (RIGHT,)):
+        assert 'an opened face runs smoothly into a face that stays' in refusal(
+            shell(.1), smooth_top(), hollow(.1, 0, opened))
+    for opened in ((LEFT,), (RIGHT, TOP)):
+        row, = steps(shell(.1), smooth_top(), hollow(.1, 0, opened))
+        assert row['faces'] == [MIDDLES[each] for each in opened]
+
+
 def test_a_shell_that_changed_nothing_is_refused():
     assert 'differs after it' in refusal(shell(.1), hollow(), hollow())
 

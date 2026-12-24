@@ -127,6 +127,48 @@ def test_edges_without_a_flat_wall_between_them_stay_one_step(block):
     assert len(fillets(constant(1, block.concave, block.convex))) == 1
 
 
+def solid(block, high):
+    """Give the edges of the block its body: the step up to y = `high`, and the floor beside it."""
+    def containment(p):
+        inside = 0 < p.x and 0 < p.y < (high if p.x < 6 else 2)
+        return 0 if inside else 2
+    for edge in (block.concave, block.convex, block.far):
+        edge.body = NS(name="Body1", pointContainment=containment)
+    return block
+
+
+def ways(step):
+    return [[(made["name"], points(made)) for made in way["steps"]] for way in step.get("other_ways", [])]
+
+
+def test_a_fillet_has_two_other_ways_for_a_solidcraft_that_refuses_it():
+    block = solid(Step(3), 5)
+    convex = [60, 50, 25]
+    step, = fillets(constant(1, block.convex, block.concave), constant(.5, block.far))
+    assert points(step) == [(10, [convex, CONCAVE]), (5, [FAR])]
+    assert ways(step) == [
+        [("Round_concave", [(10, [CONCAVE])]), ("Round_convex", [(10, [convex]), (5, [FAR])])],
+        [("Round_s1", [(10, [convex, CONCAVE])]), ("Round_s2", [(5, [FAR])])]]
+    assert all(made["tangent_chain"] is False and "other_ways" not in made
+               for way in step["other_ways"] for made in way["steps"])
+
+
+def test_a_way_that_equals_another_one_or_the_step_itself_is_left_out():
+    block = solid(Step(3), 5)
+    # One set for each edge: the sets one by one are the concave edge and then the convex one.
+    step, = fillets(constant(1, block.concave), constant(1, block.convex))
+    assert [[name for name, _ in way] for way in ways(step)] == [["Round_concave", "Round_convex"]]
+    # All edges stick out and are in one set, so there is no other way.
+    step, = fillets(constant(1, block.convex, block.far))
+    assert "other_ways" not in step
+
+
+def test_the_sets_are_still_made_one_by_one_when_the_body_can_not_be_asked():
+    block = Step(3)
+    step, = fillets(constant(1, block.convex, block.concave), constant(.5, block.far))
+    assert [[name for name, _ in way] for way in ways(step)] == [["Round_s1", "Round_s2"]]
+
+
 def test_two_convex_edges_stay_one_step():
     block = Step()
     under = line((6, 2, 0), (6, 2, LENGTH), face("under", (0, -1, 0)), block.wall)

@@ -145,7 +145,11 @@ fn way_notes(timeline: &Value, ways: &[Way], part: &str) -> Vec<Value> {
         let how = if names == [way.step.as_str()] {
             "it's written in another way".to_string()
         } else {
-            format!("it's written as {} steps: {}", names.len(), names.join(", "))
+            format!(
+                "it's written as {} steps: {}",
+                names.len(),
+                names.join(", ")
+            )
         };
         notes.push(json!(format!(
             "Info: {part}: {}: {}, so {how}",
@@ -378,7 +382,7 @@ impl Versions {
         let versions = of(document);
         let timeline = rewritten(
             timeline_of(document, self.using.get(key).copied()),
-            self.ways.get(key).map_or(&[], Vec::as_slice),
+            self.ways.get(key).map_or(&[][..], Vec::as_slice),
         );
         let step = stopped_at
             .and_then(|command| row_named(&timeline, command))
@@ -791,10 +795,7 @@ mod tests {
                 "Chamfer1: a pointed corner"
             ])
         );
-        assert_eq!(
-            versions.next(&part, "part", None, "", "x"),
-            Turn::Original
-        );
+        assert_eq!(versions.next(&part, "part", None, "", "x"), Turn::Original);
     }
 
     #[test]
@@ -827,8 +828,11 @@ mod tests {
     fn a_failed_build_that_goes_on_still_names_its_step() {
         let part = two_ways();
         let said = |text: &str| {
-            step_mentioned(&part["timeline"], &format!("solidcraft-cli eval failed: {text}"))
-                .map(str::to_string)
+            step_mentioned(
+                &part["timeline"],
+                &format!("solidcraft-cli eval failed: {text}"),
+            )
+            .map(str::to_string)
         };
         assert_eq!(
             said("feature Round1 (Block) failed").as_deref(),
@@ -848,7 +852,14 @@ mod tests {
         versions.next(&part, "part", Some("Round1"), "no", "no");
         assert_eq!(
             names(&versions.applied(&part)),
-            ["Raise", "Offset1", "Round1_s1", "Round1_s2", "Offset2", "Round2"]
+            [
+                "Raise",
+                "Offset1",
+                "Round1_s1",
+                "Round1_s2",
+                "Offset2",
+                "Round2"
+            ]
         );
         // Another step is refused then, and the version behind it begins without the way.
         versions.next(&part, "part", Some("Offset1"), "no", "no");

@@ -1148,9 +1148,10 @@ def with_on(step, **attrs):
     return make
 
 
-@pytest.mark.parametrize('sides, kept', [([LEFT, RIGHT], True), ([LEFT, FRONT], False)])
-def test_worked_out_chamfer_edges_that_meet_need_the_default_corner(sides, kept):
-    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=2))
+@pytest.mark.parametrize('corner, sides, kept', [
+    (2, [LEFT, RIGHT], True), (2, [LEFT, FRONT], True), (3, [LEFT, RIGHT], True), (3, [LEFT, FRONT], False)])
+def test_worked_out_chamfer_edges_that_meet_need_a_corner_that_can_be_made(corner, sides, kept):
+    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=corner))
     shaped(design, 4, 'chamfer', *sides)
     part = exported(design)
     assert kinds(part) == (['sketch', 'extrude', 'chamfer'] if kept else ['base_step'])

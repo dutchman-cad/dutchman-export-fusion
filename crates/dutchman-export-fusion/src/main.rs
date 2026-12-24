@@ -993,6 +993,104 @@ echo '{{"bodies":[{}]}}'
         assert!(!notes.contains("kept as stored shape"), "{notes}");
     }
 
+    /// The block with two other ways to write its first fillet.
+    fn fillet_block() -> Value {
+        let mut model = offset_block();
+        let round = model["timeline"][3].clone();
+        let way = |names: [&str; 2]| {
+            let steps = names.map(|name| {
+                let mut step = round.clone();
+                step["name"] = json!(name);
+                step
+            });
+            json!({ "steps": steps })
+        };
+        model["timeline"][3]["other_ways"] =
+            json!([way(["Inner1", "Outer1"]), way(["One1", "Two1"])]);
+        model
+    }
+
+    #[test]
+    fn a_refused_fillet_is_written_as_several_steps() {
+        // The first way gives another shape in the second round, so the next one is taken.
+        for (wrong, used, builds) in [
+            (&[][..], ["Inner1", "Outer1"], 2),
+            (&["Inner1"], ["One1", "Two1"], 3),
+        ] {
+            let (outcome, names, model, built) = tried(&fillet_block(), &["Round1"], wrong, &[0]);
+            assert!(outcome == Outcome::Matches);
+            assert_eq!(built, builds);
+            for step in ["Raise", "Offset1", used[0], used[1], "Offset2", "Round2"] {
+                assert!(has(&names, step), "{step}: {names:?}");
+            }
+            assert!(!has(&names, "Round1"), "{names:?}");
+            let notes = model["warnings"].to_string();
+            let said = format!("so it's written as 2 steps: {}, {}", used[0], used[1]);
+            assert!(notes.contains(&said), "{notes}");
+            assert!(model["timeline"][3].get("other_ways").is_none());
+        }
+    }
+
+    #[test]
+    fn a_fillet_that_no_way_makes_leaves_a_version_or_the_stored_shape() {
+        let refused = ["Round1", "Inner1", "One1"];
+        let (outcome, names, _, builds) = tried(&fillet_block(), &refused, &[], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 4);
+        assert!(!has(&names, "Raise") && has(&names, "Slot"), "{names:?}");
+
+        let mut model = fillet_block();
+        model.as_object_mut().unwrap().remove("other");
+        let (outcome, names, model, builds) = tried(&model, &refused, &[], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 4);
+        assert!(has(&names, "Offset1"), "{names:?}");
+        for step in ["Round1", "Inner1", "One1", "Slot"] {
+            assert!(!has(&names, step), "{step}: {names:?}");
+        }
+        let notes = model["warnings"].to_string();
+        assert!(notes.contains("kept as stored shape"), "{notes}");
+    }
+
+    #[test]
+    fn a_way_that_was_never_compared_is_not_kept() {
+        // The second fillet has no other way, and there is neither a version nor a stored shape.
+        let mut model = fillet_block();
+        model.as_object_mut().unwrap().remove("other");
+        model.as_object_mut().unwrap().remove("stored");
+        let (outcome, names, _, _) = tried(&model, &["Round1", "Round2"], &[], &[0]);
+        assert!(outcome == Outcome::NotChecked);
+        assert!(has(&names, "Round1") && !has(&names, "Inner1"), "{names:?}");
+    }
+
+    #[test]
+    fn a_corner_cut_that_does_not_work_leaves_the_plain_chamfer() {
+        let mut model = offset_block();
+        let plain = json!({"kind":"chamfer", "name":"Edge1", "distance_mm":1, "body":"Seed",
+            "edges":[[5,0,7], [10,5,7], [10,0,3]]});
+        let mut cut = plain.clone();
+        cut["flat_corners"] = json!([[10, 0, 7]]);
+        cut["other_ways"] = json!([{"steps":[plain], "if_shape_differs":true,
+            "note":"Edge1: a pointed corner"}]);
+        model["timeline"][3] = cut;
+        let corner = [r"Edge1\ \(corners"];
+
+        let (outcome, names, saved, builds) = tried(&model, &[], &[], &[0]);
+        assert!(outcome == Outcome::Matches && builds == 1);
+        assert!(has(&names, "Edge1 (corners)"), "{names:?}");
+        assert!(!saved["warnings"].to_string().contains("a pointed corner"));
+
+        // An older SolidCraft refuses the command, and another one could give another shape.
+        for (refused, wrong) in [(&corner[..], &[][..]), (&[], &corner)] {
+            let (outcome, names, saved, builds) = tried(&model, refused, wrong, &[0]);
+            assert!(outcome == Outcome::Matches && builds == 2);
+            assert!(has(&names, "Edge1"), "{names:?}");
+            assert!(!has(&names, "Edge1 (corners)"), "{names:?}");
+            assert!(has(&names, "Offset1") && has(&names, "Round2"), "{names:?}");
+            assert!(saved["warnings"].to_string().contains("a pointed corner"));
+        }
+    }
+
     #[test]
     fn the_last_of_two_refused_offsets_leaves_the_steps_behind_it() {
         for refused in [&["Offset2"][..], &["Offset1", "Offset2"]] {

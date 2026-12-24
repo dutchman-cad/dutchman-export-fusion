@@ -1064,6 +1064,37 @@ def test_fusion_shell_matches_shared_model(inside, outside, direction):
     validate(model)
 
 
+def _open_top(beside, picked=('top',)):
+    """The row of a shell that opens faces of a block. The normal of the wall beside its top is `beside` at
+    the edge that they share."""
+    faces = {name: obj('BRepFace', token=name, pointOnFace=pt(*at), evaluator=NS(
+        getNormalAtPoint=lambda point, normal=normal: (True, pt(*normal))))
+        for name, at, normal in (('top', (2, 1.5, 1), (0, 0, 1)), ('side', (4, 1.5, .5), beside))}
+    edge = obj('BRepEdge', faces=list(faces.values()), pointOnEdge=pt(4, 1.5, 1))
+    for face in faces.values():
+        face.edges = [edge]
+    feature = obj('ShellFeature', insideThickness=fakes.param(.1), outsideThickness=fakes.param(0), shellType=0,
+                  inputEntities=[faces[name] for name in picked])
+    design, _ = box_design([fakes.timeline_object(feature, 'Shell1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['timeline'][-1]
+
+
+def test_a_shell_that_opens_a_face_running_smoothly_into_its_neighbor_is_refused():
+    # Measured on a flat top that goes over into a round: Fusion leaves 14 faces and 9,605.717 mm3, and
+    # SolidCraft 11 faces and 9,929.521 mm3.
+    entry = _open_top((0, 0, 1))
+    assert entry['kind'] == 'unsupported'
+    assert 'an opened face runs smoothly into a face that stays' in entry['reason']
+
+
+def test_a_shell_with_a_sharp_edge_or_with_both_faces_opened_is_kept():
+    assert _open_top((1, 0, 0))['kind'] == 'shell'
+    # Nothing is left of the smooth edge when both of its faces are opened.
+    assert _open_top((0, 0, 1), ('top', 'side'))['kind'] == 'shell'
+
+
 def _emboss(depth=.1, centroid=(2, 1.5), volume=13.2, **change):
     # The 12 cm3 box from z = 0 to 1 cm, with the whole 4 x 3 cm profile raised from its top.
     def flat(z, **more):

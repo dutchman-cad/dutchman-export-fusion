@@ -1457,10 +1457,7 @@ fn with_corner_cuts(features: &Value, cut: &HashSet<String>) -> Value {
 
 fn is_point(value: &Value) -> bool {
     value.as_array().is_some_and(|point| {
-        point.len() == 3
-            && point
-                .iter()
-                .all(|v| v.as_f64().is_some_and(f64::is_finite))
+        point.len() == 3 && point.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
     })
 }
 
