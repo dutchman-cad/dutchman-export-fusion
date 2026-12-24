@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The commands that only carry design data, each with what to call it. Leaving one out changes
 /// no shape.
-const COMMANDS: [(&str, &str); 11] = [
+const COMMANDS: [(&str, &str); 13] = [
+    ("browser.visibility", "the light bulb of"),
     (
         "component.metadata.set",
         "the part number and the description of",
@@ -24,6 +25,7 @@ const COMMANDS: [(&str, &str); 11] = [
     ("document.units", "the units of the design"),
     ("material.assign", "the assignment of the material"),
     ("material.create", "the material"),
+    ("named_selection.save", "the selection set"),
     ("parameters.move", "the place in the list of the parameter"),
     ("timeline.group", "the timeline group"),
     ("view.save", "the named view"),
@@ -210,6 +212,40 @@ pub fn makes_construction(command: &Value) -> bool {
         .is_some_and(|id| id.starts_with("construct."))
 }
 
+/// What a part's bodies and construction items are called in the script, by their names in the
+/// design. A part of an assembly has this only when it stands in one place.
+#[derive(Debug, Clone, Default)]
+pub struct PartNames {
+    /// By the kind (`body`, `plane`, `axis`, or `point`) and the name in the design. None for a
+    /// name that two of them have.
+    names: BTreeMap<(String, String), Option<String>>,
+}
+
+impl PartNames {
+    pub(crate) fn add(&mut self, kind: &str, name: &str, written: &str) {
+        self.names
+            .entry((kind.to_string(), name.to_string()))
+            .and_modify(|known| *known = None)
+            .or_insert_with(|| Some(written.to_string()));
+    }
+
+    /// The names after each of them has gone through `rename`.
+    pub(crate) fn renamed(&self, rename: impl Fn(&String) -> String) -> Self {
+        let names = self
+            .names
+            .iter()
+            .map(|(key, written)| (key.clone(), written.as_ref().map(&rename)))
+            .collect();
+        PartNames { names }
+    }
+
+    fn get(&self, kind: &str, name: &str) -> Option<&str> {
+        self.names
+            .get(&(kind.to_string(), name.to_string()))?
+            .as_deref()
+    }
+}
+
 /// The construction planes, axes, and points of a part, written each after the timeline item it
 /// follows.
 pub(crate) struct Construction<'a> {
@@ -217,6 +253,7 @@ pub(crate) struct Construction<'a> {
     /// The planes written so far: the name of each by its id.
     planes: HashMap<&'a str, String>,
     pub(crate) hidden: Vec<String>,
+    pub(crate) names: PartNames,
 }
 
 impl<'a> Construction<'a> {
@@ -253,6 +290,7 @@ impl<'a> Construction<'a> {
             waiting,
             planes: HashMap::new(),
             hidden: Vec::new(),
+            names: PartNames::default(),
         }
     }
 
@@ -334,6 +372,11 @@ impl<'a> Construction<'a> {
             _ => return,
         };
         commands.push(made);
+        self.names.add(
+            str_of(row, "kind").unwrap_or(""),
+            str_of(row, "name").unwrap_or(""),
+            &name,
+        );
         if row["visible"] == false {
             self.hidden.push(name);
         }
@@ -608,9 +651,73 @@ fn save_views(views: &[Value], commands: &mut Vec<Value>, infos: &mut Vec<String
     }
 }
 
+/// Save the selection sets. `parts` has the names of each part, by its document key.
+fn save_selections(
+    sets: &[Value],
+    parts: &BTreeMap<String, PartNames>,
+    commands: &mut Vec<Value>,
+    infos: &mut Vec<String>,
+) {
+    let mut taken = HashSet::new();
+    for set in sets {
+        let base = str_of(set, "name").unwrap_or("Selection set").trim();
+        let mut items = Vec::new();
+        let mut others = set["others"].as_u64().unwrap_or(0);
+        for item in arr_of(set, "items") {
+            let kind = str_of(item, "kind").unwrap_or("");
+            // The body of a face or an edge is found like a body of its own.
+            let named = if ["face", "edge"].contains(&kind) {
+                "body"
+            } else {
+                kind
+            };
+            let written = parts
+                .get(str_of(item, "document").unwrap_or(crate::SINGLE_PART))
+                .and_then(|part| part.get(named, str_of(item, "name")?));
+            match (kind, written) {
+                ("body" | "plane" | "axis", Some(name)) => {
+                    items.push(json!({"type": kind, "name": name}));
+                }
+                ("point", Some(name)) => {
+                    items.push(json!({"type": "construction_point", "name": name}));
+                }
+                ("face" | "edge", Some(body)) => {
+                    items.push(json!({"type": kind, "body": body, "point": item["point_mm"]}));
+                }
+                _ => others += 1,
+            }
+        }
+        if others > 0 {
+            infos.push(format!(
+                "the selection set {base}: {others} of its {} entries can't be named in SolidCraft, so {}",
+                others + items.len() as u64,
+                if items.is_empty() { "it is left out" } else { "they are left out" }
+            ));
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let mut name = base.to_string();
+        let mut number = 1;
+        while !taken.insert(name.to_lowercase()) {
+            number += 1;
+            name = format!("{base} {number}");
+        }
+        commands.push(cmd(
+            "named_selection.save",
+            json!({"name": name, "items": items}),
+        ));
+    }
+}
+
 /// Close a script with what the whole design has. It comes last, so no place of an earlier command
 /// changes.
-pub(crate) fn finish(model: &Value, commands: &mut Vec<Value>, infos: &mut Vec<String>) {
+pub(crate) fn finish(
+    model: &Value,
+    parts: &BTreeMap<String, PartNames>,
+    commands: &mut Vec<Value>,
+    infos: &mut Vec<String>,
+) {
     if let Some(values) = properties(model) {
         commands.push(cmd("document.metadata.set", json!({ "values": values })));
     }
@@ -619,6 +726,7 @@ pub(crate) fn finish(model: &Value, commands: &mut Vec<Value>, infos: &mut Vec<S
         commands.push(cmd("document.units", json!({ "units": units })));
     }
     save_views(arr_of(design, "views"), commands, infos);
+    save_selections(arr_of(design, "selections"), parts, commands, infos);
 }
 
 #[cfg(test)]
@@ -951,6 +1059,68 @@ mod tests {
             }
             assert_eq!(params(&block, "document.units"), [json!({"units": "in"})]);
         }
+    }
+
+    #[test]
+    fn a_selection_set_names_what_it_holds() {
+        let mut block = with_construction();
+        let set = |document: Option<&str>| {
+            let mut items = json!([
+                {"kind": "body", "name": "A"},
+                {"kind": "face", "name": "A", "point_mm": [1, 2, 4]},
+                {"kind": "plane", "name": "Top"},
+                {"kind": "point", "name": "Pin"},
+                {"kind": "body", "name": "Gone"},
+            ]);
+            if let Some(document) = document {
+                for item in items.as_array_mut().unwrap() {
+                    item["document"] = json!(document);
+                }
+            }
+            json!({"selections": [{"name": "Mine", "items": items, "others": 1}]})
+        };
+        block["design_data"] = set(None);
+        assert_eq!(
+            params(&block, "named_selection.save"),
+            [json!({"name": "Mine", "items": [
+                {"type": "body", "name": "A"},
+                {"type": "face", "body": "A", "point": [1, 2, 4]},
+                {"type": "plane", "name": "Top 2"},
+                {"type": "construction_point", "name": "Pin 2"},
+            ]})]
+        );
+        assert!(emit(&block).unwrap().infos.contains(
+            &"the selection set Mine: 2 of its 6 entries can't be named in SolidCraft, so they are left out"
+                .to_string()
+        ));
+        let documents = json!({ "c1": with_construction() });
+        let mut once = assembly(documents.clone(), json!([placed("Block:1", "c1")]));
+        once["design_data"] = set(Some("c1"));
+        let saved = params(&once, "named_selection.save");
+        assert_eq!(saved[0]["items"][0]["name"], "A (Block)");
+        assert_eq!(saved[0]["items"][2]["name"], "Top 2 (Block)");
+        // With two placements, a name doesn't say which one is meant.
+        let mut twice = assembly(
+            documents,
+            json!([placed("Block:1", "c1"), placed("Block:2", "c1")]),
+        );
+        twice["design_data"] = set(Some("c1"));
+        assert!(params(&twice, "named_selection.save").is_empty());
+    }
+
+    #[test]
+    fn a_hidden_surface_body_is_hidden() {
+        let mut block = part(json!([{"name": "A"}, {"name": "B"}]));
+        block["surface_bodies"] = json!([{"name": "B", "visible": false, "area_mm2": 1},
+            {"name": "C", "visible": false, "area_mm2": 1}, {"name": "A", "visible": true, "area_mm2": 1}]);
+        assert_eq!(
+            params(&block, "browser.visibility"),
+            [json!({"items": ["B"], "visible": false})]
+        );
+        assert_eq!(
+            emit(&block).unwrap().infos,
+            ["C: this surface body is hidden in the design, but no exported step names it; hide it in SolidCraft by hand"]
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ mod step_file;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-pub use design_data::{design_data_label, is_design_data, makes_construction};
+pub use design_data::{design_data_label, is_design_data, makes_construction, PartNames};
 
 /// The schema string a model must carry.
 pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
@@ -37,8 +37,8 @@ pub struct Emitted {
     /// Emitted names of the solid bodies that a script command created under a
     /// known name. Only these can be addressed by `browser.visibility`.
     pub named_bodies: Vec<String>,
-    /// The subset of `named_bodies` that the model records as hidden. The script
-    /// hides them with a trailing `browser.visibility` command.
+    /// The subset of `named_bodies` that the model records as hidden, and the hidden surface
+    /// bodies that the script knows by name. The script hides them with a trailing `browser.visibility` command.
     pub hidden_bodies: Vec<String>,
     /// Names of the sketches, and of the construction planes, axes, and points, that the model
     /// records as hidden and the script creates. The script of a part hides them; an assembly hides them once for all placements of the part.
@@ -52,6 +52,9 @@ pub struct Emitted {
     /// In an assembly, the key of the part that each component of the script holds. Parts can
     /// share a name, and a part with mirrored placements has a second component.
     pub part_of_component: BTreeMap<String, String>,
+    /// What the bodies and construction items of each part are called, by the part's key. A part
+    /// that stands in several places of an assembly isn't in it.
+    pub part_names: BTreeMap<String, PartNames>,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -2775,6 +2778,21 @@ fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// The documents that stand in one place, and not as their mirror image.
+fn placed_once(leaves: &[Value]) -> HashSet<String> {
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for leaf in leaves {
+        if let Some(doc) = leaf["document"].as_str() {
+            *count.entry(doc).or_default() += if leaf["mirrored"] == true { 2 } else { 1 };
+        }
+    }
+    count
+        .into_iter()
+        .filter(|(_, places)| *places == 1)
+        .map(|(doc, _)| doc.to_string())
+        .collect()
+}
+
 fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
     #[derive(Clone)]
@@ -2822,6 +2840,9 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         used: HashSet<String>,
         occurrences: HashMap<String, String>,
         materials: design_data::Materials,
+        part_names: BTreeMap<String, PartNames>,
+        /// Documents with one placement, which isn't mirrored.
+        placed_once: HashSet<String>,
     }
     impl Builder<'_> {
         /// Hide a placement's bodies: the part's hidden bodies, or all of them when
@@ -3153,11 +3174,27 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                                 "{name}: mirrored placement; placed as the mirrored part {component}"
                             ));
                         }
+                        // A name says which body is meant only where the part stands once.
+                        if let Some(names) = emitted
+                            .part_names
+                            .get(SINGLE_PART)
+                            .filter(|_| self.placed_once.contains(doc))
+                        {
+                            self.part_names.insert(doc.into(), names.renamed(qualified));
+                        }
                         self.definitions.insert(key.into(), component.clone());
                         self.parts.insert(
                             key.into(),
                             PartBodies {
-                                named: emitted.named_bodies.iter().map(qualified).collect(),
+                                // With the hidden surface bodies, which go with the whole part too.
+                                named: emitted
+                                    .named_bodies
+                                    .iter()
+                                    .chain(emitted.hidden_bodies.iter().filter(|body| {
+                                        !emitted.named_bodies.contains(body)
+                                    }))
+                                    .map(qualified)
+                                    .collect(),
                                 hidden: emitted.hidden_bodies.iter().map(qualified).collect(),
                                 all_named: emitted.all_bodies_named,
                                 features,
@@ -3293,6 +3330,8 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         used: HashSet::new(),
         occurrences: HashMap::new(),
         materials: design_data::Materials::default(),
+        part_names: BTreeMap::new(),
+        placed_once: placed_once(&leaves),
     };
     builder.warnings.extend(placement_warnings);
     builder.infos.extend(rename_notes);
@@ -3528,6 +3567,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         stored: builder.stored,
         single_body_parts,
         part_of_component,
+        part_names: builder.part_names,
     })
 }
 
@@ -3878,7 +3918,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
 pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
     let mut emitted = emit_design(model, forced)?;
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
-        design_data::finish(model, commands, &mut emitted.infos);
+        design_data::finish(model, &emitted.part_names, commands, &mut emitted.infos);
     }
     Ok(emitted)
 }
@@ -4636,6 +4676,20 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             format!("{name}: this body is hidden in the design, but SolidCraft cannot address it: no exported body name or whole-part feature target; hide it there by hand")
         }));
     }
+    // A surface body isn't among the solids, and is hidden in the same way.
+    for body in arr_of(model, "surface_bodies") {
+        let name = str_of(body, "name").unwrap_or("unnamed body");
+        if body["visible"].as_bool() != Some(false) || hidden_bodies.iter().any(|b| b == name) {
+            continue;
+        }
+        if named_bodies.contains(name) {
+            hidden_bodies.push(name.to_string());
+        } else {
+            infos.push(format!(
+                "{name}: this surface body is hidden in the design, but no exported step names it; hide it in SolidCraft by hand"
+            ));
+        }
+    }
     if !hidden_bodies.is_empty() {
         commands.push(cmd(
             "browser.visibility",
@@ -4657,6 +4711,10 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     design_data::assign_materials(model, shown, &named_bodies, &mut commands, &mut infos);
     share_files(&mut commands, &mut sidecars, &stored_files, &see_through);
 
+    let mut part_names = construction.names;
+    for body in &named {
+        part_names.add("body", body, body);
+    }
     let emitted = Emitted {
         script: json!({ "commands": commands }),
         warnings,
@@ -4669,6 +4727,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         stored: Vec::new(),
         single_body_parts: Vec::new(),
         part_of_component: BTreeMap::new(),
+        part_names: BTreeMap::from([(SINGLE_PART.to_string(), part_names)]),
     };
     Ok((emitted, first_skip.filter(|_| body_lost)))
 }

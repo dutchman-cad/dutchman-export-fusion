@@ -189,6 +189,40 @@
               }
             }
           }
+        },
+        "selections": {
+          "type": "array",
+          "description": "The selection sets that a person saved.",
+          "items": {
+            "type": "object",
+            "required": ["name", "items", "others"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "others": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How many of its entries aren't in items."
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["kind", "name"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {"enum": ["body", "face", "edge", "plane", "axis", "point"]},
+                    "name": {"type": "string", "description": "The body's name for a face or an edge."},
+                    "document": {"type": "string", "description": "The part, in an assembly."},
+                    "point_mm": {
+                      "$ref": "#/$defs/point3",
+                      "description": "A point on the face or edge, where the whole design shows it."
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

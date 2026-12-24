@@ -764,6 +764,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
             ctx.warn(note)
     for component in items(design.allComponents):
         for mesh in features.extract_meshes(component, ctx):
+            mesh["visible"] = mesh["visible"] and not design_data.bodies_off(component)
             timeline.append(mesh)
             bodies.append({"name": mesh["body_name"], "visible": mesh["visible"], "kind": "mesh"})
     mark_hidden_sketches(timeline, ctx.sketch_owners, items(design.allComponents))

@@ -295,7 +295,12 @@ pub fn drop_design_data(script: &mut Value, step: usize, problem: &str) -> Optio
     let params = &command["params"];
     let name = ["name", "component", "material"]
         .iter()
-        .find_map(|key| params[*key].as_str())
+        .find_map(|key| params[*key].as_str().map(str::to_string))
+        .or_else(|| {
+            let listed = params["items"].as_array().or(params["features"].as_array())?;
+            let names: Vec<&str> = listed.iter().filter_map(Value::as_str).collect();
+            Some(names.join(", "))
+        })
         .map_or(String::new(), |name| format!(" {name}"));
     Some(format!(
         "SolidCraft didn't take {}{name}, so it is left out: {problem}",

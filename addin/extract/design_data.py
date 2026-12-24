@@ -123,6 +123,11 @@ def text_parameter(parameter):
     return None
 
 
+def bodies_off(component):
+    """Whether the light bulb of the component's Bodies folder is off, which hides all of them."""
+    return read(component, "isBodiesFolderLightBulbOn") is False
+
+
 def note_parameter(row, parameter):
     """Add a parameter's comment to its row, and whether it is a favorite."""
     comment = text(read(parameter, "comment"))
@@ -400,12 +405,83 @@ def named_views(design, warn):
     return rows
 
 
-def attach(model, design):
+def _as_listed(collection):
+    """The entries of a Fusion collection where the design shows them. `items` would give them as
+    they stand in their own component."""
+    if hasattr(collection, "item") and hasattr(collection, "count"):
+        return [collection.item(index) for index in range(collection.count)]
+    return list(collection or [])
+
+
+def _selected(entity, parts, top):
+    """One entry of a selection set as a row, or None when SolidCraft can't be told what it is.
+    `parts` has the document key of each component key in an assembly, and is None for a single
+    design. A point is stated where the whole design shows it."""
+    kind = type_name(entity)
+    if kind == "BRepBody":
+        row, body, point = {"kind": "body"}, entity, None
+    elif kind in ("BRepFace", "BRepEdge"):
+        point = entity.pointOnFace if kind == "BRepFace" else entity.pointOnEdge
+        row, body = {"kind": "face" if kind == "BRepFace" else "edge"}, entity.body
+    elif kind in CONSTRUCTION:
+        row, body, point = {"kind": CONSTRUCTION[kind], "name": str(entity.name)}, None, None
+    else:
+        return None
+    if body is not None:
+        row["name"] = str(body.name)
+        owner = body.parentComponent if parts is not None else None
+    else:
+        owner = read(entity, "component") or read(entity, "parentComponent") if parts is not None else None
+    if parts is not None:
+        key = component_key(owner) if owner is not None else None
+        if key not in parts:
+            return None
+        row["document"] = parts[key]
+        # Without its placement a point is stated in the component, not in the design.
+        if point is not None and key != top and read(entity, "assemblyContext") is None:
+            return None
+    if point is not None:
+        row["point_mm"] = units.point3_mm(point)
+        if not _finite(row["point_mm"]):
+            return None
+    return row
+
+
+def selection_sets(design, warn, parts=None):
+    """The selection sets that a person saved."""
+    top = component_key(design.rootComponent) if parts is not None else None
+    rows = []
+    for found in items(read(design, "selectionSets", "the selection sets", warn)):
+        name = text(str(read(found, "name") or ""))[:100].strip() or "Selection set"
+        row = {"name": name, "items": [], "others": 0}
+        try:
+            entities = _as_listed(found.entities)
+        except Exception as exc:
+            warn(f"Info: the selection set {name} could not be read: {exc}; left out")
+            continue
+        for entity in entities:
+            try:
+                item = _selected(entity, parts, top)
+            except Exception:
+                item = None  # counted, and said with the set
+            if item is None:
+                row["others"] += 1
+            elif item not in row["items"]:
+                row["items"].append(item)
+        rows.append(row)
+    return rows
+
+
+def attach(model, design, parts=None):
     """Add what the whole design has to its model. Call it when everything else is read, with the
-    timeline marker where the user left it."""
+    timeline marker where the user left it. `parts` has the document key of each component key in an
+    assembly."""
     warn = model["warnings"].append
     found = {}
-    for key, reader in (("units", design_units), ("views", named_views)):
+
+    def selections(design, warn):
+        return selection_sets(design, warn, parts)
+    for key, reader in (("units", design_units), ("views", named_views), ("selections", selections)):
         try:
             value = reader(design, warn)
         except Exception as exc:

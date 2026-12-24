@@ -176,6 +176,7 @@ def extract_bodies(design, ctx):
     for comp in components:
         here = placements.get(component_key(comp)) if placements else None
         uneven = []
+        folder_on = not design_data.bodies_off(comp)
         for body in items(comp.bRepBodies):
             if not getattr(body, "isSolid", True):
                 continue
@@ -185,7 +186,7 @@ def extract_bodies(design, ctx):
                 row = {
                     "name": str(body.name),
                     # A hidden body is still part of the design: it is written, then hidden.
-                    "visible": bool(getattr(body, "isLightBulbOn", True)),
+                    "visible": folder_on and bool(getattr(body, "isLightBulbOn", True)),
                     "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
                     "area_mm2": float(props.area) * units.CM2_TO_MM2,
                     "center_of_mass_mm": [units.cm_to_mm(v) for v in center],
@@ -225,11 +226,12 @@ def extract_surface_bodies(design, ctx):
     without faces is loose curves, which come over as sketch curves."""
     out = []
     for comp in items(design.allComponents):
+        folder_on = not design_data.bodies_off(comp)
         for body in items(comp.bRepBodies):
             if getattr(body, "isSolid", True) or not items(getattr(body, "faces", None)):
                 continue
             try:
-                row = {"name": str(body.name), "visible": bool(getattr(body, "isLightBulbOn", True)),
+                row = {"name": str(body.name), "visible": folder_on and bool(getattr(body, "isLightBulbOn", True)),
                        "area_mm2": float(body.area) * units.CM2_TO_MM2}
             except Exception as exc:
                 ctx.warn(f"Info: {getattr(comp, 'name', 'Component')}/{getattr(body, 'name', 'body')}: surface body not measured: {exc}")

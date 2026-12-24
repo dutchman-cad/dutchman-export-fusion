@@ -172,6 +172,12 @@ The design opens in SolidCraft with the length unit it has in Fusion. The named 
 over with their name, direction, and perspective. How far a parallel view is zoomed in can differ.
 A view with the name of one of SolidCraft's own, such as `Front`, gets a number.
 
+## Selection sets
+
+A selection set comes over with its name and its bodies, faces, edges, construction planes, axes,
+and points. Its sketches, steps, and components are left out, and so is what belongs to a part that
+stands in several places. A note says how many entries are missing.
+
 ## Timeline groups
 
 A timeline group comes over with its name and its steps, and so do the names you gave the steps. In
@@ -182,7 +188,8 @@ finished shape has no steps to group.
 
 ## Hidden things
 
-Hidden bodies, parts, and sketches come over and are hidden. When SolidCraft has no way to hide
+Hidden bodies, parts, sketches, and construction items come over and are hidden, by their own light
+bulb or by that of their folder. When SolidCraft has no way to hide
 one, it stays visible, and a note names it.
 
 ## Sketches

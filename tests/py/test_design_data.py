@@ -264,3 +264,38 @@ def test_an_assembly_has_the_data_of_the_whole_design():
     assert model["design_data"] == {"units": "cm"}
     assert model["properties"] == {"description": "Two blocks"}
     assert "properties" not in next(iter(model["assembly"]["documents"].values()))
+
+
+def test_selection_sets():
+    design, sketch = box_design([plane(2)])
+    body = design.allComponents[0].bRepBodies[0]
+    body.objectType = "adsk::fusion::BRepBody"
+    face = fakes.obj("BRepFace", body=body, pointOnFace=fakes.pt(1, 2, 3))
+    edge = fakes.obj("BRepEdge", body=body, pointOnEdge=fakes.pt(0, 0, 1))
+    shelf = fakes.obj("ConstructionPlane", name="Plane1")
+    lost = Refusing(refused=("body",), objectType="adsk::fusion::BRepFace", pointOnFace=fakes.pt(0, 0, 0))
+    design.selectionSets = [NS(name="Mine", entities=[body, face, edge, shelf, sketch, lost]),
+                            Refusing(name="Bad", refused=("entities",))]
+    model = exported(design)
+    assert model["design_data"]["selections"] == [{"name": "Mine", "others": 2, "items": [
+        {"kind": "body", "name": "Body1"}, {"kind": "face", "name": "Body1", "point_mm": [10, 20, 30]},
+        {"kind": "edge", "name": "Body1", "point_mm": [0, 0, 10]}, {"kind": "plane", "name": "Plane1"}]}]
+    assert model["warnings"] == ["Info: the selection set Bad could not be read: 3 : no entities; left out"]
+
+
+@pytest.mark.parametrize("placed", [True, False])
+def test_a_selected_face_of_a_placed_part_needs_its_placement(placed):
+    design, leaf = assembly_design()
+    body = fakes.obj("BRepBody", name="Body1", parentComponent=leaf)
+    face = fakes.obj("BRepFace", body=body, pointOnFace=fakes.pt(1, 2, 3),
+                     assemblyContext=design.rootComponent.occurrences[0] if placed else None)
+    design.selectionSets = [NS(name="Mine", entities=[body, face])]
+    (row,) = exported(design)["design_data"]["selections"]
+    assert row["items"][0] == {"kind": "body", "name": "Body1", "document": "c1"}
+    assert (len(row["items"]), row["others"]) == ((2, 0) if placed else (1, 1))
+
+
+def test_a_hidden_bodies_folder_hides_its_bodies():
+    design, _ = box_design()
+    design.allComponents[0].isBodiesFolderLightBulbOn = False
+    assert [body["visible"] for body in exported(design)["bodies"]] == [False]
