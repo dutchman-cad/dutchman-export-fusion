@@ -508,8 +508,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     for row in (entry, *entry.get("_more_steps", [])):
                         if "tool" in row:
                             starts.check_named(row, start, timeline)
-                if "_cylinder" in entry:
-                    features.settle_split_arc(finished("the pieces it made"), entry)
+                if "_arc_split" in entry:
+                    snapshot = features.settle_split_arc(finished("the pieces it made"), entry)
+                    if snapshot:
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "_scale" in entry:
                     features.settle_scale(finished("the bodies it scaled"), entry)
                 if "_draft" in entry:

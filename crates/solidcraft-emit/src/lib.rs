@@ -294,9 +294,10 @@ fn move_along(commands: &mut Vec<Value>, into: Option<&Sidecar>, file: &Sidecar)
     }
 }
 
-/// A split by the cylinder of a sketch arc. A surface from the arc is the tool, because SolidCraft
-/// runs a face tool's cylinder on all the way round; the surface is removed after the split.
-fn emit_cylinder_split(
+/// A split by curves of a sketch, `curve_tool`: a surface from them cuts exactly as it is, and is
+/// removed after the split. SolidCraft's own sketch tool takes only a sketch's number, which a
+/// script can't know. Older models have `cylinder` instead, one arc whose whole cylinder cuts.
+fn emit_curve_split(
     item: &Value,
     index: usize,
     sketches: &HashMap<String, String>,
@@ -305,9 +306,15 @@ fn emit_cylinder_split(
 ) -> Result<(), String> {
     let name = need_str(item, "name", "split")?;
     let body = need_str(item, "body", name)?;
-    let cylinder = need_val(item, "cylinder", name)?;
+    let (from, curves, exact) = match item.get("curve_tool") {
+        Some(from) => (from, need_val(from, "curves", name)?.clone(), true),
+        None => {
+            let from = need_val(item, "cylinder", name)?;
+            (from, json!([need_str(from, "curve", name)?]), false)
+        }
+    };
     let sketch = sketches
-        .get(need_str(cylinder, "sketch", name)?)
+        .get(need_str(from, "sketch", name)?)
         .ok_or_else(|| format!("{name}: the sketch of the arc is not in the timeline before it"))?;
     let keep = need_val(item, "keep_name_at", name)?;
     let other = other_piece(item, name, body)?;
@@ -322,14 +329,15 @@ fn emit_cylinder_split(
     out.push(cmd(
         "surface.extrude",
         json!({"name": format!("{name} tool"), "sketch": sketch,
-            "curves": [need_str(cylinder, "curve", name)?], "body_name": tool,
-            "distance": need_num(cylinder, "distance_mm", name)?, "direction": "symmetric"}),
+            "curves": curves, "body_name": tool,
+            "distance": need_num(from, "distance_mm", name)?, "direction": "symmetric"}),
     ));
-    out.push(cmd(
-        "solid.split_body",
-        json!({"body": body, "keep_name_at": keep,
-            "tool": {"body": tool, "point": need_val(cylinder, "point", name)?}}),
-    ));
+    let mut params = json!({"body": body, "keep_name_at": keep,
+        "tool": {"body": tool, "point": need_val(from, "point", name)?}});
+    if exact {
+        params["tool_sheet"] = json!("body");
+    }
+    out.push(cmd("solid.split_body", params));
     out.push(cmd("solid.remove", json!({"bodies": [tool]})));
     if other != second {
         out.push(cmd("body.rename", json!({"body": second, "name": other})));
@@ -3924,8 +3932,10 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     }
                     commands.push(cmd("solid.mirror", Value::Object(params)));
                 }
-                "split" if item.get("cylinder").is_some() => {
-                    emit_cylinder_split(item, index, &sketches, &mut named_bodies, &mut commands)?;
+                "split"
+                    if item.get("curve_tool").is_some() || item.get("cylinder").is_some() =>
+                {
+                    emit_curve_split(item, index, &sketches, &mut named_bodies, &mut commands)?;
                 }
                 "split" if item.get("keep_name_at").is_some() => {
                     emit_named_split(item, &mut named_bodies, &mut commands)?;
@@ -5645,7 +5655,7 @@ mod body_name_tests {
             "result_bodies": [{"name": "Body1"}, {"name": "Body2"}]});
         let sketches = HashMap::from([("t3".to_string(), "Sketch2".to_string())]);
         let (mut named, mut out) = (HashSet::new(), Vec::new());
-        emit_cylinder_split(&item, 4, &sketches, &mut named, &mut out).expect("split");
+        emit_curve_split(&item, 4, &sketches, &mut named, &mut out).expect("split");
         let commands: Vec<&str> = out.iter().filter_map(|c| str_of(c, "command")).collect();
         assert_eq!(
             commands,
@@ -5668,6 +5678,21 @@ mod body_name_tests {
             json!({"body": "Body1 (1)", "name": "Body2"})
         );
         assert!(named.contains("Body1") && named.contains("Body2"));
+    }
+
+    #[test]
+    fn a_split_by_an_arc_and_its_tangents_cuts_with_the_surface_as_it_is() {
+        let item = json!({"name": "Split1", "body": "Body1", "keep_name_at": [0.0, 0.0, 5.0],
+            "curve_tool": {"sketch": "t4_tool", "curves": ["e1", "e2", "e3"],
+                "point": [10.0, 0.0, 0.0], "distance_mm": 22.0},
+            "result_bodies": [{"name": "Body1"}, {"name": "Body2"}]});
+        let sketches = HashMap::from([("t4_tool".to_string(), "Split1 tool".to_string())]);
+        let (mut named, mut out) = (HashSet::new(), Vec::new());
+        emit_curve_split(&item, 4, &sketches, &mut named, &mut out).expect("split");
+        assert_eq!(out[0]["params"]["sketch"], json!("Split1 tool"));
+        assert_eq!(out[0]["params"]["curves"], json!(["e1", "e2", "e3"]));
+        assert_eq!(out[1]["params"]["tool_sheet"], json!("body"));
+        assert_eq!(out[2]["command"], json!("solid.remove"));
     }
 
     #[test]
