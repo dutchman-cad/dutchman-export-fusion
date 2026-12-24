@@ -181,6 +181,100 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "path_pattern": {
+      "type": "object",
+      "description": "Copies along lines, arcs, and circles of one sketch, by the length along them.",
+      "required": [
+        "sketch",
+        "path",
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "path_pattern"
+        },
+        "sketch": {
+          "type": "string"
+        },
+        "path": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of the curves, end to end. The first one runs toward the second. A path of one curve runs as SolidCraft draws it: an arc or circle counter-clockwise in the sketch, a circle from the sketch's x direction."
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "count",
+            "spacing",
+            "start",
+            "flip",
+            "orientation"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "features"
+              ]
+            },
+            {
+              "required": [
+                "bodies"
+              ]
+            }
+          ],
+          "properties": {
+            "features": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "bodies": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "body_names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 2,
+              "description": "The original included."
+            },
+            "spacing": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "The length along the path between neighbors, in mm."
+            },
+            "start": {
+              "type": "number",
+              "minimum": 0,
+              "description": "How far along the path the original stands, in mm, from the end that flip picks."
+            },
+            "flip": {
+              "type": "boolean",
+              "description": "Whether the path runs from its other end."
+            },
+            "orientation": {
+              "enum": [
+                "identical",
+                "path"
+              ]
+            }
+          }
+        }
+      }
+    },
     "sweep": {
       "type": "object",
       "required": [
@@ -544,6 +638,7 @@
             "shell",
             "rectangular_pattern",
             "circular_pattern",
+            "path_pattern",
             "coil",
             "sheet_flange",
             "sheet_hem",
@@ -711,6 +806,9 @@
               "minLength": 1
             }
           }
+        },
+        {
+          "$ref": "#/$defs/path_pattern"
         },
         {
           "$ref": "#/$defs/coil"

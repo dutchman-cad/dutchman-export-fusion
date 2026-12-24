@@ -3,8 +3,8 @@
 import os
 import re
 
-from . import (boundary_fill, face_moves, face_split, features, object_end, primitive_operation, surfaces,
-               unpicked_offset)
+from . import (boundary_fill, face_moves, face_split, features, mirror_proof, object_end, path_patterns,
+               primitive_operation, surfaces, unpicked_offset)
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -38,7 +38,7 @@ _FEATURES = {
     "RemoveFeature": features.extract_remove,
 }
 
-_FEATURES["PathPatternFeature"] = features.extract_path_pattern
+_FEATURES["PathPatternFeature"] = path_patterns.extract
 
 _FEATURES["ThickenFeature"] = features.extract_thicken
 # Fusion gives Move Face and some other direct edits only as a plain Feature.
@@ -171,14 +171,15 @@ def _roll_after(timeline, obj, marker, what):
                                    f"so {what} can't be read")
 
 
-def _face_seeds(timeline, obj, marker, pattern, earlier, read_only):
+def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern"):
     """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
-    The marker is just before the pattern, and is there again afterward."""
+    The marker is just before the pattern, and is there again afterward. `what` says whether it is
+    a pattern or a mirror."""
     faces = features.selected_pattern_faces(features.Reads(pattern))
     if not faces:
         return ()
     if read_only:
-        raise features.Unsupported("pattern of faces: a linked design's timeline isn't rolled, "
+        raise features.Unsupported(f"{what} of faces: a linked design's timeline isn't rolled, "
                                    "so the features that made the faces can't be checked")
     component = getattr(pattern, "parentComponent", None)
     if component is not None:
@@ -187,12 +188,12 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only):
                    or component_key(step[1].parentComponent) == key]
     # Every move of the timeline makes Fusion's older objects stale, so each one is fetched again.
     makers = features.face_makers(faces, [(made_by, native(made_by.entity), entry)
-                                          for made_by, _, entry in earlier])
+                                          for made_by, _, entry in earlier], what)
     for (made_by, _, entry), now in makers:
         _roll_after(timeline, made_by, marker, f"the faces {entry['name']} made")
-        features.check_faces_unchanged(native(made_by.entity), entry["name"], now)
+        features.check_faces_unchanged(native(made_by.entity), entry["name"], now, what)
     if not _roll(timeline, obj, True, marker):
-        raise features.Unsupported("Fusion couldn't roll its timeline back to just before this pattern")
+        raise features.Unsupported(f"Fusion couldn't roll its timeline back to just before this {what}")
     return [native(made_by.entity) for (made_by, _, _), _ in makers]
 
 
@@ -355,8 +356,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
                 options = {}
-                if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
-                    options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
+                if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
+                        and not suppressed):
+                    options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
+                                                   "mirror" if ftype == "MirrorFeature" else "pattern")
                     if options["seeds"]:
                         entity = native(tobj.entity)
                 try:
@@ -506,6 +509,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not suppressed:
                         features.settle_mirror(finished("whether its copies are joined"), entry,
                                                before_names, read_only)
+                if "_mirrored_faces" in entry:
+                    mirrored = entry.pop("_mirrored_faces")
+                    mirror_proof.settle_faces(finished("the faces it makes"), entry, mirrored)
                 if "_merge" in entry:
                     snapshot = features.settle_merge(finished("whether its face merged"), entry, entry.pop("_merge"))
                     if snapshot:
@@ -592,7 +598,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 named = entry.get("features") or entry.get("parameters", {}).get("features") or []
                 split = [n for n in named if n in ctx.split_patterns]
                 if split:
-                    raise features.Unsupported(f"it repeats {split[0]}, a symmetric pattern that is exported in two halves")
+                    raise features.Unsupported(f"it repeats {split[0]}, a pattern that is exported as several steps")
                 if entry.get("kind") == "split" and not suppressed and "result_bodies" not in entry:
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 # A step shared between parts may have its faces in another component than its sketch.
@@ -606,16 +612,25 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     for row in (entry, *more_steps, *others):
                         features.check_mirror_links(row, ctx)
                 feature_mirror = entry.pop("_feature_mirror", None)
-                bodies_before = entry.pop("_bodies_before", None)
+                bodies_before, order = entry.pop("_bodies_before", None), "bodies"
+                state = entry.pop("_order", None)
                 if bodies_before is not None:
-                    features.record_mixed_mirror(finished("the bodies it makes"), entry, bodies_before, ctx)
+                    order = features.record_mixed_mirror(finished("the bodies it makes"), entry, bodies_before,
+                                                         ctx, state)
+                if feature_mirror is not None and order == "features":
+                    timeline.append(feature_mirror)
                 timeline.append(entry)
                 timeline.extend(more_steps)
-                if feature_mirror is not None:
-                    timeline.append(feature_mirror)
+                if order == "joined":
+                    ctx.warn(f"Info: {name}: its inputs are bodies and features; written as a mirror of the "
+                             "bodies, because mirroring the features too changes nothing")
+                elif feature_mirror is not None:
+                    if order == "bodies":
+                        timeline.append(feature_mirror)
                     if not suppressed:
                         ctx.warn(f"Info: {name}: its inputs are bodies and features; written as two mirrors, "
-                                 "the bodies first and then the features")
+                                 + ("the bodies first and then the features" if order == "bodies" else
+                                    "the features first and then the bodies"))
                 if others:
                     timeline.extend(others)
                     ctx.split_patterns.add(name)

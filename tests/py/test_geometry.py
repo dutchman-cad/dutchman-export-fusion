@@ -1,6 +1,7 @@
 import math
 
 from extract import geometry
+from extract.path_curves import Arc, Line, Nurbs, chain
 
 
 def test_arc_sweep_counter_clockwise_quarter():
@@ -46,3 +47,30 @@ def test_extrude_extent_kinds():
     assert geometry.extrude_extent("through_all") == {"type": "through_all", "direction": "positive"}
     assert geometry.extrude_extent("one_side", 0) is None
     assert geometry.extrude_extent("up_to_face") is None
+
+
+def test_a_rational_curve_is_measured_by_its_true_length():
+    # A quarter of a circle of radius 2, whose parameter doesn't run evenly along it.
+    quarter = Nurbs([[2, 0, 0], [2, 2, 0], [0, 2, 0]], 2, [0, 0, 0, 1, 1, 1], [1, math.sqrt(0.5), 1])
+    assert math.isclose(quarter.length, math.pi, rel_tol=1e-11)
+    for angle in (0, 0.2, 0.7, math.pi / 2):
+        c, s = math.cos(angle), math.sin(angle)
+        for curve, at, sign in ((quarter, 2 * angle, 1), (quarter.reversed(), math.pi - 2 * angle, -1)):
+            point, way = curve.at(at)
+            assert geometry.close(point, [2 * c, 2 * s, 0], 1e-9)
+            assert geometry.close(way, [-sign * s, sign * c, 0], 1e-9)
+
+
+def test_a_curve_with_an_inner_knot_and_a_straight_part():
+    line = Nurbs([[0, 0, 0], [1, 0, 0], [4, 0, 0]], 1, [0, 0, 0.5, 1, 1])
+    assert math.isclose(line.length, 4) and geometry.close(line.at(2.5)[0], [2.5, 0, 0], 1e-9)
+
+
+def test_a_chain_turns_its_pieces_end_to_end():
+    line, arc = Line([3, 0, 0], [0, 0, 0]), Arc([3, 2, 0], [3, 0, 0], [0, 0, 1], math.pi / 2)
+    path = chain([line, arc], 1e-6)
+    assert math.isclose(path.length, 3 + math.pi) and not path.closed and path.corners == []
+    assert geometry.close(path.at(0)[0], [0, 0, 0]) and geometry.close(path.at(path.length)[0], [5, 2, 0])
+    assert path.station(-1) is None and path.station(7) is None
+    assert geometry.close([abs(v) for v in path.normal()], [0, 0, 1])
+    assert chain([line, Line([9, 9, 0], [8, 8, 0])], 1e-6) is None

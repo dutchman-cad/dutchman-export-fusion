@@ -7,8 +7,8 @@ Fusion's `PatternDistanceType` applies to rectangular and path patterns.
 | Extent: the distance from the first copy to the last | 0 | `count_extent` with `extent1` / `extent2` |
 | Spacing: the step between neighbours | 1 | `count_spacing` with `spacing1` / `spacing2` |
 
-A path pattern is exported only along one straight path, and is refused when
-its copies would run past the path's end.
+A path pattern is refused when its copies would run past the path's end. See
+[Patterns on a path](#patterns-on-a-path).
 
 The F05b discrepancy first appears at the rectangular pattern. Correcting
 the distance mode brings its released CLI 0.60.1 volume within 0.001 mm³
@@ -103,12 +103,14 @@ With an even count, one side has one instance more, and the instances show which
 one. Two instances are a single one-sided pattern. An even count without an
 instance at the seed is refused.
 
+With a second direction, the two halves would repeat instances. The pattern is
+then one SolidCraft pattern, with `alignment` or `alignment2` set to `center`
+for each symmetric direction.
+
 These are refused by name:
 
 - an even count whose instances don't show this
-- a symmetric direction together with a second direction
-- symmetry in a path pattern
-- suppressed elements of a rectangular or path pattern
+- suppressed elements of a rectangular pattern
 - a feature that repeats a symmetric pattern
 
 ## Patterns of faces
@@ -143,7 +145,64 @@ own. Its development version accepts a point on each face as `faces` in
 `solid.pattern.rectangular` and `solid.pattern.circular`. A script that used it
 would fail in every released version, so we don't write it.
 
+## Patterns on a path
+
+One straight line gives a rectangular pattern, or two when it's symmetric. For
+every other path, we work out where each copy belongs:
+
+1. The pieces of the path are put end to end. Lines and arcs have an exact length.
+   The length of a spline or an ellipse is integrated along its NURBS curve.
+2. The copies stand at equal lengths along the path, counted from the start point.
+   They keep their direction, or turn with the path, as Fusion states.
+3. Every instance must be where one of these copies is, to 1e-5 cm. For copies that
+   turn, the faces must be there, because the `transform` doesn't say it.
+
+Fusion doesn't state which way the path runs, whether an extent covers both sides
+of a symmetric pattern, or whether an extent all around a closed path leaves room
+for the original. We try each, and the instances decide.
+
+SolidCraft's Pattern on Path (`solid.pattern.path`) means the same by its start
+point, its spacing, and its orientation, when the path is made of lines, arcs, and
+circles of one sketch. We write that pattern then, and a symmetric one as two, one
+each way. SolidCraft follows a spline or an ellipse along straight lines within
+0.01 mm. So along these, and along model edges, each copy is a step of its own: a
+rectangular pattern of two for a move, and a circular one for a turn. A note says so.
+
+Suppressed copies are the ones whose faces are missing just after the step, and there
+must be as many of them as Fusion says. Pattern on Path can't skip copies, so each of
+the others is a step of its own then, on every kind of path.
+
+These are refused by name:
+
+- copies that turn along a path that isn't flat, or that stand on one of its corners
+- a path whose pieces don't meet in the order that Fusion lists them
+- a start point or an orientation that Fusion doesn't give
+- instances that are somewhere else, or that Fusion doesn't show
+- suppressed copies, when the faces don't show which ones they are
+
+## Mirrors
+
+A mirror of faces becomes a mirror of the features that made them, by the rules for
+[patterns of faces](#patterns-of-faces). After the step, the part must have gained
+the image of each picked face, and no other face like it.
+
+A mirror of bodies and features together becomes two mirrors. The bodies go first
+when the plane doesn't cut them and their copies stay separate. Otherwise the
+finished bodies decide:
+
+- When the plane cuts a body, each copy is compared with the image of its body just
+  before the step and just after it. If it matches the finished body, the features go
+  first. If it matches the body from before, the bodies go first, for cuts only.
+- When the copies are joined, each body must have exactly twice its volume, with its
+  center on the plane, and no other body may change. The features then add nothing, so
+  only the mirror of the bodies is written. They must all join or all cut.
+
+Anything else is refused with what didn't match.
+
 ## Probe
 
 `scripts/probe-pattern-directions.py` builds one pattern of each kind in a new,
 empty design. It writes what Fusion gives just before and just after each one.
+
+`scripts/read-path-patterns.py` only reads the active design. It lists what Fusion
+says about path patterns and mirrors.
