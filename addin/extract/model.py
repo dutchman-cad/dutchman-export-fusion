@@ -3,8 +3,8 @@
 import os
 import re
 
-from . import (boundary_fill, face_moves, face_split, features, mirror_proof, object_end, path_patterns,
-               placed_copies, primitive_operation, surfaces, thickening, unpicked_offset)
+from . import (boundary_fill, draft_faces, face_moves, face_split, features, mirror_proof, object_end,
+               path_patterns, placed_copies, primitive_operation, surfaces, thickening, unpicked_offset)
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -576,7 +576,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_scale" in entry:
                     features.settle_scale(finished("the bodies it scaled"), entry)
                 if "_draft" in entry:
-                    features.settle_draft(finished("which way its faces lean"), entry)
+                    entry = draft_faces.settle(finished("which way its faces lean"), entry, ctx,
+                                               starts.named_bodies(timeline))
                 if "_derived" in entry:
                     finished("which edges it changed")
                     features.settle_rounding(entry, starts.changed_bodies())
@@ -884,7 +885,7 @@ _FEATURES["CombineFeature"] = features.extract_combine
 _FEATURES["OffsetFacesFeature"] = features.extract_offset_faces
 # Explicit readers supersede the fallback refusal handlers.
 _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.extract_coil,
-                 EmbossFeature=features.extract_emboss, DraftFeature=features.extract_draft)
+                 EmbossFeature=features.extract_emboss, DraftFeature=draft_faces.extract_draft)
 
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull

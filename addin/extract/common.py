@@ -198,7 +198,7 @@ class Context:
         # The bodies of this part that such a step changes, else None.
         self.cut_bodies = None
         # Fusion feature name -> the names of the steps it was split into, or None when a
-        # pattern can't name them.
+        # pattern can't name them, or the reason as a text.
         self.split_steps = {}
         # Set once a copied body stands in the place of its source: "same component" or "other component".
         self.body_copies = None

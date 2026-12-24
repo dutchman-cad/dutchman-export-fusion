@@ -1603,6 +1603,45 @@ fn draft_matches_golden() {
     check("draft");
 }
 
+/// A face with two sides: split at half height, then drafted 5 degrees above and 10 below. The block
+/// is 40 x 30 x 10, so 12000 - 30 * 5 * 5 * (tan 5 + tan 10) / 2 = 11901.069133 mm3 are left.
+#[test]
+fn a_draft_with_two_sides_is_a_face_split_and_two_drafts() {
+    let mut model = read(repo_root().join("tests/models/draft.json"));
+    let timeline = model["timeline"].as_array_mut().unwrap();
+    let extrude = timeline
+        .iter_mut()
+        .find(|row| row["kind"] == "extrude")
+        .unwrap();
+    extrude["body_name"] = json!("Body1");
+    timeline.pop();
+    let neutral = json!({"origin": [0, 0, 5], "normal": [0, 0, 1]});
+    let upper = json!({"faces": [[40, 15, 7.5]], "angle": 5, "neutral": neutral, "pull": [0, 0, 1],
+        "name": "Draft1_d1", "body": "Body1"});
+    let lower = json!({"faces": [[40, 15, 2.5]], "angle": -10, "neutral": neutral, "pull": [0, 0, 1],
+        "name": "Draft1_d2", "body": "Body1"});
+    timeline.extend([
+        json!({"id": "t3", "name": "Draft1_s1", "kind": "split_face", "suppressed": false,
+            "body": "Body1", "faces": [[40, 15, 5]], "plane": neutral}),
+        json!({"id": "t3_d1", "name": "Draft1_d1", "kind": "draft", "suppressed": false,
+            "parameters": upper}),
+        json!({"id": "t3_d2", "name": "Draft1_d2", "kind": "draft", "suppressed": false,
+            "parameters": lower}),
+    ]);
+    let emitted = emit(&model).expect("emit");
+    let commands = emitted.script["commands"].as_array().unwrap();
+    assert_eq!(
+        commands[commands.len() - 3..],
+        [
+            json!({"command": "solid.split_face", "params":
+                {"body": "Body1", "faces": [[40, 15, 5]], "plane": neutral}}),
+            json!({"command": "solid.draft", "params": upper}),
+            json!({"command": "solid.draft", "params": lower}),
+        ]
+    );
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+}
+
 #[test]
 fn emboss_matches_golden() {
     check("emboss");
