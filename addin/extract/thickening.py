@@ -63,8 +63,9 @@ def read(feature, tid, name, suppressed, ctx, thickness):
         allowed = faces + _smooth(faces) if chain else faces
         rows = []
         for face, taken in zip(every, picked):
-            point = inner_point(face)
             may = taken or any(_same_entity(face, other) for other in allowed)
+            # Only a face that can be written needs a point that picks it for certain.
+            point = inner_point(face) if may else face.pointOnFace
             rows.append((_xyz(point), geometry.normalize(_offset_normal(face, point)), taken, may))
     except (AttributeError, RuntimeError, TypeError, ValueError) as why:
         raise Unsupported(f"{what}: the faces of {body.name} can't be read") from why

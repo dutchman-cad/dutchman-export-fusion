@@ -126,6 +126,8 @@ def settle(feature, entry, check):
             rows.append(own)
     if not rows:
         raise Unsupported(f"{what}: every copy is suppressed")
+    # The first one is the step itself, also when it is the second half that is left.
+    rows[0]["name"] = entry["name"]
     entry["parameters"], *others = rows
     return [{**entry, "id": entry["id"] + "_opposite", "name": params["name"], "parameters": params}
             for params in others]

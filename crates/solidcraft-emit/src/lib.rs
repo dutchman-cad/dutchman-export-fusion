@@ -6315,6 +6315,66 @@ mod body_name_tests {
     }
 
     #[test]
+    fn a_move_that_copies_states_the_names_of_its_copies() {
+        let mut copying = move_of("Block");
+        copying["copy"] = json!(true);
+        // Without a name for each copy, a later step could work on another body.
+        refused_both_ways(
+            &[block("e", Some("Block")), copying.clone()],
+            "has to name each of its 1 copies",
+        );
+        copying["body_names"] = json!(["Lid"]);
+        let steps = [
+            block("e", Some("Block")),
+            copying,
+            cut_with("Lid", "Block"),
+            move_of("Lid"),
+        ];
+        let [alone, inside] = both_ways(&steps, "solid.move");
+        assert_eq!(alone[0]["copy"], json!(true));
+        assert_eq!(alone[0]["body_names"], json!(["Lid"]));
+        assert_eq!(inside[0]["bodies"], json!(["Block (Part)"]));
+        assert_eq!(inside[0]["body_names"], json!(["Lid (Part)"]));
+        assert!(alone[1].get("copy").is_none());
+        assert_eq!(inside[1]["bodies"], json!(["Lid (Part)"]));
+    }
+
+    #[test]
+    fn a_skipped_copy_keeps_its_empty_name_in_a_component() {
+        let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
+            "name": "Row", "bodies": ["Block"], "dir1": [1, 0, 0], "count1": 4,
+            "distance1": "count_spacing", "spacing1": 100, "join": false, "skip": [3],
+            "body_names": ["Near", "", "Far"]}});
+        let steps = [block("e", Some("Block")), row, move_of("Far")];
+        let [alone, inside] = both_ways(&steps, "solid.pattern.rectangular");
+        assert_eq!(alone[0]["skip"], json!([3]));
+        assert_eq!(alone[0]["body_names"], json!(["Near", "", "Far"]));
+        assert_eq!(
+            inside[0]["body_names"],
+            json!(["Near (Part)", "", "Far (Part)"])
+        );
+    }
+
+    #[test]
+    fn a_thicken_to_two_sides_starts_from_a_copy_below_its_faces() {
+        let thicken = json!({"name": "Thicken", "kind": "thicken", "surface_bodies": ["sheet"],
+            "source_faces": [{"body": "Block", "point": [5.0, 5.0, 10.0],
+                "other_points": [[25.0, 5.0, 10.0]], "distance_mm": -1.0, "body_name": "sheet"}],
+            "remove_source_faces": true, "thickness_mm": 4.0, "symmetric": false,
+            "operation": "new", "targets": [], "body_name": "Plate"});
+        let steps = [block("e", Some("Block")), thicken, move_of("Plate")];
+        let [alone, _] = both_ways(&steps, "surface.offset");
+        assert_eq!(
+            alone[0]["faces"],
+            json!([[5.0, 5.0, 10.0], [25.0, 5.0, 10.0]])
+        );
+        assert_eq!(alone[0]["distance"], json!(-1.0));
+        assert_eq!(alone[0]["chain"], json!(false));
+        let [alone, _] = both_ways(&steps, "surface.thicken");
+        assert_eq!(alone[0]["thickness"], json!(4.0));
+    }
+
+    #[test]
     fn a_renamed_body_is_known_by_its_new_name_only() {
         let mut model = split_then_remove("Body1");
         let timeline = model["timeline"].as_array_mut().expect("timeline");
