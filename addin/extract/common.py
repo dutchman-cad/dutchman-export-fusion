@@ -182,6 +182,8 @@ class Context:
         # the ids whose place the step being read has checked itself
         self.checked_sketches = set()
         self.entity_ids = {}
+        # The bodies whose physical material is left out, see design_data.
+        self.no_material = []
         # The construction planes, axes, and points, see design_data.
         self.construction = []
         # entity token of a plane among them -> (its id, the way its offsets count, its origin)

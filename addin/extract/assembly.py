@@ -505,7 +505,7 @@ def extract_assembly(app, design, later=None):
                 part['timeline'].insert(0, extract_base(SimpleNamespace(bodies=component.bRepBodies,
                     parentComponent=component), 'stored', str(component.name), False, ctx))
                 if direct:
-                    part['warnings'].append(f'Info: {component.name}: {DIRECT}')
+                    part['warnings'].insert(0, f'Info: {component.name}: {DIRECT}')  # the reason comes first
                 elif not read_only:
                     part['warnings'].append(f'{component.name}: no feature of its own makes its bodies; kept as stored geometry')
             except Exception as exc:

@@ -82,18 +82,30 @@ def _density(body, props):
     return None
 
 
-def material(body, props, warn):
+def material(body, props, ctx):
     """The physical material of a body as {name, density_g_cm3}, or None. SolidCraft has no material
     without a density."""
     label = str(read(body, "name") or "body")
-    name = text(read(read(body, "material", f"{label}: material", warn), "name"))
+    try:
+        name = text(getattr(getattr(body, "material", None), "name", None))
+    except Exception:
+        ctx.no_material.append(label)
+        return None
     if not name:
         return None
     density = _density(body, props)
     if density is None:
-        warn(f"Info: {label}: the density of its material {name} can't be told, so the material is left out")
+        ctx.no_material.append(f"{label} ({name})")
         return None
     return {"name": name[:100].strip(), "density_g_cm3": density}
+
+
+def note_materials(ctx):
+    """Name the bodies whose material is left out. It comes after the notes that say why a part keeps
+    its finished shape: the first note of a part is taken for the reason."""
+    if ctx.no_material:
+        ctx.warn("Info: the material of these bodies is left out, because Fusion doesn't give its name and a "
+                 f"certain density: {listed(ctx.no_material)}")
 
 
 def part_properties(design, warn):
@@ -482,14 +494,31 @@ def note_configurations(design, warn):
         names = [str(row.name) for row in items(table.rows)]
         active = str(table.activeRow.name)
     except Exception as exc:
-        warn(f"the design has configurations, but Fusion couldn't list them: {exc}. Only the active one is exported")
+        warn(f"Info: the design has configurations, but Fusion couldn't list them: {exc}. Only the active one is exported")
         return
     others = list(names)
     if active in others:
         others.remove(active)
     if others:
-        warn(f"only the active configuration {active} is exported. Other configurations of the design: {len(others)} "
+        warn(f"Info: only the active configuration {active} is exported. Other configurations of the design: {len(others)} "
              f"({listed(others)})")
+
+
+def note_images(design, warn):
+    """Name the canvases and decals of a design without a timeline. With one, each of them is a
+    timeline item, which is named where the timeline is read."""
+    if not is_direct(design):
+        return
+    for component in items(read(design, "allComponents")):
+        for kind, collection in (("Canvas", "canvases"), ("Decal", "decals")):
+            label = str(read(component, "name") or "Component")
+            try:
+                names = [str(image.name) for image in items(read(component, collection))]
+            except Exception as exc:
+                warn(f"Info: {label}: its {collection} couldn't be listed: {exc}")
+                continue
+            for name in names:
+                warn(f"Info: {no_shape_notes(kind, f'{label}/{name}', False)[1]}")
 
 
 def attach(model, design, parts=None):
@@ -510,6 +539,7 @@ def attach(model, design, parts=None):
         if value:
             found[key] = value
     note_configurations(design, warn)
+    note_images(design, warn)
     if found:
         model["design_data"] = found
     if "assembly" in model:

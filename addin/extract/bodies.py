@@ -203,7 +203,7 @@ def extract_bodies(design, ctx):
                     row["bounds_mm"] = bounds
                 if faces:
                     row["face_colors"] = faces
-                material = design_data.material(body, props, ctx.warn)
+                material = design_data.material(body, props, ctx)
                 if material:
                     row["material"] = material
                 out.append(row)

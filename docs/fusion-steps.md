@@ -137,7 +137,7 @@ your own changes first. [Details](fusion-assemblies.md#opening-a-linked-design).
 Each body gets the color and see-through setting that Fusion shows. A face with an appearance of its
 own keeps its color too, up to 2,000 such faces for each body. A note names the faces whose color
 can't be placed. Placements of one part with different colors get the most common one. Decals and
-canvases don't come over.
+canvases don't come over, and a note names each one. Inserted meshes do, as mesh bodies.
 
 An imported STEP file can give a design many appearances with the same internal ID, and so can
 copies of one library appearance. Fusion's API can then name the wrong one for a part of a linked

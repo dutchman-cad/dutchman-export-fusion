@@ -3,7 +3,7 @@
 import pytest
 
 import fakes
-from extract import extract_design
+from extract import design_data, extract_design
 from fakes import NS
 from test_assembly import assembly_design
 from test_extract import box_design, validate
@@ -86,7 +86,8 @@ def test_a_material_without_a_certain_density_is_left_out(stated):
     model = exported(with_material(box_design()[0], **stated))
     assert "material" not in model["bodies"][0]
     assert model["warnings"] == [
-        "Info: Body1: the density of its material Steel, Mild can't be told, so the material is left out"]
+        "Info: the material of these bodies is left out, because Fusion doesn't give its name and a certain density: "
+        "Body1 (Steel, Mild)"]
 
 
 def plane(z, name="Plane1", **more):
@@ -310,7 +311,7 @@ def configured(names, active):
 
 def test_the_other_configurations_are_named():
     assert exported(configured(["Short", "Long", "Wide"], "Long"))["warnings"] == [
-        "only the active configuration Long is exported. Other configurations of the design: 2 (Short, Wide)"]
+        "Info: only the active configuration Long is exported. Other configurations of the design: 2 (Short, Wide)"]
     assert exported(configured(["Short"], "Short"))["warnings"] == []
 
 
@@ -318,4 +319,14 @@ def test_configurations_that_fusion_refuses_are_said():
     design = configured(["Short"], "Short")
     design.configurationTopTable = Refusing(refused=("rows",))
     assert exported(design)["warnings"] == [
-        "the design has configurations, but Fusion couldn't list them: 3 : no rows. Only the active one is exported"]
+        "Info: the design has configurations, but Fusion couldn't list them: 3 : no rows. Only the active one is exported"]
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_images_are_named_without_a_timeline(direct):
+    design = NS(designType=0 if direct else 1, allComponents=[
+        NS(name="Block", canvases=[NS(name="Front")], decals=[NS(name="Logo")])])
+    model = design_data.attach({"warnings": []}, design)
+    assert model == {"warnings": [
+        "Info: Block/Front: the canvas isn't carried over; its image is missing from the export",
+        "Info: Block/Logo: the decal isn't carried over; the faces under it come out without its image"] if direct else []}

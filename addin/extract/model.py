@@ -773,6 +773,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         document = str(app.activeDocument.name)
     except Exception:
         document = ""
+    design_data.note_materials(ctx)
     properties = design_data.part_properties(design, ctx.warn)
     return {
         "schema": MODEL_SCHEMA,
