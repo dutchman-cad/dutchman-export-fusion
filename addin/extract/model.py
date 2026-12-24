@@ -581,7 +581,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_fill" in entry:
                     features.settle_boundary_fill(finished("the body it makes"), entry)
                 if "_loft" in entry:
-                    loft_ends.settle(finished("the walls it makes"), entry)
+                    try:
+                        made = finished("the walls it makes")
+                    except features.Unsupported:
+                        if loft_ends.needs_proof(entry):
+                            raise
+                        del entry["_loft"]  # the comparison could only have added connectors
+                    else:
+                        loft_ends.settle(made, entry)
                 if "_emboss" in entry:
                     for note in features.settle_emboss(finished("where the emboss landed"), entry):
                         ctx.warn(note)

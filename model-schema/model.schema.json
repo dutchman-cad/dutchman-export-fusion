@@ -2702,6 +2702,33 @@
           },
           "description": "How the loft meets the straight extrusion of its first and its last section: g0 only passes through the section, and g1 leaves it square to its plane."
         },
+        "connectors": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "required": [
+                "curve",
+                "at"
+              ],
+              "properties": {
+                "curve": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            }
+          },
+          "description": "Points that the walls join: for each connector one on every section, in order, as a curve of the section's sketch and the place along it from 0 to 1. Not together with a continuity above g0."
+        },
         "leave": {
           "type": "array",
           "minItems": 2,
