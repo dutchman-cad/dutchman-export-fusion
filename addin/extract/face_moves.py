@@ -257,7 +257,9 @@ def _changes(before, after):
         for i, j in sorted(matched[name].items()):
             a, b = before[name].faces[i], after[name].faces[j]
             if not _same_surface(a, b):
-                changed.append(SimpleNamespace(body=name, index=i, a=a, b=b, motion=_motion(a, b)))
+                beside = [(before[name].faces[n], after[name].faces[matched[name][n]]) for n in sorted(a.beside)]
+                still = [pair for pair in beside if _same_surface(*pair)]
+                changed.append(SimpleNamespace(body=name, index=i, a=a, b=b, motion=_motion(a, b), still=still))
     return changed, matched
 
 
@@ -268,6 +270,65 @@ def _touches(face, flat):
     if face.kind not in ("Cylinder", "Sphere"):
         return False
     return abs(abs(geometry.dot(flat.normal, face.origin) - flat.level) - face.radius) <= 1e-5
+
+
+def _slid(c, flats):
+    """Whether a round of unchanged radius between a pushed flat face and an unmoved one is where
+    those two put it. Its axis slides along the unmoved face, so it goes further than the pushed one."""
+    if c.a.kind != "Cylinder" or c.motion[0] != "shift":
+        return False
+    pushed = [f for f in flats if f.body == c.body and f.index in c.a.beside and _touches(c.a, f.a)]
+    still = [(a, b) for a, b in c.still if a.kind == "Plane" and _touches(c.a, a)]
+    if len(pushed) != 1 or not still:
+        return False
+    flat = pushed[0]
+    for was, now in still:
+        # The axis keeps its distance from both planes, each read before and after the step.
+        one, other = flat.b.normal, now.normal
+        cosine = geometry.dot(one, other)
+        share = 1 - cosine * cosine
+        if share <= 1e-6:
+            return False
+        out = flat.b.level + geometry.dot(flat.a.normal, c.a.origin) - flat.a.level - geometry.dot(one, c.a.origin)
+        along = now.level + geometry.dot(was.normal, c.a.origin) - was.level - geometry.dot(other, c.a.origin)
+        due = _add([(out - along * cosine) / share * n for n in one], other, (along - out * cosine) / share)
+        if _length(_across(_sub(_sub(c.b.origin, c.a.origin), due), c.b.axis)) > 1e-5:
+            return False
+    return True
+
+
+def _slid_by_cylinder(c, offsets):
+    """The same for a round between a pushed cylinder and a flat face that stays. The round keeps its
+    distance to the flat face and stays tangent to the cylinder, whose radius changed."""
+    if c.a.kind != "Cylinder" or c.motion[0] != "shift":
+        return False
+
+    def gap(one, other):
+        return _length(_across(_sub(one.origin, other.origin), other.axis))
+
+    pushed = []
+    for f in offsets:
+        if f.body == c.body and f.a.kind == "Cylinder" and f.index in c.a.beside and _parallel(f.a.axis, c.a.axis):
+            for way in (1, -1):  # beside the cylinder, or within it
+                if abs(gap(c.a, f.a) - abs(f.a.radius + way * c.a.radius)) <= 1e-5:
+                    pushed.append((f, way))
+    still = [(a, b) for a, b in c.still if a.kind == "Plane" and _touches(c.a, a)]
+    if len(pushed) != 1 or not still:
+        return False
+    f, way = pushed[0]
+    reach = f.b.radius + way * c.b.radius
+    for was, now in still:
+        # Seen along the axis: `high` over the middle of the cylinder, at the round's distance from the
+        # flat face, and on the side where the round was.
+        high = now.level + geometry.dot(was.normal, c.a.origin) - was.level - geometry.dot(now.normal, f.b.origin)
+        rest = reach * reach - high * high
+        side = _across(_across(_sub(c.a.origin, f.a.origin), f.a.axis), now.normal)
+        if reach <= 0 or rest <= 1e-6 or _length(side) <= 1e-3:
+            return False
+        due = _add(_add(f.b.origin, now.normal, high), side, math.sqrt(rest) / _length(side))
+        if _length(_across(_sub(c.b.origin, due), c.b.axis)) > 1e-5:
+            return False
+    return True
 
 
 def _joined(flat, travel):
@@ -312,12 +373,13 @@ def _offset_fit(changed, stated=None):
     travel = [c for c in changed if c.motion[0] == "shift"]
     joined = [(f, _joined(f, travel)) for f in flats]
     for c in travel:
-        # A round beside a pushed flat face moves as far as that face, and stays tangent to it.
+        # A round beside a pushed flat face moves as far as that face, and stays tangent to it, or
+        # slides along a neighbor that stays. So does one beside a pushed cylinder.
         # One that only happens to touch the face's plane elsewhere would stay put in SolidCraft.
         beside = [f for f, reached in joined if f.body == c.body and c.index in reached]
         touched = [f for f in beside if _touches(c.a, f.a)]
         if any(all(abs(distance * geometry.dot(u, f.a.normal) - v) <= 1e-5 for u, v in c.motion[1])
-               for f in touched):
+               for f in touched) or _slid(c, flats) or _slid_by_cylinder(c, offsets):
             continue
         if not beside:
             why = "doesn't run on from a pushed flat face"
