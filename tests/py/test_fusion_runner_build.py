@@ -33,7 +33,8 @@ def fusion(monkeypatch):
     for name in ("ObjectCollection", "Matrix3D", "Vector3D", "DocumentTypes", "SurfaceTypes", "HorizontalAlignments",
                  "VerticalAlignments"):
         setattr(core, name, MagicMock())
-    for name in ("FeatureOperations", "ExtentDirections", "PatternDistanceType", "DesignTypes", "DistanceExtentDefinition"):
+    for name in ("FeatureOperations", "ExtentDirections", "PatternDistanceType", "DesignTypes", "DistanceExtentDefinition",
+                 "PointContainment", "CalculationAccuracy"):
         setattr(api, name, MagicMock())
     api.FeatureHealthStates = Thing(ErrorFeatureHealthState=2)
     root = MagicMock()
@@ -182,6 +183,46 @@ def test_a_point_inside_picks_the_area():
     assert not drawer.in_profile(frame, Point(4, 4, 0)) and not drawer.in_profile(frame, Point(10, 4, 0))
 
 
+def picked(inside):
+    """A face, an edge, or a sketch curve that has the points for which `inside(x, y, z)` in mm is true."""
+    last = []
+
+    def look(spot):
+        last[:] = [spot]
+        return inside(*(round(v * 10, 6) for v in (spot.x, spot.y, spot.z))), 0.5
+    measure = Thing(getParameterAtPoint=look, isParameterOnFace=lambda where: True, getParameterExtents=lambda: (True, 0, 1),
+                    getPointAtParameter=lambda where: (True, last[0]))
+    return Thing(evaluator=measure)
+
+
+def block(name="Body1", x0=0, x1=40):
+    """A stand-in for a block from x0 to x1, 20 mm deep and 10 mm high, with its top, its front, and one edge."""
+    def within(x, y, z):
+        return x0 <= x <= x1 and 0 <= y <= 20 and 0 <= z <= 10
+    kinds = sys.modules["adsk.fusion"].PointContainment
+    top, front = picked(lambda x, y, z: within(x, y, z) and z == 10), picked(lambda x, y, z: within(x, y, z) and y == 0)
+    for face in (top, front):
+        face.geometry = Thing(surfaceType=sys.modules["adsk.core"].SurfaceTypes.PlaneSurfaceType)
+    body = Thing(name=name, isSolid=True, volume=8.0, area=28.0, faces=[top, front], vertices=[],
+                 edges=[picked(lambda x, y, z: within(x, y, z) and y == 0 and z == 10)], at=Point((x0 + x1) / 20, 1.0, 0.5))
+    body.pointContainment = lambda spot: (kinds.PointInsidePointContainment if within(spot.x * 10, spot.y * 10, spot.z * 10)
+                                          else kinds.PointOutsidePointContainment)
+    body.getPhysicalProperties = lambda accuracy: Thing(centerOfMass=body.at)
+    return body
+
+
+def drawn(fusion, tmp_path, *steps):
+    """Draw these steps after a sketch in a design that has two blocks. Gives the features of the design."""
+    fusion.root.bRepBodies = [block(), block("Body2", 60, 80)]
+    build.build(fusion.app, job(SKETCH, *steps), str(tmp_path))
+    return fusion.root.features
+
+
+def collected():
+    """What was put into Fusion's collections; the stand-in has one for all of them."""
+    return [call.args[0] for call in sys.modules["adsk.core"].ObjectCollection.create.return_value.add.call_args_list]
+
+
 def sketched(fusion, tmp_path, *draw):
     """The stand-in's sketch after a job drew these entries into it."""
     build.build(fusion.app, job({**SKETCH, "draw": list(draw)}), str(tmp_path))
@@ -256,3 +297,79 @@ def test_a_call_that_this_fusion_does_not_have_is_a_refused_step(fusion, tmp_pat
     assert not list(tmp_path.rglob("*.f3d"))
     with pytest.raises(build.Refused, match="doesn't let an add-in set wings"):
         build.Builder.put(Thing(), "wings", 1)
+
+
+def test_a_shell_opens_faces_and_can_grow_to_both_sides(fusion, tmp_path):
+    features = drawn(fusion, tmp_path, {"do": "shell", "faces": [[20, 10, 10]], "inside": 2, "outside": 1})
+    make = features.shellFeatures.createInput.return_value
+    assert (make.insideThickness, make.outsideThickness) == (("cm", 0.2), ("cm", 0.1))
+    assert collected() == [fusion.root.bRepBodies[0].faces[0]]
+
+
+def test_draft_split_combine_and_scale(fusion, tmp_path):
+    features = drawn(
+        fusion, tmp_path,
+        {"do": "draft", "faces": [[20, 0, 5]], "plane": "xy", "angle": 3, "flip": True},
+        {"do": "split-body", "bodies": [[20, 10, 5]], "tool": {"face": [70, 10, 10]}, "extend": False},
+        {"do": "split-face", "faces": [[20, 10, 10]], "tool": {"body": [70, 10, 5]}},
+        {"do": "combine", "target": [20, 10, 5], "tools": [[70, 10, 5]], "operation": "cut", "keep_tools": True},
+        {"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]})
+    one, two = fusion.root.bRepBodies
+    assert features.draftFeatures.createInput.call_args.args == ([one.faces[1]], fusion.root.xYConstructionPlane, False)
+    assert features.draftFeatures.createInput.return_value.isDirectionFlipped is True
+    assert features.splitBodyFeatures.createInput.call_args.args[1:] == (two.faces[0], False)
+    assert features.splitFaceFeatures.createInput.call_args.args[1:] == (two, True)
+    make = features.combineFeatures.createInput.return_value
+    assert features.combineFeatures.createInput.call_args.args[0] is one and make.isKeepToolBodies is True
+    assert make.operation is sys.modules["adsk.fusion"].FeatureOperations.CutFeatureOperation
+    assert features.scaleFeatures.createInput.call_args.args[1] is fusion.root.originConstructionPoint
+    features.scaleFeatures.createInput.return_value.setToNonUniform.assert_called_once_with(("cm", 1.0), ("cm", 1.0), ("cm", 2.0))
+
+
+def test_a_move_turns_about_its_point_and_then_shifts(fusion):
+    drawer = build.Builder(sys.modules["adsk.core"], None, Thing(rootComponent=None))
+    _, rows = drawer.matrix({"axis": "z", "angle": 90, "at": [10, 0, 0]}, [0.0, 0.0, 5.0])
+    spot = (2.0, 0.0, 0.0)  # 10 mm to the right of the axis goes 10 mm behind it
+    assert [round(sum(row[k] * spot[k] for k in range(3)) + row[3], 9) for row in rows] == [1.0, 1.0, 5.0]
+    _, rows = drawer.matrix({"axis": "y", "angle": 90}, [0.0, 0.0, 0.0])
+    assert [round(row[2], 9) for row in rows] == [1.0, 0.0, 0.0], "z turns to x about y"
+
+
+def test_a_move_that_ends_elsewhere_is_refused(fusion, tmp_path):
+    step = {"do": "move", "bodies": [[20, 10, 5]], "by": [50, 0, 0]}
+    with pytest.raises(build.Refused, match="another place than the step says"):
+        drawn(fusion, tmp_path, step)
+
+    def moves(make):
+        fusion.root.bRepBodies[0].at = Point(7.0, 1.0, 0.5)
+        return MagicMock()
+    fusion.root.features.moveFeatures.add.side_effect = moves
+    drawn(fusion, tmp_path, step)
+
+
+def test_a_copy_stays_in_place_or_is_moved_itself(fusion, tmp_path):
+    features = drawn(fusion, tmp_path, {"do": "move", "bodies": [[20, 10, 5]], "copy": True})
+    features.copyPasteBodies.add.assert_called_once()
+    features.moveFeatures.add.assert_not_called()
+
+
+@pytest.mark.parametrize("step, why", [
+    ({"do": "shell", "faces": [[20, 10, 10]]}, "needs the thickness"),
+    ({"do": "shell", "inside": 2}, "either faces to open, or bodies"),
+    ({"do": "shell", "faces": [[50, 10, 10]], "inside": 2}, "0 faces are at .50, 10, 10."),
+    ({"do": "shell", "faces": [[20, 0, 10]], "inside": 2}, "2 faces are at"),
+    ({"do": "draft", "faces": [[20, 0, 5]], "plane": "xy", "angle": 0}, "other than 0"),
+    ({"do": "split-body", "bodies": [[20, 10, 5], [21, 10, 5]], "tool": "xy"}, "in the same body"),
+    ({"do": "split-body", "bodies": [[20, 10, 5]], "tool": {"file": "x"}}, "tool has to be one of"),
+    ({"do": "split-body", "bodies": [[20, 10, 5]], "tool": {"sketch": "s1", "at": [1, 1, 0]}}, "0 curves of the sketch 's1'"),
+    ({"do": "combine", "target": [20, 10, 5], "tools": [[30, 10, 5]]}, "the target is one of the tools"),
+    ({"do": "combine", "target": [20, 10, 5], "tools": [[70, 10, 5]], "operation": "new"}, "operation has to be one of: join"),
+    ({"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 2]}, "one number, or three"),
+    ({"do": "scale", "bodies": [[20, 10, 5]], "factor": 0}, "factor has to be a number"),
+    ({"do": "move", "bodies": [[20, 10, 5]]}, "needs by, turn, or both"),
+    ({"do": "move", "bodies": [[20, 10, 5]], "turn": {"axis": "w", "angle": 3}}, "axis has to be one of"),
+])
+def test_what_the_steps_on_bodies_refuse(fusion, tmp_path, step, why):
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, step)
+    assert not list(tmp_path.rglob("*.f3d"))

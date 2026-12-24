@@ -166,8 +166,31 @@ class Builder:
             found.add(item)
         return found
 
-    def plane(self, component, name, what):
-        return getattr(component, choice(name, PLANES, what))
+    def plane(self, component, given, what):
+        """A plane by its name, or a flat face by a point inside it."""
+        if isinstance(given, dict) and set(given) == {"face"}:
+            return self.flat_face(component, point(given["face"], what))
+        return getattr(component, choice(given, PLANES, what))
+
+    def beside(self, component, base, distance):
+        """A new plane, `distance` cm from another."""
+        make = component.constructionPlanes.createInput()
+        if not make.setByOffset(base, self.real(distance)):
+            raise Refused("Fusion refused that plane")
+        return component.constructionPlanes.add(make)
+
+    def anchor(self, component, xyz):
+        """Something of the design at a point: the origin, a body's corner, or else the point of a new sketch."""
+        spot = self.at(xyz)
+        if not any(xyz):
+            return component.originConstructionPoint
+        for body in component.bRepBodies:
+            for corner in body.vertices:
+                if corner.geometry.distanceTo(spot) <= 1e-7:
+                    return corner
+        place = component.xYConstructionPlane
+        sketch = component.sketches.addWithoutEdges(self.beside(component, place, xyz[2]) if xyz[2] else place)
+        return sketch.sketchPoints.add(self.flat(sketch, xyz))
 
     def axis(self, component, name, what):
         return getattr(component, choice(name, AXES, what))
@@ -182,7 +205,12 @@ class Builder:
         return ok and back.distanceTo(spot) <= NEAR_CM
 
     def on_edge(self, edge, spot):
-        measure = edge.evaluator
+        return self.on_curve(edge, spot)
+
+    @staticmethod
+    def on_curve(curve, spot):
+        """Whether a point is on an edge, or on the geometry of a sketch curve."""
+        measure = curve.evaluator
         ok, where = measure.getParameterAtPoint(spot)
         if not ok:
             return False
@@ -199,6 +227,62 @@ class Builder:
         if len(found) != 1:
             raise Refused(f"{len(found)} flat faces are at {self.mm(xyz)}; give a point inside exactly one")
         return found[0]
+
+    def face(self, component, xyz):
+        """A face of any kind."""
+        spot = self.at(xyz)
+        found = [face for body in component.bRepBodies for face in body.faces if self.on_surface(face, spot)]
+        if len(found) != 1:
+            raise Refused(f"{len(found)} faces are at {self.mm(xyz)}; give a point inside exactly one")
+        return found[0]
+
+    def faces(self, component, step, key="faces"):
+        found = []
+        for given in entries(step.get(key), key):
+            face = self.face(component, point(given, "a point on a face"))
+            if face not in found:
+                found.append(face)
+        return found
+
+    def body(self, component, xyz):
+        """A solid by a point inside or on it, or a surface body by a point on it."""
+        spot, kinds = self.at(xyz), self.fusion.PointContainment
+        touching = (kinds.PointInsidePointContainment, kinds.PointOnPointContainment)
+        found = [body for body in component.bRepBodies
+                 if (body.pointContainment(spot) in touching if body.isSolid
+                     else any(self.on_surface(face, spot) for face in body.faces))]
+        if len(found) != 1:
+            raise Refused(f"{len(found)} bodies are at {self.mm(xyz)}; give a point of exactly one")
+        return found[0]
+
+    def bodies(self, component, step, key="bodies"):
+        found = []
+        for given in entries(step.get(key), key):
+            body = self.body(component, point(given, "a point of a body"))
+            if body in found:
+                raise Refused(f"two points of {key} are in the same body")
+            found.append(body)
+        return found
+
+    def sketch_curve(self, component, given):
+        """One curve of a sketch, by a point on it: {"sketch": id, "at": point}."""
+        fields(given, "a sketch curve", ("sketch", "at"))
+        sketch = self.own(self.sketches, given["sketch"], "sketch", component)
+        xyz = point(given["at"], "at")
+        spot = self.flat(sketch, xyz)
+        found = [curve for curve in sketch.sketchCurves if self.on_curve(curve.geometry, spot)]
+        if len(found) != 1:
+            raise Refused(f"{len(found)} curves of the sketch {given['sketch']!r} are at {self.mm(xyz)}; "
+                          "give a point on exactly one, not where two meet")
+        return found[0]
+
+    def tool(self, component, given, what="tool"):
+        """What cuts: a plane, a flat face, a body, or a sketch curve."""
+        if isinstance(given, dict) and set(given) == {"body"}:
+            return self.body(component, point(given["body"], what))
+        if isinstance(given, dict) and "sketch" in given:
+            return self.sketch_curve(component, given)
+        return self.plane(component, given, what)
 
     def edges(self, component, step):
         found = []
@@ -282,14 +366,9 @@ class Builder:
 
     def do_sketch(self, step):
         component, on = self.component(step), step.get("on")
-        if isinstance(on, dict) and set(on) == {"face"}:
-            place = self.flat_face(component, point(on["face"], "face"))
-        elif isinstance(on, dict) and set(on) == {"plane", "offset"}:
-            make = component.constructionPlanes.createInput()
-            offset = self.real(number(on["offset"], "offset") / 10.0)
-            if not make.setByOffset(self.plane(component, on["plane"], "plane"), offset):
-                raise Refused("Fusion refused that plane")
-            place = component.constructionPlanes.add(make)
+        if isinstance(on, dict) and set(on) == {"plane", "offset"}:
+            distance = number(on["offset"], "offset") / 10.0
+            place = self.beside(component, self.plane(component, on["plane"], "plane"), distance)
         else:
             place = self.plane(component, on, "on")
         # Without the outline of the face: the job says what is drawn.
@@ -519,7 +598,119 @@ class Builder:
         make = features.createInput(self.of(step, component), self.plane(component, step.get("plane"), "plane"))
         self.made(True, features, make, step, component)
 
-    def made(self, ok, features, make, step, component):
+    def do_shell(self, step):
+        component = self.component(step)
+        if ("faces" in step) == ("bodies" in step):
+            raise Refused("a shell needs either faces to open, or bodies to hollow without an opening")
+        picked = self.faces(component, step) if "faces" in step else self.bodies(component, step)
+        walls = {side: size(step[side], side) / 10.0 for side in ("inside", "outside") if side in step}
+        if not walls:
+            raise Refused("a shell needs the thickness of its wall: inside, outside, or both")
+        features = component.features.shellFeatures
+        make = features.createInput(self.collection(picked), False)
+        for side, thickness in walls.items():
+            self.put(make, side + "Thickness", self.real(thickness))
+        self.made(True, features, make, step, component)
+
+    def do_draft(self, step):
+        component = self.component(step)
+        faces, base = self.faces(component, step), self.plane(component, step.get("plane"), "plane")
+        lean = number(step.get("angle"), "angle", -89, 89)
+        if not lean:
+            raise Refused("angle has to be other than 0")
+        features = component.features.draftFeatures
+        make = features.createInput(faces, base, False)
+        self.put(make, "isDirectionFlipped", flag(step.get("flip", False), "flip"))
+        self.made(make.setSingleAngle(False, self.angle(lean)), features, make, step, component)
+
+    def do_split_body(self, step):
+        component = self.component(step)
+        bodies, tool = self.bodies(component, step), self.tool(component, step.get("tool"))
+        features = component.features.splitBodyFeatures
+        make = features.createInput(self.collection(bodies), tool, flag(step.get("extend", True), "extend"))
+        self.made(True, features, make, step, component)
+
+    def do_split_face(self, step):
+        component = self.component(step)
+        faces, tool = self.faces(component, step), self.tool(component, step.get("tool"))
+        features = component.features.splitFaceFeatures
+        make = features.createInput(self.collection(faces), tool, flag(step.get("extend", True), "extend"))
+        self.made(True, features, make, step, component)
+
+    def do_combine(self, step):
+        component = self.component(step)
+        target, tools = self.body(component, point(step.get("target"), "target")), self.bodies(component, step, "tools")
+        if target in tools:
+            raise Refused("the target is one of the tools")
+        how = {name: OPERATIONS[name] for name in ("join", "cut", "intersect")}
+        features = component.features.combineFeatures
+        make = features.createInput(target, self.collection(tools))
+        operation = choice(step.get("operation", "join"), how, "operation")
+        self.put(make, "operation", getattr(self.fusion.FeatureOperations, operation))
+        self.put(make, "isKeepToolBodies", flag(step.get("keep_tools", False), "keep_tools"))
+        self.made(True, features, make, step, component)
+
+    def do_scale(self, step):
+        component, factor = self.component(step), step.get("factor")
+        each = factor if isinstance(factor, list) else [factor]
+        if len(each) not in (1, 3):
+            raise Refused("factor has to be one number, or three for x, y, and z")
+        each = [self.real(number(one, "factor", 0.01, 100)) for one in each]
+        bodies = self.collection(self.bodies(component, step))
+        features = component.features.scaleFeatures
+        make = features.createInput(bodies, self.anchor(component, point(step.get("at", [0, 0, 0]), "at")), each[0])
+        self.made(len(each) == 1 or make.setToNonUniform(*each), features, make, step, component)
+
+    def matrix(self, turn, by):
+        """A turn about x, y, or z through a point, then a shift by `by` cm: (Fusion's matrix, its rows)."""
+        rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        around = [0.0, 0.0, 0.0]
+        if turn is not None:
+            fields(turn, "turn", ("axis", "angle"), ("at",))
+            choice(turn["axis"], AXES, "axis")
+            angle = math.radians(number(turn["angle"], "angle", -360, 360))
+            around = point(turn.get("at", [0, 0, 0]), "at")
+            one = ("xyz".index(turn["axis"]) + 1) % 3
+            two = (one + 1) % 3
+            rows[one][one] = rows[two][two] = math.cos(angle)
+            rows[one][two], rows[two][one] = -math.sin(angle), math.sin(angle)
+        for n, row in enumerate(rows):
+            row.append(by[n] + around[n] - sum(row[k] * around[k] for k in range(3)))
+        placed = self.core.Matrix3D.create()
+        for n, row in enumerate(rows):
+            for k, cell in enumerate(row):
+                if not placed.setCell(n, k, cell):
+                    raise Refused("Fusion refused that placement")
+        return placed, rows
+
+    def center(self, body):
+        found = body.getPhysicalProperties(self.fusion.CalculationAccuracy.VeryHighCalculationAccuracy).centerOfMass
+        return [found.x, found.y, found.z]
+
+    def do_move(self, step):
+        component = self.component(step)
+        bodies, copies = self.bodies(component, step), flag(step.get("copy", False), "copy")
+        moves = "by" in step or "turn" in step
+        if not moves and not copies:
+            raise Refused("a move needs by, turn, or both")
+        where, rows = self.matrix(step.get("turn"), point(step.get("by", [0, 0, 0]), "by"))
+        if copies:
+            pasted = self.made(True, component.features.copyPasteBodies, self.collection(bodies), step, component, not moves)
+            bodies = [pasted.bodies.item(n) for n in range(pasted.bodies.count)]
+        if not moves:
+            return
+        solids = [body for body in bodies if body.isSolid]
+        before = [self.center(body) for body in solids]
+        features = component.features.moveFeatures
+        make = features.createInput2(self.collection(bodies))
+        self.made(make.defineAsFreeMove(where), features, make, step, component)
+        for body, old in zip(solids, before):
+            wanted = [sum(row[k] * old[k] for k in range(3)) + row[3] for row in rows]
+            if math.dist(self.center(body), wanted) > NEAR_CM:
+                raise Refused("Fusion moved a body to another place than the step says")
+
+    def made(self, ok, features, make, step, component, keep=True):
+        """Add a step to the timeline, and refuse it when Fusion doesn't draw it."""
         if not ok:
             raise Refused("Fusion refused these values")
         feature = features.add(make)
@@ -527,7 +718,9 @@ class Builder:
             raise Refused("Fusion made nothing of it")
         if feature.healthState == self.fusion.FeatureHealthStates.ErrorFeatureHealthState:
             raise Refused("Fusion marks the step as failed: " + (feature.errorOrWarningMessage or "it gave no reason"))
-        self.keep(step, self.features, feature, component)
+        if keep:
+            self.keep(step, self.features, feature, component)
+        return feature
 
 
 STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
@@ -541,6 +734,13 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "rectangular-pattern": (Builder.do_rectangular_pattern, {"of", "axis", "count", "spacing", "axis2", "count2", "spacing2"}),
     "circular-pattern": (Builder.do_circular_pattern, {"of", "axis", "count", "angle"}),
     "mirror": (Builder.do_mirror, {"of", "plane"}),
+    "shell": (Builder.do_shell, {"faces", "bodies", "inside", "outside"}),
+    "draft": (Builder.do_draft, {"faces", "plane", "angle", "flip"}),
+    "split-body": (Builder.do_split_body, {"bodies", "tool", "extend"}),
+    "split-face": (Builder.do_split_face, {"faces", "tool", "extend"}),
+    "combine": (Builder.do_combine, {"target", "tools", "operation", "keep_tools"}),
+    "scale": (Builder.do_scale, {"bodies", "at", "factor"}),
+    "move": (Builder.do_move, {"bodies", "by", "turn", "copy"}),
 }
 
 

@@ -105,7 +105,30 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `hole` | `at`: a point on a flat face; `diameter`; `depth` or `"through": true` |
 | `rectangular-pattern` | `of`: ids of steps; `axis`, `count`, `spacing`; optional `axis2`, `count2`, `spacing2` |
 | `circular-pattern` | `of`, `axis`, `count`, `angle` (default 360) |
-| `mirror` | `of`, `plane`: `"xy"`, `"xz"`, `"yz"` |
+| `mirror` | `of`, `plane` (see "Planes, axes, and tools") |
+| `shell` | `faces` to open, or `bodies` to hollow without an opening; `inside`, `outside`: thickness of the wall, one or both |
+| `draft` | `faces`, `plane` (the one that keeps its outline), `angle`, `flip` (default false: which way it leans) |
+| `split-body` | `bodies`, `tool`, `extend` (default true: the tool cuts on past its own end) |
+| `split-face` | `faces`, `tool`, `extend` (default true) |
+| `combine` | `target`: a point of the body that stays; `tools`: a point of each other body; `operation`: `join` (default), `cut`, `intersect`; `keep_tools` (default false) |
+| `scale` | `bodies`, `at` (default `[0, 0, 0]`: the point that stays), `factor`: one number, or `[x, y, z]` |
+| `move` | `bodies`; `by`: `[x, y, z]`; `turn`: `{"axis": "z", "angle": 30, "at": [x, y, z]}` (`at` is a point on the axis, default `[0, 0, 0]`); `copy` (default false). It turns first and then moves. With `copy`, the copies move, and the bodies stay. |
+
+Faces, bodies, and edges are picked by a list with one point for each, such as `"faces": [[10, 10, 5]]`. The point has to be inside exactly one face, in or on exactly one solid, or on exactly one surface body. When a step needs a point where the design has none, `build` adds a sketch with that point to the timeline.
+
+**Planes, axes, and tools.** Where a step needs a plane, it can be `"xy"`, `"xz"`, `"yz"`, or `{"face": [x, y, z]}`. A `tool` can be a plane, `{"body": [x, y, z]}`, or a sketch curve, `{"sketch": "s2", "at": [x, y, z]}`, by a point on it.
+
+One example of each:
+
+```json
+{"do": "shell", "faces": [[20, 10, 10]], "inside": 2}
+{"do": "draft", "faces": [[0, 10, 5]], "plane": "xy", "angle": 3}
+{"do": "split-body", "bodies": [[20, 10, 5]], "tool": "yz"}
+{"do": "split-face", "faces": [[20, 10, 10]], "tool": {"sketch": "s2", "at": [20, 5, 10]}}
+{"do": "combine", "target": [5, 5, 5], "tools": [[30, 5, 5]], "operation": "cut", "keep_tools": true}
+{"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]}
+{"do": "move", "bodies": [[20, 10, 5]], "by": [50, 0, 0], "turn": {"axis": "z", "angle": 90}, "copy": true}
+```
 
 What a sketch's `draw` can hold. Each curve can also have `"construction": true`:
 
