@@ -382,6 +382,19 @@ def test_a_fillet_is_found_from_its_round(sets, mirrored, y):
                    'edge_sets': [{'radius_mm': pytest.approx(2), 'edges': [{'point': [20, y, 10]}]}]}
 
 
+def rule(size, constant=True):
+    return obj('FilletFeature', filletFeatureType=1, edgeSets=[], ruleFilletSettings=NS(
+        isConstantRadius=constant, topologyType=0, ruleType=0, facesOrFeatures=[], radius=fakes.param(size)))
+
+
+def test_a_rule_fillet_that_lost_its_faces():
+    after = prism(*cut(BOX, {2: (.2, .2)}, rounded=True))
+    row, = steps(rule(.2), prism(BOX), after)
+    assert row['edge_sets'] == [{'radius_mm': pytest.approx(2), 'edges': [{'point': [20, 30, 10]}]}]
+    assert 'Fusion states 3' in refusal(rule(.3), prism(BOX), after)
+    assert 'around the step' not in refusal(rule(.2, constant=False), prism(BOX), after)
+
+
 def test_two_radii_of_one_fillet_stay_one_step():
     row, = steps(fillet(radius(.2), radius(.3)), prism(BOX),
                  prism(*cut(BOX, {2: (.2, .2), 3: (.3, .3)}, rounded=True)))

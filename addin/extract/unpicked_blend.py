@@ -52,8 +52,10 @@ def _is_lost(feature, kind):
             return not picks or any(type_name(pick) != "BRepFace" or pick.pointOnFace is None for pick in picks)
         except _UNREADABLE:
             return True
-    if kind == "fillet" and (_value(feature, "filletFeatureType") or _value(feature, "isG2")):
+    if kind == "fillet" and _value(feature, "isG2"):
         return False
+    if kind == "fillet" and _value(feature, "filletFeatureType"):
+        return _value(feature, "filletFeatureType") == 1 and _rule_is_lost(feature)
     try:
         sets = items(feature.edgeSets)
         if any(type_name(each) not in _SETS[kind] for each in sets):
@@ -67,6 +69,21 @@ def _is_lost(feature, kind):
     return not sets
 
 
+def _rule_is_lost(feature):
+    """The same for a rule fillet with one radius. It holds faces and features, and no edge sets."""
+    try:
+        settings = feature.ruleFilletSettings
+        if settings.isConstantRadius is not True:
+            return False
+        keys = ("facesOrFeatures",) if int(settings.ruleType) == 0 else ("facesOrFeaturesOne", "facesOrFeaturesTwo")
+    except _UNREADABLE:
+        return False
+    try:
+        return not all(items(getattr(settings, key)) for key in keys)
+    except _UNREADABLE:
+        return True
+
+
 def _value(owner, key):
     try:
         value = param_value(getattr(owner, key, None))
@@ -78,6 +95,9 @@ def _value(owner, key):
 def _stated(feature, kind):
     """The sizes that Fusion still gives, in cm and radians: [radius] for a fillet, and [(kind of set,
     first distance, second distance or angle)] for a chamfer. None when one of them can't be read."""
+    if kind == "fillet" and _value(feature, "filletFeatureType") == 1:
+        size = _value(feature.ruleFilletSettings, "radius")
+        return None if size is None else [size]
     try:
         sets = items(feature.edgeSets)
     except _UNREADABLE:

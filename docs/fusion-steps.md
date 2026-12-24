@@ -99,7 +99,8 @@ editable when that comparison leaves only one answer, and a note in the export l
 
 - Fillet and chamfer: every sharp edge that is gone has a new face along it, and every new face
   belongs to such an edge or to a corner where such edges meet. The size is measured from the new
-  face. If Fusion still states the size, the two have to agree.
+  face. If Fusion still states the size, the two have to agree. A rule fillet with one radius
+  that lost its faces works the same way.
 - Shell: every closed face has a wall of the stated thickness, and the opened ones have none.
 
 The step is refused, with the reason, in these cases:
