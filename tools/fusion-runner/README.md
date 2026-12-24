@@ -102,7 +102,8 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `revolve` | `sketch`, `axis`: `"x"`, `"y"`, `"z"`; `angle` (default 360), `operation`, `profile` |
 | `fillet` | `edges`: a point on each, not at a corner; `radius` |
 | `chamfer` | `edges`, `distance`, `distance2` (optional) |
-| `hole` | `at`: a point on a flat face; `diameter`; `depth` or `"through": true` |
+| `hole` | `at`: a point on a flat face; `diameter`; one of `depth`, `"through": true`, and `to` (a plane or flat face); optional: `counterbore`: `{"diameter": 9, "depth": 4}` or `countersink`: `{"diameter": 10, "angle": 90}`, and `tip` (the angle of the drill's point) |
+| `thread` | `faces`: points on holes, or on shafts; `type`, `size`, and `class` as Fusion names them; `modeled` (default false), `left` (default false); `length` (without it, the whole face), and with it `offset` (default 0) and `from`: `high` (default) or `low`, the end of the cylinder that it starts at |
 | `rectangular-pattern` | `of`: ids of steps; `axis`, `count`, `spacing`; optional `axis2`, `count2`, `spacing2` |
 | `circular-pattern` | `of`, `axis`, `count`, `angle` (default 360) |
 | `mirror` | `of`, `plane` (see "Planes, axes, and tools") |
@@ -134,6 +135,8 @@ One example of each:
 {"do": "combine", "target": [5, 5, 5], "tools": [[30, 5, 5]], "operation": "cut", "keep_tools": true}
 {"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]}
 {"do": "move", "bodies": [[20, 10, 5]], "by": [50, 0, 0], "turn": {"axis": "z", "angle": 90}, "copy": true}
+{"do": "hole", "at": [10, 10, 10], "diameter": 5, "to": {"face": [30, 10, 0]}, "counterbore": {"diameter": 9, "depth": 4}}
+{"do": "thread", "faces": [[10, 7.5, 5]], "type": "ISO Metric profile", "size": "M6x1", "class": "6H", "length": 6}
 {"do": "sweep", "sketch": "s1", "path": [{"sketch": "s2", "at": [0, 0, 10]}, {"sketch": "s2", "at": [10, 0, 30]}], "twist": 90}
 {"do": "loft", "sections": [{"face": [20, 10, 10], "end": "tangent", "weight": 1}, {"sketch": "s3"}], "rails": [[{"sketch": "s4", "at": [0, 10, 20]}], [{"sketch": "s5", "at": [40, 10, 20]}]]}
 ```

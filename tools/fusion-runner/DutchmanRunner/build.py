@@ -567,22 +567,75 @@ class Builder:
     def do_hole(self, step):
         component, xyz = self.component(step), point(step.get("at"), "at")
         wide = size(step.get("diameter"), "diameter")
-        if ("depth" in step) == ("through" in step) or step.get("through", True) is not True:
-            raise Refused("a hole needs either depth or \"through\": true")
+        if len({"depth", "through", "to"} & set(step)) != 1 or step.get("through", True) is not True:
+            raise Refused("a hole needs exactly one of depth, to, and \"through\": true")
+        if "counterbore" in step and "countersink" in step:
+            raise Refused("a hole can have either a counterbore or a countersink")
         face = self.flat_face(component, xyz)
+        end = self.plane(component, step["to"], "to") if "to" in step else None
         sketch = component.sketches.addWithoutEdges(face)
         dot = sketch.sketchPoints.add(self.flat(sketch, xyz))
         features = component.features.holeFeatures
-        make = features.createSimpleInput(self.real(wide / 10.0))
+        make = self.hole_input(features, step, wide)
+        if "tip" in step:
+            self.put(make, "tipAngle", self.angle(number(step["tip"], "tip", 1, 180)))
         ok = make.setPositionBySketchPoint(dot)
         if "depth" in step:
             ok = ok and make.setDistanceExtent(self.real(size(step["depth"], "depth") / 10.0))
+        elif end is not None:
+            ok = ok and make.setOneSideToExtent(end, False)
         else:
             ok = ok and make.setAllExtent(self.fusion.ExtentDirections.PositiveExtentDirection)
         before = sum(body.volume for body in component.bRepBodies)
         self.made(ok, features, make, step, component)
         if sum(body.volume for body in component.bRepBodies) >= before:
             raise Refused("the hole takes nothing away")
+
+    def hole_input(self, features, step, wide):
+        head = "counterbore" if "counterbore" in step else "countersink"
+        if head not in step:
+            return features.createSimpleInput(self.real(wide / 10.0))
+        second = "depth" if head == "counterbore" else "angle"
+        given = fields(step[head], head, ("diameter", second))
+        across = size(given["diameter"], f"the diameter of the {head}")
+        if across <= wide:
+            raise Refused(f"the {head} has to be wider than the hole")
+        if head == "counterbore":
+            return features.createCounterboreInput(self.real(wide / 10.0), self.real(across / 10.0),
+                                                   self.real(size(given["depth"], "the depth of the counterbore") / 10.0))
+        return features.createCountersinkInput(self.real(wide / 10.0), self.real(across / 10.0),
+                                               self.angle(number(given["angle"], "the angle of the countersink", 1, 179)))
+
+    def do_thread(self, step):
+        component = self.component(step)
+        faces = self.faces(component, step)
+        if any(face.geometry.surfaceType != self.core.SurfaceTypes.CylinderSurfaceType for face in faces):
+            raise Refused("a thread needs round faces: holes or shafts")
+        inside = {bool(face.isParamReversed) for face in faces}
+        if len(inside) != 1:
+            raise Refused("a thread can be on holes or on shafts, not on both at once")
+        features, wanted = component.features.threadFeatures, [words(step.get(key), key) for key in ("type", "size", "class")]
+        known = list(features.threadDataQuery.allThreadTypes)
+        if wanted[0] not in known:
+            raise Refused(f"type has to be one of: {', '.join(known)}")
+        info = features.createThreadInfo(inside.pop(), *wanted)
+        if info is None:
+            raise Refused(f"Fusion knows no thread {' '.join(wanted[1:])} of that type here")
+        make = features.createInput(self.collection(faces), info)
+        self.put(make, "isModeled", flag(step.get("modeled", False), "modeled"))
+        self.put(make, "isRightHanded", not flag(step.get("left", False), "left"))
+        self.put(make, "isFullLength", "length" not in step)
+        if "length" in step:
+            ends = {"high": "HighEndThreadLocation", "low": "LowEndThreadLocation"}
+            end = choice(step.get("from", "high"), ends, "from")
+            self.put(make, "threadLocation", getattr(self.fusion.ThreadLocations, end))
+            self.put(make, "threadLength", self.real(size(step["length"], "length") / 10.0))
+            self.put(make, "threadOffset", self.real(number(step.get("offset", 0), "offset", 0) / 10.0))
+        elif "from" in step or "offset" in step:
+            raise Refused("from and offset need a length")
+        got = self.made(True, features, make, step, component).threadInfo
+        if [got.threadType, got.threadDesignation, got.threadClass] != wanted:
+            raise Refused(f"Fusion made the thread {got.threadDesignation} {got.threadClass} instead")
 
     def of(self, step, component):
         found = []
@@ -823,7 +876,8 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "revolve": (Builder.do_revolve, {"sketch", "axis", "angle", "operation", "profile"}),
     "fillet": (Builder.do_fillet, {"edges", "radius"}),
     "chamfer": (Builder.do_chamfer, {"edges", "distance", "distance2"}),
-    "hole": (Builder.do_hole, {"at", "diameter", "depth", "through"}),
+    "hole": (Builder.do_hole, {"at", "diameter", "depth", "through", "to", "tip", "counterbore", "countersink"}),
+    "thread": (Builder.do_thread, {"faces", "type", "size", "class", "modeled", "left", "length", "offset", "from"}),
     "rectangular-pattern": (Builder.do_rectangular_pattern, {"of", "axis", "count", "spacing", "axis2", "count2", "spacing2"}),
     "circular-pattern": (Builder.do_circular_pattern, {"of", "axis", "count", "angle"}),
     "mirror": (Builder.do_mirror, {"of", "plane"}),

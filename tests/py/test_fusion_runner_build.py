@@ -34,7 +34,8 @@ def fusion(monkeypatch):
                  "VerticalAlignments"):
         setattr(core, name, MagicMock())
     for name in ("FeatureOperations", "ExtentDirections", "PatternDistanceType", "DesignTypes", "DistanceExtentDefinition",
-                 "PointContainment", "CalculationAccuracy", "SweepOrientationTypes"):
+                 "PointContainment", "CalculationAccuracy", "SweepOrientationTypes",
+                 "ThreadLocations"):
         setattr(api, name, MagicMock())
     api.FeatureHealthStates = Thing(ErrorFeatureHealthState=2)
     root = MagicMock()
@@ -54,7 +55,7 @@ def fusion(monkeypatch):
     for name, module in (("adsk", adsk), ("adsk.core", core), ("adsk.fusion", api)):
         monkeypatch.setitem(sys.modules, name, module)
     app = MagicMock()
-    return Thing(app=app, root=root, design=design, document=app.documents.add.return_value, made=made)
+    return Thing(app=app, root=root, design=design, document=app.documents.add.return_value, made=made, more=[])
 
 
 SKETCH = {"do": "sketch", "id": "s1", "on": "xy", "draw": [{"rectangle": [[0, 0, 0], [40, 20, 0]]}]}
@@ -213,7 +214,7 @@ def block(name="Body1", x0=0, x1=40):
 
 def drawn(fusion, tmp_path, *steps):
     """Draw these steps after a sketch in a design that has two blocks. Gives the features of the design."""
-    fusion.root.bRepBodies = [block(), block("Body2", 60, 80)]
+    fusion.root.bRepBodies = [block(), block("Body2", 60, 80), *fusion.more]
     build.build(fusion.app, job(SKETCH, *steps), str(tmp_path))
     return fusion.root.features
 
@@ -430,3 +431,72 @@ def test_what_sweep_and_loft_refuse(fusion, tmp_path, step, why):
     with_curves(fusion, (0, 5, 0), (0, 9, 0))
     with pytest.raises(build.Refused, match=why):
         drawn(fusion, tmp_path, step)
+
+
+def test_holes_with_a_head_and_up_to_a_face(fusion, tmp_path):
+    def cut(make):
+        for body in fusion.root.bRepBodies:
+            body.volume -= 0.1
+        return MagicMock()
+    holes = fusion.root.features.holeFeatures
+    holes.add.side_effect = cut
+    base = {"do": "hole", "at": [20, 10, 10], "diameter": 5}
+    drawn(fusion, tmp_path, {**base, "to": {"face": [70, 10, 10]}, "counterbore": {"diameter": 9, "depth": 4}, "tip": 118},
+          {**base, "through": True, "countersink": {"diameter": 10, "angle": 90}})
+    holes.createCounterboreInput.assert_called_once_with(("cm", 0.5), ("cm", 0.9), ("cm", 0.4))
+    make = holes.createCounterboreInput.return_value
+    make.setOneSideToExtent.assert_called_once_with(fusion.root.bRepBodies[1].faces[0], False)
+    assert make.tipAngle == "118.0 deg"
+    holes.createCountersinkInput.assert_called_once_with(("cm", 0.5), ("cm", 1.0), "90.0 deg")
+    holes.createSimpleInput.assert_not_called()
+
+
+METRIC = {"do": "thread", "faces": [[90, 5, 5]], "type": "ISO Metric profile", "size": "M6x1", "class": "6H"}
+
+
+def threaded(fusion, got="M6x1"):
+    """A design that also has a round hole at [90, 5, 5]."""
+    pin = picked(lambda x, y, z: (x, y, z) == (90, 5, 5))
+    pin.geometry, pin.isParamReversed = Thing(surfaceType=sys.modules["adsk.core"].SurfaceTypes.CylinderSurfaceType), True
+    fusion.more = [Thing(name="Body3", isSolid=True, volume=1.0, area=1.0, faces=[pin], edges=[], vertices=[])]
+    threads = fusion.root.features.threadFeatures
+    threads.threadDataQuery.allThreadTypes = ("ISO Metric profile", "ISO Pipe Threads")
+    threads.add.return_value.threadInfo = Thing(threadType="ISO Metric profile", threadDesignation=got, threadClass="6H")
+    return threads, pin
+
+
+def test_a_thread_on_a_hole_over_a_part_of_its_length(fusion, tmp_path):
+    threads, pin = threaded(fusion)
+    drawn(fusion, tmp_path, {**METRIC, "length": 6, "from": "low", "left": True})
+    threads.createThreadInfo.assert_called_once_with(True, "ISO Metric profile", "M6x1", "6H")
+    make = threads.createInput.return_value
+    assert (make.isModeled, make.isRightHanded, make.isFullLength) == (False, False, False)
+    assert (make.threadLength, make.threadOffset) == (("cm", 0.6), ("cm", 0.0))
+    assert make.threadLocation is sys.modules["adsk.fusion"].ThreadLocations.LowEndThreadLocation
+    assert collected() == [pin]
+
+
+@pytest.mark.parametrize("change, got, why", [
+    ({"type": "Mine"}, "M6x1", "type has to be one of: ISO Metric profile, ISO Pipe Threads"),
+    ({"offset": 2}, "M6x1", "need a length"),
+    ({"faces": [[20, 10, 10]]}, "M6x1", "needs round faces"),
+    ({}, "M6x0.75", "made the thread M6x0.75 6H instead"),
+    ({"size": 6}, "M6x1", "size has to be a text"),
+])
+def test_what_a_thread_refuses(fusion, tmp_path, change, got, why):
+    threaded(fusion, got)
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, {**METRIC, **change})
+
+
+@pytest.mark.parametrize("change, why", [
+    ({}, "exactly one of depth, to, and"),
+    ({"depth": 5, "to": "xy"}, "exactly one of depth, to, and"),
+    ({"depth": 5, "counterbore": {"diameter": 4, "depth": 2}}, "wider than the hole"),
+    ({"depth": 5, "counterbore": {"diameter": 9}}, "counterbore has to be an object with the fields: diameter, depth"),
+    ({"depth": 5, "counterbore": {}, "countersink": {}}, "either a counterbore or a countersink"),
+    ({"depth": 5}, "takes nothing away"),
+])
+def test_what_a_hole_refuses(fusion, tmp_path, change, why):
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, {"do": "hole", "at": [20, 10, 10], "diameter": 5, **change})
