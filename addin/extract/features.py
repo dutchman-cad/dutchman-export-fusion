@@ -2409,7 +2409,7 @@ def find_rounding(feature, tid, name, kind, bodies):
     why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
     try:
         size = _rounding(feature, kind)
-        corner = kind == "chamfer" and int(getattr(feature, "cornerType", 0) or 0)
+        corner = kind == "chamfer" and int(getattr(feature, "cornerType", 0) or 0) not in (0, 1)
         found = []
         for body in bodies:
             edges = []
@@ -2448,7 +2448,7 @@ def settle_rounding(entry, bodies):
             gone = [(point, middles, ends) for point, middle, middles, ends in edges
                     if not any(_on_line(middle, line) for line in lines)]
             if any(geometry.close(p, q) for (*_, a), (*_, b) in itertools.combinations(gone, 2) for p in a for q in b):
-                raise Unsupported(why + "where they meet, only Fusion's default corner can be exported")
+                raise Unsupported(why + "they meet at a corner that is neither the default nor the mitered kind")
             faces = _blends(after[name], kind, size)
             hits = [{i for i, face in enumerate(faces) for middle, normal in middles
                      if _on_face(face, middle, normal)} for _, middles, _ in gone]
@@ -4713,26 +4713,41 @@ def _chamfer_set_edges(edge_set, label, ctx=None):
     return edges
 
 
-def _check_chamfer_corners(feature, sets, ctx=None):
-    """Fusion can miter or blend the corner where chamfered edges meet. The model has only the default
-    corner, so another one is refused where two edges share a vertex."""
+def flat_corner_note(name):
+    """Fusion's default corner has a small flat where three chamfers meet. SolidCraft cuts a mitered one."""
+    return (f"{name}: three or more chamfered edges meet at a corner. Fusion cuts a small flat there, and "
+            "SolidCraft a pointed corner, so the shape is slightly different at that corner")
+
+
+def _check_chamfer_corners(feature, sets, name, ctx=None):
+    """SolidCraft cuts mitered corners. A blended one is refused where two edges share a vertex, and
+    the default one gets a note where three do, since only there Fusion adds a flat to it."""
     corner = int(getattr(feature, "cornerType", 0) or 0)
-    if not corner:
+    if corner == 1:
         return
-    what = {1: "mitered", 2: "blended"}.get(corner, "special")
+    what = {0: "default", 2: "blended"}.get(corner, "special")
     ends = []
     for number, edge_set in enumerate(sets, 1):
         label = f"chamfer set {number} with a {what} corner"
-        edges = _chamfer_set_edges(edge_set, label, ctx)
-        if all(type_name(edge) == "BRepEdge" for edge in items(edge_set.edges)):
-            edges = _fillet_set_edges(edge_set, feature, label, ctx)
         try:
+            edges = _chamfer_set_edges(edge_set, label, ctx)
+            if all(type_name(edge) == "BRepEdge" for edge in items(edge_set.edges)):
+                edges = _fillet_set_edges(edge_set, feature, label, ctx)
             ends += [[units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] for edge in edges]
         except (AttributeError, RuntimeError):
-            raise Unsupported(f"{label}: the vertices of its edges can't be read") from None
-    if any(geometry.close(p, q) for a, b in itertools.combinations(ends, 2) for p in a for q in b):
-        raise Unsupported(f"chamfer with a {what} corner: only Fusion's default corner can be exported "
-                          "where chamfered edges meet")
+            if corner:
+                raise Unsupported(f"{label}: the vertices of its edges can't be read") from None
+        except Unsupported:
+            if corner:
+                raise
+            return  # the step itself says why it can't be exported
+    if corner:
+        if any(geometry.close(p, q) for a, b in itertools.combinations(ends, 2) for p in a for q in b):
+            raise Unsupported(f"chamfer with a {what} corner: where chamfered edges meet, only the default and "
+                              "the mitered corner can be exported")
+    elif len(ends) > 2 and any(sum(any(geometry.close(point, end) for end in other) for other in ends) > 2
+                               for own in ends for point in own):
+        ctx.warn(flat_corner_note(name))
 
 
 def extract_chamfer(feature, tid, name, suppressed, ctx):
@@ -4741,7 +4756,7 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
         sets = [es for es in sets if own_picks(items(getattr(es, "edges", None)), ctx)]
         if not sets:
             raise NothingHere("it cuts no edge of this part")
-    _check_chamfer_corners(feature, sets, ctx)
+    _check_chamfer_corners(feature, sets, name, ctx)
     if len(sets) > 1 and all(type_name(es) == "EqualDistanceChamferEdgeSet" for es in sets):
         return _split_chamfer_sets(feature, sets,
                                    {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)

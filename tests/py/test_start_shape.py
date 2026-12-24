@@ -1150,11 +1150,11 @@ def with_on(step, **attrs):
 
 @pytest.mark.parametrize('sides, kept', [([LEFT, RIGHT], True), ([LEFT, FRONT], False)])
 def test_worked_out_chamfer_edges_that_meet_need_the_default_corner(sides, kept):
-    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=1))
+    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=2))
     shaped(design, 4, 'chamfer', *sides)
     part = exported(design)
     assert kinds(part) == (['sketch', 'extrude', 'chamfer'] if kept else ['base_step'])
-    assert any("default corner" in note for note in part['warnings']) is not kept
+    assert any("neither the default nor the mitered kind" in note for note in part['warnings']) is not kept
 
 
 def test_a_rule_fillet_of_the_other_part_only_gives_this_part_no_empty_fillet():

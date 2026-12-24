@@ -147,8 +147,9 @@ def disk(rim=None, size=.2):
     return finish(body(faces, [], 3), edges)
 
 
-def corner(radius=0.0):
-    """The 4 x 3 x 1 block, with the three edges at its far corner rounded."""
+def corner(radius=0.0, flat=False):
+    """The 4 x 3 x 1 block, with the three edges at its far corner rounded, or chamfered as Fusion does by
+    default."""
     size, lines = (4, 3, 1), Lines()
     planes = {(axis, end): plane(2 * axis + end, axis, size[axis] * end, 1 if end else -1, (0, 0, 0), size,
                                  size[axis - 1] * size[axis - 2]) for axis in range(3) for end in (0, 1)}
@@ -156,8 +157,9 @@ def corner(radius=0.0):
     inner = [v - radius for v in size]
     if radius:
         slant = math.sqrt(1 / 3)
-        ball = face(9, 'Sphere', [v + radius * slant for v in inner], (slant,) * 3, .1, inner, size,
-                    dict(origin=tuple(inner), radius=radius))
+        out = [v + radius * (1 / 3 if flat else slant) for v in inner]
+        ball = face(9, 'Plane' if flat else 'Sphere', out, (slant,) * 3, .1, inner, size,
+                    dict(origin=tuple(out), normal=(slant,) * 3) if flat else dict(origin=tuple(inner), radius=radius))
         faces.append(ball)
     for axis in range(3):
         one, other = [k for k in range(3) if k != axis]
@@ -173,11 +175,12 @@ def corner(radius=0.0):
             origin[axis] = 0
             normal = [slant] * 3
             normal[axis] = 0
-            middle = [o + radius * n for o, n in zip(origin, normal)]
+            middle = [o + radius * (n and .5 if flat else n) for o, n in zip(origin, normal)]
             middle[axis] = inner[axis] / 2
             direction = [0, 0, 0]
             direction[axis] = 1
-            tube = face(6 + axis, 'Cylinder', middle, normal, 1, origin, end,
+            tube = face(6 + axis, 'Plane' if flat else 'Cylinder', middle, normal, 1, origin, end,
+                        dict(origin=tuple(middle), normal=tuple(normal)) if flat else
                         dict(origin=tuple(origin), axis=tuple(direction), radius=radius))
             faces.append(tube)
             borders = []
@@ -418,6 +421,13 @@ def test_the_corner_where_three_rounds_meet():
     row, = steps(fillet(radius(.2)), corner(), corner(.2))
     own, = row['edge_sets']
     assert sorted(each['point'] for each in own['edges']) == [[20, 30, 10], [40, 15, 10], [40, 30, 5]]
+
+
+def test_the_flat_where_three_chamfers_meet_has_a_note():
+    model = run(chamfer(equal(.2)), corner(), corner(.2, flat=True))
+    row, = model['timeline'][2:]
+    assert (row['kind'], sorted(row['edges'])) == ('chamfer', [[20, 30, 10], [40, 15, 10], [40, 30, 5]])
+    assert sum('chamfered edges meet' in text for text in model['warnings']) == 1
 
 
 def test_a_corner_of_another_kind_is_refused():

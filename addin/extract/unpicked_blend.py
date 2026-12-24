@@ -126,7 +126,7 @@ def _plain_corner(feature, kind):
     """Whether Fusion says that corners have the shape that SolidCraft gives them."""
     try:
         if kind == "chamfer":
-            return int(getattr(feature, "cornerType", 0) or 0) == 0
+            return int(getattr(feature, "cornerType", 0) or 0) in (0, 1)  # the default, and mitered
         return getattr(feature, "isRollingBallCorner", True) is not False
     except (RuntimeError, TypeError, ValueError):
         return False
@@ -619,6 +619,10 @@ def _blend_rows(state, after):
             _refuse("its edges meet, and Fusion doesn't say that their corner is the plain kind, the only one that "
                     "can be exported")
         _check_away(was, now, name, picks)
+        # Only a corner of three or more has a flat of its own, beside those of its edges.
+        state.flats |= state.kind == "chamfer" and any(
+            sum(any(geometry.close(point, end) for end in other.edge.ends) for other in picks) > 2
+            for pick in picks for point in pick.edge.ends)
         if picks:
             everything.append((name, picks))
     if not everything:
@@ -760,7 +764,7 @@ def _start(feature, tid, name, ctx, kind):
         _refuse("this part has no solid body just before it")
     return {"id": tid, "name": name, "kind": kind, "suppressed": False, "_lost_picks": SimpleNamespace(
         kind=kind, component=component, before=before, stated=stated, walls=walls,
-        plain_corner=kind == "shell" or _plain_corner(feature, kind))}
+        plain_corner=kind == "shell" or _plain_corner(feature, kind), flats=False)}
 
 
 def _extract(kind, reader, feature, tid, name, suppressed, ctx):
@@ -840,6 +844,8 @@ def settle(entry, state, feature, ctx):
     except (Unsupported, ImportError, *_UNREADABLE, ValueError) as why:
         raise LostInput(_unproven(state.said, why)) from why
     name = entry["name"]
+    if state.flats and int(getattr(feature, "cornerType", 0) or 0) != 1:
+        ctx.warn(features.flat_corner_note(name))
     changed = face_moves.fill_steps(entry, rows, len(state.before) > 1)
     if len(rows) > 1:  # what a pattern or mirror of this step repeats
         getattr(ctx, "split_steps", {})[name] = [name] + [step["name"] for step in entry["_more_steps"]]

@@ -10,30 +10,41 @@ from test_extract import _chamfer_box_edge
 FRONT, SIDE, BACK = [((0, 0, 1), (4, 0, 1)), ((4, 0, 1), (4, 3, 1)), ((0, 3, 1), (4, 3, 1))]
 
 
-def chamfered(corner, *edges):
+UPRIGHT = ((4, 0, 0), (4, 0, 1))
+
+
+def chamfered(corner, *edges, warnings=None):
     edge_set = obj("EqualDistanceChamferEdgeSet", distance=fakes.param(.2), isTangentChain=False,
                    edges=[_chamfer_box_edge(*edge) for edge in edges])
     feature = obj("ChamferFeature", edgeSets=[edge_set], cornerType=corner)
     model = extract_design(fakes.fake_app(), fakes.fake_design([fakes.timeline_object(feature, "Chamfer1")]))
+    if warnings is not None:
+        warnings += [text for text in model["warnings"] if "chamfered edges meet" in text]
     return model["timeline"][-1]
 
 
-@pytest.mark.parametrize("corner, what", [(1, "mitered"), (2, "blended")])
-def test_another_corner_is_refused_only_where_edges_meet(corner, what):
-    entry = chamfered(corner, FRONT, SIDE)
+def test_a_blended_corner_is_refused_only_where_edges_meet():
+    entry = chamfered(2, FRONT, SIDE)
     assert entry["kind"] == "unsupported"
-    assert f"chamfer with a {what} corner" in entry["reason"]
-    assert chamfered(corner, FRONT, BACK)["kind"] == "chamfer"
+    assert "chamfer with a blended corner" in entry["reason"]
+    assert chamfered(2, FRONT, BACK)["kind"] == "chamfer"
 
 
-def test_the_default_corner_is_exported():
-    assert chamfered(0, FRONT, SIDE)["kind"] == "chamfer"
+@pytest.mark.parametrize("corner, edges, noted", [
+    (0, (FRONT, SIDE), False), (0, (FRONT, SIDE, BACK), False), (0, (FRONT, SIDE, UPRIGHT), True),
+    (1, (FRONT, SIDE), False), (1, (FRONT, SIDE, UPRIGHT), False)])
+def test_only_a_default_corner_of_three_edges_has_a_note(corner, edges, noted):
+    # Measured on a block of 40 x 30 x 20 mm with 3 mm chamfers: where three edges meet, Fusion's default
+    # corner has a flat of its own, and only the mitered one has the pointed corner of SolidCraft.
+    warnings = []
+    assert chamfered(corner, *edges, warnings=warnings)["kind"] == "chamfer"
+    assert len(warnings) == noted
 
 
 def test_a_corner_without_readable_vertices_is_refused():
     edge = _chamfer_box_edge(*FRONT)
     edge.endVertex = None
     edge_set = obj("EqualDistanceChamferEdgeSet", distance=fakes.param(.2), isTangentChain=False, edges=[edge])
-    feature = obj("ChamferFeature", edgeSets=[edge_set], cornerType=1)
+    feature = obj("ChamferFeature", edgeSets=[edge_set], cornerType=2)
     model = extract_design(fakes.fake_app(), fakes.fake_design([fakes.timeline_object(feature, "Chamfer1")]))
     assert "the vertices of its edges can't be read" in model["timeline"][-1]["reason"]
