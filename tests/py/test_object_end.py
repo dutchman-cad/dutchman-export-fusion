@@ -1,14 +1,16 @@
-"""Extrudes to an object that is used up, or that Fusion doesn't give at all."""
+"""Extrudes whose ends or tapers only the finished shape proves, such as one to an object that is used up."""
+
+import math
 
 import pytest
 
-from extract import extract_design, features, object_end
+from extract import extract_design, extrude_ends, extrude_taper, features, object_end
 from extract.common import Context
 from extract.sketch import extract_sketch
 
 import fakes
 from fakes import NS, obj, pt
-from test_extract import box_design, validate
+from test_extract import _ray_setup, box_design, flat_face, validate
 
 # The box's profile is 4 x 3 cm on XY, so its area is 12 cm2 and its middle is (2, 1.5).
 ENTRY = "ToEntityExtentDefinition"
@@ -257,3 +259,333 @@ def test_a_sketch_moved_from_another_component_is_refused():
     profile = features._MovedProfile.__new__(features._MovedProfile)
     with pytest.raises(features.Unsupported, match="another component"):
         object_end.before([profile], None, None, 0.0)
+
+
+# Ends that need more than one plain distance, and tapers that the finished walls have to prove.
+
+SLOPE = 0.2  # tan of the taper, so 5 mm along the extrude move a wall by 1 mm
+
+
+def _angle(slope):
+    return math.degrees(math.atan(slope))
+
+
+def _outlined(extrude):
+    """Give the box's profile the outline of 4 x 3 cm that Fusion states for its curves."""
+    for piece, line in zip(extrude.profile.profileLoops[0].profileCurves, fakes.rectangle(0, 0, 4, 3)):
+        ends = [line.startPoint, line.endPoint]
+        line.evaluator = NS(getParameterExtents=lambda: (True, 0, 1),
+                            getStrokes=lambda *args, ends=ends: (True, ends))
+        piece.geometry = line
+    return extrude.profile
+
+
+def _walls(grow, *heights):
+    """The four side faces of the box between heights in cm; `grow(z)` is how far each has moved out."""
+    def corners(z):
+        g = grow(z)
+        return [(-g, -g, z), (4 + g, -g, z), (4 + g, 3 + g, z), (-g, 3 + g, z)]
+    low, high = corners(heights[0]), corners(heights[-1])
+    faces = []
+    for n in range(4):
+        found = [low[n], low[(n + 1) % 4], high[n], high[(n + 1) % 4]]
+        middle = [sum(p[k] for p in found) / 4 for k in range(3)]
+        faces.append(obj("BRepFace", pointOnFace=pt(*middle), vertices=[NS(geometry=pt(*p)) for p in found],
+                         body=NS(parentComponent=_component(HOME))))
+    return faces
+
+
+def _tapered(walls, tapers, first=None, second=None, **changes):
+    """The model of the box, extruded to two sides with tapers, whose finished side faces are `walls`."""
+    design, _ = box_design()
+    extrude = design.timeline.item(1).entity
+    _outlined(extrude).areaProperties = lambda *args: NS(area=12.0, centroid=pt(2.0, 1.5))
+    extrude.parentComponent, extrude.sideFaces = _component(HOME), walls
+    extrude.hasTwoExtents = True
+    extrude.extentOne, extrude.extentTwo = (
+        obj("ThroughAllExtentDefinition") if d is None else obj("DistanceExtentDefinition", distance=fakes.param(d))
+        for d in (first, second))
+    extrude.taperAngleOne, extrude.taperAngleTwo = (fakes.param(math.atan(t)) for t in tapers)
+    vars(extrude._feature).update(changes)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model
+
+
+def _volume(row, entry):
+    """The volume in mm3 of a rectangle that grows along the extrude. Its area is a square function of the
+    height, so the areas of both ends and of the middle give it exactly."""
+    xs = [p[0] for line in row["lines"] for p in (line["start"], line["end"])]
+    ys = [p[1] for line in row["lines"] for p in (line["start"], line["end"])]
+    length, slope = entry["extent"]["distance_mm"], math.tan(math.radians(entry["taper_deg"]))
+    areas = [(max(xs) - min(xs) + 2 * g) * (max(ys) - min(ys) + 2 * g)
+             for g in (0, slope * length / 2, slope * length)]
+    return length / 6 * (areas[0] + 4 * areas[1] + areas[2])
+
+
+def test_a_taper_with_a_negative_side_starts_from_the_outline_at_its_start():
+    # From 5 to 15 mm above the sketch, drafted from the sketch: 42 x 32 mm at the start, 44 x 34 in the
+    # middle, 46 x 36 at the end. 10 / 6 * (1344 + 4 * 1496 + 1656) = 14973.33 mm3.
+    model = _tapered(_walls(lambda z: SLOPE * z, .5, 1.5), (SLOPE, 0), 1.5, -.5)
+    _sketch, section, entry = model["timeline"]
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(10), "direction": "positive"}
+    assert (entry["start_offset_mm"], entry["taper_deg"]) == (pytest.approx(5), pytest.approx(_angle(SLOPE)))
+    assert entry["sketch"] == section["id"] and "taper2_deg" not in entry
+    assert [line["start"] for line in section["lines"]] == [pytest.approx(p) for p in (
+        (-1, -1), (41, -1), (41, 31), (-1, 31))]
+    assert _volume(section, entry) == pytest.approx(14973.3333)
+    assert any("doesn't follow the sketch" in warning for warning in model["warnings"])
+
+
+def test_a_taper_that_starts_where_the_extrude_starts_keeps_the_sketch():
+    # The same walls, but each drafted from 5 mm: 40 x 30, 42 x 32, 44 x 34. 10 / 6 * (1200 + 5376 + 1496).
+    model = _tapered(_walls(lambda z: SLOPE * (z - .5), .5, 1.5), (SLOPE, 0), 1.5, -.5)
+    sketch, entry = model["timeline"]
+    assert (entry["sketch"], entry["start_offset_mm"]) == (sketch["id"], pytest.approx(5))
+    assert _volume(sketch, entry) == pytest.approx(13453.3333)
+
+
+def test_a_taper_with_a_side_at_zero_goes_the_other_way_from_the_sketch():
+    # 12 mm down: 40 x 30, 42.4 x 32.4, 44.8 x 34.8. 2 * (1200 + 4 * 1373.76 + 1559.04) = 16508.16 mm3.
+    model = _tapered(_walls(lambda z: -SLOPE * z, -1.2, 0), (SLOPE, 0), -1.2, 0)
+    sketch, entry = model["timeline"]
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(12), "direction": "negative"}
+    assert entry["start_offset_mm"] == pytest.approx(0)
+    assert _volume(sketch, entry) == pytest.approx(16508.16)
+
+
+def test_two_negative_sides_with_tapers_take_each_taper_from_the_walls():
+    # -15 and -5 run from -15 to 5 mm. The walls show that the first taper went down with its side.
+    model = _tapered(_walls(lambda z: .1 * z if z > 0 else -.2 * z, 0, .5)
+                     + _walls(lambda z: .1 * z if z > 0 else -.2 * z, -1.5, 0), (.2, .1), -1.5, -.5)
+    entry = model["timeline"][-1]
+    assert entry["extent"] == {"type": "two_sides", "distance_mm": pytest.approx(5),
+                               "distance2_mm": pytest.approx(15)}
+    assert (entry["taper_deg"], entry["taper2_deg"]) == (pytest.approx(_angle(.1)), pytest.approx(_angle(.2)))
+
+
+@pytest.mark.parametrize("walls, reason", [
+    (_walls(lambda z: .3 * z, .5, 1.5), "don't lie where any of its tapers"),
+    (_walls(lambda z: SLOPE * z, 0, 1.5), "outside of its two ends"),
+    # At 10 mm, 0.1 from the sketch and 0.2 from the start at 5 mm have both moved the walls by 1 mm.
+    (_walls(lambda z: .1 * z, 1, 1), "don't show how it is drafted"),
+    ([], "no side faces"),
+])
+def test_walls_that_do_not_prove_a_taper_are_refused(walls, reason):
+    entry = _tapered(walls, (SLOPE, .1), 1.5, -.5)["timeline"][-1]
+    assert entry["kind"] == "unsupported" and reason in entry["reason"]
+
+
+def _through_cut(walls, tapers):
+    block = fakes.fake_body("Block", 12.0, 38.0, (2.0, 1.5, 0.5))
+    block.faces, block.boundingBox = [_end(-3), _end(2)], NS(minPoint=pt(-9, -9, -3), maxPoint=pt(9, 9, 2))
+    return _tapered(walls, tapers, operation=1, participantBodies=[block],
+                    parentComponent=_component(HOME, [block]))["timeline"][-1]
+
+
+def test_a_cut_through_all_both_ways_keeps_both_tapers():
+    # The block reaches from -30 to 20 mm, so 21 and 31 mm go through it whatever its last faces are.
+    entry = _through_cut(_walls(lambda z: .1 * z, 0, 2) + _walls(lambda z: -.2 * z, -3, 0), (.1, .2))
+    assert entry["extent"] == {"type": "two_sides", "distance_mm": pytest.approx(21),
+                               "distance2_mm": pytest.approx(31)}
+    assert (entry["taper_deg"], entry["taper2_deg"]) == (pytest.approx(_angle(.1)), pytest.approx(_angle(.2)))
+
+
+def test_a_tapered_cut_that_closes_before_it_is_through_is_refused():
+    # The walls close 15 mm away from the sketch, half of the way through the block.
+    entry = _through_cut(_walls(lambda z: -.1 * z, 0, 2) + _walls(lambda z: 1.0 * z, -1.4, 0), (-.1, -1.0))
+    assert "closes" in entry["reason"]
+
+
+def _region(*loops):
+    return [(outer, extrude_taper._loop([dict(piece) for piece in pieces], outer)) for outer, pieces in loops]
+
+
+def _box_loop(w, h):
+    corners = [(0, 0), (w, 0), (w, h), (0, h)]
+    return [{"a": a, "b": b} for a, b in zip(corners, corners[1:] + corners[:1])]
+
+
+def test_an_outline_grows_by_the_same_amount_everywhere():
+    plate = _region((True, _box_loop(40, 30)), (False, [{"center": (20, 15), "radius": 5}]))
+    assert extrude_taper.area(plate) == pytest.approx(1200 - 25 * math.pi)
+    # The plate grows by 1 mm on every side, also into its hole.
+    assert extrude_taper.area(extrude_taper.grown(plate, 1)) == pytest.approx(42 * 32 - 16 * math.pi)
+    assert extrude_taper.area(extrude_taper.grown(plate, -2)) == pytest.approx(36 * 26 - 49 * math.pi)
+    for amount in (5, -15):  # the hole closes, then the plate itself
+        with pytest.raises(features.Unsupported, match="closes"):
+            extrude_taper.grown(plate, amount)
+
+
+@pytest.mark.parametrize("backward", [False, True])
+def test_a_corner_between_an_arc_and_a_line_is_where_the_moved_curves_meet(backward):
+    half = [{"center": (0, 0), "radius": 10, "a": (10, 0), "b": (-10, 0), "turn": 1}, {"a": (-10, 0), "b": (10, 0)}]
+    if backward:
+        half = [extrude_taper._turned_round(piece) for piece in half]
+    region = _region((True, half))
+    assert extrude_taper.area(region) == pytest.approx(50 * math.pi)
+    # The part of a circle of radius 11 above y = -1.
+    more = 121 * math.pi / 2 + math.sqrt(120) + 121 * math.asin(1 / 11)
+    assert extrude_taper.area(extrude_taper.grown(region, 1)) == pytest.approx(more)
+
+
+def test_an_outline_that_crosses_itself_is_refused():
+    # Two 10 mm posts 1 mm apart, joined by a bridge: 1 mm more on every side closes the gap.
+    corners = [(0, 0), (21, 0), (21, 20), (11, 20), (11, 5), (10, 5), (10, 20), (0, 20)]
+    region = _region((True, [{"a": a, "b": b} for a, b in zip(corners, corners[1:] + corners[:1])]))
+    with pytest.raises(features.Unsupported):
+        extrude_taper._check_simple(extrude_taper.grown(region, 1))
+
+
+def test_a_taper_of_a_spline_outline_is_refused_by_name():
+    profile = NS(profileLoops=[NS(isOuter=True, profileCurves=[NS(geometry=fakes.nurbs())])])
+    with pytest.raises(features.Unsupported, match="NurbsCurve3D"):
+        extrude_taper.region_of(profile, None, None)
+
+
+@pytest.mark.parametrize("ends, starts, fits", [
+    ([_end(-.5)], [_end(-1.5)], True), ([_end(-.5)], [_end(0)], False), ([_end(-.5)], [], False)])
+def test_an_object_behind_its_side_needs_both_ends_at_their_heights(ends, starts, fits):
+    design, extrude = _design(ends, starts)
+    extrude.hasTwoExtents = True
+    extrude.extentOne = obj(ENTRY, entity=obj("ConstructionPlane", geometry=NS(origin=pt(0, 0, -.5),
+                                                                              normal=pt(0, 0, 1))))
+    extrude.extentTwo = obj("DistanceExtentDefinition", distance=fakes.param(1.5))
+    entry = _entry(design)
+    if fits:  # from -15 to -5 mm: 40 * 30 * 10 = 12000 mm3
+        assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(10), "direction": "positive"}
+        assert entry["start_offset_mm"] == pytest.approx(-15)
+    else:
+        assert "opposite its stated side" in entry["reason"]
+
+
+@pytest.mark.parametrize("z", [1.5, 2.5])
+def test_an_offset_from_a_vertex_is_read_from_the_end_face(z):
+    vertex = obj("BRepVertex", geometry=pt(1, 1, 2))
+    design, _ = _design([_end(z)], definition=obj(ENTRY, entity=vertex, offset=fakes.param(.5)))
+    assert _entry(design)["extent"] == {"type": "distance", "distance_mm": z * 10, "direction": "positive"}
+
+
+def _two_ends(one, two, profile, operation=3, **changes):
+    feature = NS(extentOne=one, extentTwo=two, operation=operation, **changes)
+    return extrude_ends.two_ends(feature, NS(), profile, 0.0, False, False)
+
+
+def _distance(value):
+    return obj("DistanceExtentDefinition", distance=fakes.param(value))
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_a_curved_end_and_a_distance_become_an_object_with_a_second_side(monkeypatch, side):
+    height = 2 if side == 0 else -2
+    _body, faces, profile, _calls = _ray_setup(monkeypatch, [2, -2])
+    faces[height].geometry = obj("Cylinder")
+    sides = [_distance(.7), _distance(.7)]
+    sides[side] = obj(ENTRY, entity=faces[height])
+    # Each side only looks its own way, so the face on the other side doesn't matter.
+    assert _two_ends(*sides, profile) == (
+        {"type": "to_entity", "point_mm": [20, 20, height * 10], "extend_to_face": False, "distance2_mm": 7},
+        None, None, False, side == 1)
+    sides[1 - side] = _distance(-.7)
+    with pytest.raises(features.Unsupported, match="doesn't go the opposite way"):
+        _two_ends(*sides, profile)
+
+
+def test_two_curved_ends_are_refused(monkeypatch):
+    _body, faces, profile, _calls = _ray_setup(monkeypatch, [2, -2])
+    for face in faces.values():
+        face.geometry = obj("Sphere")
+    with pytest.raises(features.Unsupported, match="only one side"):
+        _two_ends(*(obj(ENTRY, entity=faces[z]) for z in (2, -2)), profile)
+
+
+def test_a_cut_through_all_on_one_side_runs_past_its_bodies():
+    block = NS(name="Block", boundingBox=NS(minPoint=pt(-1, -1, -3), maxPoint=pt(1, 1, 2)))
+    through, profile = obj("ThroughAllExtentDefinition"), fakes.profile_for(fakes.box_sketch())
+    found = _two_ends(through, _distance(.5), profile, 1, participantBodies=[block])
+    assert found == (None, (21, 5), None, False, False)
+    assert _two_ends(_distance(.5), through, profile, 1, participantBodies=[block])[1] == (5, 31)
+    with pytest.raises(features.Unsupported, match="goes the same way"):
+        _two_ends(through, _distance(-.5), profile, 1, participantBodies=[block])
+
+
+@pytest.mark.parametrize("inside, offset", [(lambda z: z < 2, 3), (lambda z: z > 2, -3)])
+def test_the_outside_of_a_face_without_a_normal_is_where_its_solid_is_not(monkeypatch, inside, offset):
+    body, faces, profile, _calls = _ray_setup(monkeypatch, [2])
+    faces[2].evaluator = NS(getNormalAtPoint=lambda point: (False, None))
+    body.pointContainment = lambda point: 0 if inside(point.z) else 2
+    definition = obj(ENTRY, entity=body, offset=fakes.param(.3))
+    assert features._extrude_to_entity(definition, profile, 0)["to_offset"] == pytest.approx(offset)
+    body.pointContainment = lambda point: 2
+    with pytest.raises(features.Unsupported, match="outside is unavailable"):
+        features._extrude_to_entity(definition, profile, 0)
+
+
+def test_an_offset_is_not_taken_where_the_face_runs_along_the_extrude(monkeypatch):
+    body, faces, profile, _calls = _ray_setup(monkeypatch, [2])
+    faces[2].evaluator = NS(getNormalAtPoint=lambda p: (True, pt(1, 0, 0) if (p.x, p.y) == (2, 2) else pt(0, 0, 1)))
+    definition = obj(ENTRY, entity=body, offset=fakes.param(.3))
+    found = features._extrude_to_entity(definition, profile, 0)
+    assert found["to_offset"] == pytest.approx(3) and found["point_mm"][:2] != [20, 20]
+    faces[2].evaluator = NS(getNormalAtPoint=lambda p: (True, pt(1, 0, 0)))
+    with pytest.raises(features.Unsupported, match="runs along the extrude"):
+        features._extrude_to_entity(definition, profile, 0)
+
+
+def _slope(lift=0.0, side=1):
+    """A face on the plane z = 2 + lift + 0.75 y, in cm, with its solid below it (or above, for -1)."""
+    normal = (0, -.6 * side, .8 * side)
+    return obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, 2 + lift), normal=pt(*normal)), area=15.0,
+               pointOnFace=pt(1, 1, 2.75 + lift), centroid=pt(2, 1.5, 3.125 + lift),
+               boundingBox=NS(minPoint=pt(0, 0, 2 + lift), maxPoint=pt(4, 3, 4.25 + lift)),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))),
+               body=NS(parentComponent=_component(HOME)))
+
+
+def _to_the_last_face(monkeypatch, lifts, ends, starts=None):
+    """The extent of a join through all, below faces that rise like `_slope` at these lifts."""
+    _body, _faces, _profile, _calls = _ray_setup(monkeypatch, [])
+    before = {lift: _slope(lift) for lift in lifts}
+
+    def find(origin, ray, kind, tolerance, visible_only, points):
+        if ray.z < 0:
+            return []
+        points.extend(pt(origin.x, origin.y, 2 + lift + .75 * origin.y) for lift in before)
+        return list(before.values())
+
+    home = _component(HOME)
+    home.findBRepUsingRay = find
+    design, _ = box_design()
+    profile = _outlined(design.timeline.item(1).entity)
+    profile.areaProperties = lambda *args: NS(area=12.0, centroid=pt(2, 1.5))
+    last = extrude_ends.last_faces(NS(parentComponent=home), [profile], 0.0)
+    entry = {"extent": {"type": "through_all", "direction": "positive" if starts is None else "symmetric"},
+             "taper_deg": 0.0, "start_offset_mm": 0.0}
+    feature = NS(parentComponent=home, endFaces=ends, startFaces=starts or [])
+    features.fill_through_all_end(feature, entry, ((0, 0, 0), (0, 0, 1)), last)
+    return entry["extent"]
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_added_material_through_all_ends_on_the_last_slanted_face(monkeypatch, side):
+    extent = _to_the_last_face(monkeypatch, [-1, 0], [_slope(side=side)])
+    assert extent == {"type": "to_entity", "point_mm": pytest.approx([20, 15, 31.25]), "extend_to_face": False}
+    # Below a plane, a prism is as large as its height at the middle of the profile says: 37500 mm3.
+    assert 40 * 30 * extent["point_mm"][2] == pytest.approx(37500)
+
+
+def test_added_material_through_all_both_ways_may_have_one_slanted_end(monkeypatch):
+    extent = _to_the_last_face(monkeypatch, [0], [_slope()], [flat_face(-1)])
+    assert extent["type"] == "to_entity" and extent["distance2_mm"] == pytest.approx(10)
+
+
+@pytest.mark.parametrize("lifts, ends, starts, reason", [
+    ([0, 1], [_slope()], None, "isn't the last one"),
+    ([], [_slope()], None, "isn't the last one"),
+    ([0], [_slope(), flat_face(1)], None, "a part of it ends elsewhere"),
+    ([0], [_slope(), _slope(1)], None, "more than one of them"),
+    ([0], [_slope()], [flat_face(1)], "doesn't have one flat end"),
+])
+def test_an_unclear_end_through_all_is_refused(monkeypatch, lifts, ends, starts, reason):
+    with pytest.raises(features.Unsupported, match=reason):
+        _to_the_last_face(monkeypatch, lifts, ends, starts)
