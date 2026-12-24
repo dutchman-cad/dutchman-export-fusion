@@ -147,3 +147,6 @@ would fail in every released version, so we don't write it.
 
 `scripts/probe-pattern-directions.py` builds one pattern of each kind in a new,
 empty design. It writes what Fusion gives just before and just after each one.
+
+`scripts/step-facts.py` does the same for path patterns, mirrors, and the other steps whose
+facts are still open. Its first comment lists each case, and which answer proves the exporter right.

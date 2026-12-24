@@ -21,7 +21,7 @@ What a result says
 - `verdict`: "right" when every check holds, "wrong" when one doesn't, "facts only" without a check.
 - `read`: everything that was read, to look at when a check doesn't hold.
 At the top, `assumed_names` says which of the names in ASSUMED this Fusion has, with their descriptions, and
-`calls` lists what the classes for ribs, embosses, flanges, and threads can do. They answer the cases that weren't made.
+`calls` lists what the classes for ribs, webs, embosses, flanges, and threads can do. They answer the cases that weren't made.
 
 The table: branch `wip/exporter-<name>`, then case, question, part, what is read, and which answer shows that the code
 is right or wrong. A branch that tries several readings and refuses the rest is right when one of its readings fits.
@@ -31,7 +31,7 @@ path-patterns
 | case | question | part | read | right | wrong |
 |---|---|---|---|---|---|
 | path-start-open | What is startPoint, and from which end does it count? | A block along a line of 6 and a quarter arc of radius 4, start 0.25, 3 copies, spacing 2 | centers of the bodies, order of the path's pieces | 0.25 of the true length, from either end | another place |
-| path-start-circle | Where does a whole circle start as a path? | The same block, circle of radius 5, start 0.25, spacing 3 | centers of the bodies, the curve's own first point | on the x axis of the sketch, or at the curve's own first point | another place |
+| path-start-circle | Where does a whole circle start as a path? | The same block, circle of radius 5, start 0.1, spacing 3 | centers of the bodies, the curve's own first point | on the x axis of the sketch, or at the curve's own first point | another place |
 | path-start-closed | Are the pieces of a closed chain listed end to end? | The same block, rectangle of 8 x 6, start 0.25, 4 copies, spacing 5 | pieces of the path, centers | the pieces meet in their order, and the copies fit | they don't meet, or the copies are elsewhere |
 | path-symmetric-spacing | Which side gets more copies when there are 4? | Open path, start 0.5, 4 copies, spacing 1.5 | centers of the bodies | 2 on one side and 1 on the other | another split |
 | path-symmetric-extent | Does the extent cover both sides, or each one? | Open path, start 0.5, 4 copies, extent 6 | centers of the bodies | either | another spacing |
@@ -45,7 +45,7 @@ path-patterns
 copy-thicken
 | case | question | part | read | right | wrong |
 |---|---|---|---|---|---|
-| grid-suppressed | In which order are the elements of a grid listed? | A block, 3 x 4 copies, element 6 suppressed | ids, `transform`, centers | 12 elements, and exactly one place is empty; the order isn't used | more places are empty |
+| grid-suppressed | In which order are the elements of a grid listed? | A block, 3 x 4 copies, element 5 suppressed | ids, `transform`, centers | 12 elements, and exactly one place is empty; the order isn't used | more places are empty |
 | thicken-two-sides | Which side does thicknessTwo go to? | The top of a 4 x 4 x 1 block, 0.3 and 0.2 | box and volume of the new body | 0.8 to 1.3, or 0.7 to 1.2 in height | another height |
 | thicken-symmetric | Is a symmetric thickness the whole or the half? | The same face, 0.3, symmetric | box of the new body | 0.3 or 0.6 high, even on both sides | another height |
 | thicken-chain | Which faces does Chain Selection take along? | The top of a 4 x 4 x 2 block with one edge rounded by 0.5 | volume of the new body | the top, the round, and the side beside it | only the top, or more faces |
@@ -75,7 +75,7 @@ draft-kinds
 sweep-kinds
 | case | question | part | read | right | wrong |
 |---|---|---|---|---|---|
-| sweep-partial | Is distanceOne a share of the path's true length? | A circle of radius 0.5 along a line of 4 and a quarter arc of radius 4, share 0.5 | volume, end face | half of the true length | half of each piece, or another place |
+| sweep-partial | Is distanceOne a share of the path's true length? | A circle of radius 0.5 along a line of 4 and a quarter arc of radius 4, share 0.5 | volume, end face | half of the true length | another place |
 | sweep-partial-both | What are both shares measured from when the profile stands inside the path? | The circle at z = 0 on a line from -4 to 6, shares 0.5 and 0.25 | both ends | shares of each side, or of the whole path, in either order | another place |
 | sweep-taper | Does a positive taper widen or narrow? | A 2 x 2 square along a line of 5, 5 degrees | area of the end | scale 1 + or - 5 tan 5 | another size |
 | sweep-twist | Which way does a positive twist turn? | A 2 x 1 rectangle along a line of 5, 30 degrees | corners of the end | 30 degrees either way | another angle |
@@ -92,6 +92,7 @@ emboss-rib
 |---|---|---|---|---|---|
 | rib-symmetric | Is the thickness the whole wall? | A block with an inside corner, a slanted line, thickness 0.5 | volume gained, height of the wall | volume 3, 1.75 to 2.25 | volume 6 |
 | rib-one-side | On which side of the line does it lie? | the same, not symmetric | volume gained, height of the wall | volume 3, 2 to 2.5 or 1.5 to 2 | another height |
+| web | Does a web stand on its line, evenly, down to the material? | A pocket of 4 x 2, a line across it at z = 2.5, thickness 0.5 | volume gained, sides of the wall | volume 3, 0.25 on each side | another volume or side |
 | emboss-cylinder | Is the sketch rolled onto the cylinder, or projected straight? | A 2 x 1 rectangle beside a cylinder of radius 2, depth 0.2 | area of the raised face, volume gained | area 2.2, volume 0.42 | area 2.3038, volume 0.43982; the step is refused |
 
 threads
@@ -117,7 +118,11 @@ face-outlines
 sheet-metal
 | case | question | part | read | right | wrong |
 |---|---|---|---|---|---|
-| flange-<position>-<thickness> | How far inside the edge does the bend start? Positions: legacy, outside, inside, start-edge, tangent; 1mm has radius 2 mm, and 2mm has radius 1 mm | Three 10 x 6 sheets, a flange of 60, 90, and 120 degrees on each | axis of the bend | legacy R tan(a/2) + T/sin(a), outside R tan(a/2), inside (R + T) tan(a/2), start-edge 0, tangent R + T | another distance; the flange is refused |
+| flange-legacy-1mm, flange-legacy-2mm | How far inside the edge does the bend start? 1mm has radius 2 mm, 2mm has radius 1 mm. | Three 10 x 6 sheets, a flange of 60, 90, and 120 degrees on each | axis of the bend | R tan(a/2) + T / sin(a) | another distance; the flange is refused |
+| flange-outside-1mm, flange-outside-2mm | the same | the same | the same | R tan(a/2) | another distance; only the comparison of the finished part would notice |
+| flange-inside-1mm, flange-inside-2mm | the same | the same | the same | (R + T) tan(a/2) | another distance; only the comparison of the finished part would notice |
+| flange-start-edge-1mm, flange-start-edge-2mm | the same | the same | the same | 0 | another distance; only the comparison of the finished part would notice |
+| flange-tangent-1mm, flange-tangent-2mm | the same | the same | the same | R + T | another distance; the flange is refused |
 
 contour-flange
 | case | question | part | read | right | wrong |
@@ -131,12 +136,13 @@ step-formulas
 |---|---|---|---|---|---|
 | formulas | Does each size give the text that was typed? | A block of height `depth / 2` on a plane at `depth`, and a row of `copies` | `expression` and `value` of each size, also after `depth` changes | the typed text, and values that follow | a text that is turned into a number |
 
-Not covered, because no call for them is even guessed here: drafts from a parting line, webs, the depth of the thread in a
+Not covered, because no call for them is even guessed here: drafts from a parting line, the depth of the thread in a
 tapped hole, a Straight relief beside a flange, the K-factor of a drawn arc, and groups in linked designs. The
 read-only scripts in those branches still need a part drawn by hand.
 
 How sure the names are: every name of Fusion's API that this repository didn't use before is in ASSUMED. None of them was
-checked in Fusion. A name that is missing makes its case "not made", never a wrong result.
+checked in Fusion. A name that is missing makes its case "not made" or "failed",
+never "right" or "wrong".
 """
 import gc
 import json
@@ -166,7 +172,7 @@ RUN = (
     "sweep-partial", "sweep-partial-both", "sweep-taper", "sweep-twist", "sweep-twist-partial",
     "sweep-rail-scale", "sweep-rail-stretch", "sweep-rail-none",
     "sweep-rail-partial", "sweep-rail-taper", "sweep-rail-twist",
-    "rib-symmetric", "rib-one-side", "emboss-cylinder",
+    "rib-symmetric", "rib-one-side", "web", "emboss-cylinder",
     "thread-right", "thread-left", "thread-several",
     "rigid-group-inner", "rigid-group-children", "rigid-group-owner",
     "outline-spline", "outline-ellipse",
@@ -199,7 +205,7 @@ ASSUMED = (
     "SweepFeatureInput.taperAngle", "SweepFeatureInput.twistAngle", "SweepFeatureInput.guideRail",
     "SweepFeatureInput.profileScaling", "SweepProfileScalingOptions.SweepProfileScaleOption",
     "SweepProfileScalingOptions.SweepProfileStretchOption", "SweepProfileScalingOptions.SweepProfileNoScalingOption",
-    "RibFeatures.createInput", "RibFeatures.add", "RibFeatureInput.isSymmetric", "RibFeatureInput.thickness",
+    "RibFeatures.createInput", "RibFeatures.add", "WebFeatures.createInput", "WebFeatures.add", "RibFeatureInput.isSymmetric", "RibFeatureInput.thickness",
     "EmbossFeatures.createInput", "EmbossFeatures.add",
     "ThreadFeatures.createInput", "ThreadFeatures.add", "ThreadFeatures.createThreadInfo", "ThreadInfo.create",
     "ThreadFeatureInput.isRightHanded", "ThreadFeatureInput.isFullLength", "ThreadFeatureInput.threadLength",
@@ -208,11 +214,22 @@ ASSUMED = (
     "SketchEllipses.add", "SketchFittedSplines.add", "Design.designSheetMetalRules",
     "FlangeFeatures.createBaseFlangeInput", "FlangeFeatures.createEdgeFlangeInput",
     "FlangeFeatures.createContourFlangeInput", "FlangeFeatures.createInput", "FlangeFeatures.add",
-    "FlangeFeatureInput.bendPositionType", "ModelParameter.expression", "ConstructionPlane.definition",
+    "FlangeFeatureInput.bendPositionType", "ConstructionPlane.definition", "UserParameters.add",
+    "Features.pathPatternFeatures", "Features.thickenFeatures", "Features.moveFeatures", "Features.cutPasteBodies",
+    "Features.extendFeatures", "Features.boundaryFillFeatures", "Features.trimFeatures", "Features.splitFaceFeatures",
+    "Features.draftFeatures", "Features.sweepFeatures", "Features.ribFeatures", "Features.webFeatures",
+    "Features.embossFeatures",
+    "Features.threadFeatures", "Features.flangeFeatures", "RigidGroup.deleteMe",
+    # Only read. One that is missing is written down as "no such property".
+    "ExtendFeature.isChainingEnabled", "SweepFeature.profileScaling", "ThreadInfo.threadSize", "ThreadInfo.isInternal",
+    "ThreadInfo.isTapered", "ThreadInfo.majorDiameter", "ThreadInfo.minorDiameter", "ThreadInfo.pitchDiameter",
+    "ThreadInfo.threadPitch", "RibFeature.isFlipped", "EmbossFeature.isFlipped",
+    # These are in adsk.core.
+    "Matrix3D.setToRotation", "Ellipse3D.majorAxis", "Cone.halfAngle", "Application.log",
 )
 
 RESULT = "step-facts.json"
-NEAR = 1e-4  # cm, cm2, or cm3 between two values that are one
+NEAR = 1e-4  # cm, cm2, or cm3 between two values that are one, or as a share of a value above 1
 QUARTER = math.pi / 2
 PLANES = {"xy": "xYConstructionPlane", "xz": "xZConstructionPlane", "yz": "yZConstructionPlane"}
 NORMAL = {"xy": 2, "xz": 1, "yz": 0}  # the axis that each plane is square to
@@ -287,7 +304,8 @@ def members(owner):
 
 
 def calls(owner):
-    """The calls of a class with their descriptions, for a step that couldn't be made."""
+    """The calls of a class, or of an object's class, with their descriptions, for a step that couldn't be made."""
+    owner = owner if isinstance(owner, type) else type(owner)
     return {name: " ".join(str(getattr(getattr(owner, name), "__doc__", "")).split())[:900]
             for name in members(owner) if callable(getattr(owner, name, None))}
 
@@ -315,10 +333,16 @@ def box_of(thing):
     return [spot(thing.boundingBox.minPoint), spot(thing.boundingBox.maxPoint)]
 
 
+def mass_of(body):
+    """What Fusion measures of a solid at its best accuracy. The plain properties are coarser on round shapes."""
+    return body.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy)
+
+
 def body_row(body, faces=True):
-    row = {"name": told(lambda: body.name), "solid": told(lambda: body.isSolid), "volume": told(lambda: body.volume),
-           "area": told(lambda: body.area), "box": told(lambda: box_of(body)), "lumps": told(lambda: body.lumps.count),
-           "center": told(lambda: spot(body.physicalProperties.centerOfMass))}
+    row = {"name": told(lambda: body.name), "solid": told(lambda: body.isSolid),
+           "volume": told(lambda: mass_of(body).volume), "area": told(lambda: body.area),
+           "box": told(lambda: box_of(body)), "lumps": told(lambda: body.lumps.count),
+           "center": told(lambda: spot(mass_of(body).centerOfMass))}
     if faces:
         row["faces"] = [face_row(face) for face in body.faces]
     return row
@@ -353,7 +377,7 @@ def agree(got, want, near):
     if isinstance(got, (list, tuple)) and isinstance(want, (list, tuple)):
         return len(got) == len(want) and all(agree(a, b, near) for a, b in zip(got, want))
     numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (got, want))
-    return abs(got - want) <= near if numbers else type(got) is type(want) and got == want
+    return abs(got - want) <= near * max(1.0, abs(want)) if numbers else type(got) is type(want) and got == want
 
 
 # ---- making
@@ -387,7 +411,9 @@ def put(owner, name, *choices):
     for choice in choices:
         try:
             setattr(owner, name, choice)
-            return
+            if not isinstance(choice, (bool, int, float)) or getattr(owner, name) == choice:
+                return
+            said.append(f"{type(choice).__name__}: taken, but it stays {plain(getattr(owner, name))}")
         except Exception as exc:
             said.append(f"{type(choice).__name__}: {type(exc).__name__}: {' '.join(str(exc).split())}")
     raise NotMade(f"{type(owner).__name__}.{name} takes none of the values tried: {'; '.join(said)}")
@@ -445,7 +471,10 @@ class Pen:
 
     def add(self, collection, made):
         """The step of an input. One that Fusion makes with an error counts as not made."""
-        feature = collection.add(made)
+        try:
+            feature = collection.add(made)
+        except RuntimeError as why:  # how Fusion says no
+            raise NotMade("Fusion refused the step: " + " ".join(str(why).split())) from None
         if feature is None:
             raise NotMade("Fusion made nothing of the input")
         if feature.healthState == adsk.fusion.FeatureHealthStates.ErrorFeatureHealthState:
@@ -516,13 +545,13 @@ class Pen:
                 return edge
         raise NotMade(f"no edge is at {point}")
 
-    def path(self, curves, chained=False):
+    def path(self, curves):
         """The curves as a path of exactly these pieces."""
         said = []
         for label, make in (
                 ("Path.create", lambda: adsk.fusion.Path.create(
                     group(*curves), adsk.fusion.ChainedCurveOptions.noChainedCurves)),
-                ("Features.createPath", lambda: self.features.createPath(curves[0], chained or len(curves) > 1))):
+                ("Features.createPath", lambda: self.features.createPath(curves[0], len(curves) > 1))):
             try:
                 made = make()
                 if made is not None:
@@ -745,37 +774,31 @@ def tell_pattern(part, feature):
     part.tell("elements", element_rows(feature))
 
 
-def path_case(part, curves, count, distance, spacing=True, symmetric=False, start=0.0, turn=False, routes=None):
+def path_case(part, curves, count, distance, spacing=True, symmetric=False, start=0.0, turn=False):
     feature = repeat(part, curves(part), count, distance, spacing, symmetric, start, turn)
     tell_pattern(part, feature)
     centers = [row["center"] for row in part.snap("after")]
-    if routes is None:
-        route = route_of(feature.path)
-        if not part.check("the pieces of the path meet in the order that Fusion lists them", route is not None, {"yes": True}):
-            return
-        routes = {"": route}
-    fits = [(text, where) for where, route in routes.items()
-            for text, at, stations in ways(route, start, distance, spacing, count, symmetric)
-            if len(centers) == count and empty_places(centers, laid(route, at, stations, CENTER, turn)) == []]
-    part.tell("fits", [f"{text}{where}" for text, where in fits])
+    route = route_of(feature.path)
+    if not part.check("the pieces of the path meet in the order that Fusion lists them", route is not None, {"yes": True}):
+        return
+    fits = [text for text, at, stations in ways(route, start, distance, spacing, count, symmetric)
+            if empty_places(centers, laid(route, at, stations, CENTER, turn)) == []]
+    part.tell("fits", fits)
     part.check("the copies stand where the exporter looks for them", bool(fits), {"yes": True})
 
 
 def circle_case(part):
     """The circle is tried from four angles, and from the first point that Fusion's own curve gives."""
-    curves = []
-
-    def draw(part):
-        curves.append(part.circle(part.sketch(), (0, 0, 0), 5))
-        return curves
+    # With a start of 0.1, no two of these angles give the same places.
     routes = {f", the circle starts at {90 * n} degrees": [bent((0, 0), 5, n * QUARTER, 2 * math.pi)] for n in range(4)}
-    feature = repeat(part, draw(part), 3, 3, start=0.25)
+    feature = repeat(part, [part.circle(part.sketch(), (0, 0, 0), 5)], 3, 3, start=0.1)
     tell_pattern(part, feature)
     own = route_of(feature.path)
-    routes[", the circle starts at its curve's own first point"] = own
+    if own:
+        routes[", the circle starts at its curve's own first point"] = own
     centers, found = [row["center"] for row in part.snap("after")], []
     for where, route in routes.items():
-        found += [(where, text) for text, at, stations in ways(route, 0.25, 3, True, 3, False)
+        found += [(where, text) for text, at, stations in ways(route, 0.1, 3, True, 3, False)
                   if empty_places(centers, laid(route, at, stations, CENTER, False)) == []]
     part.tell("fits", [text + where for where, text in found])
     known = [", the circle starts at 0 degrees", ", the circle starts at its curve's own first point"]
@@ -787,11 +810,11 @@ def suppress(part, feature, number):
     """Suppress one element of a pattern, by its number in Fusion's list."""
     def by_element():
         put(each(feature.patternElements)[number], "isSuppressed", True)
-        return True
+        return bool(each(feature.patternElements)[number].isSuppressed)
 
     def by_id():
         put(feature, "suppressedElementsIds", [each(feature.patternElements)[number].id])
-        return True
+        return len(each(feature.suppressedElementsIds)) == 1
     part.first_of("suppress an element", [("PatternElement.isSuppressed", by_element),
                                           ("suppressedElementsIds", by_id)])
 
@@ -873,7 +896,7 @@ def grid_suppressed(part):
         raise NotMade("the second direction was refused")
     feature = part.add(patterns, made)
     part.tell("elements_before", element_rows(feature))
-    suppress(part, feature, 6)
+    suppress(part, feature, 5)
     part.tell("step", stated(feature, "quantityOne", "quantityTwo", "suppressedElementsIds"))
     rows = element_rows(feature)
     part.tell("elements", rows)
@@ -883,10 +906,10 @@ def grid_suppressed(part):
     part.check("empty places", None if empty is None else len(empty), {"one": 1})
     if empty and len(empty) == 1:
         # The code works the place out from the faces, so either order is right.
-        part.check("place of element 6, as steps along direction one and two", grid[empty[0]],
+        part.check("place of element 5, as steps along direction one and two", grid[empty[0]],
                    {f"{'direction two' if two else 'direction one'} runs first, {'with' if seed else 'without'} the original":
                     divmod(n, 4) if two else divmod(n, 3)[::-1]
-                    for two in (True, False) for seed, n in ((True, 6), (False, 7))})
+                    for two in (True, False) for seed, n in ((True, 5), (False, 6))})
 
 
 def thicken(part, face, first, second=None, symmetric=False, chain=False):
@@ -902,7 +925,7 @@ def thicken(part, face, first, second=None, symmetric=False, chain=False):
     new = [row for row in part.snap("after") if row["name"] not in before]
     part.check("new bodies", len(new), {"one": 1})
     if not new:
-        raise NotMade("the step made no body")
+        raise ValueError("the step made no body")
     return new[0]
 
 
@@ -1002,9 +1025,9 @@ def flat_sheet(part, length=4):
 
 
 def extend_tangent(part, round_one):
-    kinds, grown = adsk.fusion.SurfaceExtendTypes, 4 / 3
+    kinds, grown = adsk.fusion.SurfaceExtendTypes, 4 / 3  # one more on a height of 3
     if round_one:
-        sheet, area, point = part.sheet(part.circle(part.sketch(), (0, 0, 0), 2), 3), 12 * math.pi, (2, 0, 3)
+        sheet, area, point = part.rod(0, 0, 2, 3, solid=False).bodies.item(0), 12 * math.pi, (math.sqrt(2), math.sqrt(2), 3)
     else:
         sheet, area, point = flat_sheet(part), 12.0, (2, 0, 3)
     row = extend(part, sheet, [point], kinds.TangentSurfaceExtendType)
@@ -1018,11 +1041,13 @@ def extend_corner(part):
     part.check("faces", len(row["faces"]), {"one": 1})
 
 
-def pick_cell(part, collection, made, middle):
+def pick_cell(part, collection, made, middle, **settings):
     """Select the one cell whose box has its middle at a place, and make the step. An input that lists cells has to be
-    canceled when it isn't used."""
+    canceled when it isn't used, so everything that can fail after it is made is in here."""
     try:
         rows = []
+        for name, setting in settings.items():
+            put(made, name, setting)
         for cell in each(made.bRepCells):
             box = box_of(cell.cellBody)
             here = math.dist([(low + high) / 2 for low, high in zip(*box)], middle) <= 1e-3
@@ -1044,10 +1069,8 @@ def pick_cell(part, collection, made, middle):
 
 def fill(part, tools, how, middle):
     steps = part.features.boundaryFillFeatures
-    made = steps.createInput(group(*tools), operation(how))
-    put(made, "isRemoveTools", False)
     part.snap("before")
-    feature = pick_cell(part, steps, made, middle)
+    feature = pick_cell(part, steps, steps.createInput(group(*tools), operation(how)), middle, isRemoveTools=False)
     part.tell("step", {**stated(feature, "operation", "isRemoveTools"),
                        "tools": told(lambda: [kind(tool) for tool in each(feature.tools)]),
                        "bodies": told(lambda: [body.name for body in each(feature.bodies)])})
@@ -1186,7 +1209,7 @@ def level(row, z):
     """The one flat face of a body at a height."""
     found = [face for face in row["faces"] if face["kind"] == "Plane" and abs(face["center"][2] - z) <= NEAR]
     if len(found) != 1:
-        raise NotMade(f"{len(found)} flat faces are at the height {z:g}")
+        raise ValueError(f"{len(found)} flat faces are at the height {z:g}")
     return found[0]
 
 
@@ -1210,8 +1233,7 @@ def sweep_partial(part):
     length = 4 + 2 * math.pi
     # A sweep square to its path has the area of the profile times the way of the profile's center.
     part.check("volume", row["volume"], {"half of the true length": math.pi / 4 * length / 2},
-               {"half of each piece": math.pi / 4 * (2 + math.pi), "the whole path": math.pi / 4 * length,
-                "the first of two pieces": math.pi})
+               {"the whole path": math.pi / 4 * length, "the first of two pieces": math.pi})
     angle = (length / 2 - 4) / 4
     end = [4 - 4 * math.cos(angle), 0, 4 + 4 * math.sin(angle)]
     part.check("an end face at half of the true length",
@@ -1272,8 +1294,32 @@ def sweep_rail(part, scaling, area=None, **settings):
 def rib(part, symmetric):
     body = part.prism([(0, 0), (6, 0), (6, 1), (1, 1), (1, 5), (0, 5)], 4).bodies.item(0)
     line = part.lines(part.sketch("xy", 2), [(1, 4, 2), (5, 1, 2)])[0]
+    feature = make_wall(part, "ribFeatures", line, symmetric)
+    boxes = [box_of(face) for face in feature.faces]
+    part.check("volume gained", mass_of(body).volume - 40, {"0.5 is the whole thickness": 3}, {"0.5 is each side": 6})
+    wall = [min(box[0][2] for box in boxes), max(box[1][2] for box in boxes)]
+    part.check("height of the wall", wall, {"even on both sides": [1.75, 2.25]} if symmetric else
+               {"on the side of the sketch's normal": [2, 2.5], "on the other side": [1.5, 2]},
+               {"even on both sides": [1.75, 2.25]} if not symmetric else {})
+
+
+def web(part):
+    """A wall that stands on its sketch, across a pocket of 4 x 2 with its floor at z = 1."""
+    body = part.block(0, 0, 6, 4, 3).bodies.item(0)
+    part.block(1, 1, 5, 3, 2, z=1, how="cut", body=body)
+    line = part.lines(part.sketch("xy", 2.5), [(1, 2, 2.5), (5, 2, 2.5)])[0]
+    before = mass_of(body).volume
+    feature = make_wall(part, "webFeatures", line, True)
+    boxes = [box_of(face) for face in feature.faces]
+    part.check("volume gained", mass_of(body).volume - before, {"down to the floor": 3}, {"0.5 is each side": 6, "up to the top": 1})
+    part.check("the wall from side to side", [min(box[0][1] for box in boxes), max(box[1][1] for box in boxes)],
+               {"even on both sides": [1.75, 2.25]}, {"0.5 is each side": [1.5, 2.5]})
+
+
+def make_wall(part, name, line, symmetric):
+    """A rib or a web of thickness 0.5 along one line."""
     part.snap("before")
-    steps = part.features.ribFeatures
+    steps = getattr(part.features, name)
     part.tell("calls", told(lambda: calls(steps)))
 
     def finished(made):
@@ -1286,26 +1332,21 @@ def rib(part, symmetric):
         made = steps.createInput(group(line))
         put(made, "thickness", value(0.5), 0.5)
         return finished(made)
-    feature = part.first_of("rib", [
+    feature = part.first_of(name, [
         ("createInput(curves, thickness)", lambda: finished(steps.createInput(group(line), value(0.5)))),
         ("createInput(curves, thickness, isSymmetric)", lambda: finished(steps.createInput(group(line), value(0.5), symmetric))),
         ("createInput(curves), then thickness", bare)])
     part.tell("step", stated(feature, "thickness", "isSymmetric", "isFlipped", "depth", "extentType"))
-    boxes = [box_of(face) for face in feature.faces]
     part.tell("wall_faces", [face_row(face) for face in feature.faces])
     part.snap("after")
-    part.check("volume gained", body.volume - 40, {"0.5 is the whole thickness": 3}, {"0.5 is each side": 6})
-    wall = [min(box[0][2] for box in boxes), max(box[1][2] for box in boxes)]
-    part.check("height of the wall", wall, {"even on both sides": [1.75, 2.25]} if symmetric else
-               {"on the side of the sketch's normal": [2, 2.5], "on the other side": [1.5, 2]},
-               {"even on both sides": [1.75, 2.25]} if not symmetric else {})
+    return feature
 
 
 def emboss_cylinder(part):
     body = part.rod(0, 0, 2, 6).bodies.item(0)
     sketch = part.sketch("yz", 2)
     part.lines(sketch, [(2, -1, 2.5), (2, 1, 2.5), (2, 1, 3.5), (2, -1, 3.5)], closed=True)
-    profile, wall, volume = sketch.profiles.item(0), part.rounded(body)[0], body.volume
+    profile, wall, volume = sketch.profiles.item(0), part.rounded(body)[0], mass_of(body).volume
     part.snap("before")
     steps = part.features.embossFeatures
     part.tell("calls", told(lambda: calls(steps)))
@@ -1322,7 +1363,7 @@ def emboss_cylinder(part):
     raised = [face.area for face in part.rounded(body) if abs(face.geometry.radius - 2.2) <= 1e-5]
     straight_on = 2 * math.asin(0.5)  # the angle that a width of 2 covers on the wall when it is projected
     part.check("area of the raised face", raised, {"rolled onto the wall": [2.2]}, {"projected straight": [2.2 * straight_on]})
-    part.check("volume gained", body.volume - volume, {"rolled onto the wall": 0.42}, {"projected straight": 0.42 * straight_on})
+    part.check("volume gained", mass_of(body).volume - volume, {"rolled onto the wall": 0.42}, {"projected straight": 0.42 * straight_on})
 
 
 # ---- the cases of threads
@@ -1453,7 +1494,7 @@ def outline(part, body, wanted):
     part.check("edges that aren't straight", [row["kind"] for row in rows if row["kind"] != "Line3D"],
                {name: [name] for name in wanted})
     if not found:
-        raise NotMade("the top has no edge of the kinds that the case is about")
+        raise ValueError("the top has no edge of the kinds that the case is about")
     row = found[0]
     part.check("the point that Fusion gives on the edge is one of its ends",
                any(math.dist(row["point_on_edge"], end) <= 1e-6 for end in row["vertices"]), {"no": False})
@@ -1695,6 +1736,7 @@ CASES = {
     "sweep-rail-twist": lambda part: sweep_rail(part, "SweepProfileScaleOption", twistAngle=math.radians(30)),
     "rib-symmetric": lambda part: rib(part, True),
     "rib-one-side": lambda part: rib(part, False),
+    "web": web,
     "emboss-cylinder": emboss_cylinder,
     "thread-right": lambda part: thread_rod(part, True),
     "thread-left": lambda part: thread_rod(part, False),
@@ -1730,7 +1772,7 @@ def assumed_names():
     found = {}
     for entry in ASSUMED:
         owner, name = entry.split(".")
-        thing = getattr(adsk.fusion, owner, None)
+        thing = getattr(adsk.fusion, owner, None) or getattr(adsk.core, owner, None)
         if thing is None:
             found[entry] = "no such class"
         elif name not in dir(thing):
@@ -1743,7 +1785,7 @@ def assumed_names():
 def known_calls():
     """Every call of the classes whose steps this script can only guess how to make."""
     return {name: told(lambda: calls(getattr(adsk.fusion, name))) for name in dir(adsk.fusion)
-            if any(word in name for word in ("Flange", "SheetMetal", "Rib", "Emboss", "Thread"))}
+            if any(word in name for word in ("Flange", "SheetMetal", "Rib", "Web", "Emboss", "Thread"))}
 
 
 def run_case(app, name):
@@ -1806,7 +1848,7 @@ def run(_context):
 
     def log(text):
         print(text)
-        if "log" in dir(app):  # assumed: Application.log writes to the Text Commands window
+        if "log" in dir(app):
             app.log(text)
     if not os.path.isabs(OUTPUT) or not os.path.isdir(OUTPUT):
         log("step-facts: set OUTPUT at the top of the script to an existing folder first")
