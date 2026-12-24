@@ -196,7 +196,9 @@ fn base_steps(
             }
             pieces.push(piece);
         }
-        let had = vec![name.to_string(); pieces.len()];
+        // A copy of another component's body has the name it has there in its file.
+        let label = str_of(body, "label").unwrap_or(name);
+        let had = vec![label.to_string(); pieces.len()];
         let text = Some(name)
             .filter(|name| !name.is_empty())
             .and_then(|_| relabel(text, &had, &pieces))
@@ -6251,6 +6253,45 @@ mod body_name_tests {
         };
         assert!(step("Block").unwrap_err().contains("more than one body"));
         assert!(step("Block (2)").is_ok());
+    }
+
+    #[test]
+    fn a_stored_tool_of_another_component_gets_its_name_in_this_part() {
+        let text = "DATA;\n#10=MANIFOLD_SOLID_BREP('Block',#1);\nENDSEC;";
+        let tool = json!({"id": "t", "name": "Combine tool 1", "kind": "base_step", "step_bodies": [
+            {"name": "Arm Block tool original", "label": "Block", "step_text": text}]});
+        let image = json!({"name": "Combine tool 1 image", "kind": "mirror", "combine": false,
+            "bodies": ["Arm Block tool original"], "body_names": ["Arm Block tool"],
+            "plane": {"origin": [0, 0, 0], "normal": [1, 0, 0]}});
+        let original = json!({"name": "Combine tool 1 original", "kind": "remove",
+            "bodies": ["Arm Block tool original"]});
+        let mut cut = cut_with("Block", "Arm Block tool");
+        cut["keep_tools"] = json!(false);
+        let steps = [
+            block("e", Some("Block")),
+            tool,
+            image,
+            original,
+            move_of("Arm Block tool"),
+            cut,
+        ];
+        let alone = part(&steps);
+        let inside = assembly(&[("Part", alone.clone())]);
+        for (model, end) in [(alone, ""), (inside, " (Part)")] {
+            let emitted = emit(&model).expect("emit");
+            assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+            let label = format!("MANIFOLD_SOLID_BREP('Arm Block tool original{end}',");
+            assert!(emitted.sidecars[0].text.contains(&label));
+            let combine = arr_of(&emitted.script, "commands")
+                .iter()
+                .find(|command| command["command"] == "solid.combine")
+                .expect("combine");
+            assert_eq!(combine["params"]["target"], format!("Block{end}"));
+            assert_eq!(
+                combine["params"]["tools"],
+                json!([format!("Arm Block tool{end}")])
+            );
+        }
     }
 
     #[test]

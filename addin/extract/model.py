@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
+from . import combine_across, face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -394,6 +394,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                 changed, operand = None, entry.pop("_operand", None)
+                if ftype == "CombineFeature" and not suppressed:
+                    part = combine_across.divide(starts, entity, entry, share, ctx, ctx.named_bodies)
+                    if part is None:
+                        n -= 1
+                        continue
+                    lent, entry, changed = part
+                    timeline.extend(lent)
+                    if lent:
+                        entity = native(tobj.entity)
                 if "_face_move" in entry or "_unpicked" in entry:
                     settle = (unpicked_offset.settle if "_unpicked" in entry
                               else face_moves.settle_face_move)
@@ -505,6 +514,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not suppressed:
                         features.settle_mirror(finished("whether its copies are joined"), entry,
                                                before_names, read_only)
+                if "_combined" in entry:
+                    finished("the bodies it leaves")
+                    combine_across.settle(starts, entry)
                 if "_merge" in entry:
                     snapshot = features.settle_merge(finished("whether its face merged"), entry, entry.pop("_merge"))
                     if snapshot:

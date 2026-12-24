@@ -71,6 +71,14 @@ def _left_out(entry, component):
             "at the end of the timeline")
 
 
+def _combined_elsewhere(entry, component, share):
+    """What to say for a Combine that used up bodies of a component that holds none any more, or None
+    when the step isn't one. The part with the target has the step."""
+    into = getattr(share, 'combined_into', None)
+    return into and (f"Info: {component.name}/{entry.name}: it combines a body of {component.name} into {into[0]} of "
+                     f"component {into[1]}; {component.name} holds no body at the end of the timeline")
+
+
 def _unwritten(entry):
     """What to say for a step of a component that no document was written for."""
     kind, where = 'Unknown', 'unnamed'
@@ -543,7 +551,8 @@ def extract_assembly(app, design, later=None):
                 said = {found.group(1) for found in map(_SAID_OF.match, part['warnings']) if found}
                 for entry in handed:
                     if entry.name in dropped - said and not getattr(entry, 'isSuppressed', False):
-                        left_out[id(entry)] = _left_out(entry, component)
+                        left_out[id(entry)] = (_combined_elsewhere(entry, component, shared.get(id(entry)))
+                                               or _left_out(entry, component))
 
         # Last, so it follows what was decided about the steps above.
         stored_costs.append(attach_stored(documents[did], component, design if read_only else None))

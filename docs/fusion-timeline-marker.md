@@ -86,7 +86,8 @@ The part is kept as its finished shape, with the reason, when:
 - Fusion can't roll to that position or can't write the shape there.
 - The body is a surface, or its STEP file doesn't hold exactly one solid.
 - Two bodies have the same name, and only one of them comes from a step of the part.
-- The step works on a body of another component. A move or removal of only such
+- The step works on a body of another component. A Combine is
+  [divided between the parts](fusion-combine.md) instead. A move or removal of only such
   bodies is skipped instead, and a cut keeps the bodies of this part. A step of
   another component that changes this part's bodies is exported here. That
   includes an extrude from a component that stands elsewhere, when it changes no

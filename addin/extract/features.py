@@ -2049,6 +2049,8 @@ def _seed_names(entities, ctx):
     for entity in entities:
         name = str(entity.name)
         steps = [name] if ctx is None else ctx.split_steps.get(name, [name])
+        if isinstance(steps, str):
+            raise Unsupported(f"it repeats {name}, {steps}")
         if steps is None:
             raise Unsupported(f"it repeats {name}, which is exported as one step per depth with several holes "
                               "in a step; those holes can't be repeated by name")
@@ -5413,7 +5415,9 @@ def extract_combine(feature, tid, name, suppressed, ctx):
     if not tools or any(type_name(b) != "BRepBody" or not getattr(b, "name", None) for b in bodies):
         raise Unsupported("Combine: the target and every tool must be a body with a name")
     names = [str(b.name) for b in bodies]
-    if len(set(names)) != len(names):
+    # Bodies of different components can have one name. Each part then gets names of its own for them.
+    raws = _raw(target) + _raw(getattr(feature, "toolBodies", None))
+    if len(set(names)) != len(names) and (suppressed or combine_across.same_name_twice(raws)):
         raise Unsupported("Combine: two of its bodies have the same name")
     op = int(feature.operation)
     if op not in (0, 1, 2):
