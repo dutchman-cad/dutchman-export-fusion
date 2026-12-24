@@ -1,0 +1,344 @@
+//! What belongs to a design besides its shape: part numbers, descriptions, and materials.
+//!
+//! None of these commands changes a shape. The exporter takes one that SolidCraft refuses out of
+//! the script again, see [`is_design_data`].
+
+use crate::{arr_of, cmd, num_of, str_of, Sidecar};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashSet};
+
+/// The commands that only carry design data, each with what to call it. Leaving one out changes
+/// no shape.
+const COMMANDS: [(&str, &str); 4] = [
+    (
+        "component.metadata.set",
+        "the part number and the description of",
+    ),
+    (
+        "document.metadata.set",
+        "the part number and the description of the design",
+    ),
+    ("material.assign", "the assignment of the material"),
+    ("material.create", "the material"),
+];
+
+fn label(command: &Value) -> Option<&'static str> {
+    let id = command["command"].as_str()?;
+    COMMANDS
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map(|(_, label)| *label)
+}
+
+/// Whether a command only carries design data, so the script gives the same shape without it.
+pub fn is_design_data(command: &Value) -> bool {
+    label(command).is_some()
+}
+
+/// What to call a command of [`is_design_data`] in a note.
+pub fn design_data_label(command: &Value) -> &'static str {
+    label(command).unwrap_or("a step")
+}
+
+/// The commands whose `name` isn't the name of a step, sketch, or body. It stays as the person
+/// wrote it, also in an assembly, where the names of steps and bodies get their part's name.
+pub(crate) fn keeps_name(command: &Value) -> bool {
+    command["command"] == "material.create"
+}
+
+/// The materials that every SolidCraft design has, with their density in g/cm3. A design can't
+/// have one of its own by such a name.
+const BUILT_IN: [(&str, f64); 14] = [
+    ("Default", 1.29),
+    ("Steel", 7.85),
+    ("Stainless Steel", 8.0),
+    ("Aluminum", 2.70),
+    ("Brass", 8.50),
+    ("Copper", 8.96),
+    ("Titanium", 4.43),
+    ("Cast Iron", 7.20),
+    ("ABS Plastic", 1.06),
+    ("PLA", 1.24),
+    ("Nylon", 1.14),
+    ("Polycarbonate", 1.20),
+    ("Oak", 0.75),
+    ("Glass", 2.50),
+];
+
+/// Whether two densities are the same material's. They come from a measured mass and volume.
+fn same_density(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-3 * a.abs().max(b.abs())
+}
+
+/// The materials of a script, by their name in lower case: SolidCraft doesn't tell `Steel` from
+/// `STEEL`.
+#[derive(Clone, Default)]
+pub(crate) struct Materials(BTreeMap<String, f64>);
+
+impl Materials {
+    /// The name for a material, and whether the script still has to make it. One that shares its
+    /// name with a material of another density gets the density into its name.
+    fn place(&mut self, name: &str, density: f64) -> (String, bool) {
+        let mut name = name.trim().to_string();
+        loop {
+            let built_in = BUILT_IN
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(&name));
+            // `Default` is no material: SolidCraft takes it for none assigned. `Glass` would make a
+            // body see-through that the design shows solid.
+            if let Some((known, stated)) = built_in {
+                if !["Default", "Glass"].contains(known) && same_density(*stated, density) {
+                    return ((*known).to_string(), false);
+                }
+            } else {
+                match self.0.get(&name.to_lowercase()) {
+                    Some(stated) if same_density(*stated, density) => return (name, false),
+                    Some(_) => {}
+                    None => {
+                        self.0.insert(name.to_lowercase(), density);
+                        return (name, true);
+                    }
+                }
+            }
+            name.push_str(&format!(" ({density} g/cm3)"));
+        }
+    }
+
+    /// Give the materials that a part's commands make their place among those of the whole
+    /// assembly. A material that is there already isn't made again.
+    pub(crate) fn merge(&mut self, commands: &mut Vec<Value>) {
+        let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+        commands.retain_mut(|command| {
+            if command["command"] == "material.create" {
+                let name = str_of(&command["params"], "name").unwrap_or("").to_string();
+                let density = num_of(&command["params"], "density_g_cm3").unwrap_or(0.0);
+                let (placed, new) = self.place(&name, density);
+                command["params"]["name"] = json!(placed);
+                renamed.insert(name, placed);
+                return new;
+            }
+            if command["command"] == "material.assign" {
+                let placed = str_of(&command["params"], "material")
+                    .and_then(|name| renamed.get(name))
+                    .cloned();
+                if let Some(placed) = placed {
+                    command["params"]["material"] = json!(placed);
+                }
+            }
+            true
+        });
+    }
+}
+
+/// Make the materials that the bodies of a part have, and give each body its own. `sidecars` are
+/// the stored shapes that the part ends with, `named_bodies` the bodies its steps name.
+pub(crate) fn assign_materials(
+    model: &Value,
+    sidecars: &[Sidecar],
+    named_bodies: &HashSet<String>,
+    commands: &mut Vec<Value>,
+    infos: &mut Vec<String>,
+) {
+    let mut materials = Materials::default();
+    // The bodies of each material, in the order the materials come up in.
+    let mut assigned: Vec<(String, Vec<String>)> = Vec::new();
+    let mut seen = HashSet::new();
+    for body in arr_of(model, "bodies") {
+        let (Some(body_name), Some(material)) = (str_of(body, "name"), body.get("material")) else {
+            continue;
+        };
+        let (Some(name), Some(density)) = (
+            str_of(material, "name").filter(|name| !name.trim().is_empty()),
+            num_of(material, "density_g_cm3").filter(|density| *density > 0.0),
+        ) else {
+            continue;
+        };
+        if !seen.insert(body_name) {
+            continue;
+        }
+        let stored = sidecars
+            .iter()
+            .find(|sidecar| sidecar.body_name == body_name);
+        let bodies = if let Some(sidecar) = stored {
+            sidecar.pieces.clone()
+        } else if named_bodies.contains(body_name) {
+            vec![body_name.to_string()]
+        } else {
+            infos.push(format!(
+                "{body_name}: no exported step names this body, so its material {name} is left out"
+            ));
+            continue;
+        };
+        let (placed, new) = materials.place(name, density);
+        if new {
+            commands.push(cmd(
+                "material.create",
+                json!({"name": placed, "density_g_cm3": density}),
+            ));
+        }
+        match assigned.iter_mut().find(|(known, _)| *known == placed) {
+            Some((_, all)) => all.extend(bodies),
+            None => assigned.push((placed, bodies)),
+        }
+    }
+    for (material, bodies) in assigned {
+        commands.push(cmd(
+            "material.assign",
+            json!({"bodies": bodies, "material": material}),
+        ));
+    }
+}
+
+/// The part number and the description in `model`, for a metadata command. None without either.
+fn properties(model: &Value) -> Option<Map<String, Value>> {
+    let mut found = Map::new();
+    for key in ["part_number", "description"] {
+        if let Some(text) = str_of(&model["properties"], key).filter(|text| !text.is_empty()) {
+            found.insert(key.into(), json!(text));
+        }
+    }
+    (!found.is_empty()).then_some(found)
+}
+
+/// The command that gives a component of an assembly the part number and description of its part.
+pub(crate) fn component_properties(source: &Value, component: &str) -> Option<Value> {
+    let mut params = properties(source)?;
+    params.insert("component".into(), json!(component));
+    Some(cmd("component.metadata.set", Value::Object(params)))
+}
+
+/// Close a script with what the whole design has. It comes last, so no place of an earlier command
+/// changes.
+pub(crate) fn finish(model: &Value, commands: &mut Vec<Value>) {
+    if let Some(values) = properties(model) {
+        commands.push(cmd("document.metadata.set", json!({ "values": values })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{emit, MODEL_SCHEMA};
+
+    /// A part of boxes, one for each body row.
+    fn part(bodies: Value) -> Value {
+        let timeline: Vec<Value> = arr_of(&json!({ "bodies": bodies }), "bodies")
+            .iter()
+            .enumerate()
+            .flat_map(|(at, body)| {
+                let id = format!("s{at}");
+                let line = |id: &str, a: [i32; 2], b: [i32; 2]| json!({"id": id, "start": a, "end": b});
+                [
+                    json!({"kind": "sketch", "id": id, "name": format!("Sketch{at}"),
+                        "plane": {"standard": "XY"}, "lines": [
+                            line("a", [0, 0], [4, 0]), line("b", [4, 0], [4, 4]),
+                            line("c", [4, 4], [0, 4]), line("d", [0, 4], [0, 0])]}),
+                    json!({"kind": "extrude", "id": format!("e{at}"), "name": format!("Extrude{at}"),
+                        "sketch": id, "operation": "new", "body_name": body["name"],
+                        "profiles": [{"loops": [{"curves": ["a", "b", "c", "d"], "outer": true}]}],
+                        "extent": {"type": "distance", "distance_mm": 4}}),
+                ]
+            })
+            .collect();
+        json!({"schema": MODEL_SCHEMA, "source": {"document": "Block"}, "bodies": bodies,
+            "timeline": timeline})
+    }
+
+    fn body(name: &str, material: &str, density: f64) -> Value {
+        json!({"name": name, "material": {"name": material, "density_g_cm3": density}})
+    }
+
+    /// The parameters of each command with this id.
+    fn params(model: &Value, id: &str) -> Vec<Value> {
+        arr_of(&emit(model).unwrap().script, "commands")
+            .iter()
+            .filter(|command| command["command"] == id)
+            .map(|command| command["params"].clone())
+            .collect()
+    }
+
+    fn placed(name: &str, document: &str) -> Value {
+        json!({"name": name, "document": document, "suppressed": false, "grounded": false,
+            "visible": true, "matrix_mm": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]})
+    }
+
+    fn assembly(documents: Value, occurrences: Value) -> Value {
+        json!({"schema": MODEL_SCHEMA, "bodies": [], "timeline": [], "assembly": {
+            "documents": documents, "occurrences": occurrences, "refusals": []}})
+    }
+
+    #[test]
+    fn bodies_get_their_material() {
+        let model = part(json!([
+            body("A", "Oak, Red", 0.7),
+            body("B", "Steel", 7.85),
+            body("C", "oak, red", 0.7),
+            body("D", "Steel", 7.6),
+        ]));
+        assert_eq!(
+            params(&model, "material.create"),
+            [
+                json!({"name": "Oak, Red", "density_g_cm3": 0.7}),
+                json!({"name": "Steel (7.6 g/cm3)", "density_g_cm3": 7.6}),
+            ]
+        );
+        assert_eq!(
+            params(&model, "material.assign"),
+            [
+                json!({"bodies": ["A"], "material": "Oak, Red"}),
+                json!({"bodies": ["B"], "material": "Steel"}),
+                json!({"bodies": ["C"], "material": "oak, red"}),
+                json!({"bodies": ["D"], "material": "Steel (7.6 g/cm3)"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_parts_of_an_assembly_share_a_material() {
+        let documents = json!({
+            "c1": part(json!([body("A", "Oak, Red", 0.7)])),
+            "c2": part(json!([body("A", "Oak, Red", 0.7)])),
+            "c3": part(json!([body("A", "Oak, Red", 0.9)])),
+        });
+        let model = assembly(
+            documents,
+            json!([
+                placed("One:1", "c1"),
+                placed("Two:1", "c2"),
+                placed("Three:1", "c3")
+            ]),
+        );
+        assert_eq!(
+            params(&model, "material.create"),
+            [
+                json!({"name": "Oak, Red", "density_g_cm3": 0.7}),
+                json!({"name": "Oak, Red (0.9 g/cm3)", "density_g_cm3": 0.9}),
+            ]
+        );
+        let assigned: Vec<Value> = params(&model, "material.assign")
+            .iter()
+            .map(|params| params["material"].clone())
+            .collect();
+        assert_eq!(assigned, ["Oak, Red", "Oak, Red", "Oak, Red (0.9 g/cm3)"]);
+    }
+
+    #[test]
+    fn part_numbers_and_descriptions_come_over() {
+        let mut block = part(json!([{"name": "A"}]));
+        block["properties"] = json!({"part_number": "P-1", "description": "Extrude0"});
+        assert_eq!(
+            params(&block, "document.metadata.set"),
+            [json!({"values": {"part_number": "P-1", "description": "Extrude0"}})]
+        );
+        let mut model = assembly(json!({ "c1": block }), json!([placed("Block:1", "c1")]));
+        model["properties"] = json!({"description": "All of it"});
+        assert_eq!(
+            params(&model, "component.metadata.set"),
+            [json!({"component": "Block", "part_number": "P-1", "description": "Extrude0"})]
+        );
+        assert_eq!(
+            params(&model, "document.metadata.set"),
+            [json!({"values": {"description": "All of it"}})]
+        );
+    }
+}

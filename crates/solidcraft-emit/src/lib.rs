@@ -4,10 +4,13 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod design_data;
 mod step_file;
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+pub use design_data::{design_data_label, is_design_data};
 
 /// The schema string a model must carry.
 pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
@@ -2466,7 +2469,7 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
         }
     }
-    for command in commands {
+    for command in commands.iter().filter(|c| !design_data::keeps_name(c)) {
         let listed = command["params"]["body_names"].as_array();
         for name in ["name", "body_name"]
             .iter()
@@ -2528,8 +2531,17 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
             Value::Object(values) => {
                 for (key, value) in values {
-                    if !["command", "operation", "type", "unit", "quantity", "path"]
-                        .contains(&key.as_str())
+                    if ![
+                        "command",
+                        "operation",
+                        "type",
+                        "unit",
+                        "quantity",
+                        "path",
+                        "comment",
+                        "material",
+                    ]
+                    .contains(&key.as_str())
                     {
                         rewrite(value, names, parameters);
                     }
@@ -2546,6 +2558,9 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
         .iter()
         .cloned()
         .map(|mut command| {
+            if command["command"] == "material.create" {
+                return command;
+            }
             let mut known = names.clone();
             known.extend(pieces.clone());
             let is = |kind: &str| command["command"] == kind;
@@ -2793,6 +2808,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         /// Component names taken so far, in lower case.
         used: HashSet<String>,
         occurrences: HashMap<String, String>,
+        materials: design_data::Materials,
     }
     impl Builder<'_> {
         /// Hide a placement's bodies: the part's hidden bodies, or all of them when
@@ -3080,6 +3096,8 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                                 json!({"items": sketches, "visible": false}),
                             ));
                         }
+                        self.materials.merge(&mut commands);
+                        commands.extend(design_data::component_properties(source, &component));
                         for command in &commands {
                             // Hiding bodies is written per placement below.
                             if command["command"] == "browser.visibility" {
@@ -3244,6 +3262,7 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
         body_hides: Vec::new(),
         used: HashSet::new(),
         occurrences: HashMap::new(),
+        materials: design_data::Materials::default(),
     };
     builder.warnings.extend(placement_warnings);
     builder.infos.extend(rename_notes);
@@ -3827,6 +3846,15 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
 
 /// [`emit`], writing the parts in `forced` (key to reason) as their stored shape.
 pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
+    let mut emitted = emit_design(model, forced)?;
+    if let Some(commands) = emitted.script["commands"].as_array_mut() {
+        design_data::finish(model, commands);
+    }
+    Ok(emitted)
+}
+
+/// [`emit_with`] without what belongs to the whole design besides its shape.
+fn emit_design(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
     check_record(model)?;
     if let Some(assembly) = model.get("assembly") {
         let metadata_result = (|| -> Result<(), String> {
@@ -4579,6 +4607,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     let shown = sidecars.get_mut(replaced..).unwrap_or_default();
     paint_bodies(model, shown, &named_bodies, &mut commands);
     paint_faces(model, shown, &named_bodies, &mut commands, &mut infos);
+    design_data::assign_materials(model, shown, &named_bodies, &mut commands, &mut infos);
     share_files(&mut commands, &mut sidecars, &stored_files, &see_through);
 
     let emitted = Emitted {

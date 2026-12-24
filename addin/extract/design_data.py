@@ -1,0 +1,109 @@
+"""What belongs to a design besides its shape: the part number, description, and materials, the
+construction geometry, the timeline groups, the units, the named views, and the selection sets.
+
+Nothing here may stop an export or change a shape. A property that this Fusion doesn't have is left
+out silently. One that Fusion refuses to give is left out with a note.
+"""
+
+import math
+import re
+
+from . import geometry, units
+from .common import collapsed, component_key, is_direct, items, native, no_shape_notes, type_name
+
+
+def read(obj, name, label=None, warn=None):
+    """A property, or None when it isn't there or Fusion refuses it. `label` and `warn` name a refusal."""
+    try:
+        return getattr(obj, name, None)
+    except Exception as exc:
+        if warn is not None:
+            warn(f"Info: {label}: Fusion couldn't give it: {exc}; left out")
+        return None
+
+
+def text(value):
+    """A text that a person typed, without what SolidCraft doesn't take, or ""."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(c for c in value if c in "\n\t" or ord(c) >= 32 and ord(c) != 127).strip()
+
+
+def listed(names, most=20):
+    """The names in one sentence, cut off after the first `most`."""
+    shown = ", ".join(names[:most])
+    return shown + (f", and {len(names) - most} more" if len(names) > most else "")
+
+
+def _finite(values):
+    return all(math.isfinite(v) for v in values)
+
+
+# --- Part number, description, and material ---------------------------------------------------
+
+MAX_TEXT = 4096  # bytes in one text property of a SolidCraft design or component
+
+
+def properties(component, warn):
+    """The part number and the description of a component. Fusion fills the part number in with the
+    component's name, which says nothing more, so that one is left out."""
+    label = str(read(component, "name") or "Component")
+    found = {}
+    number = text(read(component, "partNumber", f"{label}: part number", warn))
+    # The name of the top component ends with the version of the saved file.
+    if number and number not in (label, re.sub(r" v\d+$", "", label)):
+        found["part_number"] = number
+    description = text(read(component, "description", f"{label}: description", warn))
+    if description:
+        found["description"] = description
+    for key, value in list(found.items()):
+        if len(value.encode("utf-8")) > MAX_TEXT:
+            warn(f"Info: {label}: its {key.replace('_', ' ')} is longer than {MAX_TEXT} bytes; left out")
+            del found[key]
+    return found
+
+
+def _density(body, props):
+    """The density in g/cm3, or None. Fusion states a mass in kg for a volume in cm3, and a density
+    beside them. Where they disagree the unit of one isn't what it is taken for, so neither counts."""
+    for source in (props, read(body, "physicalProperties")):
+        mass, volume, stated = (read(source, name) for name in ("mass", "volume", "density"))
+        try:
+            found = [1000 * float(stated)] if stated is not None else []
+            if mass is not None and volume and float(volume) > 0:
+                found.append(1000 * float(mass) / float(volume))
+        except (TypeError, ValueError):
+            return None
+        if found:
+            low, high = min(found), max(found)
+            if _finite(found) and 0 < low <= high <= 1000 and high - low <= 1e-3 * high:
+                return float(f"{found[0]:.6g}")
+            return None
+    return None
+
+
+def material(body, props, warn):
+    """The physical material of a body as {name, density_g_cm3}, or None. SolidCraft has no material
+    without a density."""
+    label = str(read(body, "name") or "body")
+    name = text(read(read(body, "material", f"{label}: material", warn), "name"))
+    if not name:
+        return None
+    density = _density(body, props)
+    if density is None:
+        warn(f"Info: {label}: the density of its material {name} can't be told, so the material is left out")
+        return None
+    return {"name": name[:100].strip(), "density_g_cm3": density}
+
+
+def part_properties(design, warn):
+    """The properties of the component that a part is read from. A single design is its top component."""
+    try:
+        component = read(design, "rootComponent")
+        if component is None:
+            components = items(design.allComponents)
+            component = components[0] if len(components) == 1 else None
+        return properties(component, warn) if component is not None else {}
+    except Exception as exc:
+        warn(f"Info: part number and description: {exc}; left out")
+        return {}

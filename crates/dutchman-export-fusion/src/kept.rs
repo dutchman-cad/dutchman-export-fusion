@@ -12,6 +12,9 @@ use std::process::{Command, Stdio};
 /// Only these are kept: scripts of placed stored shapes. A step that can fail would stop the
 /// build that saves, and the comparison would then need a second build to say which one.
 fn kept_command(command: &Value) -> bool {
+    if solidcraft_emit::is_design_data(command) {
+        return true; // a refused one is taken out, and the script is built again
+    }
     let id = command["command"].as_str().unwrap_or("");
     [
         "file.",

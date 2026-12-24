@@ -279,6 +279,51 @@ pub fn drop_face_color(script: &mut Value, step: usize, problem: &str) -> Option
     ))
 }
 
+/// A command that only carries design data, such as a material or a part number, says nothing about
+/// the shape either: take one that SolidCraft refuses out of the script. Gives what to say about it,
+/// or nothing when the step is another one.
+pub fn drop_design_data(script: &mut Value, step: usize, problem: &str) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let at = step.checked_sub(1)?;
+    if !solidcraft_emit::is_design_data(commands.get(at)?) {
+        return None;
+    }
+    let command = commands.remove(at);
+    // A script can refer to an earlier command by its place.
+    if let Some(visibility) = script.get_mut("occurrence_visibility") {
+        move_places(visibility, at);
+    }
+    let params = &command["params"];
+    let name = ["name", "component", "material"]
+        .iter()
+        .find_map(|key| params[*key].as_str())
+        .map_or(String::new(), |name| format!(" {name}"));
+    Some(format!(
+        "SolidCraft didn't take {}{name}, so it is left out: {problem}",
+        solidcraft_emit::design_data_label(&command)
+    ))
+}
+
+/// Follow the removal of the command at `at` in the places that `occurrence_visibility` states.
+fn move_places(visibility: &mut Value, at: usize) {
+    let moved = |place: &mut Value| {
+        if let Some(old) = place.as_u64().filter(|old| *old > at as u64) {
+            *place = json!(old - 1);
+        }
+    };
+    for key in ["fallback_start", "fallback_end"] {
+        moved(&mut visibility[key]);
+    }
+    for place in visibility["placements"].as_array_mut().into_iter().flatten() {
+        moved(place);
+    }
+    for hide in visibility["body_hides"].as_array_mut().into_iter().flatten() {
+        if let Some(place) = hide.get_mut("placement") {
+            moved(place);
+        }
+    }
+}
+
 fn remove_thread(command: &mut Value) {
     if let Some(params) = command["params"].as_object_mut() {
         for name in ["thread", "thread_class", "hand"] {
@@ -979,6 +1024,31 @@ mod tests {
         let note = drop_face_color(&mut script, 2, "no face there").unwrap();
         assert!(note.starts_with("Body1: ") && note.ends_with("no face there"));
         assert_eq!(script, json!({"commands": [color]}));
+    }
+
+    #[test]
+    fn design_data_that_stops_the_script_is_taken_out() {
+        let block = json!({"command": "solid.box", "params": {"name": "Block"}});
+        let steel = json!({"command": "material.create", "params": {"name": "Steel", "density_g_cm3": 7.8}});
+        let hide = json!({"command": "browser.visibility", "params": {"items": ["Block"], "visible": false}});
+        let mut script = json!({
+            "commands": [block.clone(), steel, hide.clone()],
+            "occurrence_visibility": {"placements": [0, 2], "body_hides": [{"placement": 2}],
+                "fallback_start": 2, "fallback_end": 3},
+        });
+        assert_eq!(drop_design_data(&mut script, 1, "no"), None);
+        assert_eq!(
+            drop_design_data(&mut script, 2, "it is taken").unwrap(),
+            "SolidCraft didn't take the material Steel, so it is left out: it is taken"
+        );
+        assert_eq!(
+            script,
+            json!({
+                "commands": [block, hide],
+                "occurrence_visibility": {"placements": [0, 1], "body_hides": [{"placement": 1}],
+                    "fallback_start": 1, "fallback_end": 2},
+            })
+        );
     }
 
     #[test]

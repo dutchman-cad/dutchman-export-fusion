@@ -4,7 +4,7 @@ area."""
 import math
 from types import SimpleNamespace
 
-from . import units
+from . import design_data, units
 from .appearance import MAX_FACE_COLORS, body_look, colored_faces, face_looks
 from .common import component_key, items
 from .screen_colors import ScreenColors
@@ -202,6 +202,9 @@ def extract_bodies(design, ctx):
                     row["bounds_mm"] = bounds
                 if faces:
                     row["face_colors"] = faces
+                material = design_data.material(body, props, ctx.warn)
+                if material:
+                    row["material"] = material
                 out.append(row)
                 if doubt:
                     ctx.warn(f"Info: {getattr(comp, 'name', 'part')}/{row['name']}: {doubt}")

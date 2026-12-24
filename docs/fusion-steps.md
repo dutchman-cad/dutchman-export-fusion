@@ -145,6 +145,15 @@ temporary folder, reads the colors on screen from it, and deletes it. That makes
 a design longer. A body that can't be found in that file with certainty gets its material's color,
 and a note names it and says why. See-through settings still come from the API.
 
+## Part numbers, descriptions, and materials
+
+- **Part number and description:** each part gets its own, and the design gets those of its top
+  component. A part number that only repeats the component's name is left out.
+- **Material:** each solid body gets its physical material with its name and density. A material
+  whose density Fusion doesn't state is left out with a note. SolidCraft has a few materials of its
+  own. When one of them has the same name and another density, the name gets the density added, as
+  in `Steel (7.6 g/cm3)`.
+
 ## Hidden things
 
 Hidden bodies, parts, and sketches come over and are hidden. When SolidCraft has no way to hide

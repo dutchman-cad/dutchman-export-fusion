@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
+from . import design_data, face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -759,6 +759,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         document = str(app.activeDocument.name)
     except Exception:
         document = ""
+    properties = design_data.part_properties(design, ctx.warn)
     return {
         "schema": MODEL_SCHEMA,
         "source": {"app": "fusion", "app_version": str(app.version), "document": document},
@@ -767,6 +768,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         "timeline": timeline,
         "bodies": bodies,
         "surface_bodies": extract_surface_bodies(design, ctx),
+        **({"properties": properties} if properties else {}),
         "warnings": ctx.warnings,
     }
 

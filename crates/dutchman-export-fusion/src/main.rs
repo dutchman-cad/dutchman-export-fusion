@@ -260,7 +260,8 @@ fn run_complete(
         let report = loop {
             let report = validate::run(model_path, output, cli, &emitted.part_of_component, keep)
                 .unwrap_or_else(|problem| validate::not_run(&problem));
-            // A color of single faces and a cosmetic thread never decide how a part is written.
+            // A color of single faces, a cosmetic thread, and design data never decide how a part
+            // is written.
             let note = report.json["failed_step"]
                 .as_u64()
                 .and_then(|step| usize::try_from(step).ok())
@@ -268,6 +269,7 @@ fn run_complete(
                     let problem = last_problem(&report.json);
                     validate::drop_face_color(&mut emitted.script, step, problem)
                         .or_else(|| validate::drop_hole_thread(&mut emitted.script, step, problem))
+                        .or_else(|| validate::drop_design_data(&mut emitted.script, step, problem))
                 });
             let Some(note) = note else {
                 let untried = report.json["compared"] == json!(false)
