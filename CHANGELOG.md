@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a body copied where it stands so that SolidCraft 0.71 takes it. That version refuses a pattern without a distance, so such a copy lost its step or was stored as a shape. It's a copying move now, which every supported version builds. Models that were already exported only need to be written again.
 - Show every place where a text you want to publish has a name from your designs that is also an ordinary word. `check.py words` said that the text could be sent and listed only some of these names. It now prints each place and exits with 3, because a person has to read them first. The runner notes a design as exported only when its files are there and written to the disk, on a Mac also out of the drive's own cache.
 - A linked design that Fusion had already loaded is no longer closed by the export, and when the export moved its timeline it now says that Fusion may ask to save it, and advises "Don't save" only for designs that had no unsaved changes before.
 - In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.

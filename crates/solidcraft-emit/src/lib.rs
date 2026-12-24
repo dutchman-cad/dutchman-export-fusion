@@ -1179,6 +1179,32 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// A pattern of two that takes no step is a copy where the body stands. SolidCraft 0.71 refuses
+/// that as a pattern. Every version takes it as a move by nothing that keeps its source.
+fn copy_in_place(params: &Value) -> Option<Value> {
+    let bodies = arr_of(params, "bodies");
+    let names: Vec<Value> = match str_of(params, "body_name") {
+        Some(name) if bodies.len() == 1 => vec![json!(name)],
+        _ => arr_of(params, "body_names").to_vec(),
+    };
+    let in_place = params["join"] == false
+        && params["distance1"] == "count_spacing"
+        && params["count1"].as_f64() == Some(2.0)
+        && params["spacing1"].as_f64() == Some(0.0)
+        && ["count2", "dir2", "skip"]
+            .iter()
+            .all(|key| params.get(*key).is_none());
+    if !in_place || bodies.is_empty() || names.len() != bodies.len() {
+        return None;
+    }
+    let mut copy = json!({"bodies": bodies, "copy": true, "body_names": names,
+        "matrix": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]});
+    if let Some(name) = str_of(params, "name") {
+        copy["name"] = json!(name);
+    }
+    Some(cmd("solid.move", copy))
+}
+
 fn emit_extrude(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -3756,14 +3782,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if !params.is_object() {
                         return Err(format!("pattern {name}: parameters must be an object"));
                     }
-                    commands.push(cmd(
-                        if kind == "rectangular_pattern" {
-                            "solid.pattern.rectangular"
-                        } else {
-                            "solid.pattern.circular"
-                        },
-                        params.clone(),
-                    ));
+                    commands.push(if kind == "circular_pattern" {
+                        cmd("solid.pattern.circular", params.clone())
+                    } else if let Some(copy) = copy_in_place(params) {
+                        copy
+                    } else {
+                        cmd("solid.pattern.rectangular", params.clone())
+                    });
                 }
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
@@ -5822,6 +5847,28 @@ mod delete_face_tests {
 #[cfg(test)]
 mod extent_offset_tests {
     use super::*;
+
+    #[test]
+    fn a_copy_where_the_body_stands_is_a_move_that_copies() {
+        let row = json!({"bodies": ["Body1"], "body_name": "Body2", "count1": 2, "dir1": [1, 0, 0],
+            "distance1": "count_spacing", "join": false, "name": "Copy", "spacing1": 0.0});
+        let copy = copy_in_place(&row).unwrap();
+        assert_eq!(copy["command"], "solid.move");
+        assert_eq!(copy["params"]["copy"], true);
+        assert_eq!(copy["params"]["bodies"], json!(["Body1"]));
+        assert_eq!(copy["params"]["body_names"], json!(["Body2"]));
+        assert_eq!(copy["params"]["name"], "Copy");
+        for (key, other) in [
+            ("spacing1", json!(5)),
+            ("count1", json!(3)),
+            ("join", json!(true)),
+            ("count2", json!(2)),
+        ] {
+            let mut row = row.clone();
+            row[key] = other;
+            assert!(copy_in_place(&row).is_none(), "{key}");
+        }
+    }
 
     #[test]
     fn emits_signed_to_object_offset() {
