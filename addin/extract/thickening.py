@@ -22,6 +22,9 @@ from .features import (Unsupported, _body_name, _offset_normal, _operation, _sam
 # Faces that meet at less than about five degrees may be in Fusion's chain, whose own limit isn't
 # known. This only decides which faces are allowed in it; the new body shows which ones are.
 _SMOOTH = 0.996
+# With no neighbour that meets a face at less than about 30 degrees, a chain has nowhere to go and
+# needs no proof. This is far wider than _SMOOTH, so that no face is left out without a word.
+_NEAR = 0.866
 _INSIDE, _OUTSIDE = 0, 2  # adsk.fusion.PointContainment
 _LEAST = 1e-5  # cm; Fusion takes points closer than about this for one
 
@@ -38,7 +41,7 @@ def read(feature, tid, name, suppressed, ctx, thickness):
     if not second:
         if not faces:
             return None  # whole surface bodies have no other faces to follow a chain to
-        if len(faces) == 1 and len(inputs) == 1 and not (chain and _smooth(faces)):
+        if len(faces) == 1 and len(inputs) == 1 and not (chain and _smooth(faces, _NEAR)):
             return None
     what = ("Thicken with a different thickness on each side" if second else
             "Thicken with Chain Selection on" if chain else "Thicken of several picked faces")
@@ -90,10 +93,10 @@ def _mm(point):
     return [units.cm_to_mm(value) for value in point]
 
 
-def _smooth(faces):
+def _smooth(faces, cosine=_SMOOTH):
     """The faces joined to these through smooth or almost smooth edges."""
     try:
-        return _tangent_faces(faces, _SMOOTH)
+        return _tangent_faces(faces, cosine)
     except Unsupported as why:
         raise Unsupported("Thicken with Chain Selection on: it can't be read which faces run smoothly into "
                           "the picked ones") from why

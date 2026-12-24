@@ -3906,3 +3906,44 @@ def test_each_step_of_a_component_that_is_not_written_is_named(case):
     assert [w for w in model['warnings'] if "isn't exported" in w] == [
         f"Block/{name}: {kind} isn't exported: its component Block isn't written to any part"
         for name, kind in (('Sketch1', 'Sketch'), ('Extrude1', 'ExtrudeFeature'))]
+
+
+def test_a_body_cut_and_pasted_into_another_component_leaves_one_part_and_is_stored_in_the_other():
+    from test_placed_copies import Present, solid
+    design, leaf = assembly_design()
+    stays, goes = solid('Body1'), solid('Body2', fakes.shift(6))
+    sketch, extrude = (design.timeline.item(i) for i in range(2))
+    extrude.entity.bodies = [stays]
+    second = fakes.obj('ExtrudeFeature', profile=fakes.profile_for(sketch.entity), operation=3, hasTwoExtents=False,
+                       extentDefinition=fakes.obj('DistanceExtentDefinition', distance=fakes.param(1.0)),
+                       taperAngle=fakes.param(0.0), bodies=[goes], parentComponent=leaf)
+
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            assert component.name == 'Pasted'
+            return path
+
+        def execute(self, path):
+            with open(path, 'w') as stream:
+                stream.write("#1=MANIFOLD_SOLID_BREP('Body2',#2);")
+            return True
+    pasted = NS(name='Pasted', entityToken='pasted', occurrences=[], parentDesign=NS(exportManager=Manager()))
+    cut = fakes.obj('CutPasteBody', parentComponent=pasted, sourceBody=[])
+    design.allComponents.append(pasted)
+    design.rootComponent.occurrences[1] = occurrence('Pasted:1', pasted)
+    design.timeline = fakes.Timeline([sketch, extrude, fakes.timeline_object(second, 'Extrude2'),
+                                      fakes.timeline_object(cut, 'CutPasteBody1')])
+    leaf.bRepBodies = Present(design, [[], [], [stays], [stays, goes], [stays]])
+    pasted.bRepBodies = Present(design, [[], [], [], [], [goes]])
+
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    block = next(d for d in model['assembly']['documents'].values() if d['source']['document'] == 'Block')
+    assert [item['kind'] for item in block['timeline']] == ['sketch', 'extrude', 'extrude', 'remove']
+    assert block['timeline'][-1]['bodies'] == ['Body2']
+    assert any('Body2 leaves component Block for component Pasted' in note for note in block['warnings'])
+    part = pasted_part(model)
+    assert [item['kind'] for item in part['timeline']] == ['base_step']
+    assert [body['name'] for body in part['timeline'][0]['step_bodies']] == ['Body2']
+    assert any('Body2 comes from another component; its shape is stored in component Pasted' in note
+               for note in part['warnings'])

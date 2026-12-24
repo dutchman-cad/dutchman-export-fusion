@@ -161,3 +161,15 @@ def test_a_surface_body_with_two_equal_distances_is_exported_from_the_timeline(a
     assert (row["kind"], row["symmetric"], row["source_faces"]) == ("thicken", True, []), row
     assert row["thickness_mm"] == pytest.approx(4)
     assert not any(key.startswith("_") for key in row)
+
+
+def test_a_chain_needs_no_proof_only_where_no_face_is_near_to_smooth():
+    # The top meets its neighbor at about 10 degrees: too much for a smooth edge, too little to be sure.
+    body = block()
+    feature = obj("ThickenFeature", inputFaces=[body.faces[0]], isSymmetric=False, operation=0, thickenType=0,
+                  isChainSelection=True, bodies=[])
+    body.faces[1].evaluator = NS(getNormalAtPoint=lambda at: (True, pt(.17, 0, .985)))
+    with pytest.raises(Unsupported, match="doesn't make a body of its own"):
+        thickening.read(feature, "t1", "Thicken1", False, Context(), .2)
+    body.faces[1].evaluator = NS(getNormalAtPoint=lambda at: (True, pt(1, 0, 0)))
+    assert thickening.read(feature, "t1", "Thicken1", False, Context(), .2) is None
