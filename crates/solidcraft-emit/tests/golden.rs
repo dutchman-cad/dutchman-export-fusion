@@ -50,6 +50,14 @@ fn box_fillet_matches_golden() {
     check("box_fillet");
 }
 
+/// The rounds of a convex and a concave edge overlap on a wall 18 high. The one made first keeps its
+/// place, so the two orders of the picks are different shapes: 153954.886934 and 154045.113066 mm3.
+#[test]
+fn overlapping_fillets_match_golden_in_both_pick_orders() {
+    check("fillet_convex_first");
+    check("fillet_concave_first");
+}
+
 #[test]
 fn box_hole_matches_golden() {
     check("box_hole");

@@ -658,13 +658,27 @@ def let_go(error=None):
     gc.collect()
 
 
+def _copies_bodies(design):
+    """Whether a stored body of this design can't be written from its own component, which holds
+    more than it or has parts below."""
+    from .common import items
+    try:
+        for component in items(design.allComponents):
+            count = len(items(component.bRepBodies))
+            if count > 1 or (count and items(component.occurrences)):
+                return True
+    except Exception:
+        pass  # then it is opened at the first body that needs it
+    return False
+
+
 def extract_preserving_design(app, design, extractor=None, open_linked=False):
     """ROG and the UI share this guard; errors and cancellation also run it.
 
     `open_linked` then opens linked designs for their steps, after the assembly has been read and
     found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
     """
-    from . import stray
+    from . import scratch, stray
     from .common import timeline_of
     timeline = timeline_of(design)
     was_modified = _modified(app)
@@ -676,8 +690,13 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
     stuck, elsewhere, failed = [], [], None
+    session = scratch.Session(app)
     try:
-        model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+        with session:
+            # Opened before the first roll of the timeline, when the design will need it.
+            if _copies_bodies(design):
+                session.open()
+            model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
     except Exception as exc:
         failed = exc
     finally:
@@ -688,6 +707,8 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         stray.forget()
         opened = timeline = stands = None
         let_go(failed or sys.exc_info()[1])
+    if failed is None and isinstance(model, dict) and session.notes:
+        model.setdefault("warnings", []).extend(session.notes)
     if failed is not None:
         try:
             if not elsewhere:

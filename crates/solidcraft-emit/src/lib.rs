@@ -2291,11 +2291,40 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             _ => {}
         }
     }
+    // SolidCraft names the second piece of a split after the qualified body, `Body1 (Part) (1)`.
+    // Until that piece is renamed, `Body1 (1)` means it, even when a final name is spelled the same.
+    let mut pieces: HashMap<String, String> = HashMap::new();
     commands
         .iter()
         .cloned()
         .map(|mut command| {
-            rewrite(&mut command, &names, &parameters);
+            let mut known = names.clone();
+            known.extend(pieces.clone());
+            let is = |kind: &str| command["command"] == kind;
+            let (split, rename) = (is("solid.split_body"), is("body.rename"));
+            let body = command["params"]["body"].as_str().map(str::to_string);
+            let removed = if is("solid.remove") {
+                arr_of(&command["params"], "bodies").to_vec()
+            } else {
+                Vec::new()
+            };
+            let new_name = command["params"].get("name").cloned();
+            rewrite(&mut command, &known, &parameters);
+            if let Some(mut name) = new_name {
+                rewrite(&mut name, &names, &parameters);
+                command["params"]["name"] = name;
+            }
+            for gone in removed.iter().filter_map(Value::as_str) {
+                pieces.remove(gone);
+            }
+            if let Some(body) = body {
+                if split {
+                    let whole = command["params"]["body"].as_str().unwrap_or(&body);
+                    pieces.insert(format!("{body} (1)"), format!("{whole} (1)"));
+                } else if rename {
+                    pieces.remove(&body);
+                }
+            }
             command
         })
         .collect()
@@ -4877,6 +4906,47 @@ mod refusal_tests {
             .any(|c| c["command"] == "file.insert_mesh"));
     }
 
+    #[test]
+    fn a_split_in_a_component_renames_the_piece_that_solidcraft_made() {
+        let rename =
+            |body: &str, name: &str| cmd("body.rename", json!({"body": body, "name": name}));
+        let split = |body: &str| cmd("solid.split_body", json!({"body": body}));
+        let commands = [
+            cmd(
+                "solid.extrude",
+                json!({"name": "Extrude1", "body_name": "Block"}),
+            ),
+            split("Block"),
+            rename("Block", "__split_1_0"),
+            rename("Block (1)", "__split_1_1"),
+            rename("__split_1_0", "Block"),
+            rename("__split_1_1", "Block (1)"),
+            cmd("solid.remove", json!({"bodies": ["Block (1)"]})),
+        ];
+        let got = qualify_commands(&commands, 2, "Part");
+        assert_eq!(got[1]["params"]["body"], "Block (Part)");
+        // The piece as SolidCraft named it, then the final name, qualified like any other.
+        assert_eq!(got[3]["params"]["body"], "Block (Part) (1)");
+        assert_eq!(got[5]["params"]["name"], "Block (1) (Part)");
+        assert_eq!(got[6]["params"]["bodies"], json!(["Block (1) (Part)"]));
+
+        // Without a rename, a later step still finds the second piece.
+        let kept = [commands[0].clone(), split("Block"), commands[6].clone()];
+        let got = qualify_commands(&kept, 2, "Part");
+        assert_eq!(got[2]["params"]["bodies"], json!(["Block (Part) (1)"]));
+
+        // Once that piece is removed, a later body with its name is that later body.
+        let mut later = kept.to_vec();
+        later.push(cmd(
+            "solid.extrude",
+            json!({"name": "Extrude2", "body_name": "Block (1)"}),
+        ));
+        later.push(commands[6].clone());
+        let got = qualify_commands(&later, 2, "Part");
+        assert_eq!(got[2]["params"]["bodies"], json!(["Block (Part) (1)"]));
+        assert_eq!(got[3]["params"]["body_name"], "Block (1) (Part)");
+        assert_eq!(got[4]["params"]["bodies"], json!(["Block (1) (Part)"]));
+    }
     #[test]
     fn assembly_mesh_label_matches_qualified_visibility() {
         let model = json!({"schema":MODEL_SCHEMA,"assembly":{"documents":{"part":mesh_part()},

@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import geometry, places, stray, units
+from . import geometry, places, scratch, stray, units
 from . import region as outline_check
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
@@ -2535,6 +2535,11 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     if len(sets) > 1 and any("fillet_type" in fields for _es, fields in separate):
         # One step holds several constant sets, but only one variable set.
         return _split_fillet_sets(feature, separate, entry, ctx)
+    if ctx is not None and not options and not any(
+            "fillet_type" in fields or getattr(es, "isChordLength", False) for es, fields in separate):
+        ordered = _in_pick_order(feature, separate, entry, ctx)
+        if ordered is not None:
+            return ordered
     if len(sets) == 1:
         options.update(separate[0][1])
     return {
@@ -2542,6 +2547,133 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         "edge_sets": sets, **options,
         **({"fillet_type": "chord"} if bool(getattr(items(feature.edgeSets)[0], "isChordLength", False)) else {}),
     }
+
+
+def _line_ends(edge):
+    """The two ends (mm) of a straight edge, or None."""
+    if type_name(getattr(edge, "geometry", None)) != "Line3D":
+        return None
+    return [units.point3_mm(getattr(edge, key).geometry) for key in ("startVertex", "endVertex")]
+
+
+def _low_wall(first, first_radius, second, second_radius):
+    """How high the flat wall between a convex and a concave edge is, and how much of it the round of
+    `first` needs (mm), when it is too low for both rounds. Else None.
+
+    Both edges are straight and parallel. A round of radius r touches the wall at r tan(t / 2) from its
+    edge, where t is the angle between the normals of the two faces at the edge.
+    """
+    if type_name(first) != "BRepEdge" or type_name(second) != "BRepEdge":
+        return None
+    beside = [items(getattr(edge, "faces", None)) for edge in (first, second)]
+    if [len(faces) for faces in beside] != [2, 2]:
+        return None
+    walls = [(i, j) for i in (0, 1) for j in (0, 1) if _same_entity(beside[0][i], beside[1][j])]
+    ends = [_line_ends(edge) for edge in (first, second)]
+    if len(walls) != 1 or None in ends:
+        return None
+    wall = beside[0][walls[0][0]]
+    if type_name(getattr(wall, "geometry", None)) != "Plane":
+        return None
+    start, run = ends[0][0], _sub(ends[0][1], ends[0][0])
+    long, way = math.hypot(*run), geometry.normalize(run)
+    if math.hypot(*geometry.cross(way, geometry.normalize(_sub(ends[1][1], ends[1][0])))) > 1e-6:
+        return None
+    # Only where the two edges run beside each other can their rounds meet.
+    along = sorted(geometry.dot(_sub(end, start), way) for end in ends[1])
+    low, high = max(0.0, along[0]), min(long, along[1])
+    if high - low <= 1e-6:
+        return None
+    offset = _sub(ends[1][0], start)
+    across = _sub(offset, [geometry.dot(offset, way) * v for v in way])
+    height = math.hypot(*across)
+    if height <= 1e-6:
+        return None
+    up = [v / height for v in across]  # on the wall, from the first edge to the second
+    reach, sticks_out = [], []
+    for edge, faces, own, inward, radius in ((first, beside[0], walls[0][0], up, first_radius),
+                                             (second, beside[1], walls[0][1], [-v for v in up], second_radius)):
+        facing, other = (_outward(f, edge.pointOnEdge) for f in (faces[own], faces[1 - own]))
+        both = math.hypot(*[a + b for a, b in zip(facing, other)])
+        if both < _SMOOTH:
+            return None
+        reach.append(radius * math.dist(facing, other) / both)
+        # The other face looks away from the wall at a convex edge, and toward it at a concave one.
+        lean = geometry.dot(other, inward)
+        if abs(lean) < _SMOOTH:
+            return None
+        sticks_out.append(lean < 0)
+    if sticks_out[0] == sticks_out[1] or height >= sum(reach) - 1e-6:
+        return None
+    middle = [s + (low + high) / 2 * w + height / 2 * u for s, w, u in zip(start, way, up)]
+    if not _on_face(wall, middle, _outward(wall, first.pointOnEdge)):
+        return None  # the face has a gap there: the edges face each other across it
+    return height, reach[0]
+
+
+def _in_pick_order(feature, separate, entry, ctx):
+    """The fillet as several steps in the order of its picks, or None when one step does.
+
+    Where the rounds of a convex and a concave edge don't both fit on the wall between them, Fusion
+    keeps the one picked first in its place, and the other one gives way. SolidCraft favors the convex
+    one within a step, whatever the order of its edges.
+    """
+    picks, problem = [], None  # [number of the set, radius, the edges the pick rounds]
+    for number, (es, fields) in enumerate(separate):
+        radius = fields["edge_sets"][0]["radius_mm"]
+        try:
+            for edge in own_picks(items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx):
+                if not any(_same_entity(edge, known) for _, _, edges in picks for known in edges):
+                    alone = SimpleNamespace(edges=[edge], isTangentChain=getattr(es, "isTangentChain", None))
+                    try:
+                        edges = _fillet_set_edges(alone, feature, f"{type_name(es)} {number + 1}", ctx)
+                    except Unsupported as why:  # it only matters if there is a conflict
+                        edges, problem = [edge], why
+                    picks.append((number, radius, edges))
+        except (AttributeError, RuntimeError, TypeError):
+            return None
+    turn, clash = [0] * len(picks), set()
+    for later in range(len(picks)):
+        for sooner in range(later):
+            for a in picks[sooner][2]:
+                for b in picks[later][2]:
+                    try:
+                        found = _low_wall(a, picks[sooner][1], b, picks[later][1])
+                    except (AttributeError, ImportError, RuntimeError, TypeError, Unsupported):
+                        continue  # what can't be read is left to the comparison with Fusion's shape
+                    if found is None:
+                        continue
+                    height, reach = found
+                    if reach >= height - 1e-6:
+                        raise Unsupported("the rounds of two edges overlap on the wall between them, and the first "
+                                          "one uses up the whole wall")
+                    clash |= {sooner, later}
+                    turn[later] = max(turn[later], turn[sooner] + 1)
+    if not clash:
+        return None
+    if problem is not None:
+        raise problem
+    ends = []
+    for _, _, edges in picks:
+        found = [getattr(edge, key, None) for edge in edges for key in ("startVertex", "endVertex")]
+        ends.append([None if vertex is None else units.point3_mm(vertex.geometry) for vertex in found])
+    for one in clash:
+        for other in range(len(picks)):
+            if other != one and any(a is None or b is None or geometry.close(a, b)
+                                    for a in ends[one] for b in ends[other]):
+                raise Unsupported("the rounds of two edges overlap on the wall between them, and one of these edges "
+                                  "meets another edge of the step in a corner; the corner needs both in one step, "
+                                  "and the overlap needs them one after the other")
+    steps = []
+    for step in range(max(turn) + 1):
+        sets = []
+        for number, (_, fields) in enumerate(separate):
+            edges = [{"point": units.point3_mm(edge.pointOnEdge)} for (own, _, edges), at in zip(picks, turn)
+                     if own == number and at == step for edge in edges]
+            if edges:
+                sets.append({"radius_mm": fields["edge_sets"][0]["radius_mm"], "edges": edges})
+        steps.append((f"s{step + 1}", {"tangent_chain": False, "edge_sets": sets}))
+    return _split_steps(entry, steps, ctx)
 
 
 def _named_edge(definition):
@@ -2923,6 +3055,37 @@ def _isolated_step_text(manager, design, body, path):
             temporary.deleteMe()
 
 
+def _shape_text(session, manager, design, body, path):
+    """The STEP file of a copy of `body` alone: written in the export's scratch document, else in a
+    component of its own in `design`."""
+    if session is not None and getattr(body, "isSolid", True):
+        def put(root):
+            import adsk.fusion
+            copied = root.bRepBodies.add(adsk.fusion.TemporaryBRepManager.get().copy(body))
+            copied.name = str(body.name)
+        text = session.write(put, _step_text, path)
+        if text is not None and _solids(text) == 1:
+            return text
+    return _isolated_step_text(manager, design, body, path)
+
+
+def _color_text(session, manager, design, body, path):
+    """As `_colored_step_text`, from the scratch document when that can take the copy."""
+    if session is None:
+        return _colored_step_text(manager, design, body, path)
+    component = getattr(body, "parentComponent", None)
+    key = None if component is None else component_key(component)
+    if key is not None and key in session.uncopyable:
+        return None
+    text = session.write(lambda root: body.copyToComponent(root), _step_text, path)
+    if text is not None and _solids(text) == 1:
+        return text
+    text = _colored_step_text(manager, design, body, path)
+    if text is None and key is not None:
+        session.uncopyable.add(key)
+    return text
+
+
 def extract_base(feature, tid, name, suppressed, ctx):
     collection = getattr(feature, "bodies", None)
     if collection is None:
@@ -2940,6 +3103,7 @@ def extract_base(feature, tid, name, suppressed, ctx):
     # that shows it can, and its export manager reaches the linked component too.
     home = getattr(ctx, "host_design", None) or feature.parentComponent.parentDesign
     manager = home.exportManager
+    session = scratch.current()
     with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
         for index, body in enumerate(bodies):
             path = os.path.join(directory, str(index) + ".step")
@@ -2952,9 +3116,9 @@ def extract_base(feature, tid, name, suppressed, ctx):
             text = _step_text(manager, component, path) if alone else None
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
-                text = _isolated_step_text(manager, home, body, path)
+                text = _shape_text(session, manager, home, body, path)
                 # A temporary copy has no color, and Fusion's API can name another one than it shows.
-                colored = _colored_step_text(manager, home, body, os.path.join(directory, f"{index}-color.step"))
+                colored = _color_text(session, manager, home, body, os.path.join(directory, f"{index}-color.step"))
                 if colored is not None:
                     text = _with_color(text, colored)
             payloads.append({"name": str(body.name), "step_text": text})

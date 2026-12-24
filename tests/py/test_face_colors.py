@@ -289,7 +289,7 @@ class Writer:
 
 def shaped(size, look, *faces, name="Body1"):
     """A steel body with the shape of a box, `size` in mm, that Fusion's API says has `look`."""
-    body = fakes.fake_body(name, 1.0, 6.0, (0, 0, 0))
+    body = fakes.fake_body(name, 1.0, 6.0, [v / 20 for v in size])
     body.material, body.appearance, body.faces = NS(appearance=STEEL), look, list(faces)
     body.vertices = [NS(geometry=pt(*(v / 10 for v in point))) for point in corners(size)]
     body.boundingBox = NS(minPoint=pt(0, 0, 0), maxPoint=pt(*(v / 10 for v in size)))
