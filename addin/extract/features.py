@@ -2712,10 +2712,16 @@ def extract_base(feature, tid, name, suppressed, ctx):
             text = _step_text(manager, component, path) if alone else None
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
-                text = _shape_text(session, manager, home, body, path)
-                # A surface body has no solid; a solid body without one would arrive as nothing.
-                if getattr(body, "isSolid", None) is True and not _solids(text):
-                    raise Unsupported(f"the STEP file of {body.name} has no solid")
+                try:
+                    text = _shape_text(session, manager, home, body, path)
+                    # A surface body has no solid; a solid body without one would arrive as nothing.
+                    if getattr(body, "isSolid", None) is True and not _solids(text):
+                        raise Unsupported(f"the STEP file of {body.name} has no solid")
+                except (Unsupported, RuntimeError) as exc:
+                    if ctx.left_out is None:
+                        raise
+                    ctx.left_out.append((str(body.name), str(exc)))
+                    continue
                 # A temporary copy has no color, and Fusion's API can name another one than it shows.
                 colored = _color_text(session, manager, home, body, os.path.join(directory, f"{index}-color.step"))
                 if colored is not None:

@@ -627,16 +627,25 @@ def _extract_part(app, design, *, read_only=False, host=None):
             timeline = stored
     elif is_direct(design):
         from types import SimpleNamespace
-        timeline = []
+        timeline, lost = [], []
         for component in items(design.allComponents):
             if not items(component.bRepBodies):
                 continue
+            name = str(getattr(component, "name", "Component"))
+            ctx.left_out = []
             try:
-                timeline.append(features.extract_base(SimpleNamespace(
-                    bodies=component.bRepBodies, parentComponent=component),
-                    "stored", str(component.name), False, ctx))
-            except features.Unsupported as exc:
-                ctx.warn(f"{getattr(component, 'name', 'Component')}: its shape could not be exported: {exc}")
+                entry = features.extract_base(SimpleNamespace(
+                    bodies=component.bRepBodies, parentComponent=component), "stored", name, False, ctx)
+                if not ctx.left_out or entry.get("step_bodies"):
+                    timeline.append(entry)
+                for body, why in ctx.left_out:
+                    ctx.warn(f"{name}: {body} is left out, as its shape could not be exported: {why}")
+                    lost.append(f"{name}/{body}")
+            finally:
+                ctx.left_out = None
+        if lost and not timeline and not any(items(getattr(c, "meshBodies", None))
+                                             for c in items(design.allComponents)):
+            raise features.Unsupported(f"no body's shape could be exported: {', '.join(lost)}")
         ctx.warn(f"Info: {DIRECT}")
     else:
         timeline += ctx.starts.leftovers()

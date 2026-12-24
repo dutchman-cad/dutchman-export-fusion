@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.
 - Export designs with many stored solids in much less time. Each solid was copied into new components of the open design, which takes Fusion seconds in a big design. The copies are now made in one unsaved document, which the add-in closes without saving.
 - Measure the center of mass on a mesh of the body when Fusion states one that can't be right: outside the body's box, or at the origin where the body isn't. A right body was then reported as different, or came over as finished shape. A note names the body, also when the mesh couldn't confirm the center.
 - Keep the order of the picks in a fillet with a convex and a concave edge on a flat wall too low for both rounds. Fusion leaves the round picked first in its place, and SolidCraft always the convex one, so the shape could come out slightly different. Such a fillet is now exported as one step after the other. It's refused with the reason when one of the two edges meets another edge of the step in a corner, or when the first round uses up the whole wall.

@@ -39,6 +39,8 @@ class Session:
     def __init__(self, app):
         self.app = app
         self.notes = []
+        # Set when a document other than the user's couldn't be made active again.
+        self.strayed = False
         # Components where Fusion couldn't copy a body in the open design either to learn its color.
         self.uncopyable = set()
         self._document = None
@@ -116,6 +118,7 @@ class Session:
         design = self.open()
         if design is None:
             return None
+        before = self.app.activeDocument
         root = None
         try:
             root = design.rootComponent
@@ -135,6 +138,19 @@ class Session:
             design = root = None  # nothing of the document may be left when it is closed
             if not emptied:
                 self._give_up("it couldn't be emptied")
+            self._restore(before)
+
+    def _restore(self, back):
+        """Make `back` the active document again. Raises Lost when that is the user's and it can't be
+        done. Any other one, such as a linked design that is being read, sets `strayed`."""
+        if back is None or self.app.activeDocument == back or self._activate(back):
+            return
+        if back != self._users:
+            self.strayed = True
+            return
+        raise Lost("the export could not make your design the active document again after it used a "
+                   "scratch document. Switch back to your design in Fusion, close the unsaved document "
+                   "without saving, and export again")
 
     @staticmethod
     def _empty(root):
@@ -149,7 +165,7 @@ class Session:
     def close(self, final=False):
         """Close the scratch document without saving it, and make sure of the active document: the
         user's, or during the export the one that was active just before, as a linked design is while
-        its parts are read. Raises Lost when that can't be done."""
+        its parts are read."""
         document, self._document, self._design = self._document, None, None
         if document is not None:
             gc.collect()  # nothing of the document may be left (see _drop)
@@ -169,7 +185,4 @@ class Session:
             back = self._users
         else:
             return
-        if back is not None and self.app.activeDocument != back and not self._activate(back):
-            raise Lost("the export could not make your design the active document again after it used a "
-                       "scratch document. Switch back to your design in Fusion, close the unsaved document "
-                       "without saving, and export again")
+        self._restore(back)
