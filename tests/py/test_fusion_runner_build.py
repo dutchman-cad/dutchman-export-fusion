@@ -35,7 +35,8 @@ def fusion(monkeypatch):
         setattr(core, name, MagicMock())
     for name in ("FeatureOperations", "ExtentDirections", "PatternDistanceType", "DesignTypes", "DistanceExtentDefinition",
                  "PointContainment", "CalculationAccuracy", "SweepOrientationTypes",
-                 "ThreadLocations", "SurfaceContinuityTypes", "JointGeometry", "JointKeyPointTypes", "JointDirections"):
+                 "ThreadLocations", "SurfaceContinuityTypes", "JointGeometry", "JointKeyPointTypes", "JointDirections",
+                 "ThroughAllExtentDefinition", "ToEntityExtentDefinition", "ThinExtrudeWallLocation", "SurfaceExtendTypes"):
         setattr(api, name, MagicMock())
     api.FeatureHealthStates = Thing(ErrorFeatureHealthState=2)
     root = MagicMock()
@@ -691,7 +692,8 @@ def test_a_component_stands_twice_and_turns_on_a_joint(fusion, tmp_path):
                                                       "offset": 5, "limits": {"rotation": [0, 90]}})
     api, one = sys.modules["adsk.fusion"], first.component.bRepBodies[0]
     api.JointGeometry.createByCurve.assert_called_once_with((one.edges[0], second), api.JointKeyPointTypes.CenterKeyPoint)
-    api.JointGeometry.createByPlanarFace.assert_called_once_with((one.faces[0], first), None, api.JointKeyPointTypes.CenterKeyPoint)
+    api.JointGeometry.createByPlanarFace.assert_called_once_with(
+        (one.faces[0], first), None, api.JointKeyPointTypes.CenterKeyPoint)
     make, limits = top.joints.createInput.return_value, top.joints.add.return_value.jointMotion.rotationLimits
     make.setAsRevoluteJointMotion.assert_called_once_with(api.JointDirections.ZAxisJointDirection)
     assert (make.isFlipped, make.offset) == (True, ("cm", 0.5))
@@ -750,3 +752,50 @@ def test_a_limit_that_fusion_changes_is_refused(fusion, tmp_path):
 def test_what_an_assembly_refuses(fusion, tmp_path, step, why):
     with pytest.raises(build.Refused, match=why):
         assembled(fusion, tmp_path, step)
+
+
+def test_the_ends_of_an_extrude(fusion, tmp_path):
+    base = {"do": "extrude", "sketch": "s1"}
+    features = drawn(fusion, tmp_path, {**base, "to": {"face": [70, 10, 10]}, "flip": True, "operation": "cut",
+                                        "bodies": [[20, 10, 5]]},
+                     {**base, "through": True}, {**base, "distance": 4, "distance2": 6, "wall": {"thickness": 1, "side": "center"}})
+    api, (one, two) = sys.modules["adsk.fusion"], fusion.root.bRepBodies
+    make, ways = features.extrudeFeatures.createInput.return_value, api.ExtentDirections
+    api.ToEntityExtentDefinition.create.assert_called_once_with(two.faces[0], False)
+    assert make.participantBodies == [one]
+    assert [call.args[:2] for call in make.setOneSideExtent.call_args_list] == [
+        (api.ToEntityExtentDefinition.create.return_value, ways.NegativeExtentDirection),
+        (api.ThroughAllExtentDefinition.create.return_value, ways.PositiveExtentDirection)]
+    assert [call.args for call in api.DistanceExtentDefinition.create.call_args_list] == [(("cm", 0.4),), (("cm", 0.6),)]
+    make.setTwoSidesExtent.assert_called_once()
+    make.setThinExtrude.assert_called_once_with(api.ThinExtrudeWallLocation.Center, ("cm", 0.1))
+
+
+def test_extend_fill_and_remove(fusion, tmp_path):
+    space = Thing(cellBody=block("Space", 0, 40), isSelected=False)
+    fill = fusion.root.features.boundaryFillFeatures.createInput.return_value
+    fill.bRepCells.count, fill.bRepCells.item.return_value = 1, space
+    features = drawn(fusion, tmp_path, {"do": "extend", "edges": [[20, 0, 10]], "distance": 5, "way": "tangent"},
+                     {"do": "boundary-fill", "tools": ["xy", {"body": [20, 10, 5]}], "fill": [[20, 10, 5]]},
+                     {"do": "remove", "body": [70, 10, 5]})
+    one, two = fusion.root.bRepBodies
+    way = sys.modules["adsk.fusion"].SurfaceExtendTypes.TangentSurfaceExtendType
+    assert features.extendFeatures.createInput.call_args.args[1:] == (("cm", 0.5), way, False)
+    assert collected() == [one.edges[0], fusion.root.xYConstructionPlane, one]
+    assert space.isSelected is True
+    features.removeFeatures.add.assert_called_once_with(two)
+
+
+@pytest.mark.parametrize("change, why", [
+    ({}, "exactly one of distance, to, and"),
+    ({"distance": 5, "through": True}, "exactly one of distance, to, and"),
+    ({"through": False}, "through has to be true"),
+    ({"through": True, "symmetric": True}, "need a distance"),
+    ({"distance": -5, "distance2": 5}, "distance has to be more than 0"),
+    ({"distance": 5, "flip": True}, "a negative distance"),
+    ({"distance": 5, "bodies": [[20, 10, 5]]}, "leave bodies out"),
+    ({"distance": 5, "wall": {"thickness": 1, "side": "left"}}, "side has to be one of: one, two, center"),
+])
+def test_what_the_ends_of_an_extrude_refuse(fusion, tmp_path, change, why):
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, {"do": "extrude", "sketch": "s1", **change})

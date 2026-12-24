@@ -81,7 +81,7 @@ def words(value, what, most=60):
 def fields(value, what, needed, also=()):
     """An object that has all of `needed`, and beside them nothing but some of `also`."""
     if not isinstance(value, dict) or not set(needed) <= set(value) <= set(needed) | set(also):
-        raise Refused(f"{what} has to be an object with the fields: {', '.join(needed)}"
+        raise Refused(f"{what} has to be an object with the fields: {', '.join(needed) or 'none'}"
                       + (f"; it can also have: {', '.join(also)}" if also else ""))
     return value
 
@@ -422,7 +422,7 @@ class Builder:
         where, _ = self.matrix(step.get("turn"), point(step.get("at", [0, 0, 0]), "at"))
         made = self.design.rootComponent.occurrences.addNewComponent(where)
         self.keep(step, self.components, made.component, None)
-        if "id" in step:
+        if step.get("id") is not None:
             self.placed[step["id"]] = (made, made.component)
 
     def do_place(self, step):
@@ -572,21 +572,56 @@ class Builder:
 
     def do_extrude(self, step):
         profile, component, surface = self.shape(step)
-        distance = number(step.get("distance"), "distance")
-        if not distance:
-            raise Refused("distance has to be other than 0")
+        if len({"distance", "through", "to"} & set(step)) != 1:
+            raise Refused("an extrude needs exactly one of distance, to, and \"through\": true")
+        if "distance" not in step and {"distance2", "symmetric"} & set(step):
+            raise Refused("distance2 and symmetric need a distance")
         make = component.features.extrudeFeatures.createInput(profile, self.operation(step))
         if surface:
             self.put(make, "isSolid", False)
-        taper = self.angle(number(step.get("taper", 0), "taper", -89, 89))
-        ways = self.fusion.ExtentDirections
-        way = ways.PositiveExtentDirection if distance > 0 else ways.NegativeExtentDirection
-        if flag(step.get("symmetric", False), "symmetric"):
-            ok = make.setSymmetricExtent(self.real(abs(distance) / 10.0), True, taper)
-        else:
-            extent = self.fusion.DistanceExtentDefinition.create(self.real(abs(distance) / 10.0))
-            ok = make.setOneSideExtent(extent, way, taper)
+        if "bodies" in step:
+            if step.get("operation", "new") == "new":
+                raise Refused("a new body has no other bodies to work on; leave bodies out")
+            self.put(make, "participantBodies", self.bodies(component, step))
+        if "wall" in step:
+            self.thin(make, step["wall"])
+        ok = self.extent(component, make, step, self.angle(number(step.get("taper", 0), "taper", -89, 89)))
         self.made(ok, component.features.extrudeFeatures, make, step, component)
+
+    def extent(self, component, make, step, taper):
+        """How far an extrude goes. Gives whether Fusion took it."""
+        ways = self.fusion.ExtentDirections
+        if "distance" not in step:
+            if step.get("through", True) is not True:
+                raise Refused("through has to be true")
+            extent = (self.fusion.ThroughAllExtentDefinition.create() if "through" in step
+                      else self.fusion.ToEntityExtentDefinition.create(self.plane(component, step["to"], "to"), False))
+            back = flag(step.get("flip", False), "flip")
+            return make.setOneSideExtent(extent, ways.NegativeExtentDirection if back else ways.PositiveExtentDirection, taper)
+        distance = number(step["distance"], "distance")
+        if not distance:
+            raise Refused("distance has to be other than 0")
+        if "flip" in step:
+            raise Refused("flip is for to and through; a negative distance goes the other way")
+        symmetric = flag(step.get("symmetric", False), "symmetric")
+        if "distance2" in step:
+            if symmetric or distance < 0:
+                raise Refused("with distance2, distance has to be more than 0, and symmetric can't be set")
+            both = [self.fusion.DistanceExtentDefinition.create(self.real(value / 10.0))
+                    for value in (distance, size(step["distance2"], "distance2"))]
+            return make.setTwoSidesExtent(*both, taper, taper)
+        if symmetric:
+            return make.setSymmetricExtent(self.real(abs(distance) / 10.0), True, taper)
+        extent = self.fusion.DistanceExtentDefinition.create(self.real(abs(distance) / 10.0))
+        return make.setOneSideExtent(extent, ways.PositiveExtentDirection if distance > 0 else ways.NegativeExtentDirection, taper)
+
+    def thin(self, make, given):
+        """Only a wall along the outline."""
+        fields(given, "wall", ("thickness",), ("side",))
+        sides = {"one": "Side1", "two": "Side2", "center": "Center"}
+        where = getattr(self.fusion.ThinExtrudeWallLocation, choice(given.get("side", "one"), sides, "side"))
+        if make.setThinExtrude(where, self.real(size(given["thickness"], "thickness") / 10.0)) is False:
+            raise Refused("Fusion refused that wall")
 
     def do_revolve(self, step):
         profile, component, surface = self.shape(step)
@@ -954,22 +989,51 @@ class Builder:
         spots = [point(given, "a point on a piece") for given in entries(step.get("remove"), "remove")]
         tool, features = self.tool(component, step.get("tool")), component.features.trimFeatures
         make = features.createInput(tool)
+
+        def holds(piece, spot):
+            return any(self.on_surface(face, spot) for face in piece.faces)
+        self.choose(make, spots, holds, whole=False)
+        self.made(True, features, make, step, component)
+
+    def do_boundary_fill(self, step):
+        component = self.component(step)
+        spots = [point(given, "a point in a space") for given in entries(step.get("fill"), "fill")]
+        tools = [self.tool(component, given) for given in entries(step.get("tools"), "tools", 50)]
+        features, inside = component.features.boundaryFillFeatures, self.fusion.PointContainment.PointInsidePointContainment
+        make = features.createInput(self.collection(tools), self.operation(step))
+        self.choose(make, spots, lambda space, spot: space.pointContainment(spot) == inside, whole=True)
+        self.made(True, features, make, step, component)
+
+    def choose(self, make, spots, holds, whole):
+        """Select the cells that have the given points, and no others."""
         try:
             cells = [make.bRepCells.item(n) for n in range(make.bRepCells.count)]
-            taken = []
+            chosen = []
             for xyz in spots:
-                here = [cell for cell in cells if any(self.on_surface(face, self.at(xyz)) for face in cell.cellBody.faces)]
+                here = [cell for cell in cells if holds(cell.cellBody, self.at(xyz))]
                 if len(here) != 1:
-                    raise Refused(f"{len(here)} pieces are at {self.mm(xyz)}; give a point on exactly one")
-                taken.append(here[0])
-            for cell in cells:
-                cell.isSelected = cell in taken  # Fusion takes the selected ones away
-            if all(cell in taken for cell in cells):
+                    raise Refused(f"{len(here)} pieces are at {self.mm(xyz)}; give a point of exactly one")
+                chosen.append(here[0])
+            if not whole and all(cell in chosen for cell in cells):
                 raise Refused("this would take every piece away")
+            for cell in cells:
+                cell.isSelected = cell in chosen
         except BaseException:
-            make.cancel()  # Fusion holds the design until the trim is made or given up
+            make.cancel()  # Fusion holds the design until the step is made or given up
             raise
-        self.made(True, features, make, step, component)
+
+    def do_extend(self, step):
+        component = self.component(step)
+        names = {"natural": "NaturalSurfaceExtendType", "tangent": "TangentSurfaceExtendType",
+                 "perpendicular": "PerpendicularSurfaceExtendType"}
+        how = getattr(self.fusion.SurfaceExtendTypes, choice(step.get("way", "natural"), names, "way"))
+        edges, distance = self.edges(component, step), self.real(size(step.get("distance"), "distance") / 10.0)
+        features = component.features.extendFeatures
+        self.made(True, features, features.createInput(edges, distance, how, False), step, component)
+
+    def do_remove(self, step):
+        component = self.component(step)
+        self.made(True, component.features.removeFeatures, self.body(component, point(step.get("body"), "body")), step, component)
 
     def do_stitch(self, step):
         component = self.component(step)
@@ -1225,7 +1289,8 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "component": (Builder.do_component, {"at", "turn"}),
     "place": (Builder.do_place, {"component", "at", "turn"}),
     "sketch": (Builder.do_sketch, {"on", "draw"}),
-    "extrude": (Builder.do_extrude, {"sketch", "distance", "operation", "taper", "symmetric", "profile", "curves", "surface"}),
+    "extrude": (Builder.do_extrude, {"sketch", "distance", "operation", "taper", "symmetric", "profile", "curves", "surface",
+                                       "distance2", "through", "to", "flip", "bodies", "wall"}),
     "revolve": (Builder.do_revolve, {"sketch", "axis", "angle", "operation", "profile", "curves", "surface"}),
     "fillet": (Builder.do_fillet, {"edges", "radius"}),
     "chamfer": (Builder.do_chamfer, {"edges", "distance", "distance2"}),
@@ -1249,6 +1314,9 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "loft": (Builder.do_loft, {"sections", "rails", "center_line", "operation", "surface"}),
     "patch": (Builder.do_patch, {"curves", "meets", "operation"}),
     "trim": (Builder.do_trim, {"tool", "remove"}),
+    "extend": (Builder.do_extend, {"edges", "distance", "way"}),
+    "boundary-fill": (Builder.do_boundary_fill, {"tools", "fill", "operation"}),
+    "remove": (Builder.do_remove, {"body"}),
     "stitch": (Builder.do_stitch, {"bodies", "tolerance", "operation"}),
     "thicken": (Builder.do_thicken, {"faces", "bodies", "thickness", "symmetric", "operation"}),
     "offset-face": (Builder.do_offset_face, {"faces", "distance"}),

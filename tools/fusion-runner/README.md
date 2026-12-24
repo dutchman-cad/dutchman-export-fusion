@@ -99,7 +99,7 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `component` | `id`, `at` (default `[0, 0, 0]`), `turn`: `{"axis": "z", "angle": 90}`. Later steps with `"in": "<id>"` go into it, and use its own space. |
 | `place` | Another placement of a component: `id`, `component`: the id of a `component` step; `at`, `turn` |
 | `sketch` | `id`, `on`: a plane (see "Planes, axes, and tools") or `{"plane": "xy", "offset": 5}`; `draw`: a list of what is in the next table |
-| `extrude` | `sketch`, `distance` (negative: the other way), `operation`: `new` (default), `join`, `cut`, `intersect`; `taper`; `symmetric`; `profile`: a number, `"all"`, a point inside it, or `"text"` for the texts of the sketch (default 0) |
+| `extrude` | `sketch`; one of `distance` (negative: the other way), `"through": true`, and `to` (a plane or flat face); `flip` for the last two; with `distance` also `symmetric` or `distance2` (the other side); `operation`: `new` (default), `join`, `cut`, `intersect`; `bodies`: a point of each body it works on; `taper`; `wall`: `{"thickness": 2, "side": "one"}` for a thin wall along the outline, on side `one` (default), `two`, or `center`; `profile`: a number, `"all"`, a point inside it, or `"text"` for the texts of the sketch (default 0) |
 | `revolve` | `sketch`, `axis`; `angle` (default 360), `operation`, `profile` |
 | `fillet` | `edges`: a point on each, not at a corner; `radius` |
 | `chamfer` | `edges`, `distance`, `distance2` (optional) |
@@ -122,6 +122,9 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `loft` | `sections`: 2 or more, each `{"sketch": "s1", "profile": 0}`, `{"face": [x, y, z]}`, or `{"point": [x, y, z]}` (first or last only); `rails`: a list of paths, or `center_line`: one path; `operation` |
 | `patch` | `curves`: the closed boundary, as a path; `meets`: `connected`, `tangent`, or `curvature` (how it meets the faces beside its edges); `operation` |
 | `trim` | `tool`, `remove`: a point on each piece of the surface to take away |
+| `extend` | `edges` of a surface, `distance`, `way`: `natural` (default), `tangent`, or `perpendicular` |
+| `boundary-fill` | `tools`: planes and bodies; `fill`: a point in each space between them to fill; `operation` |
+| `remove` | `body`: a point of it |
 | `stitch` | `bodies`: surface bodies; `tolerance` (default 0.1), `operation` |
 | `thicken` | `faces`, or `bodies` for whole surface bodies; `thickness` (negative: the other way), `symmetric`, `operation` |
 | `offset-face` | `faces`, `distance` (positive: outward) |
@@ -165,6 +168,10 @@ One example of each:
 {"do": "extrude", "curves": [{"sketch": "s2", "at": [10, 0, 0]}], "surface": true, "distance": 20}
 {"do": "patch", "curves": [{"sketch": "s1", "at": [20, 0, 0]}, {"sketch": "s1", "at": [40, 10, 0]}, {"sketch": "s1", "at": [20, 20, 0]}, {"sketch": "s1", "at": [0, 10, 0]}]}
 {"do": "trim", "tool": "yz", "remove": [[-5, 10, 0]]}
+{"do": "extrude", "sketch": "s1", "to": {"face": [20, 10, 30]}, "operation": "cut", "bodies": [[20, 10, 5]]}
+{"do": "extend", "edges": [[20, 0, 0]], "distance": 5}
+{"do": "boundary-fill", "tools": ["p1", {"body": [20, 10, 5]}], "fill": [[20, 10, 8]]}
+{"do": "remove", "body": [20, 10, 5]}
 {"do": "stitch", "bodies": [[20, 10, 0], [20, 0, 5]]}
 {"do": "thicken", "bodies": [[20, 10, 0]], "thickness": 2, "symmetric": true}
 {"do": "offset-face", "faces": [[20, 10, 10]], "distance": 3}
