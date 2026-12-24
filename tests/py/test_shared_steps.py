@@ -285,3 +285,12 @@ def test_the_marker_goes_back_when_the_pass_is_stopped():
     with pytest.raises(KeyboardInterrupt):
         shared_steps.share_steps(NS(rootComponent=parts[0], allComponents=parts), timeline, [entry], {}, {}, roll, None)
     assert timeline.markerPosition == 1
+
+
+@pytest.mark.xfail(strict=True, raises=RuntimeError,
+                   reason="share_steps lists the components with bodies without _read's protection, so one component "
+                          "that Fusion can't read at the end of the timeline stops the whole export")
+def test_a_component_that_cannot_be_read_at_the_end_does_not_stop_the_others():
+    plate = [[], [], [body('P')], [body('P', .5)]]
+    found, _owned, _notes = shared(['arm', 'plate', 'arm'], arm=ARM, plate=plate, lid=[[], [], [body('L')], None])
+    assert found['Step3'].blind == {'Lid'}

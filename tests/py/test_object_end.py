@@ -257,3 +257,47 @@ def test_a_sketch_moved_from_another_component_is_refused():
     profile = features._MovedProfile.__new__(features._MovedProfile)
     with pytest.raises(features.Unsupported, match="another component"):
         object_end.before([profile], None, None, 0.0)
+
+
+def _face_profile(x=0.0, area=12.0):
+    return obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1)), area=area,
+               centroid=pt(x, 0, 0))
+
+
+def test_several_profiles_have_the_middle_of_their_common_area():
+    proof = object_end.before([_face_profile(0, 2.0), _face_profile(4, 6.0)], None, None, 1.5)
+    assert (proof["area"], proof["middle"], proof["start_offset_mm"]) == (8.0, [3, 0, 0], 1.5)
+
+
+@pytest.mark.parametrize("profiles", [[_face_profile(area=0.0)], [NS()], []])
+def test_a_profile_that_cannot_be_measured_is_refused(profiles):
+    with pytest.raises(features.Unsupported, match="its profile can't be measured"):
+        object_end.before(profiles, None, None, 0.0)
+
+
+@pytest.mark.parametrize("known", [0.0, -5.0])
+def test_a_second_side_that_does_not_go_the_other_way_is_refused(known):
+    with pytest.raises(features.Unsupported, match="its other side doesn't go the opposite way"):
+        object_end.before([_face_profile()], 0, known, 0.0)
+
+
+@pytest.mark.parametrize("body,why", [
+    (NS(parentComponent=None), "a body of another component"),
+    (NS(), "the end faces of the extrude can't be read"),
+])
+def test_an_end_face_whose_component_is_unknown_is_refused(body, why):
+    face = _end(2)
+    face.body = body
+    proof = object_end.before([_face_profile()], None, None, 0.0)
+    entry = {}
+    with pytest.raises(features.Unsupported, match=why):
+        object_end.fill(NS(endFaces=[face], parentComponent=_component(HOME)), entry, proof)
+    assert entry == {}
+
+
+@pytest.mark.parametrize("face,height", [
+    (_end(2), 20), (_end(2, normal=(0, 0, -1)), 20), (_end(-1), -10),
+    (_end(2, normal=(0, 0.6, 0.8)), None), (_end(2, kind="Cylinder"), None),
+])
+def test_the_height_of_an_end_is_measured_only_on_a_face_parallel_to_the_sketch(face, height):
+    assert object_end._flat_height(face, [0, 0, 0], [0, 0, 1]) == height
