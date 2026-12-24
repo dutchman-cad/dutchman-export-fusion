@@ -259,6 +259,18 @@ def test_a_patch_of_a_sketch_loop():
     validate(model)
 
 
+def test_a_patch_whose_boundary_fusion_lists_as_a_profile():
+    sketch, lines = line_sketch((0, 0), (4, 0), (4, 3), (0, 3), (0, 0))
+    made = sheet("Patch", *SQUARE)
+    part = Part([], [], [made])
+    feature = step("PatchFeature", part, 1, [made], boundaryCurve=[fakes.profile_for(sketch)],
+                   interiorRailsAndPoints=None)
+    feature.operation = 3
+    entry = run(part, sketch, feature)["timeline"][-1]
+    assert entry["kind"] == "surface_patch", entry.get("reason")
+    assert entry["curves"] == ["l1", "l2", "l3", "l4"]
+
+
 @pytest.mark.parametrize("change, reason", [
     ({"made": sheet("Patch", *SQUARE, area=11.0)}, "area of its boundary"),
     ({"made": sheet("Patch", *((x, y, 1) for x, y, _ in SQUARE))}, "plane of its boundary"),

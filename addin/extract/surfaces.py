@@ -159,6 +159,11 @@ def profile_sketches(profile):
             yield raw, parent
 
 
+def _profile_curves(profile):
+    """The sketch curves around a profile, in every loop of it."""
+    return [native(part.sketchEntity) for loop in items(profile.profileLoops) for part in items(loop.profileCurves)]
+
+
 def open_profile(feature, ctx):
     """(sketch id, curve ids, the curves, a stand-in with the frame of a profile)."""
     if getattr(feature, "isSolid", None) is not False:
@@ -169,8 +174,7 @@ def open_profile(feature, ctx):
         if kind == "PathEntity":
             curves.append(native(piece.entity))
         elif kind == "Profile":
-            curves += [native(part.sketchEntity) for loop in items(piece.profileLoops)
-                       for part in items(loop.profileCurves)]
+            curves += _profile_curves(piece)
         else:
             raise Unsupported(f"a surface from a {kind or 'face'}: only sketch curves are supported")
     sketch, ids = _sketch_curves(curves, ctx, "the profile")
@@ -287,8 +291,13 @@ def extract_patch(feature, tid, name, suppressed, ctx):
         _refuse(kind, name, "a suppressed patch has no result to check")
     bent = ("it also passes through interior curves or points"
             if items(getattr(feature, "interiorRailsAndPoints", None)) else None)
-    curves = [native(piece.entity) if type_name(piece) == "PathEntity" else piece
-              for piece in items(_required(feature, "boundaryCurve"))]
+    curves = []
+    for piece in items(_required(feature, "boundaryCurve")):
+        kind_of = type_name(piece)
+        if kind_of == "Profile":  # what Fusion lists for a boundary picked as one closed sketch curve
+            curves += _profile_curves(piece)
+        else:
+            curves.append(native(piece.entity) if kind_of == "PathEntity" else piece)
     if not curves:
         _refuse(kind, name, "its boundary is empty")
     edges = [curve for curve in curves if type_name(curve) == "BRepEdge"]

@@ -1031,11 +1031,7 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         }
         out.push(cmd("sketch.arc.center_point", Value::Object(p)));
     }
-    for spline in arr_of(item, "splines") {
-        let mut p = spline.as_object().ok_or("invalid spline")?.clone();
-        p.remove("construction");
-        out.push(cmd("sketch.spline.control_knots", Value::Object(p)));
-    }
+    // Before the splines: SolidCraft names their inner points itself, p1 and on, past the names in use.
     for pt in arr_of(item, "points") {
         out.push(cmd(
             "sketch.point",
@@ -1044,6 +1040,11 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
                 "id": need_str(pt, "id", &what)?,
             }),
         ));
+    }
+    for spline in arr_of(item, "splines") {
+        let mut p = spline.as_object().ok_or("invalid spline")?.clone();
+        p.remove("construction");
+        out.push(cmd("sketch.spline.control_knots", Value::Object(p)));
     }
     out.push(cmd("sketch.finish", json!({})));
     Ok(())
@@ -6916,6 +6917,21 @@ mod wire_tests {
         .unwrap();
         assert_eq!(out[1]["command"], "sketch.spline.control_knots");
         assert_eq!(out[1]["params"]["weights"], json!([1, 0.5, 1]));
+    }
+
+    // SolidCraft names a spline's inner points p1, p2 and so on, so a free point p2 has to be there first.
+    #[test]
+    fn free_points_come_before_splines() {
+        let mut out = Vec::new();
+        emit_sketch(
+            &json!({"name":"Ellipse", "plane":{"standard":"XY"},
+            "points":[{"id":"p2","position":[0,0]}],
+            "splines":[{"id":"s1","degree":2,"points":[[0,0],[1,1],[2,0]],"knots":[0,0,0,1,1,1]}]}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out[1]["command"], "sketch.point");
+        assert_eq!(out[2]["command"], "sketch.spline.control_knots");
     }
 }
 
