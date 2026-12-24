@@ -171,3 +171,44 @@ def test_only_sizes_are_stated_and_not_coordinates():
     formulas.state(rows)
     assert [row.get("formulas") for row in rows] == [
         {"parameters.spacing1": "L"}, {"parameters.factors.1": "L"}, None]
+
+
+def raised_box(offset, text, base="xYConstructionPlane", **extrude):
+    """The sketch row and the notes of a box drawn on a plane that is offset from another one."""
+    design, sketch = box_design()
+    origins = {name: fakes.obj("ConstructionPlane", token=name)
+               for name in ("xYConstructionPlane", "xZConstructionPlane", "yZConstructionPlane")}
+    sketch.transform = fakes.transform((0, 0, offset), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+    sketch.parentComponent = NS(**origins)
+    sketch.referencePlane = fakes.obj("ConstructionPlane", token="raised", definition=fakes.obj(
+        "ConstructionPlaneOffsetDefinition", offset=sized(abs(offset), text),
+        planarEntity=origins.get(base) or fakes.obj("BRepFace", token=base)))
+    for name, value in extrude.items():
+        setattr(design.timeline.item(1).entity, name, value)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model["timeline"][0]
+
+
+def test_a_sketch_follows_the_offset_of_its_plane():
+    row = raised_box(2.0, "L / 2")
+    assert row["plane"]["offset_mm"] == 20.0
+    assert row["formulas"] == {"plane.offset_mm": "L / 2"}
+    # A plane that faces the other way than SolidCraft's.
+    assert raised_box(-2.0, "L / 2")["formulas"] == {"plane.offset_mm": "-(L / 2)"}
+    assert "formulas" not in raised_box(2.0, "20 mm")
+
+
+def test_a_sketch_offset_from_a_face_does_not_follow():
+    assert raised_box(2.0, "L / 2", base="face")["formulas"] == {"plane.offset_mm": ""}
+
+
+def test_a_sketch_stays_where_a_step_measures_from_it():
+    sketch = {"id": "s1", "kind": "sketch", "plane": {"offset_mm": formulas.read(sized(4.0, "L"), 4.0)},
+              "dimensions": [{"value": formulas.read(sized(4.0, "L"), 4.0)}]}
+    assert formulas.state([dict(sketch)])[0]["formulas"] == {"plane.offset_mm": "L"}
+    assert formulas.state([dict(sketch)], {"s1"})[0]["formulas"] == {"plane.offset_mm": ""}
+    base = fakes.obj("ConstructionPlane", token="low", geometry=fakes.obj(
+        "Plane", origin=fakes.pt(0, 0, 1.0), normal=fakes.pt(0, 0, 1)))
+    row = raised_box(2.0, "L / 2", startExtent=fakes.obj("FromEntityStartDefinition", entity=base))
+    assert row["formulas"] == {"plane.offset_mm": ""}

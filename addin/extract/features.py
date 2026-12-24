@@ -1599,6 +1599,10 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if gone or formulas.is_unstated(*extent.values()):
         # The end stays where it was measured, so a start that moves alone would move the end too.
         start_offset = formulas.unstated(start_offset)
+    used = (feature.extentOne, feature.extentTwo) if two and not both_through else (defn,)
+    if type_name(start) == "FromEntityStartDefinition" or any(
+            type_name(e) not in ("DistanceExtentDefinition", "SymmetricExtentDefinition") for e in used):
+        ctx.still_sketches.add(sketch_id)  # so would a sketch that moves
 
     # Modern Fusion exposes independent angles. Do not hide failed evaluated
     # parameters as zero draft: that changes both volume and side faces.
@@ -1866,10 +1870,12 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
         end = [start[0]+dot(direction, x), start[1]+dot(direction, y)]
         axis_id = "axis_" + tid
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
+        ctx.still_sketches.add(sketch_id)  # the axis isn't the sketch's own, and stays where it is
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
+        ctx.still_sketches.add(sketch_id)  # the angle is measured from where the sketch is now
         relative = _revolve_target_move(definition, feature, ctx, bool(moved))
         angle = _revolve_plane_angle(definition, ctx.sketch_entries[sketch_id], refs, axis_model, relative)
         extent = ({"angle_deg": angle} if angle is not None else
@@ -2513,7 +2519,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             distances = [units.cm_to_mm(param_value(d)) for d in items(_required(corner, "distances"))]
             if not distances or max(distances) - min(distances) > 1e-9:
                 raise Unsupported("setback fillet: unequal per-edge distances; each corner needs one setback distance for all its edges")
-            options["setbacks"].append(dict(vertex=units.point3_mm(_required(corner, "vertex").geometry), distance=formulas.only(distances)))
+            options["setbacks"].append(dict(vertex=units.point3_mm(_required(corner, "vertex").geometry),
+                                            distance=formulas.only(distances)))
         if not corners:
             raise Unsupported("setback fillet: no evaluated setback vertices")
     if options and len(items(feature.edgeSets)) != 1:

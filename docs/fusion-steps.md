@@ -157,7 +157,7 @@ one, it stays visible, and a note names it.
 - **Constraints and dimensions:** they don't come over. The curves arrive where Fusion has them,
   and nothing holds them.
 - **Parameters:** they come over with their formulas, and the sizes of steps follow them. See
-  [Formulas](#formulas). The curves of a sketch don't: they stay where Fusion has them.
+  [Formulas](#formulas). The curves of a sketch don't: they keep the shape they have in Fusion.
 - **Splines, ellipses, and conics:** they come over as exact splines. One that SolidCraft can't
   hold, such as a closed (periodic) spline, is left out of the sketch, and a step that uses it stays
   finished shape.
@@ -175,6 +175,9 @@ parameter in SolidCraft changes the step.
 - **Which sizes:** the distances, start, taper, and wall of an extrude; the angles of a revolve;
   the sizes of a fillet, chamfer, hole, shell, thicken, face offset, draft, scale, coil, emboss, rib,
   web, or edge flange; the twist of a sweep; the number, spacing, and angle of a pattern.
+- **Sketch planes:** a sketch on a plane that is offset from an origin plane by a formula moves with it.
+  It stays where it is when a step measures from it to the model, as an extrude up to an object does,
+  or revolves it about an axis outside the sketch.
 - **Dimensions of other steps:** SolidCraft has no `d7`, so its own formula is written in its place.
 - **When a size stays a number:** the export calculates each formula with SolidCraft's rules and
   compares it with Fusion's size. It keeps the number when they differ, when a number has no unit
@@ -183,8 +186,9 @@ parameter in SolidCraft changes the step.
   how many sizes that are.
 - **Extrudes:** the start and the distance follow together or not at all.
 - **Symmetric patterns:** the spacing follows, but the number of copies doesn't.
-- **What doesn't move along:** sketches, and the points by which later steps pick an edge or face. After a
-  large change, check the steps that pick something on the changed face.
+- **What doesn't move along:** the curves of sketches, the places of holes, and the points by which
+  later steps pick an edge or face. After a large change, check the steps that pick something on the
+  changed face.
 
 ## After a pasted body
 

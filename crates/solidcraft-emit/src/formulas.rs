@@ -440,6 +440,7 @@ fn places(item: &Value, path: &str) -> Option<(Measure, String, Vec<String>)> {
     let kind = str_of(item, "kind")?;
     let key = path.strip_prefix("parameters.").unwrap_or(path);
     let (measure, command, name) = match (kind, key) {
+        ("sketch", "plane.offset_mm") => (Length, "sketch.create", "offset"),
         ("extrude" | "surface_extrude", _) => {
             let (measure, name) = match key {
                 "extent.distance_mm" => (Length, "distance"),
@@ -894,6 +895,12 @@ mod tests {
     #[test]
     fn each_kind_of_step_takes_its_formulas() {
         let cases = [
+            (
+                json!({"kind": "sketch", "formulas": {"plane.offset_mm": "-(wall)"}}),
+                "sketch.create",
+                json!({"plane": "XZ", "offset": -5.0}),
+                json!({"plane": "XZ", "offset": "-(wall)"}),
+            ),
             (
                 json!({"kind": "extrude", "formulas": {"extent.distance_mm": "wall", "extent.distance2_mm": "d7",
                     "taper_deg": "lean / 6", "thin.thickness_mm": "wall / 5"}}),

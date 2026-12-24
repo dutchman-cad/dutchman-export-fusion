@@ -217,13 +217,19 @@ def _collect(value, path, found):
         found[".".join(path)] = value.formula
 
 
-def state(timeline):
-    """Write the formulas of each step's sizes into its row, and return the rows."""
+def state(timeline, still=()):
+    """Write the formulas of each step's sizes into its row, and return the rows. `still` has the ids of
+    the sketches that a step needs where they are now."""
     for entry in timeline:
-        if entry.get("suppressed") or entry.get("kind") in ("sketch", "unsupported"):
+        if entry.get("suppressed") or entry.get("kind") == "unsupported":
             continue
         found = {}
-        _collect({key: value for key, value in entry.items() if key != "formulas"}, [], found)
+        # Of a sketch only its plane follows. Its curves are written where they are.
+        sketch = entry.get("kind") == "sketch"
+        _collect({key: value for key, value in entry.items()
+                  if (key == "plane" if sketch else key != "formulas")}, [], found)
+        if sketch and entry.get("id") in still:
+            found = dict.fromkeys(found, "")
         if found:
             entry["formulas"] = found
     return timeline

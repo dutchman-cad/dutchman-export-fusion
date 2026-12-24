@@ -764,7 +764,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         "source": {"app": "fusion", "app_version": str(app.version), "document": document},
         "units": "mm",
         "parameters": parameters,
-        "timeline": formulas.state(timeline),
+        "timeline": formulas.state(timeline, ctx.still_sketches),
         "bodies": bodies,
         "surface_bodies": extract_surface_bodies(design, ctx),
         "warnings": ctx.warnings,

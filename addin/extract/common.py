@@ -183,6 +183,8 @@ class Context:
         self.copied_sources = {}
         # the ids whose place the step being read has checked itself
         self.checked_sketches = set()
+        # the ids whose place can't follow a formula, because a step measured from there to the model
+        self.still_sketches = set()
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}
