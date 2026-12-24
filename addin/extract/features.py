@@ -5884,10 +5884,13 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         tangent, unread = [], True
     if read_only and (tangent or unread):
         raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
-    if tangent or unread:
-        # Fusion lists only the picked faces but can move their tangent neighbors with them. The
-        # timeline reader takes this out again and compares the body after the step.
+    slanted = [] if read_only or suppressed or not distance else _slanted_beside(faces)
+    unread = unread or slanted is None
+    if tangent or unread or slanted:
+        # Fusion lists only the picked faces but can move their tangent neighbors and chamfers with
+        # them. The timeline reader takes this out again and compares the body after the step.
         entry["_tangent"] = _tangent_state(faces, tangent, unread, distance, ctx)
+        entry["_tangent"]["slanted"] = slanted or []
     return entry
 
 
@@ -5953,6 +5956,27 @@ def _tangent_faces(picked):
     return seen[len(picked):]
 
 
+def _slanted_beside(picked):
+    """(body name, a point) of each flat or conical face that meets a picked flat face at a slant, as
+    a chamfer does. None when that can't be read."""
+    found = []
+    try:
+        for face in picked:
+            if type_name(getattr(face, "geometry", None)) != "Plane":
+                continue
+            for edge in items(getattr(face, "edges", None)):
+                for other in items(edge.faces):
+                    if (type_name(getattr(other, "geometry", None)) not in ("Plane", "Cone")
+                            or any(_same_entity(other, known) for known in picked)):
+                        continue
+                    here, there = (_offset_normal(f, f.pointOnFace) for f in (face, other))
+                    if 1e-6 < abs(geometry.dot(here, there)) < 1 - 1e-6:
+                        found.append((str(other.body.name), _xyz(inner_point(other))))
+    except (AttributeError, RuntimeError, Unsupported):
+        return None
+    return found
+
+
 def settle_offset_faces(feature, entry, state, read_only):
     """Add the tangent neighbors that the step moved to its faces. `feature` is read with the
     marker just after it. Points of the faces tell which moved; where they don't, the faces of the
@@ -5961,6 +5985,10 @@ def settle_offset_faces(feature, entry, state, read_only):
     if read_only:
         raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
     component = state["component"] or getattr(feature, "parentComponent", None)
+    bodies = {str(body.name): body for body in items(getattr(component, "bRepBodies", None))}
+    if any(not on_body(bodies.get(name), point) for name, point in state.get("slanted", ())):
+        _settle_chamfers(entry, state, bodies)
+        return
     if state["rows"] is not None:
         try:
             _settle_by_points(component, entry, state)
@@ -5975,6 +6003,34 @@ def settle_offset_faces(feature, entry, state, read_only):
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
         raise Unsupported(f"{_NO_TANGENT}: {why}") from None
     # The picked ones come first, and their points are known to be well inside them.
+    entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
+    if "_owners" in entry:
+        entry["_owners"] = [name for name, _ in found]
+
+
+def _settle_chamfers(entry, state, bodies):
+    """A face beside the picked ones that may be a chamfer isn't where it was, or was cut away there.
+    The faces before and after the step tell which."""
+    from . import face_moves
+    try:
+        if state["before"] is None:
+            raise Unsupported(state["blind"])
+        after = face_moves.shapes_of(bodies[name] for name in state["before"])
+        try:
+            found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        except Unsupported as why:
+            if len(state["keys"]) != 1:
+                raise
+            point = [v / units.CM_TO_MM for v in entry["faces"][0]]
+            try:
+                rows = face_moves.with_chamfers(state["before"], after, state["distance"], state["keys"][0], point)
+            except Unsupported as other:
+                raise Unsupported(f"{why}; {other}") from None
+            named = "body" in entry
+            face_moves.fill_steps(entry, rows, named)
+            return
+    except (Unsupported, AttributeError, KeyError, RuntimeError, ValueError) as why:
+        raise Unsupported(f"it can't be told whether it moved the chamfers beside the selected faces: {why}") from None
     entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
     if "_owners" in entry:
         entry["_owners"] = [name for name, _ in found]

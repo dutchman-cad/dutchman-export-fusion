@@ -11,6 +11,8 @@ the same way, and faces that need different distances take one offset each. The 
 offsets has to exist, so faces that need different distances must be apart: lowering the top of a
 post by 4 mm before its 0.3 mm chamfer would remove the chamfer.
 
+A flat face can still go with the chamfers beside it (with_chamfers), when it is wide enough.
+
 An Offset Face states its faces and distance itself, so there a selected face may also be gone, when
 it merged with a face on the surface that it reached.
 """
@@ -752,6 +754,74 @@ def offset_faces(before, after, distance, picked, made=None):
             raise Unsupported(f"a face that moved isn't among the faces Fusion lists for the step: {_seen(changed)}")
     others = [where for where in faces if where not in chosen]
     return [(where[0], _mm(faces[where].a.point)) for where in chosen + others]
+
+
+def _outside(surface, point):
+    """How far a point is outside a flat face's plane or a cone, in cm; negative on the solid's side."""
+    if surface.kind == "Plane":
+        return geometry.dot(surface.normal, point) - surface.level
+
+    def value(at, way):
+        out = _sub(at, surface.apex)
+        return (way * math.sqrt(max(0.0, 1 - surface.slope ** 2)) * _length(_across(out, surface.axis))
+                + surface.slope * geometry.dot(out, surface.axis))
+    # Its outside looks away from the axis or toward it: one of the two is zero on the face.
+    way = min((1, -1), key=lambda w: abs(value(surface.point, w)))
+    return value(point, way)
+
+
+def with_chamfers(before, after, distance, picked, point):
+    """The rows (fields, body name) of an offset by `distance` cm of one flat face that took the
+    chamfers beside it along. `picked` is its (body name, face key), and `point` a point well inside it.
+
+    A chamfer goes by less than the face, so each distance is an offset of its own. SolidCraft takes
+    no chamfer along. The solid between the offsets has to exist: a face that goes out goes first,
+    and one that goes in goes last, after the chamfers have cut deeper into it."""
+    changed, matched = _changes(before, after)
+    name, key = picked
+    index = before[name].keys.get(key) if name in before else None
+    top = next((c for c in changed if c.body == name and c.index == index), None)
+    if top is None or top.a.kind != "Plane" or top.motion[0] != "offset" or abs(top.motion[1] - distance) > 1e-5:
+        raise Unsupported(f"the face it selects isn't a flat one that moved by its distance: {_seen(changed)}")
+    chamfers = [c for c in changed if c is not top]
+    way = [distance * n for n in top.a.normal]
+    for c in chamfers:
+        move = _translation([top, c]) if c.motion[0] == "offset" and c.a.kind in ("Plane", "Cone") else None
+        if c.body != name or c.index not in top.a.beside or move is None or not _near(move, way, 1e-5):
+            raise Unsupported(f"a {c.a.kind} face isn't a chamfer that moved with the face beside it: {_seen(changed)}")
+    if not chamfers:
+        raise Unsupported("no chamfer moved")
+    # The face while the chamfers cut deepest into it: it has to be there, and what else ends on it
+    # has to be clear of them.
+    was = before[name]
+    if distance > 0:
+        cuts, there = [c.a for c in chamfers], _add(point, top.a.normal, distance)
+    else:
+        cuts, there = [c.b for c in chamfers], list(point)
+    if any(_outside(c.a, point) > -_LENGTH or _outside(cut, there) > -_LENGTH for c, cut in zip(chamfers, cuts)):
+        raise Unsupported("the chamfers beside it would use up the face it selects before it moves")
+    for n in top.a.beside - {c.index for c in chamfers}:
+        face = was.faces[n]
+        if face.kind == "Plane" and abs(geometry.dot(face.normal, top.a.normal)) <= 1e-6 and _outside(face, point) < 0:
+            continue
+        corners = [[x, y, z] for x in (face.box[0][0], face.box[1][0]) for y in (face.box[0][1], face.box[1][1])
+                   for z in (face.box[0][2], face.box[1][2])]
+        level = geometry.dot(top.a.normal, there)
+        if face.kind != "Cylinder" or face.sense > 0 or not _parallel(face.axis, top.a.normal) or any(
+                _outside(cut, _add(at, top.a.normal, level - geometry.dot(top.a.normal, at))) > -_LENGTH
+                for cut in cuts for at in corners):
+            raise Unsupported(f"a {face.kind} face beside the face it selects is too near to a chamfer that moved")
+    _prove(before, after, changed, matched)
+    groups = []
+    for c in chamfers:
+        same = next((g for g in groups if abs(g[0].motion[1] - c.motion[1]) <= _LENGTH), None)
+        if same:
+            same.append(c)
+        else:
+            groups.append([c])
+    rows = [(_offset_row(group[0].motion[1], group), name) for group in groups]
+    own = ({"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance), "faces": [_mm(point)]}, name)
+    return [own, *rows] if distance > 0 else [*rows, own]
 
 
 def inner_points(entry, bodies):

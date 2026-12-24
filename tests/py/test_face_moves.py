@@ -605,20 +605,93 @@ def test_a_round_beside_a_slanted_neighbor_that_is_not_where_it_belongs_is_refus
     entry = pressed(slanted(), after)
 
 
-def chamfered(chamfer=.2):
+def chamfered(chamfer=.2, top=1.0):
     """The 4 x 3 x 1 block with the edge between its top and the face x = 4 chamfered."""
-    made = block()
+    made = block(z1=top)
     slant = math.sqrt(.5)
-    made.faces[1] = plane(1, 2, 1, 1, (0, 0, 0), (4 - chamfer, 3, 0), (4 - chamfer) * 3)
-    made.faces[5] = plane(5, 0, 4, 1, (0, 0, 0), (4, 3, 1 - chamfer), 3 * (1 - chamfer))
-    middle = (4 - chamfer / 2, 1.5, 1 - chamfer / 2)
+    made.faces[1] = plane(1, 2, top, 1, (0, 0, 0), (4 - chamfer, 3, 0), (4 - chamfer) * 3)
+    made.faces[5] = plane(5, 0, 4, 1, (0, 0, 0), (4, 3, top - chamfer), 3 * (top - chamfer))
+    middle = (4 - chamfer / 2, 1.5, top - chamfer / 2)
     made.faces.append(face(6, 'Plane', middle, (slant, 0, slant), 3 * chamfer / slant,
-                           (4 - chamfer, 0, 1 - chamfer), (4, 3, 1), dict(origin=middle, normal=(slant, 0, slant))))
+                           (4 - chamfer, 0, top - chamfer), (4, 3, top), dict(origin=middle, normal=(slant, 0, slant))))
     for each in made.faces:
         each.edges = []
     pairs = [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 6), (6, 5), (6, 2), (6, 3),
              (2, 4), (2, 5), (3, 4), (3, 5)]
-    return body(made.faces, pairs, 12 - 1.5 * chamfer * chamfer)
+    return body(made.faces, pairs, 12 * top - 1.5 * chamfer * chamfer)
+
+
+def with_edges(made):
+    """Each edge gets a point, and the body knows the points that its faces give."""
+    for each in made.faces:
+        each.body = made
+        for edge in each.edges:
+            edge.pointOnEdge = pt(0, 0, 0)  # the faces here are flat, so any point does
+    made.pointContainment = lambda at: int(any(
+        math.dist([getattr(at, k) for k in 'xyz'], [getattr(each.pointOnFace, k) for k in 'xyz']) < 1e-6
+        for each in made.faces))
+    return made
+
+
+def taken_along(before, after, distance, picked=1):
+    step = obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[with_edges(before).faces[picked]])
+    return stepped(step, before, with_edges(after))['timeline'][2:]
+
+
+def test_a_chamfer_that_fusion_moves_with_a_lowered_face_goes_first(fusion):
+    # Measured in Fusion: 7 faces before and after, and the volume goes from 11940 to 5940 mm3.
+    before, after = chamfered(), chamfered(top=.5)
+    assert (before.volume, after.volume) == (pytest.approx(11.94), pytest.approx(5.94))
+    rows = taken_along(before, after, -.5)
+    assert [(row['kind'], row['distance_mm'], row['faces']) for row in rows] == [
+        ('offset_faces', pytest.approx(-5 * math.sqrt(.5)), [[39, 15, 9]]), ('offset_faces', -5, [[19, 15, 10]])]
+    assert [(row['id'], row['name']) for row in rows] == [('t3', 'Step1'), ('t3_2', 'Step1_2')]
+
+
+def test_a_chamfer_that_fusion_moves_with_a_raised_face_goes_last(fusion):
+    rows = taken_along(chamfered(), chamfered(top=1.5), .5)
+    assert [(row['distance_mm'], row['faces']) for row in rows] == [
+        (5, [[19, 15, 10]]), (pytest.approx(5 * math.sqrt(.5)), [[39, 15, 9]])]
+
+
+def test_a_chamfer_that_stays_is_no_step_of_its_own(fusion):
+    # As when only the far end of the block is pushed.
+    before, after = chamfered(), chamfered()
+    after.faces[4] = plane(4, 0, -.5, -1, (0, 0, 0), (4, 3, 1), 3)
+    row, = taken_along(before, after, .5, picked=4)
+    assert (row['distance_mm'], row['faces']) == (5, [[0, 15, 5]])
+
+
+@pytest.mark.parametrize('before,after,distance,reason', [
+    # The chamfer became wider, or went along by another distance.
+    (chamfered(), chamfered(.3, top=.5), -.5, "isn't a chamfer that moved with the face beside it"),
+    # Before the top is lowered, the chamfer would cut past the middle of it.
+    (chamfered(top=4), chamfered(top=1), -3, 'would use up the face'),
+    # The chamfer is gone.
+    (chamfered(), block(z1=.5), -.5, 'faces appeared or vanished'),
+])
+def test_a_chamfer_beside_a_pushed_face_that_is_not_explained_is_refused(fusion, before, after, distance, reason):
+    row, = taken_along(before, after, distance)
+    assert row['kind'] == 'unsupported'
+    assert 'whether it moved the chamfers' in row['reason'] and reason in row['reason']
+
+
+def test_the_chamfer_around_a_wide_post_goes_with_its_lowered_top(fusion):
+    def wide(top):
+        big, narrow, foot, slant = 1.0, .97, top - .03, math.sqrt(.5)
+        low, high = (-big, -big, 0), (big, big, top)
+        faces = [plane(0, 2, 0, -1, low, high, math.pi),
+                 face(1, 'Cylinder', (big, 0, foot / 2), (1, 0, 0), 2 * math.pi * foot, low, (big, big, foot),
+                      dict(origin=(0, 0, 0), axis=(0, 0, 1), radius=big)),
+                 face(2, 'Cone', (big - .015, 0, top - .015), (slant, 0, slant), math.pi * 1.97 * .03 / slant,
+                      (-big, -big, foot), high, dict(origin=(0, 0, foot), axis=(0, 0, 1))),
+                 plane(3, 2, top, 1, (-narrow, -narrow, 0), (narrow, narrow, top), math.pi * narrow * narrow)]
+        made = body(faces, [(0, 1), (1, 2), (2, 3)],
+                    math.pi * (foot + .01 * (1 + narrow + narrow * narrow)))
+        return made
+    shapes = [face_moves.shapes_of([wide(top)]) for top in (1.6, 1.2)]
+    rows = face_moves.with_chamfers(*shapes, -.4, ('Body1', 3), [0, 0, 1.6])
+    assert [row['distance_mm'] for row, _ in rows] == [pytest.approx(-4 * math.sqrt(.5)), -4]
 
 
 def compared(before, after, picked, distance):
