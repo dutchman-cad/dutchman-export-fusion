@@ -3946,3 +3946,32 @@ def test_two_linked_designs_with_one_appearance_name_keep_their_own_looks(order)
     looks = {part['source']['document']: (part['bodies'][0]['color'], part['bodies'][0].get('opacity', 1))
              for part in parts}
     assert looks == {'Block': (RED, 1), 'Other': (BLUE, pytest.approx(0.3))}
+
+
+class Refusing(NS):
+    """A joint of which Fusion fails to give one value."""
+    refused = None
+
+    def __getattribute__(self, name):
+        if name != 'refused' and name == object.__getattribute__(self, 'refused'):
+            raise RuntimeError(f'2 : InternalValidationError : {name}')
+        return super().__getattribute__(name)
+
+
+def refusing(design, member):
+    joints = design.rootComponent.joints
+    joints[0] = Refusing(**vars(joints[0]), refused=member)
+    return design
+
+
+@pytest.mark.parametrize('member', ['offsetX', 'offsetY', 'angleX', 'angleY'])
+def test_a_joint_is_exported_when_fusion_refuses_its_sideways_values(member):
+    joints, notes = exported(refusing(top_joint(NS(jointType=0)), member))
+    assert notes == [] and [joint['type'] for joint in joints] == ['rigid']
+
+
+@pytest.mark.parametrize('member', ['offset', 'angle', 'isFlipped', 'jointMotion'])
+def test_a_joint_that_fusion_cannot_state_is_skipped_and_the_export_goes_on(member):
+    joints, notes = exported(refusing(top_joint(NS(jointType=0)), member))
+    assert joints == [] and len(notes) == 1
+    assert notes[0].endswith('; skipped') and 'InternalValidationError' in notes[0]

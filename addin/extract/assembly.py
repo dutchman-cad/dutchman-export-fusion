@@ -940,7 +940,7 @@ def extract_assembly(app, design, later=None):
                 joints.append(dict(row, **{side: dict(row[side], occurrence=placed_part(chain))
                                            for side, chain in sides.items()}))
                 notes.extend(f"Info: {root.name}/{row['name']}: {text}" for text in left_out)
-            except ValueError as exc:
+            except (ValueError, RuntimeError) as exc:
                 notes.append(f"Info: {root.name}/{row['name']}: {exc}; skipped")
         # Every placement's entry of a joint, under its type and the full chains of both sides. As-built
         # joints are left out: Fusion lists the first placement again instead of the second.
@@ -966,7 +966,7 @@ def extract_assembly(app, design, later=None):
             for owner, joint, as_built, sides in found:
                 try:
                     local.setdefault(key, []).append(read_through(key, joint, as_built, sides))
-                except ValueError as exc:
+                except (ValueError, RuntimeError) as exc:
                     notes.append(f"Info: {owner}/{joint.name}: {exc}; skipped")
         used = {row['name'] for row in joints}
         for key, path, world in placements:
@@ -974,7 +974,7 @@ def extract_assembly(app, design, later=None):
                 base = '/'.join(path + (row['name'],))
                 try:
                     here = joint_at(path, world, row, seen, sides, entries)
-                except ValueError as exc:
+                except (ValueError, RuntimeError) as exc:
                     notes.append(f"Info: {base}: {exc}; skipped")
                     continue
                 name, number = base, 1

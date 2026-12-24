@@ -432,7 +432,10 @@ def joint_poses(design):
     poses = []
     for component in items(getattr(design, "allComponents", None)):
         for joint in items(getattr(component, "joints", None)):
-            motion = getattr(joint, "jointMotion", None)
+            try:
+                motion = getattr(joint, "jointMotion", None)
+            except RuntimeError:
+                continue  # Fusion doesn't give this joint's motion, so there is no position to put back
             for name in _POSES:
                 try:
                     poses.append((joint, name, float(getattr(motion, name))))

@@ -16,7 +16,10 @@ CUSTOM = 3  # JointDirections.CustomJointDirection
 
 
 def required(value, member):
-    result = getattr(value, member, None)
+    try:
+        result = getattr(value, member, None)
+    except RuntimeError as exc:  # Fusion can fail on a single value of a joint that it shows and moves
+        raise ValueError(f"Fusion doesn't give the joint's {member} ({exc})") from None
     if result is None:
         raise ValueError(f'joint API member {member} is unavailable')
     return result
@@ -40,6 +43,15 @@ def _param(value, scale):
     if not math.isfinite(number):
         raise ValueError('nonfinite joint origin offset')
     return number
+
+
+def _set_sideways(joint, member):
+    """Whether the joint sets this offset or tilt across its axis. Only the wording of a note depends
+    on it, so a value that Fusion can't give counts as not set."""
+    try:
+        return abs(_param(getattr(joint, member, None), 1)) > 1e-9
+    except RuntimeError:
+        return False
 
 
 def origin(geometry, occurrence, turn=None):
@@ -437,7 +449,7 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
         # Newer joints can also be moved and tilted across their axis.
         sideways = [label for member, label in (('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y'),
                                                 ('angleX', 'an angle about X'), ('angleY', 'an angle about Y'))
-                    if abs(_param(getattr(joint, member, None), 1)) > 1e-9]
+                    if _set_sideways(joint, member)]
         if sideways:
             row['_sideways'] = sideways
     if kind == 2:
