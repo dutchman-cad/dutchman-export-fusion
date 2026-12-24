@@ -1,0 +1,133 @@
+"""A convex and a concave edge on a wall too low for both of their rounds.
+
+In Fusion the round picked first keeps its place and the other one gives way. SolidCraft always
+favors the convex one within a step, so the step is split in the order of the picks. The part is a
+block with one step in it: a wall at x = 6 cm from the floor at y = 2 cm up to the top.
+"""
+
+import math
+import sys
+
+import pytest
+
+import fakes
+from extract import extract_design
+from fakes import NS, obj, pt
+from test_extract import box_design, validate
+
+LENGTH = 5
+
+
+@pytest.fixture(autouse=True)
+def fusion(monkeypatch):
+    core = NS(Point3D=NS(create=pt))
+    monkeypatch.setitem(sys.modules, "adsk", NS(core=core))
+    monkeypatch.setitem(sys.modules, "adsk.core", core)
+
+
+def face(name, normal, inside=lambda p: True, kind="Plane"):
+    evaluator = NS(getParameterAtPoint=lambda p: (True, (p.x, p.y, p.z)), isParameterOnFace=inside,
+                   getPointAtParameter=lambda at: (True, pt(*at)), getNormalAtPoint=lambda p: (True, pt(*normal)))
+    return obj("BRepFace", token=name, geometry=obj(kind), evaluator=evaluator)
+
+
+def line(a, b, *faces):
+    edge = obj("BRepEdge", token=f"{a}{b}", faces=list(faces), geometry=obj("Line3D"),
+               pointOnEdge=pt(*[(p + q) / 2 for p, q in zip(a, b)]),
+               startVertex=NS(geometry=pt(*a)), endVertex=NS(geometry=pt(*b)))
+    edge.tangentiallyConnectedEdges = [edge]
+    return edge
+
+
+class Step:
+    def __init__(self, height=1.8, slant=0.0, wall_kind="Plane", gap=False):
+        """`slant` leans the top, in degrees. With `gap` the face has nothing between the two edges."""
+        high = 2 + height
+        self.wall = face("wall", (1, 0, 0), lambda p: not gap and 2 <= p[1] <= high and 0 <= p[2] <= LENGTH, wall_kind)
+        turn = math.radians(slant)
+        self.top = face("top", (math.sin(turn), math.cos(turn), 0))
+        self.floor, self.end = face("floor", (0, 1, 0)), face("end", (0, 0, 1))
+        self.convex = line((6, high, 0), (6, high, LENGTH), self.top, self.wall)
+        self.concave = line((6, 2, 0), (6, 2, LENGTH), self.floor, self.wall)
+        self.corner = line((6, high, LENGTH), (0, high, LENGTH), self.top, self.end)
+        self.far = line((0, 0, 0), (0, 0, LENGTH), face("left", (-1, 0, 0)), face("bottom", (0, -1, 0)))
+
+
+def constant(radius, *edges, **kw):
+    return obj("ConstantRadiusFilletEdgeSet", edges=list(edges), radius=fakes.param(radius), isTangentChain=True, **kw)
+
+
+def fillets(*sets):
+    fillet = obj("FilletFeature", name="Round", edgeSets=list(sets))
+    model = extract_design(fakes.fake_app(), box_design([fakes.timeline_object(fillet, "Round")])[0])
+    validate(model)
+    return model["timeline"][2:]
+
+
+def points(step):
+    return [(s["radius_mm"], [e["point"] for e in s["edges"]]) for s in step["edge_sets"]]
+
+
+CONVEX, CONCAVE, FAR = [60, 38, 25], [60, 20, 25], [0, 0, 25]
+
+
+def test_the_edge_picked_first_is_rounded_first():
+    block = Step()
+    for picks, order in (((block.convex, block.concave), (CONVEX, CONCAVE)),
+                         ((block.concave, block.convex), (CONCAVE, CONVEX))):
+        steps = fillets(constant(1, *picks))
+        assert [step["name"] for step in steps] == ["Round_s1", "Round_s2"]
+        assert [points(step) for step in steps] == [[(10, [order[0]])], [(10, [order[1]])]]
+        assert all(step["tangent_chain"] is False for step in steps)
+
+
+def test_the_order_holds_across_sets_of_different_radii():
+    block = Step()
+    steps = fillets(constant(.9, block.concave), constant(1.1, block.convex))
+    assert [points(step) for step in steps] == [[(9, [CONCAVE])], [(11, [CONVEX])]]
+
+
+def test_edges_outside_the_conflict_stay_in_one_step():
+    block = Step()
+    steps = fillets(constant(1, block.concave, block.far, block.convex))
+    assert [points(step) for step in steps] == [[(10, [CONCAVE, FAR])], [(10, [CONVEX])]]
+
+
+@pytest.mark.parametrize("height, count", [(2.0, 1), (2.1, 1), (1.999, 2)])
+def test_a_wall_as_high_as_both_rounds_need_is_no_conflict(height, count):
+    block = Step(height)
+    steps = fillets(constant(1, block.concave, block.convex))
+    assert len(steps) == count
+    if count == 1:
+        assert steps[0]["name"] == "Round" and "tangent_chain" not in steps[0]
+
+
+@pytest.mark.parametrize("height, count", [(1.5, 2), (1.6, 1)])
+def test_a_round_reaches_less_far_on_the_wall_of_a_blunt_edge(height, count):
+    # The normals of the top and the wall are 60 degrees apart: 10 mm * tan 30 = 5.77 mm.
+    block = Step(height, slant=30)
+    assert len(fillets(constant(1, block.concave, block.convex))) == count
+
+
+def test_an_edge_that_meets_another_one_in_a_corner_is_refused():
+    block = Step()
+    step, = fillets(constant(1, block.concave, block.convex, block.corner))
+    assert step["kind"] == "unsupported"
+    assert "corner" in step["reason"] and "wall" in step["reason"]
+
+
+def test_a_wall_the_first_round_uses_up_is_refused():
+    block = Step(1.0)
+    step, = fillets(constant(1, block.concave, block.convex))
+    assert step["kind"] == "unsupported" and "whole wall" in step["reason"]
+
+
+@pytest.mark.parametrize("block", [Step(wall_kind="Cylinder"), Step(gap=True)])
+def test_edges_without_a_flat_wall_between_them_stay_one_step(block):
+    assert len(fillets(constant(1, block.concave, block.convex))) == 1
+
+
+def test_two_convex_edges_stay_one_step():
+    block = Step()
+    under = line((6, 2, 0), (6, 2, LENGTH), face("under", (0, -1, 0)), block.wall)
+    assert len(fillets(constant(1, under, block.convex))) == 1

@@ -1,6 +1,7 @@
 """Reads each solid body's mass properties from Fusion's physicalProperties, and each surface body's
 area."""
 
+import math
 from types import SimpleNamespace
 
 from . import units
@@ -41,6 +42,52 @@ def _bounds(body):
         return [units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)]
     except Exception:
         return None
+
+
+def _mesh_center(body, tolerance):
+    """(volume, center) of the body's triangle mesh in cm, in the same space as its mass properties."""
+    calculator = body.meshManager.createMeshCalculator()
+    calculator.surfaceTolerance = tolerance
+    mesh = calculator.calculate()
+    flat, corners = list(mesh.nodeCoordinatesAsDouble), list(mesh.nodeIndices)
+    base = flat[:3]  # near the body, so that a body far from the origin loses no digits
+    nodes = [[flat[i + k] - base[k] for k in range(3)] for i in range(0, len(flat), 3)]
+    volume, moment = 0.0, [0.0, 0.0, 0.0]
+    for i in range(0, len(corners), 3):
+        a, b, c = (nodes[n] for n in corners[i:i + 3])
+        part = (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+        volume += part
+        for k in range(3):
+            moment[k] += part * (a[k] + b[k] + c[k]) / 4.0
+    return abs(volume), [base[k] + moment[k] / volume for k in range(3)]
+
+
+def _center(body, props):
+    """(center of mass in cm, what to say about it or None).
+
+    For some solids Fusion states the component's origin at every accuracy, wherever they are, while
+    volume and area are right. A center outside the body's box is wrong for certain. One at the origin
+    is compared with a coarse mesh, which tells such a solid from one that really lies around it."""
+    stated = [float(props.centerOfMass.x), float(props.centerOfMass.y), float(props.centerOfMass.z)]
+    try:
+        low, high = ([float(p.x), float(p.y), float(p.z)] for p in (body.boundingBox.minPoint, body.boundingBox.maxPoint))
+    except Exception:  # without its box, nothing speaks against the center
+        return stated, None
+    size = math.dist(low, high)
+    outside = any(v < a - 1e-3 * size or v > b + 1e-3 * size for v, a, b in zip(stated, low, high))
+    if not outside and max(abs(v) for v in stated) > 1e-6:
+        return stated, None
+    try:
+        if not outside and math.dist(_mesh_center(body, 1e-3 * size)[1], stated) <= 1e-2 * size:
+            return stated, None
+        volume, center = _mesh_center(body, 1e-5 * size)
+        # A mesh of another size than the body proves nothing.
+        if abs(volume - props.volume) <= 1e-3 * props.volume:
+            return center, "Fusion states a center of mass where it can't be; it was measured on a mesh of the body instead"
+    except Exception:  # Fusion makes no mesh of it
+        pass
+    return stated, "the center of mass that Fusion states couldn't be confirmed with a mesh of the body, and may be wrong"
 
 
 def uneven_note(component_name, bodies):
@@ -134,13 +181,14 @@ def extract_bodies(design, ctx):
                 continue
             try:
                 props = _properties(body)
+                center, doubt = _center(body, props)
                 row = {
                     "name": str(body.name),
                     # A hidden body is still part of the design: it is written, then hidden.
                     "visible": bool(getattr(body, "isLightBulbOn", True)),
                     "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
                     "area_mm2": float(props.area) * units.CM2_TO_MM2,
-                    "center_of_mass_mm": units.point3_mm(props.centerOfMass),
+                    "center_of_mass_mm": [units.cm_to_mm(v) for v in center],
                 }
                 opacity, color, differs, faces, notes, _ = _look(body, comp, opacities, colors, here, screen)
                 if opacity < 1:
@@ -155,6 +203,8 @@ def extract_bodies(design, ctx):
                 if faces:
                     row["face_colors"] = faces
                 out.append(row)
+                if doubt:
+                    ctx.warn(f"Info: {getattr(comp, 'name', 'part')}/{row['name']}: {doubt}")
                 for note in notes:
                     ctx.warn(note)
             except Exception as exc:

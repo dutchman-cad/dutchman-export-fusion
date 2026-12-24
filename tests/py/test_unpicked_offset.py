@@ -1,0 +1,206 @@
+"""Offset Face steps whose picked faces Fusion doesn't give, proven from the bodies around them."""
+
+import pytest
+
+import fakes
+from fakes import NS, obj
+from extract import extract_design, face_moves, unpicked_offset
+from extract.features import Unsupported, extract_offset_faces
+from test_assembly import occurrence
+from test_extract import box_design, validate
+from test_face_moves import block, rounded
+
+_WHY = "Offset Face: Fusion doesn't give the picked faces, and "
+
+
+class Step(NS):
+    """An offset that lists no faces just before it, and `made` just after it."""
+
+    @property
+    def faces(self):
+        return self.made if self.timeline.markerPosition > 2 else []
+
+
+def run(before, after, distance, made=(), in_component=False, press_pull=False):
+    """The box design with the offset as its third item, on bodies `before` and `after` it."""
+    step = Step(objectType='adsk::fusion::OffsetFacesFeature', distance=fakes.param(distance),
+                made=list(made))
+    feature = obj('PressPullFeature', resolvedFeature=step) if press_pull else step
+    design, _ = box_design([fakes.timeline_object(feature, 'Offset1')])
+    step.timeline = design.timeline
+    design.timeline._items[1].entity.bodies = [NS(name='Body1')]
+
+    class Component:
+        name, entityToken, occurrences = 'Block', 'block', []
+
+        @property
+        def bRepBodies(self):
+            marker = design.timeline.markerPosition  # the extrude at index 1 makes the body
+            found = after if marker > 2 else before
+            return [] if marker < 2 else found if isinstance(found, list) else [found]
+
+    component = Component()
+    step.parentComponent = feature.parentComponent = component
+    design.allComponents = [component]
+    if in_component:
+        for index in range(design.timeline.count):
+            design.timeline.item(index).entity.parentComponent = component
+        root = NS(name='Root', entityToken='root', bRepBodies=[],
+                  occurrences=[occurrence('Block:1', component, 4)])
+        design.rootComponent = root
+        design.allComponents = [root, component]
+    model = extract_design(fakes.fake_app(), design)
+    assert design.timeline.markerPosition == 3
+    validate(model)
+    return model
+
+
+def steps(model):
+    return model['timeline'][2:]
+
+
+def on(body, number):
+    """A face of `body` as a step lists it, naming its body."""
+    face = body.faces[number]
+    face.body = NS(name=body.name)
+    return face
+
+
+def refusal(before, after, distance, **options):
+    row, = steps(run(before, after, distance, **options))
+    assert row['kind'] == 'unsupported' and _WHY in row['reason'], row
+    return row['reason']
+
+
+@pytest.mark.parametrize('height, distance', [(1.5, .5), (.7, -.3)])
+def test_the_one_flat_face_that_moved_is_offset(height, distance):
+    row, = steps(run(block(), block(z1=height), distance))
+    assert row == {'id': 't3', 'name': 'Offset1', 'kind': 'offset_faces', 'suppressed': False,
+                   'distance_mm': pytest.approx(distance * 10), 'faces': [[20, 15, 10]]}
+
+
+def test_two_faces_that_moved_by_the_distance_are_one_step():
+    row, = steps(run(block(), block(x1=4.5, z1=1.5), .5))
+    assert (row['kind'], row['distance_mm']) == ('offset_faces', 5)
+    assert sorted(row['faces']) == [[20, 15, 10], [40, 15, 5]]
+
+
+def test_a_round_face_that_changed_its_radius_is_offset():
+    row, = steps(run(block(holes=[(2, 1.5, .5)]), block(holes=[(2, 1.5, .4)]), .1))
+    assert (row['kind'], row['distance_mm'], row['faces']) == ('offset_faces', pytest.approx(1), [[25, 15, 5]])
+
+
+def test_each_body_takes_its_own_step():
+    before = [block(), block(x0=6, x1=8)]
+    after = [block(z1=1.5), block(x0=6, x1=8, z1=1.5)]
+    after[1].name = before[1].name = 'Body2'
+    first, second = steps(run(before, after, .5))
+    assert [first['faces'], second['faces']] == [[[20, 15, 10]], [[70, 15, 10]]]
+    assert first['name'] == 'Offset1' and second['name'] == 'Offset1_2'
+
+
+def test_a_pattern_of_a_two_body_offset_repeats_both_steps():
+    before = [block(), block(x0=6, x1=8)]
+    after = [block(z1=1.5), block(x0=6, x1=8, z1=1.5)]
+    after[1].name = before[1].name = 'Body2'
+    component = NS(bRepBodies=before)
+    ctx = NS(split_steps={})
+    feature = obj('OffsetFacesFeature', distance=fakes.param(.5), parentComponent=component)
+    entry = unpicked_offset.read(feature, 't3', 'Offset1', False, ctx)
+    component.bRepBodies = after
+    unpicked_offset.settle(entry, entry.pop('_unpicked'), feature)
+    assert ctx.split_steps == {'Offset1': ['Offset1', 'Offset1_2']}
+
+
+def test_the_point_is_moved_well_inside_the_face_as_it_was_before(monkeypatch):
+    before = block()
+    top = before.faces[1]
+    monkeypatch.setattr(face_moves, 'inner_point',
+                        lambda face: fakes.pt(1, 1, 1) if face is top else face.pointOnFace)
+    row, = steps(run(before, block(z1=1.5), .5))
+    assert row['faces'] == [[10, 10, 10]]
+
+
+def test_a_listed_face_of_a_body_that_is_not_solid_is_refused():
+    after = block(z1=1.5)
+    sheet = block(x0=6, x1=8)
+    sheet.name, sheet.isSolid = 'Sheet1', False
+    reason = refusal([block(), sheet], [after, sheet], .5, made=[on(after, 1), on(sheet, 1)])
+    assert "a face of Sheet1 for the step, which isn't a solid body" in reason
+
+
+def test_it_is_read_in_the_component_that_holds_it():
+    model = run(block(), block(z1=1.5), .5, in_component=True)
+    part, = model['assembly']['documents'].values()
+    row = part['timeline'][-1]
+    assert (row['kind'], row['distance_mm'], row['faces']) == ('offset_faces', 5, [[20, 15, 10]])
+    assert model['assembly']['refusals'] == []
+
+
+def test_a_press_pull_that_made_an_offset_is_read_the_same_way():
+    after = block(z1=1.5)
+    row, = steps(run(block(), after, .5, made=[on(after, 1)], press_pull=True))
+    assert (row['kind'], row['faces']) == ('offset_faces', [[20, 15, 10]])
+
+
+def test_the_faces_fusion_lists_after_it_agree():
+    after = block(z1=1.5)
+    # The sides grew, and Fusion may list them with the face that moved.
+    row, = steps(run(block(), after, .5, made=[on(after, 1), on(after, 2)]))
+    assert row['faces'] == [[20, 15, 10]]
+
+
+def test_a_moved_face_that_fusion_does_not_list_is_refused():
+    after = block(z1=1.5)
+    assert "isn't among the faces Fusion lists" in refusal(block(), after, .5, made=[on(after, 2)])
+
+
+def test_faces_of_another_component_are_refused():
+    after = block(z1=1.5)
+    after.faces[1].body = NS(name='Body1', parentComponent=NS(name='Other', entityToken='other'))
+    assert "another component's body" in refusal(block(), after, .5, made=[after.faces[1]])
+
+
+def test_a_neighbor_that_vanished_is_refused():
+    assert 'appeared or vanished' in refusal(block(holes=[(2, 1.5, .4)]), block(), .4)
+
+
+def test_nothing_moved_is_refused():
+    assert 'no face differs' in refusal(block(), block(), .5)
+
+
+def test_another_distance_than_the_stated_one_is_refused():
+    assert 'offset by 5 mm' in refusal(block(), block(z1=1.5), .3)
+
+
+def test_the_other_side_than_the_stated_one_is_refused():
+    assert 'offset by 5 mm' in refusal(block(), block(z1=1.5), -.5)
+
+
+def test_a_round_that_changed_its_radius_beside_flat_faces_is_refused():
+    # The radius of a fillet changed: its axis moves with it, which no offset does.
+    assert 'neither an offset nor a straight move' in refusal(rounded(radius=1), rounded(radius=.5), .5)
+
+
+def test_a_change_the_move_does_not_explain_is_refused():
+    after = block(z1=1.5)
+    after.volume += 1
+    assert 'the volume' in refusal(block(), after, .5)
+
+
+@pytest.mark.parametrize('distance', [None, 0])
+def test_without_a_distance_it_is_refused(distance):
+    assert 'distance is unavailable or zero' in refusal(block(), block(), distance)
+
+
+def test_a_suppressed_step_is_refused():
+    feature = obj('OffsetFacesFeature', distance=fakes.param(.5))
+    design, _ = box_design([fakes.timeline_object(feature, 'Offset1', suspended=True)])
+    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
+    assert entry['kind'] == 'unsupported' and 'no result to compare' in entry['reason']
+
+
+def test_in_a_linked_design_it_is_refused():
+    with pytest.raises(Unsupported, match="timeline isn't rolled"):
+        extract_offset_faces(obj('OffsetFacesFeature', distance=fakes.param(.5)), 't3', 'Offset1', False,
+                             NS(read_only=True))

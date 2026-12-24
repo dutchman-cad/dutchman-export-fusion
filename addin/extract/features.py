@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import geometry, places, stray, units
+from . import geometry, places, scratch, stray, units
 from . import region as outline_check
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
@@ -16,6 +16,10 @@ from .common import component_key, is_direct, items, native, param_value, token,
 
 class Unsupported(Exception):
     pass
+
+
+class TargetGone(Unsupported):
+    """Fusion doesn't give what an extrude ends at."""
 
 
 class NothingHere(Unsupported):
@@ -43,6 +47,34 @@ def own_picks(picks, ctx):
 
 class LostInput(Unsupported):
     """A selection that is empty where it should be readable. Fusion may say what became of it."""
+
+
+class Unread(LostInput, RuntimeError):
+    """A property that Fusion refuses to give. Still a RuntimeError, like Fusion's own, for the
+    readers that can do without it."""
+
+
+def _read(owner, key):
+    """`owner.key`, or Unread with the name of the property when Fusion refuses it."""
+    try:
+        return getattr(owner, key)
+    except Unread:
+        raise
+    except RuntimeError as exc:
+        raise Unread(f"Fusion doesn't give its {key} ({exc})") from exc
+
+
+class Reads:
+    """A feature whose refused properties are named. Only for reading it."""
+
+    def __init__(self, feature):
+        self.__dict__["_feature"] = feature
+
+    def __getattr__(self, key):
+        return _read(self._feature, key)
+
+    def __setattr__(self, key, value):
+        raise TypeError("a feature is only read")
 
 
 # adsk.fusion.FeatureOperations
@@ -81,13 +113,14 @@ def _profile_samples(profile):
         from .text import interior_points
         yield from interior_points(profile)
         return
-    center = profile.areaProperties().centroid
     if type_name(profile) == "BRepFace":
+        center = profile.centroid
         origin, x, y, _normal = _profile_frame(profile)
         delta = [a-b for a, b in zip(units.vector3(center), units.vector3(origin))]
         center = SimpleNamespace(x=geometry.dot(delta, units.vector3(x)), y=geometry.dot(delta, units.vector3(y)))
         yield center  # the ray itself shows whether it meets the target
         return
+    center = profile.areaProperties().centroid
     if _profile_contains(profile, center):
         yield center
     points = []
@@ -442,8 +475,9 @@ class _MovedFace(_MovedProfile):
         self.body = SimpleNamespace(parentComponent=component)
         self._relative = relative
 
-    def areaProperties(self):
-        return SimpleNamespace(centroid=_xyz_there(self._relative, self._profile.areaProperties().centroid))
+    @property
+    def centroid(self):
+        return _xyz_there(self._relative, self._profile.centroid)
 
 
 def _moved_by(sketch_id, ctx):
@@ -517,7 +551,7 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
         if target is not None:
             break
     if target is None:
-        raise Unsupported("to-entity extrude: target entity is unavailable")
+        raise TargetGone("to-entity extrude: target entity is unavailable")
     try:
         if type_name(target) == "BRepBody":
             return _body_extent(definition, target, profile, start_offset, direction)
@@ -783,8 +817,15 @@ def _curve_under(piece, sketch, eid, ctx):
     if eid not in rows and eid not in built:
         return eid
     points = outline_check.piece_points(piece)
-    if not points or eid in rows and _holds_points(rows[eid], points):
+    if not points:
         return eid
+    if eid in rows and _holds_points(rows[eid], points):
+        # Fusion can name the arc for the straight piece of a line that lies on it. SolidCraft
+        # then bounds the region by that line, unless the line is shorter than a corner is wide.
+        if (rows[eid][0] == "lines" or type_name(getattr(piece, "geometry", None)) != "Line3D"
+                or math.dist(points[0], points[1]) <= outline_check.JOIN_MM):
+            return eid
+        rows = {other: row for other, row in rows.items() if row[0] == "lines"}
     return next((other for other, row in rows.items() if _holds_points(row, points)), eid)
 
 
@@ -875,7 +916,9 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
     """State `pick_point` for each region that its curves don't name for certain: another region of
     its sketch has the same outer curves, or another curve runs along one of its sides.
 
-    SolidCraft has to pick such a region by a point inside.
+    SolidCraft has to pick such a region by a point inside. The same goes for a region that lists a
+    spline or an ellipse once for each of its pieces: SolidCraft wants as many as it cuts the curve
+    into itself, which can differ. Without a point, such a curve is listed once.
     """
     try:
         outlines = [frozenset(_curve_id(piece, sketch, ctx) for loop in items(region.profileLoops)
@@ -884,24 +927,31 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
     except Exception:  # The regions of a sketch can't always be listed.
         outlines = []
     doubled = _doubled_lines(sketch, ctx)
+    entry = ctx.sketch_entries.get(ctx.resolve(ctx.sketch_ids, sketch) if sketch is not None else None, {})
+    plain = {row["id"] for kind in ("lines", "arcs", "circles") for row in entry.get(kind, [])}
     for profile, ref in zip(profiles, refs):
+        pieces = [cid for loop in ref["loops"] for cid in loop["curves"]]
+        cut = {cid for cid in pieces if entry and cid not in plain and pieces.count(cid) > 1}
         outer = frozenset(cid for loop in ref["loops"] if loop["outer"] for cid in loop["curves"])
         along = _runs_along(profile, sketch, ctx)
-        if outlines.count(outer) < 2 and not along and not any(
-                cid in doubled for loop in ref["loops"] for cid in loop["curves"]):
+        if outlines.count(outer) < 2 and not along and not cut and doubled.isdisjoint(pieces):
             continue
         point = ref.get("point")
         if point is None:
             try:
                 inside = _interior_point(profile)
             except Exception:  # Curve evaluators are optional, as for the centroid above.
-                continue
+                inside, along = None, False
             point = inside and [units.cm_to_mm(value) for value in inside]
         if point:
             ref["pick_point"] = point
-        elif along:
+            continue
+        if along:
             ctx.warn(f"sketch {getattr(sketch, 'name', '')}: a curve runs along a side of a region, and no "
                      "point inside the region was found to pick it by, so SolidCraft may take another outline")
+        for loop in ref["loops"] if cut else ():
+            curves = loop["curves"]
+            loop["curves"] = [cid for i, cid in enumerate(curves) if cid not in cut or cid not in curves[:i]]
 
 
 def _interior_point(profile):
@@ -1285,6 +1335,33 @@ def _check_borrowed(feature, profiles, home):
                 raise Unsupported(lead + "it ends on a body or a curved face of another component")
 
 
+def _check_end_readable(exc, suppressed, read_only, *sides):
+    """Refuse a step with a lost target when the faces it made can't be read either."""
+    lead = "extrude extent " + " / ".join(type_name(e) for e in sides) + ": " if sides else ""
+    if read_only:
+        raise Unsupported(lead + str(exc) + ", and a linked design's timeline isn't rolled back to the step")
+    if suppressed:
+        raise Unsupported(lead + str(exc))
+
+
+def _two_distances(first, second):
+    """Return (extent, how far it starts from the profile plane) for two distance sides in mm.
+
+    The shape runs from the first distance to the second one with its sign turned, whichever of them
+    is negative: 15 and 5 run from -5 to 15, 15 and -5 from 5 to 15, 5 and -15 the same, -5 and 15
+    from -15 to -5, and -15 and -5 from -15 to 5. With one side at 0, it runs from the profile to the
+    other side: -12 and 0 from -12 to 0.
+    """
+    if first is None or second is None:
+        return None, 0.0
+    low, high = sorted((first, -second))
+    if high - low <= 1e-6:
+        raise Unsupported("two-sided extrude: its two distances end at the same place, so it has no thickness")
+    if low < 0 < high:
+        return geometry.extrude_extent("two_sides", high, -low), 0.0
+    return geometry.extrude_extent("one_side", high - low), low
+
+
 def extract_extrude(feature, tid, name, suppressed, ctx):
     read_only = getattr(ctx, "read_only", False)
     if read_only and not getattr(ctx, "linked_extrude_note", False):
@@ -1391,13 +1468,15 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
 
     extent = None
+    gone = None  # (side, the other side's distance) when Fusion doesn't give the target
+    sides = None
     ends_on_model = False
     two = bool(getattr(feature, "hasTwoExtents", False))
     both_through = two and all(type_name(e) == "ThroughAllExtentDefinition" for e in (feature.extentOne, feature.extentTwo))
     if two and not both_through:
         e1, e2 = feature.extentOne, feature.extentTwo
         if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
-            extent = geometry.extrude_extent("two_sides", _dist_mm(e1), _dist_mm(e2))
+            sides = (_dist_mm(e1), _dist_mm(e2))
         elif {type_name(e1), type_name(e2)} == {"DistanceExtentDefinition", "ToEntityExtentDefinition"}:
             distances = []
             for side, definition in enumerate((e1, e2)):
@@ -1406,6 +1485,10 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 else:
                     try:
                         resolved = _extrude_to_entity(definition, profiles[0], start_offset, rolled=not read_only)
+                    except TargetGone as exc:
+                        _check_end_readable(exc, suppressed, read_only, e1, e2)
+                        gone = side
+                        continue
                     except Unsupported as exc:
                         raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
                                           + ": " + str(exc)) from None
@@ -1416,7 +1499,16 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                     if resolved["direction"] != expected:
                         raise Unsupported("two-sided extrude: target plane lies opposite its stated side")
                     distances.append(resolved["distance_mm"])
-            extent = geometry.extrude_extent("two_sides", *distances)
+            if gone is None:
+                sides = tuple(distances)
+            else:
+                if distances[0] <= 0:
+                    raise Unsupported("two-sided extrude: Fusion doesn't give the object that one side ends at, and "
+                                      "the other side's distance isn't positive")
+                extent, gone = {"type": "two_sides"}, (gone, distances[0])
+        if sides:
+            extent, back = _two_distances(*sides)
+            start_offset += back
     else:
         defn = getattr(feature, "extentOne", None) or feature.extentDefinition
         kind = type_name(defn)
@@ -1430,7 +1522,11 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 "symmetric", _dist_mm(defn), symmetric_full_length=bool(getattr(defn, "isFullLength", True))
             )
         elif kind == "ToEntityExtentDefinition":
-            extent = _extrude_to_entity(defn, profiles[0], start_offset, rolled=not read_only)
+            try:
+                extent = _extrude_to_entity(defn, profiles[0], start_offset, rolled=not read_only)
+            except TargetGone as exc:
+                _check_end_readable(exc, suppressed, read_only)
+                extent, gone = {"type": "distance"}, (None, None)
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
@@ -1512,6 +1608,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
+    if sides and min(sides) < 0 and (taper or taper2):
+        raise Unsupported("two-sided extrude: a negative distance together with a taper is not supported yet")
     if two and extent["type"] != "two_sides" and (taper or taper2):
         # SolidCraft 0.61 exposes taper2 only for a distance second side;
         # through_all2 explicitly refuses draft. Do not replace through-all
@@ -1520,6 +1618,20 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             "extrude: independent tapers on two through-all sides are unsupported by "
             "SolidCraft 0.61 (through_all2 does not support taper2)"
         )
+
+    proof = None
+    if gone:
+        from . import object_end
+        if thin or open_curves or texts or taper or taper2:
+            raise Unsupported(object_end.GONE + ", and its end faces only prove the distance of a solid "
+                              "extrude of a sketch region or a face without taper")
+        try:
+            proof = object_end.before(profiles, *gone, start_offset)
+        except Unsupported as exc:
+            if not two:
+                raise
+            raise Unsupported(f"extrude extent {type_name(feature.extentOne)} / {type_name(feature.extentTwo)}: "
+                              f"{exc}") from None
 
     if open_curves:
         return surfaces.extrude_entry(dict(
@@ -1538,8 +1650,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
         **({"thin": thin} if thin else {}),
         **({"_ends_on_model": _plain_frame(profiles[0])} if ends_on_model else {}),
+        **({"_object_end": proof} if proof else {}),
         "body_name": None,  # the timeline reader fills it in once the feature has made its body
-        "targets": [] if read_only else [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
+        "targets": [] if read_only else _participants(feature, operation),
     }
 
 
@@ -1584,6 +1697,17 @@ def side_without_curve(feature, entry, sketch):
     return False
 
 
+def _participants(feature, operation):
+    """The names of the bodies an extrude joins, cuts, or intersects. A new body needs none, so there
+    it doesn't matter when Fusion refuses them."""
+    try:
+        return [str(b.name) for b in items(getattr(feature, "participantBodies", None))]
+    except RuntimeError:
+        if operation == "new":
+            return []
+        raise
+
+
 def _plain_frame(profile):
     """The profile plane's origin in mm and its unit normal, as numbers that outlive a timeline move."""
     origin, _x, _y, normal = _profile_frame(profile)
@@ -1613,7 +1737,7 @@ def fill_through_all_end(feature, entry, frame):
                        - entry["start_offset_mm"], 6))
     extent = None
     if both and len(ends) == 2 and min(ends) < 0 < max(ends):
-        extent = geometry.extrude_extent("two_sides", max(ends), min(ends))
+        extent = geometry.extrude_extent("two_sides", max(ends), -min(ends))
     elif not both and len(ends) == 1:
         extent = geometry.extrude_extent("one_side", ends.pop())
     if extent is None:
@@ -2451,6 +2575,11 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
     if len(sets) > 1 and any("fillet_type" in fields for _es, fields in separate):
         # One step holds several constant sets, but only one variable set.
         return _split_fillet_sets(feature, separate, entry, ctx)
+    if ctx is not None and not options and not any(
+            "fillet_type" in fields or getattr(es, "isChordLength", False) for es, fields in separate):
+        ordered = _in_pick_order(feature, separate, entry, ctx)
+        if ordered is not None:
+            return ordered
     if len(sets) == 1:
         options.update(separate[0][1])
     return {
@@ -2458,6 +2587,133 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         "edge_sets": sets, **options,
         **({"fillet_type": "chord"} if bool(getattr(items(feature.edgeSets)[0], "isChordLength", False)) else {}),
     }
+
+
+def _line_ends(edge):
+    """The two ends (mm) of a straight edge, or None."""
+    if type_name(getattr(edge, "geometry", None)) != "Line3D":
+        return None
+    return [units.point3_mm(getattr(edge, key).geometry) for key in ("startVertex", "endVertex")]
+
+
+def _low_wall(first, first_radius, second, second_radius):
+    """How high the flat wall between a convex and a concave edge is, and how much of it the round of
+    `first` needs (mm), when it is too low for both rounds. Else None.
+
+    Both edges are straight and parallel. A round of radius r touches the wall at r tan(t / 2) from its
+    edge, where t is the angle between the normals of the two faces at the edge.
+    """
+    if type_name(first) != "BRepEdge" or type_name(second) != "BRepEdge":
+        return None
+    beside = [items(getattr(edge, "faces", None)) for edge in (first, second)]
+    if [len(faces) for faces in beside] != [2, 2]:
+        return None
+    walls = [(i, j) for i in (0, 1) for j in (0, 1) if _same_entity(beside[0][i], beside[1][j])]
+    ends = [_line_ends(edge) for edge in (first, second)]
+    if len(walls) != 1 or None in ends:
+        return None
+    wall = beside[0][walls[0][0]]
+    if type_name(getattr(wall, "geometry", None)) != "Plane":
+        return None
+    start, run = ends[0][0], _sub(ends[0][1], ends[0][0])
+    long, way = math.hypot(*run), geometry.normalize(run)
+    if math.hypot(*geometry.cross(way, geometry.normalize(_sub(ends[1][1], ends[1][0])))) > 1e-6:
+        return None
+    # Only where the two edges run beside each other can their rounds meet.
+    along = sorted(geometry.dot(_sub(end, start), way) for end in ends[1])
+    low, high = max(0.0, along[0]), min(long, along[1])
+    if high - low <= 1e-6:
+        return None
+    offset = _sub(ends[1][0], start)
+    across = _sub(offset, [geometry.dot(offset, way) * v for v in way])
+    height = math.hypot(*across)
+    if height <= 1e-6:
+        return None
+    up = [v / height for v in across]  # on the wall, from the first edge to the second
+    reach, sticks_out = [], []
+    for edge, faces, own, inward, radius in ((first, beside[0], walls[0][0], up, first_radius),
+                                             (second, beside[1], walls[0][1], [-v for v in up], second_radius)):
+        facing, other = (_outward(f, edge.pointOnEdge) for f in (faces[own], faces[1 - own]))
+        both = math.hypot(*[a + b for a, b in zip(facing, other)])
+        if both < _SMOOTH:
+            return None
+        reach.append(radius * math.dist(facing, other) / both)
+        # The other face looks away from the wall at a convex edge, and toward it at a concave one.
+        lean = geometry.dot(other, inward)
+        if abs(lean) < _SMOOTH:
+            return None
+        sticks_out.append(lean < 0)
+    if sticks_out[0] == sticks_out[1] or height >= sum(reach) - 1e-6:
+        return None
+    middle = [s + (low + high) / 2 * w + height / 2 * u for s, w, u in zip(start, way, up)]
+    if not _on_face(wall, middle, _outward(wall, first.pointOnEdge)):
+        return None  # the face has a gap there: the edges face each other across it
+    return height, reach[0]
+
+
+def _in_pick_order(feature, separate, entry, ctx):
+    """The fillet as several steps in the order of its picks, or None when one step does.
+
+    Where the rounds of a convex and a concave edge don't both fit on the wall between them, Fusion
+    keeps the one picked first in its place, and the other one gives way. SolidCraft favors the convex
+    one within a step, whatever the order of its edges.
+    """
+    picks, problem = [], None  # [number of the set, radius, the edges the pick rounds]
+    for number, (es, fields) in enumerate(separate):
+        radius = fields["edge_sets"][0]["radius_mm"]
+        try:
+            for edge in own_picks(items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx):
+                if not any(_same_entity(edge, known) for _, _, edges in picks for known in edges):
+                    alone = SimpleNamespace(edges=[edge], isTangentChain=getattr(es, "isTangentChain", None))
+                    try:
+                        edges = _fillet_set_edges(alone, feature, f"{type_name(es)} {number + 1}", ctx)
+                    except Unsupported as why:  # it only matters if there is a conflict
+                        edges, problem = [edge], why
+                    picks.append((number, radius, edges))
+        except (AttributeError, RuntimeError, TypeError):
+            return None
+    turn, clash = [0] * len(picks), set()
+    for later in range(len(picks)):
+        for sooner in range(later):
+            for a in picks[sooner][2]:
+                for b in picks[later][2]:
+                    try:
+                        found = _low_wall(a, picks[sooner][1], b, picks[later][1])
+                    except (AttributeError, ImportError, RuntimeError, TypeError, Unsupported):
+                        continue  # what can't be read is left to the comparison with Fusion's shape
+                    if found is None:
+                        continue
+                    height, reach = found
+                    if reach >= height - 1e-6:
+                        raise Unsupported("the rounds of two edges overlap on the wall between them, and the first "
+                                          "one uses up the whole wall")
+                    clash |= {sooner, later}
+                    turn[later] = max(turn[later], turn[sooner] + 1)
+    if not clash:
+        return None
+    if problem is not None:
+        raise problem
+    ends = []
+    for _, _, edges in picks:
+        found = [getattr(edge, key, None) for edge in edges for key in ("startVertex", "endVertex")]
+        ends.append([None if vertex is None else units.point3_mm(vertex.geometry) for vertex in found])
+    for one in clash:
+        for other in range(len(picks)):
+            if other != one and any(a is None or b is None or geometry.close(a, b)
+                                    for a in ends[one] for b in ends[other]):
+                raise Unsupported("the rounds of two edges overlap on the wall between them, and one of these edges "
+                                  "meets another edge of the step in a corner; the corner needs both in one step, "
+                                  "and the overlap needs them one after the other")
+    steps = []
+    for step in range(max(turn) + 1):
+        sets = []
+        for number, (_, fields) in enumerate(separate):
+            edges = [{"point": units.point3_mm(edge.pointOnEdge)} for (own, _, edges), at in zip(picks, turn)
+                     if own == number and at == step for edge in edges]
+            if edges:
+                sets.append({"radius_mm": fields["edge_sets"][0]["radius_mm"], "edges": edges})
+        steps.append((f"s{step + 1}", {"tangent_chain": False, "edge_sets": sets}))
+    return _split_steps(entry, steps, ctx)
 
 
 def _named_edge(definition):
@@ -2663,9 +2919,9 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             modeled = getattr(feature, "isModeled", None)
         except RuntimeError:
             modeled = None
-        # Where Fusion doesn't say, the faces of the hole have to show that the thread is cosmetic,
-        # and they are only known to be the hole's own with the timeline just after it.
-        if modeled is not False and (modeled is not None or suppressed or getattr(ctx, "read_only", False)):
+        # Fusion doesn't say it for a hole, so the hole's faces have to show that the thread is
+        # cosmetic. In a linked design they are read at the end, and also need the thread's diameter.
+        if modeled is not False and (modeled is not None or suppressed):
             raise Unsupported(f"HoleFeature {name}: modeled or unknown tapped thread geometry")
         info = _required(feature, "tappedHoleInfo")
         tapped = {"minor": getattr(info, "minorDiameter", None), "stated_cosmetic": modeled is False}
@@ -2839,6 +3095,43 @@ def _isolated_step_text(manager, design, body, path):
             temporary.deleteMe()
 
 
+def _shape_text(session, manager, design, body, path):
+    """The STEP file of a copy of `body` alone: written in the export's scratch document, else in a
+    component of its own in `design`."""
+    if session is not None and getattr(body, "isSolid", True):
+        def put(root):
+            import adsk.fusion
+            copied = root.bRepBodies.add(adsk.fusion.TemporaryBRepManager.get().copy(body))
+            copied.name = str(body.name)
+        text = session.write(put, _step_text, path)
+        # A body of separate lumps has a solid for each.
+        if text is not None and _solids(text):
+            return text
+    return _isolated_step_text(manager, design, body, path)
+
+
+def _color_text(session, manager, design, body, path):
+    """As `_colored_step_text`, from the scratch document when that can take the copy. The scratch
+    copy costs little, so each body is tried there. The slow copy in the open design isn't tried again
+    in a component where it failed."""
+    if session is None:
+        return _colored_step_text(manager, design, body, path)
+    text = session.write(lambda root: body.copyToComponent(root), _step_text, path)
+    if text is not None and _solids(text):
+        return text
+    component = getattr(body, "parentComponent", None)
+    key = None if component is None else component_key(component)
+    if key is not None and key in session.uncopyable:
+        return None
+    text = _colored_step_text(manager, design, body, path)
+    if text is None and key is not None:
+        session.uncopyable.add(key)
+        session.notes.append(f"Info: {getattr(component, 'name', 'Component')}: Fusion couldn't copy "
+                             f"{body.name} to read its color. Stored bodies of this component that can't be "
+                             "copied either way keep the color of their shape")
+    return text
+
+
 def extract_base(feature, tid, name, suppressed, ctx):
     collection = getattr(feature, "bodies", None)
     if collection is None:
@@ -2856,6 +3149,7 @@ def extract_base(feature, tid, name, suppressed, ctx):
     # that shows it can, and its export manager reaches the linked component too.
     home = getattr(ctx, "host_design", None) or feature.parentComponent.parentDesign
     manager = home.exportManager
+    session = scratch.current()
     with tempfile.TemporaryDirectory(prefix="dutchman-step-", dir=ctx.step_directory) as directory:
         for index, body in enumerate(bodies):
             path = os.path.join(directory, str(index) + ".step")
@@ -2868,9 +3162,18 @@ def extract_base(feature, tid, name, suppressed, ctx):
             text = _step_text(manager, component, path) if alone else None
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
-                text = _isolated_step_text(manager, home, body, path)
+                try:
+                    text = _shape_text(session, manager, home, body, path)
+                    # A surface body has no solid; a solid body without one would arrive as nothing.
+                    if getattr(body, "isSolid", None) is True and not _solids(text):
+                        raise Unsupported(f"the STEP file of {body.name} has no solid")
+                except (Unsupported, RuntimeError) as exc:
+                    if ctx.left_out is None:
+                        raise
+                    ctx.left_out.append((str(body.name), str(exc)))
+                    continue
                 # A temporary copy has no color, and Fusion's API can name another one than it shows.
-                colored = _colored_step_text(manager, home, body, os.path.join(directory, f"{index}-color.step"))
+                colored = _color_text(session, manager, home, body, os.path.join(directory, f"{index}-color.step"))
                 if colored is not None:
                     text = _with_color(text, colored)
             payloads.append({"name": str(body.name), "step_text": text})
@@ -3180,8 +3483,17 @@ def extract_move(feature, tid, name, suppressed, ctx):
         return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("Move/Copy: only bodies with a name, or faces, can be moved")
-    definition = getattr(feature, "definition", None)
-    for key in _MOVE_REFERENCES:
+    definition = lost = None
+    try:
+        definition = getattr(feature, "definition", None)
+    except RuntimeError as exc:
+        if suppressed:
+            raise
+        lost = str(exc) if isinstance(exc, Unread) else f"Fusion doesn't give its definition ({exc})"
+        if getattr(ctx, "read_only", False):
+            raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
+                            "put its bodies can't be checked") from exc
+    for key in _MOVE_REFERENCES if lost is None else ():
         try:
             picked = getattr(definition, key, None)
         except RuntimeError:
@@ -3197,6 +3509,8 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if transform is None:
         transform = getattr(feature, "transform", None)
     if transform is None:
+        if lost:
+            raise LostInput(f"{lost}, nor how far the bodies moved")
         raise Unsupported("Move/Copy: Fusion doesn't give how far the bodies moved")
     import math
     matrix = [[float(transform.getCell(r, c)) for c in range(4)] for r in range(4)]
@@ -3214,8 +3528,12 @@ def extract_move(feature, tid, name, suppressed, ctx):
         raise Unsupported("move transform contains a reflection")
     for row in matrix[:3]:
         row[3] = units.cm_to_mm(row[3])
-    return {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
-            "bodies": [str(e.name) for e in entities], "matrix": matrix}
+    entry = {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
+             "bodies": [str(e.name) for e in entities], "matrix": matrix}
+    if lost:
+        from .unread import body_faces
+        entry["_lost_move"] = lost, body_faces(entities, lost)
+    return entry
 
 
 def _face_translation(definition):
@@ -3325,98 +3643,6 @@ def _split_tool_plane(tool):
     if not geometry.dot(normal, normal) > 0.99:
         return None
     return units.vector3(origin), normal
-
-
-def _flat_piece(face, name):
-    """A flat face as numbers that outlive a timeline move: its plane, area, and outline. A face
-    with a curved edge is bounded by its box, which holds everything the outline does."""
-    if type_name(face.geometry) != 'Plane':
-        raise Unsupported(f'SplitFaceFeature {name}: only flat faces can be checked against the result')
-    ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
-    if not ok:
-        raise Unsupported(f'SplitFaceFeature {name}: face normal unavailable')
-    normal = geometry.normalize(units.vector3(normal))
-    if all(type_name(edge.geometry) == 'Line3D' for edge in items(face.edges)):
-        outline = [units.vector3(vertex.geometry) for vertex in items(face.vertices)]
-    else:
-        box = face.boundingBox
-        outline = [list(corner) for corner in itertools.product(*zip(units.vector3(box.minPoint),
-                                                                     units.vector3(box.maxPoint)))]
-    return dict(normal=normal, offset=geometry.dot(normal, units.vector3(face.pointOnFace)),
-                area=float(face.area), outline=outline)
-
-
-def _same_plane(a, b):
-    return geometry.close(a['normal'], b['normal'], 1e-7) and abs(a['offset'] - b['offset']) <= 1e-5
-
-
-def _sides(piece, origin, normal):
-    """(is some of it in front of the plane, is some of it behind)."""
-    heights = [geometry.dot([p - o for p, o in zip(point, origin)], normal) for point in piece['outline']]
-    return max(heights) > 1e-5, min(heights) < -1e-5
-
-
-def extract_split_face(feature, tid, name, suppressed, ctx):
-    """Faces split along one plane. Other tools need their projection and extension, so they are
-    refused. settle_split_face proves from the pieces that the whole plane did the cutting."""
-    selected = getattr(feature, 'splittingTool', None)
-    tools = items(selected)
-    if not tools:
-        raise Unsupported('split face: splittingTool is unavailable; tool type cannot be determined')
-    if len(tools) > 1:
-        raise Unsupported(f'split face with {len(tools)} tools: only one plane or straight line is supported')
-    tool_type = type_name(tools[0])
-    if not tool_type:
-        raise Unsupported('split face: splittingTool.objectType is unavailable; tool type cannot be determined')
-    plane = _split_tool_plane(tools[0])
-    if plane is None or suppressed:
-        raise Unsupported(
-            f'split face with {tool_type} tool: only one plane, flat face, or straight '
-            'sketch line can be the splitting tool')
-    faces = items(_required(feature, 'facesToSplit'))
-    if not faces:
-        raise Unsupported(f'SplitFaceFeature {name}: no faces')
-    bodies = {str(face.body.name) for face in faces}
-    if len(bodies) != 1:
-        raise Unsupported(f'SplitFaceFeature {name}: faces of several bodies')
-    origin, normal = plane
-    relative = _reference(_raw(selected)[0], feature, ctx, "split face tool", suppressed)
-    if relative:
-        from .joints import turned
-        origin = [v / units.CM_TO_MM for v in _carried_point(relative, [units.cm_to_mm(v) for v in origin])]
-        normal = turned(relative, normal)
-        plane = origin, normal
-    before = [_flat_piece(face, name) for face in faces]
-    if not all(all(_sides(piece, origin, normal)) for piece in before):
-        raise Unsupported(f'SplitFaceFeature {name}: the plane does not cross every face it splits')
-    body = bodies.pop()
-    entry = {'id': tid, 'name': name, 'kind': 'split_face', 'suppressed': suppressed, 'body': body,
-             'faces': [units.point3_mm(face.pointOnFace) for face in faces],
-             'plane': {'origin': [units.cm_to_mm(v) for v in origin], 'normal': normal}}
-    # Every face of the body in the planes being split, so the pieces can be counted and summed.
-    around = [_flat_piece(face, name) for face in items(faces[0].body.faces)
-              if type_name(face.geometry) == 'Plane']
-    entry['_split_face'] = dict(plane=plane, split=before,
-                                around=[p for p in around if any(_same_plane(p, q) for q in before)])
-    return entry
-
-
-def settle_split_face(feature, entry):
-    """In each plane that held a split face, the pieces must cover the same area, be more in number,
-    and each lie on one side of the splitting plane."""
-    name, check = entry['name'], entry.pop('_split_face')
-    origin, normal = check['plane']
-    made = [_flat_piece(face, name) for body in items(_required(feature, 'bodies'))
-            if str(body.name) == entry['body']
-            for face in items(body.faces) if type_name(face.geometry) == 'Plane']
-    for face in check['split']:
-        was = [p for p in check['around'] if _same_plane(p, face)]
-        now = [p for p in made if _same_plane(p, face)]
-        area = sum(p['area'] for p in was)
-        if len(now) <= len(was) or abs(sum(p['area'] for p in now) - area) > 1e-6 * area:
-            raise Unsupported(f'SplitFaceFeature {name}: the faces after it are not the pieces of the faces split')
-        if any(all(_sides(p, origin, normal)) for p in now):
-            raise Unsupported(f'SplitFaceFeature {name}: the result is not cut along the whole plane of its tool')
 
 
 def _split_plane(tool):
@@ -3604,7 +3830,8 @@ def _before_split(body):
 
 
 # Surfaces that SolidCraft runs on by itself when it extends a tool face, as Fusion does. It continues
-# a bounded surface, such as a spline's, straight past its edges, which isn't Fusion's extension.
+# a bounded surface, such as a spline's, straight past its edges, which isn't Fusion's extension. Such a
+# tool is written as it is when the pieces show that the cut stays on it.
 _RUNS_ON = ("Cylinder", "Cone")
 _CURVED = (*_RUNS_ON, "Sphere", "Torus", "EllipticalCylinder", "EllipticalCone", "NurbsSurface")
 
@@ -3671,13 +3898,14 @@ def _split_face_tool(feature, face):
     if body is None:
         raise Unsupported(f"split body: its tool is {what}, and Fusion doesn't say which body it is on")
     extended = _extended(feature, what)
-    if extended and shape not in _RUNS_ON:
-        raise Unsupported(f"split body: its tool is {what} that is extended, and SolidCraft doesn't continue "
-                          "that surface the way Fusion does")
     name = _tool_body_name(feature, body, what)
     # Not extended, SolidCraft's "faces" cuts with the picked face exactly as it is.
-    return {"tool": {"body": name, "point": units.point3_mm(face.pointOnFace)},
-            "tool_sheet": "extended" if extended else "faces"}, name
+    fields = {"tool": {"body": name, "point": units.point3_mm(face.pointOnFace)},
+              "tool_sheet": "extended" if extended and shape in _RUNS_ON else "faces"}
+    if extended and shape not in _RUNS_ON:
+        fields["_within"] = dict(point=units.vector3(face.pointOnFace), why=(
+            f"its tool is {what} that is extended, and SolidCraft doesn't continue that surface the way Fusion does"))
+    return fields, name
 
 
 def _split_surface(feature, body):
@@ -3691,20 +3919,36 @@ def _split_surface(feature, body):
     faces = items(body.faces)
     if not faces:
         raise Unsupported(f"split body: its tool is {what} without faces")
-    sheet = "body"
+    sheet, within = "body", {}
     if _extended(feature, what):
         # SolidCraft cuts with a whole surface body only as it is. One face that runs on by itself
         # is the same as that face extended.
         if len(faces) != 1 or type_name(faces[0].geometry) not in ("Plane", *_RUNS_ON):
-            raise Unsupported(f"split body: its tool is {what}, a surface body that is extended, and only "
-                              "one flat, cylinder, or cone face can be extended the way Fusion does")
-        sheet = "extended"
-    return {"tool": {"body": name, "point": units.point3_mm(faces[0].pointOnFace)}, "tool_sheet": sheet}, name
+            within["_within"] = dict(point=None, why=(
+                f"its tool is {what}, a surface body that is extended, and only one flat, cylinder, or cone face "
+                "can be extended the way Fusion does"))
+        else:
+            sheet = "extended"
+    return {"tool": {"body": name, "point": units.point3_mm(faces[0].pointOnFace)}, "tool_sheet": sheet,
+            **within}, name
+
+
+def _within_tool(feature, within, tool, keep, other, refuse):
+    """A tool that Fusion extends cuts the same as it is when the cut never goes past its edge."""
+    from . import cuts
+    found = [body for body in items(_required(feature, "parentComponent").bRepBodies) if str(body.name) == tool]
+    if len(found) != 1:
+        refuse(f"{within['why']}; the tool is gone after it, so it isn't known that it cuts no farther than "
+               "its edge")
+    try:
+        cuts.prove_within(keep, other, found[0], within["point"])
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError, Unsupported) as why:
+        refuse(f"{within['why']}; {why if isinstance(why, Unsupported) else 'its pieces cannot be measured'}")
 
 
 def settle_split(feature, entry, ctx):
     """One step for each body split, with its two pieces, from the bodies just after the step."""
-    check = entry.pop("_split")
+    check, within = entry.pop("_split"), entry.pop("_within", None)
     name = entry["name"]
 
     def refuse(why):
@@ -3736,6 +3980,8 @@ def settle_split(feature, entry, ctx):
             refuse(f"the volumes and boxes don't tell which piece is the rest of {body}")
         other = fits[0]
         others = [piece for piece in others if piece is not other]
+        if within:
+            _within_tool(feature, within, check["tool"], keep, other, refuse)
         row = {"body": body, "result_bodies": [results[str(keep.name)], results[str(other.name)]]}
         if check["keep"]:
             row["keep_name_at"] = _point_only_on(keep, other) or refuse(
@@ -3778,11 +4024,12 @@ def _point_only_on(keep, other):
 
 
 def _split_by_arc(feature, arc, tid, name, suppressed, ctx):
-    """A split by a sketch arc, which Fusion makes along the arc's cylinder.
+    """A split by a sketch arc. Not extended, Fusion cuts with the arc as drawn, and refuses a body that
+    this doesn't cut through. Extended, it goes on from the ends of the arc along their tangents.
 
-    SolidCraft's sketch curve tool continues an arc along its tangents, which is another shape.
-    Its face tool runs a cylinder on all the way round, so the row asks for a surface from the arc
-    as the tool. settle_split_arc proves from the pieces that the whole cylinder gives them.
+    SolidCraft splits by a surface body exactly as it is, so the row asks for a surface from the arc,
+    or from the arc with a line on each end. settle_split_arc reads from the pieces which of the two
+    Fusion cut along.
     """
     def refuse(why):
         raise Unsupported(f"SplitBodyFeature {name}: split by a sketch arc: {why}")
@@ -3808,146 +4055,84 @@ def _split_by_arc(feature, arc, tid, name, suppressed, ctx):
 
     axis = geometry.normalize(geometry.cross(x, y))
     center = world(u, v)
-    turn = math.atan2(row["start"][1] - v, row["start"][0] - u) + math.radians(row["sweep_deg"]) / 2
+    sweep = math.radians(row["sweep_deg"])
+    turn = math.atan2(row["start"][1] - v, row["start"][0] - u) + sweep / 2
     point = world(u + row["radius_mm"] * math.cos(turn), v + row["radius_mm"] * math.sin(turn))
     body = bodies[0]
     box = getattr(body, "boundingBox", None)
     if box is None:
         refuse("the body has no evaluated box")
-    corners = itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)))
-    # Past the body on both sides of the sketch.
+    corners = [list(corner) for corner in
+               itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)))]
+    # Past the body on both sides of the sketch, and past it along the tangents.
     reach = max(abs(geometry.dot(_sub(corner, center), axis)) for corner in corners) + 1
+    far = max(math.dist(corner, center) for corner in corners) + row["radius_mm"] + 1
+    # Each end with the way out of it, along the tangent, in the sketch.
+    ends = []
+    for (a, b), way in ((row["start"], -1), (row["end"], 1)):
+        way = math.copysign(way, sweep * way) / row["radius_mm"]
+        ends.append(((a, b), (-(b - v) * way, (a - u) * way)))
+    chain = {"kind": "sketch", "id": tid + "_tool", "name": f"{name} tool", "suppressed": False,
+             "visible": False,  # Fusion has no sketch here
+             "plane": dict(plane), "circles": [], "points": [], "arcs": [{**row, "id": "e2"}],
+             "lines": [{"id": key, "start": [a, b], "end": [a + far * i, b + far * j], "construction": False}
+                       for key, ((a, b), (i, j)) in zip(("e1", "e3"), ends)]}
+    faces = [face for face in items(body.faces)]
     volume = float(_properties(body).volume) * units.CM3_TO_MM3
     return {"id": tid, "name": name, "kind": "split", "suppressed": suppressed, "body": str(body.name),
-            "cylinder": {"sketch": sid, "curve": eid, "point": point, "distance_mm": 2 * reach},
-            "_cylinder": dict(center=center, axis=axis, radius=row["radius_mm"], volume=volume)}
+            "curve_tool": {"sketch": sid, "curves": [eid], "point": point, "distance_mm": 2 * reach},
+            "_arc_split": dict(
+                center=center, axis=axis, radius=row["radius_mm"], sweep=sweep, volume=volume, chain=chain,
+                extended=_extended(feature, "a sketch arc"), start=_sub(world(*row["start"]), center),
+                ends=[(world(*at), geometry.normalize(_sub(world(*way), world(0, 0)))) for at, way in ends],
+                planes=[_plane_of(f) for f in faces if type_name(f.geometry) == "Plane"],
+                cylinders=[_cylinder_of(f) for f in faces if type_name(f.geometry) == "Cylinder"])}
 
 
-_ON_CYLINDER = 1e-5  # mm
+_ON_CUT = 1e-4  # mm
 
 
-def _from_axis(point, check):
-    offset = _sub(point, check["center"])
-    along = geometry.dot(offset, check["axis"])
-    return math.hypot(*(o - along * n for o, n in zip(offset, check["axis"])))
+def _plane_of(face):
+    normal = geometry.normalize(units.vector3(face.geometry.normal))
+    return normal, geometry.dot(normal, units.point3_mm(face.geometry.origin))
 
 
-def _same_side(point, mid, start, end, normal):
-    """Whether two points of a plane are on the same side of the chord from start to end."""
-    across = geometry.cross(normal, _sub(end, start))
-    return geometry.dot(_sub(point, start), across) * geometry.dot(_sub(mid, start), across) >= 0
+def _cylinder_of(face):
+    surface = face.geometry
+    return (geometry.normalize(units.vector3(surface.axis)), units.point3_mm(surface.origin),
+            units.cm_to_mm(surface.radius))
 
 
-def _edge_reach(edge, check, refuse):
-    """The nearest and farthest that an edge comes to the axis, in mm."""
-    curve = edge.geometry
-    kind = type_name(curve)
-    if kind == "Line3D":
-        a, b = (units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex))
-        axis = check["axis"]
-        flat = [[o - geometry.dot(off, axis) * n for o, n in zip(off, axis)]
-                for off in (_sub(a, check["center"]), _sub(b, check["center"]))]
-        step = _sub(flat[1], flat[0])
-        length = geometry.dot(step, step)
-        t = 0 if length < 1e-18 else max(0, min(1, -geometry.dot(flat[0], step) / length))
-        return (math.hypot(*(p + t * s for p, s in zip(flat[0], step))),
-                max(math.hypot(*flat[0]), math.hypot(*flat[1])))
-    if kind not in ("Circle3D", "Arc3D"):
-        refuse(f"an edge of type {kind or 'unknown'} can't be measured against the cylinder")
-    normal = geometry.normalize(units.vector3(curve.normal))
-    if abs(geometry.dot(normal, check["axis"])) < 1 - 1e-9:
-        refuse("a circular edge of a piece is tilted against the cylinder")
-    mid, radius = units.point3_mm(curve.center), units.cm_to_mm(curve.radius)
-    apart = _from_axis(mid, check)
-    if apart < _ON_CYLINDER:
-        return radius, radius
-    nearest, farthest = abs(apart - radius), apart + radius
-    if kind == "Circle3D":
-        return nearest, farthest
-    start, end = (units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex))
-    on = units.point3_mm(edge.pointOnEdge)
-    toward = _sub(check["center"], mid)
-    toward = _sub(toward, [geometry.dot(toward, normal) * n for n in normal])
-    toward = geometry.normalize(toward)
-    ends = [_from_axis(start, check), _from_axis(end, check)]
-    low, high = min(ends), max(ends)
-    if _same_side([m + radius * t for m, t in zip(mid, toward)], on, start, end, normal):
-        low = nearest
-    if _same_side([m - radius * t for m, t in zip(mid, toward)], on, start, end, normal):
-        high = farthest
-    return low, high
+def _is_plane(one, other):
+    side = geometry.dot(one[0], other[0])
+    return abs(side) > 1 - 1e-12 and abs(one[1] - math.copysign(other[1], side * other[1])) <= _ON_CUT
 
 
-def _holds(point, edges, normal):
-    """Whether a flat face with these edges holds a point of its plane. The face is the polygon of
-    the edges' chords, with each arc's circle segment added or taken away, so parity tells."""
-    u = geometry.normalize(geometry.cross(normal, [1, 0, 0] if abs(normal[0]) < 0.9 else [0, 1, 0]))
-    v = geometry.cross(normal, u)
-
-    def flat(p):
-        offset = _sub(p, point)
-        return geometry.dot(offset, u), geometry.dot(offset, v)
-
-    inside = False
-    for edge in edges:
-        kind = type_name(edge.geometry)
-        if kind == "Circle3D":
-            center = units.point3_mm(edge.geometry.center)
-            inside ^= math.hypot(*flat(center)) < units.cm_to_mm(edge.geometry.radius)
-            continue
-        start, end = (units.point3_mm(p.geometry) for p in (edge.startVertex, edge.endVertex))
-        (ax, ay), (bx, by) = flat(start), flat(end)
-        if (ay > 0) != (by > 0) and ax - ay * (bx - ax) / (by - ay) > 0:
-            inside = not inside
-        if kind == "Arc3D":
-            center = units.point3_mm(edge.geometry.center)
-            if (math.hypot(*flat(center)) < units.cm_to_mm(edge.geometry.radius)
-                    and _same_side(point, units.point3_mm(edge.pointOnEdge), start, end, normal)):
-                inside = not inside
-    return inside
+def _is_cylinder(one, other):
+    return (abs(geometry.dot(one[0], other[0])) > 1 - 1e-12 and abs(one[2] - other[2]) <= _ON_CUT
+            and math.hypot(*geometry.cross(_sub(one[1], other[1]), other[0])) <= _ON_CUT)
 
 
-def _piece_side(body, check, refuse):
-    """"inside" or "outside" when the whole piece is on that side of the cylinder.
-
-    A solid is on one side of an endless cylinder when all of its faces are.
-    """
-    low, high = math.inf, 0.0
-    axis = check["axis"]
-    for face in items(body.faces):
-        surface = face.geometry
-        kind = type_name(surface)
-        if kind == "Cylinder":
-            if abs(geometry.dot(geometry.normalize(units.vector3(surface.axis)), axis)) < 1 - 1e-9:
-                refuse("a round face of a piece crosses the cylinder's direction")
-        elif kind != "Plane":
-            refuse(f"a face of type {kind or 'unknown'} can't be measured against the cylinder")
-        edges = items(face.edges)
-        if not edges:
-            refuse("a face of a piece has no edges")
-        for edge in edges:
-            near, far = _edge_reach(edge, check, refuse)
-            low, high = min(low, near), max(high, far)
-        if kind == "Plane":
-            normal = geometry.normalize(units.vector3(surface.normal))
-            slope = geometry.dot(normal, axis)
-            if abs(slope) > 1e-9:
-                # The axis goes through this plane. Inside the face, the distance there is zero.
-                height = geometry.dot(_sub(units.point3_mm(surface.origin), check["center"]), normal) / slope
-                pierce = [c + height * n for c, n in zip(check["center"], axis)]
-                if _holds(pierce, edges, normal):
-                    low = 0.0
-    if high <= check["radius"] + _ON_CYLINDER:
-        return "inside"
-    if low >= check["radius"] - _ON_CYLINDER:
-        return "outside"
-    refuse("a piece reaches both sides of the arc's cylinder, so the whole cylinder would cut "
-           "where Fusion didn't")
+def _edge_marks(face, refuse):
+    """The points that show how far a face made by the cut goes: the ends and the middle of its edges."""
+    marks = []
+    for edge in items(face.edges):
+        ends = [getattr(edge, key, None) for key in ("startVertex", "endVertex")]
+        if None in ends or type_name(edge.geometry) == "Circle3D":
+            refuse("a face that the cut made goes all the way round")
+        marks += [units.point3_mm(vertex.geometry) for vertex in ends]
+        if type_name(edge.geometry) != "Line3D":
+            marks.append(units.point3_mm(edge.pointOnEdge))
+    if not marks:
+        refuse("a face that the cut made has no edges")
+    return marks
 
 
 def settle_split_arc(feature, entry):
-    """Prove from the two pieces that a cut by the arc's whole cylinder gives them."""
-    check = entry.pop("_cylinder")
+    """Read from the two pieces whether Fusion cut along the arc alone or went on along its tangents.
+    Every face that the body didn't have before has to be on the arc or on one of the two lines.
+    Returns the sketch of the tool when the arc's own sketch doesn't have it."""
+    check = entry.pop("_arc_split")
 
     def refuse(why):
         raise Unsupported(f"SplitBodyFeature {entry['name']}: split by a sketch arc: {why}")
@@ -3963,14 +4148,50 @@ def settle_split_arc(feature, entry):
     volume = sum(float(_properties(piece).volume) * units.CM3_TO_MM3 for piece in pieces)
     if abs(volume - check["volume"]) > 1e-4 * check["volume"]:
         refuse(f"its pieces hold {volume:.4f} mm3, and the body held {check['volume']:.4f} mm3")
-    if {_piece_side(piece, check, refuse) for piece in pieces} != {"inside", "outside"}:
-        refuse("both pieces are on the same side of the arc's cylinder")
-    for face in items(keep[0].faces):
-        point = units.point3_mm(face.pointOnFace)
-        if abs(_from_axis(point, check) - check["radius"]) > 1e-3:
-            entry["keep_name_at"] = point
-            return
-    refuse("no point tells the piece that keeps the name from the other one")
+    axis, center, radius = check["axis"], check["center"], check["radius"]
+    lines = [(geometry.normalize(geometry.cross(way, axis)), at, way) for at, way in check["ends"]]
+    straight, kept = False, []
+    for piece in pieces:
+        made = False
+        for face in items(piece.faces):
+            kind = type_name(face.geometry)
+            if kind == "Plane" and not any(_is_plane(_plane_of(face), old) for old in check["planes"]):
+                line = next((line for line in lines
+                             if _is_plane(_plane_of(face), (line[0], geometry.dot(line[0], line[1])))), None)
+                if line is None or any(geometry.dot(_sub(mark, line[1]), line[2]) < -_ON_CUT
+                                       for mark in _edge_marks(face, refuse)):
+                    refuse("it cut along a flat face that doesn't go on from an end of the arc")
+                straight = True
+            elif kind == "Cylinder" and not any(_is_cylinder(_cylinder_of(face), old) for old in check["cylinders"]):
+                if not _is_cylinder(_cylinder_of(face), (axis, center, radius)):
+                    refuse("it cut along a round face that isn't the arc's")
+                for mark in _edge_marks(face, refuse):
+                    out, spare = _sub(mark, center), _ON_CUT / radius
+                    turn = math.atan2(geometry.dot(geometry.cross(check["start"], out), axis),
+                                      geometry.dot(check["start"], out)) * math.copysign(1, check["sweep"])
+                    if not (-spare <= turn <= abs(check["sweep"]) + spare or turn + math.tau <= abs(check["sweep"]) + spare):
+                        refuse("it cut along the arc's circle beyond the ends of the arc")
+                made = True
+            elif piece is keep[0]:
+                kept.append(face)
+        if not made:
+            refuse("a piece has no round face on the arc, where the cut should have made one")
+    if straight and not check["extended"]:
+        refuse("it went on from the ends of the arc, though Fusion says that the arc isn't extended")
+    if straight and abs(check["sweep"]) > math.pi + 1e-9:
+        refuse("the lines that go on from its ends would cross")
+    for face in kept:
+        try:
+            entry["keep_name_at"] = units.point3_mm(inner_point(face))
+            break
+        except Unsupported:
+            continue
+    else:
+        refuse("no point tells the piece that keeps the name from the other one")
+    if not straight:
+        return None
+    entry["curve_tool"].update(sketch=check["chain"]["id"], curves=["e1", "e2", "e3"])
+    return check["chain"]
 
 
 def extract_remove(feature, tid, name, suppressed, ctx):
@@ -5145,6 +5366,11 @@ def named_bodies(timeline):
             names.discard(entry["body"])
         elif kind == "surface_stitch":
             names -= set(entry["bodies"])
+        elif kind == "boundary_fill":
+            fill = entry["parameters"]
+            names -= set(fill["tools"] if fill["remove_tools"] else ())
+            if fill.get("operation") == "join":
+                names -= set(fill["participants"][1:])  # they become part of the first one
         elif kind == "rename_body":
             names.discard(entry["body"])
         names |= {body["name"] for key in ("step_bodies", "result_bodies") for body in entry.get(key, [])}
@@ -5279,7 +5505,7 @@ def settle_copied_bodies(feature, entry, ctx):
     kind = entry.get("kind")
     if not ctx.body_copies or entry.get("suppressed") or kind == "unsupported" or kind in _BODIES_STATED:
         return
-    if kind in ("offset_faces", "move_face") and entry.get("body"):
+    if kind in ("offset_faces", "move_face") and (entry.get("body") or entry.get("_owners")):
         return
     if ctx.body_copies == "same component":
         try:
@@ -5366,39 +5592,278 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
             "faces": points, "heal": heal}
 
 
-def extract_offset_faces(feature, tid, name, suppressed, ctx):
-    import math
-    faces = []
+_CLEAR = 1e-3  # cm that a picked point keeps from the edges of its face
+
+
+def _clearance(point, edges):
+    """How far a point is from the nearest of the edges, each given as a chain of points, in cm."""
+    nearest = math.inf
+    for chain in edges:
+        for a, b in zip(chain, chain[1:]):
+            way, out = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, point)]
+            size = geometry.dot(way, way)
+            share = max(0.0, min(1.0, geometry.dot(out, way) / size)) if size else 0.0
+            nearest = min(nearest, math.dist(out, [share * v for v in way]))
+    return nearest
+
+
+def inner_point(face, room_wanted=_CLEAR):
+    """A point (cm) inside a face, away from its edges and out of its holes: the one Fusion gives when
+    it is such a point, otherwise the clearest of a grid over the face. The timeline has to be where
+    the face is wanted. A face that doesn't let itself be measured keeps Fusion's point. Where the
+    point has to keep more than the least distance from the edges, `room_wanted` (cm), it is refused."""
+    given = face.pointOnFace
+    try:
+        evaluator, edges = face.evaluator, []
+        for edge in items(face.edges):
+            ok, low, high = edge.evaluator.getParameterExtents()
+            ok, chain = edge.evaluator.getStrokes(low, high, _CLEAR / 10) if ok else (False, [])
+            if not ok:
+                raise ValueError("an edge can't be measured")
+            edges.append([_xyz(p) for p in chain])
+
+        def inside(point):
+            ok, at = evaluator.getParameterAtPoint(point)
+            return ok and evaluator.isParameterOnFace(at) and _clearance(_xyz(point), edges)
+        if inside(given) >= room_wanted:
+            return given
+        import adsk.core
+        span = evaluator.parametricRange()
+        low, high = span.minPoint, span.maxPoint
+        for steps in (4, 9, 25):
+            best = (0, None)
+            for i in range(steps):
+                for j in range(steps):
+                    at = adsk.core.Point2D.create(low.x + (high.x - low.x) * (i + .5) / steps,
+                                                  low.y + (high.y - low.y) * (j + .5) / steps)
+                    if not evaluator.isParameterOnFace(at):
+                        continue
+                    ok, point = evaluator.getPointAtParameter(at)
+                    room = _clearance(_xyz(point), edges) if ok else 0
+                    if room > best[0]:
+                        best = (room, point)
+            if best[0] >= room_wanted:
+                return best[1]
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+        if room_wanted > _CLEAR:
+            raise Unsupported("the edges of a face it picks can't be measured") from None
+        return given
+    if room_wanted > _CLEAR:
+        raise Unsupported("a face it picks has slanted sides and is too small to tell a point that was inside it "
+                          "before the step")
+    raise Unsupported("a face it picks is so narrow that no point is clearly inside it")
+
+
+def _edge_shift(face, distance):
+    """How far (cm) the outline of a face can shift along the face when the face moves by `distance`
+    along its normals: the sides beside it can lean. Exact for flat sides of a flat face."""
+    shift = 0.0
+    for edge in items(getattr(face, "edges", None)):
+        for other in items(edge.faces):
+            if _same_entity(other, face):
+                continue
+            for point in _edge_points(edge):
+                lean = abs(geometry.dot(_offset_normal(face, point), _offset_normal(other, point)))
+                if lean > 1 - 1e-9:
+                    raise Unsupported("a face it picks runs smoothly into another one, so its outline before the "
+                                      "step can't be worked out")
+                shift = max(shift, abs(distance) * lean / math.sqrt(1 - lean * lean))
+    return shift
+
+
+def _edge_points(edge):
+    """Points along an edge at which the faces beside it are compared."""
+    try:
+        ok, low, high = edge.evaluator.getParameterExtents()
+        ok, points = edge.evaluator.getStrokes(low, high, .01) if ok else (False, [])
+    except (AttributeError, RuntimeError):
+        ok, points = False, []
+    return items(points) if ok else [edge.pointOnEdge]
+
+
+def _point_before(face, distance):
+    """A point (cm) of a face as it was before it moved by `distance` (cm) along its normals, read
+    where the timeline stands after that. A point goes back along the normal there, which is exact
+    for a flat, round, or conical face: its offset has the same normals."""
+    kind = type_name(getattr(face, "geometry", None))
+    if kind not in ("Plane", "Cylinder", "Cone", "Sphere", "Torus"):
+        raise Unsupported("a linked design's timeline isn't rolled, and where a freeform face was before the step "
+                          "can't be worked out")
+    try:
+        spot = inner_point(face, _CLEAR + _edge_shift(face, distance))
+        point, normal = _xyz(spot), geometry.normalize(_offset_normal(face, spot))
+        if on_body(getattr(face, "body", None), point) is False:
+            raise Unsupported("a linked design's timeline isn't rolled, and a face it picks isn't on its body now")
+        if kind != "Plane":
+            # From the axis, or the middle of the round, to the point: a face can't have crossed that.
+            out = [a - b for a, b in zip(point, _xyz(face.geometry.origin))]
+            if kind != "Sphere":
+                axis = geometry.normalize(_xyz(face.geometry.axis))
+                along = geometry.dot(out, axis)
+                radial = [a - along * b for a, b in zip(out, axis)]
+                if kind == "Torus":
+                    ring = geometry.normalize(radial)
+                    out = [a - face.geometry.majorRadius * b for a, b in zip(out, ring)]
+                else:
+                    out = radial
+            size = math.hypot(*out)
+            if size <= 1e-6 or size - distance * geometry.dot(out, normal) / size <= 1e-6:
+                raise Unsupported("a face it picks would have had no size before the step")
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        raise Unsupported(f"a linked design's timeline isn't rolled, and a face it picks can't be measured: {exc}"
+                          ) from None
+    return tuple(p - distance * n for p, n in zip(point, normal))
+
+
+def _picked_faces(feature):
+    """The faces an offset picks, or none when Fusion doesn't give them."""
     for key in ("inputFaces", "inputEntities", "entities", "faces"):
         try:
             faces = items(getattr(feature, key, None))
         except RuntimeError:
             continue
         if faces:
-            break
+            return faces
+    return []
+
+
+def _moved_since(face, later):
+    """How far (cm) later offsets of a linked design moved the same face again. `later` gives the
+    features after the step."""
+    total = 0.0
+    for feature in later:
+        if type_name(feature) == "PressPullFeature":
+            feature = getattr(feature, "resolvedFeature", None)
+        if type_name(feature) != "OffsetFacesFeature":
+            continue
+        faces, distance = _picked_faces(feature), param_value(getattr(feature, "distance", None))
+        if not faces or distance is None:
+            raise Unsupported("a linked design's timeline isn't rolled, and it can't be read which faces a later "
+                              "offset moved")
+        if any(_same_entity(native(other), face) for other in faces):
+            total += distance
+    return total
+
+
+def on_body(body, point):
+    """Whether a point (cm) is on the surface of a body now, or None when Fusion doesn't say."""
+    try:
+        import adsk.core
+        import adsk.fusion
+        found = body.pointContainment(adsk.core.Point3D.create(*point))
+        return found == adsk.fusion.PointContainment.PointOnPointContainment
+    except (AttributeError, ImportError, RuntimeError, TypeError):
+        return None
+
+
+def part_bodies(feature, ctx):
+    """The bodies of the part that a step is written for, at the timeline's position."""
+    component = getattr(getattr(ctx, "starts", None), "component", None) or getattr(feature, "parentComponent", None)
+    try:
+        return items(component.bRepBodies)
+    except (AttributeError, RuntimeError):
+        return []
+
+
+def _bodies_picked(faces, feature, ctx):
+    """The name of the body of each picked face, or None when that isn't known or can't matter,
+    because the part has one body."""
+    if len(part_bodies(feature, ctx)) < 2:
+        return None
+    try:
+        owners = [str(face.body.name) for face in faces]
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+    return owners if all(owners) else None
+
+
+def check_face_bodies(entry, known, ctx, bodies):
+    """Keep the body names that SolidCraft knows on the steps that pick faces by a point. Where it
+    doesn't know the name, the point has to say which body is meant, so it can't be on another one of
+    `bodies` too, which are those just before the step."""
+    for step in [entry, *entry.get("_more_steps", [])]:
+        points = step["faces"] if "faces" in step else [step["face"]]
+        owners = step.get("_owners") or [step.get("body")] * len(points)
+        for owner, point in zip(owners, points):
+            if owner is None or owner in known:
+                continue
+            if ctx.body_copies:
+                raise Unsupported("after a copied body, no exported step names the body it moves faces of")
+            at = [v / units.CM_TO_MM for v in point]
+            others = [str(body.name) for body in bodies if str(body.name) != owner and on_body(body, at)]
+            if others:
+                raise Unsupported(f"the face it picks on {owner} also touches {', '.join(others)}, and no exported "
+                                  f"step names {owner}, so SolidCraft can't tell which of them is meant")
+        if step.get("body") and step["body"] not in known:
+            del step["body"]
+
+
+def _state_owners(entry, owners):
+    """Note the bodies of the picked faces: on the step when it is one body, else for one step each."""
+    if owners and len(set(owners)) == 1:
+        entry["body"] = owners[0]
+    elif owners:
+        entry["_owners"] = owners
+
+
+def split_by_body(entry, known, ctx):
+    """An offset of faces on several bodies as one step for each body: SolidCraft's works on one."""
+    owners = entry.pop("_owners", None)
+    if owners is None:
+        return entry
+    groups = {}
+    for owner, point in zip(owners, entry["faces"]):
+        groups.setdefault(owner, []).append(point)
+    return _split_steps(entry, [(f"b{n}", {"faces": points, **({"body": owner} if owner in known else {})})
+                                for n, (owner, points) in enumerate(groups.items(), 1)], ctx)
+
+
+def extract_offset_faces(feature, tid, name, suppressed, ctx):
+    import math
+    read_only = getattr(ctx, "read_only", False)
+    faces = _picked_faces(feature)
     if not faces or any(type_name(f) != "BRepFace" or not hasattr(f, "pointOnFace") for f in faces):
-        raise Unsupported("Offset Face: Fusion doesn't give the picked faces")
+        from . import unpicked_offset
+        return unpicked_offset.read(feature, tid, name, suppressed, ctx)
     faces = [native(face) for face in faces]  # a part is written in its own space
     distance = param_value(getattr(feature, "distance", None))
     if distance is None or not math.isfinite(distance):
         raise Unsupported("OffsetFaces signed distance is unavailable or non-finite")
     try:
-        points = [units.point3_mm(f.pointOnFace) for f in faces]
+        if read_only and not suppressed:
+            # The faces stand where the end of the timeline leaves them.
+            later = list(getattr(ctx, "later_steps", list)())
+            spots = [_point_before(f, distance + _moved_since(f, later)) for f in faces]
+        else:
+            spots = [inner_point(f) for f in faces]
+        points = [[units.cm_to_mm(v) for v in (spot if isinstance(spot, tuple) else _xyz(spot))] for spot in spots]
     except RuntimeError:
         raise Unsupported("OffsetFaces selected input faces have no evaluated points before the feature") from None
     if any(not math.isfinite(v) for p in points for v in p):
         raise Unsupported("OffsetFaces selected input face points are non-finite")
+    if not suppressed and not read_only and any(on_body(getattr(f, "body", None), _xyz(spot)) is False for f, spot in zip(faces, spots)):
+        raise Unsupported("a face it picks isn't on its body just before it")
     entry = {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
              "distance_mm": units.cm_to_mm(distance), "faces": points}
+    _state_owners(entry, _bodies_picked(faces, feature, ctx))
     unread = False
     try:
         tangent = _tangent_faces(faces) if distance and not suppressed else []
     except Unsupported:
         tangent, unread = [], True
-    if tangent or unread:
-        # Fusion lists only the picked faces but can move their tangent neighbors with them. The
-        # timeline reader takes this out again and compares the body after the step.
+    if read_only and (tangent or unread):
+        raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
+    slanted = [] if read_only or suppressed or not distance else _slanted_beside(faces)
+    unread = unread or slanted is None
+    if tangent or unread or slanted:
+        # Fusion lists only the picked faces but can move their tangent neighbors and chamfers with
+        # them. The timeline reader takes this out again and compares the body after the step.
         entry["_tangent"] = _tangent_state(faces, tangent, unread, distance, ctx)
+        entry["_tangent"]["slanted"] = slanted or []
+    if len(faces) == 1 and distance and not suppressed and not read_only:
+        merge = _merge_state(faces[0], tid, distance, ctx)
+        if merge:
+            entry["_merge"] = merge
     return entry
 
 
@@ -5413,7 +5878,8 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
     blind = ""
     try:
         if not unread:
-            rows = [(str(f.body.name), _xyz(f.pointOnFace), _offset_normal(f, f.pointOnFace)) for f in faces + tangent]
+            rows = [(str(f.body.name), _xyz(p), _offset_normal(f, p))
+                    for f, p in ((f, inner_point(f)) for f in faces + tangent)]
             # The way a picked flat face goes. A rounded corner beside it can travel along unchanged.
             flat = [normal for face, (_, _, normal) in zip(faces, rows)
                     if type_name(getattr(face, "geometry", None)) == "Plane"]
@@ -5463,6 +5929,68 @@ def _tangent_faces(picked):
     return seen[len(picked):]
 
 
+def _slanted_beside(picked):
+    """(body name, a point) of each flat or conical face that meets a picked flat face at a slant, as
+    a chamfer does. None when that can't be read."""
+    found = []
+    try:
+        for face in picked:
+            if type_name(getattr(face, "geometry", None)) != "Plane":
+                continue
+            for edge in items(getattr(face, "edges", None)):
+                for other in items(edge.faces):
+                    if (type_name(getattr(other, "geometry", None)) not in ("Plane", "Cone")
+                            or any(_same_entity(other, known) for known in picked)):
+                        continue
+                    here, there = (_offset_normal(f, f.pointOnFace) for f in (face, other))
+                    if 1e-6 < abs(geometry.dot(here, there)) < 1 - 1e-6:
+                        found.append((str(other.body.name), _xyz(inner_point(other))))
+    except (AttributeError, RuntimeError, Unsupported):
+        return None
+    return found
+
+
+def _merge_state(face, tid, distance, ctx):
+    """What settle_merge needs from just before the step when a flat face goes as far as another one
+    that looks the same way. SolidCraft's Offset Face refuses to merge the two."""
+    from . import face_moves
+    if type_name(getattr(face, "geometry", None)) != "Plane":
+        return None
+    try:
+        name, key = str(face.body.name), face_moves.face_key(face)
+        before = face_moves.shapes_of([face.body])
+        shape = before[name].faces[before[name].keys[key]]
+        if not face_moves.lands_on(before[name].faces, shape, distance):
+            return None
+        frame = _profile_frame(face)
+        way = geometry.dot(units.vector3(frame[3]), shape.normal)
+        return {"before": before, "picked": [(name, key)], "distance": distance, "way": math.copysign(1, way),
+                "outline": _face_profile(face, tid, frame), "component": getattr(ctx, "offset_part", None)}
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError, Unsupported):
+        return None  # it stays an offset
+
+
+def settle_merge(feature, entry, state):
+    """Write the step as an extrude of the picked face's outline when that face merged with another one
+    between square walls. Returns the sketch, or None when it stays an offset."""
+    from . import face_moves
+    (name, _), = state["picked"]
+    component = state["component"] or feature.parentComponent
+    try:
+        after = face_moves.shapes_of(body for body in items(component.bRepBodies) if str(body.name) == name)
+        if name not in after or not face_moves.merged_straight(state["before"], after, state["distance"], state["picked"]):
+            return None
+    except (AttributeError, KeyError, RuntimeError, ValueError, Unsupported):
+        return None
+    sketch, regions = state["outline"]
+    for key in ("faces", "distance_mm", "body", "_owners", "_tangent"):
+        entry.pop(key, None)
+    entry.update(kind="extrude", sketch=sketch["id"], profiles=regions, taper_deg=0.0, start_offset_mm=0.0,
+                 operation="join" if state["distance"] > 0 else "cut", body_name=None, targets=[name],
+                 extent=geometry.extrude_extent("one_side", units.cm_to_mm(state["distance"]) * state["way"]))
+    return sketch
+
+
 def settle_offset_faces(feature, entry, state, read_only):
     """Add the tangent neighbors that the step moved to its faces. `feature` is read with the
     marker just after it. Points of the faces tell which moved; where they don't, the faces of the
@@ -5471,6 +5999,10 @@ def settle_offset_faces(feature, entry, state, read_only):
     if read_only:
         raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
     component = state["component"] or getattr(feature, "parentComponent", None)
+    bodies = {str(body.name): body for body in items(getattr(component, "bRepBodies", None))}
+    if any(not on_body(bodies.get(name), point) for name, point in state.get("slanted", ())):
+        _settle_chamfers(entry, state, bodies)
+        return
     if state["rows"] is not None:
         try:
             _settle_by_points(component, entry, state)
@@ -5481,9 +6013,41 @@ def settle_offset_faces(feature, entry, state, read_only):
     try:
         after = face_moves.shapes_of(body for body in items(component.bRepBodies)
                                      if str(body.name) in state["before"])
-        entry["faces"] = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
         raise Unsupported(f"{_NO_TANGENT}: {why}") from None
+    # The picked ones come first, and their points are known to be well inside them.
+    entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
+    if "_owners" in entry:
+        entry["_owners"] = [name for name, _ in found]
+
+
+def _settle_chamfers(entry, state, bodies):
+    """A face beside the picked ones that may be a chamfer isn't where it was, or was cut away there.
+    The faces before and after the step tell which."""
+    from . import face_moves
+    try:
+        if state["before"] is None:
+            raise Unsupported(state["blind"])
+        after = face_moves.shapes_of(bodies[name] for name in state["before"])
+        try:
+            found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        except Unsupported as why:
+            if len(state["keys"]) != 1:
+                raise
+            point = [v / units.CM_TO_MM for v in entry["faces"][0]]
+            try:
+                rows = face_moves.with_chamfers(state["before"], after, state["distance"], state["keys"][0], point)
+            except Unsupported as other:
+                raise Unsupported(f"{why}; {other}") from None
+            named = "body" in entry
+            face_moves.fill_steps(entry, rows, named)
+            return
+    except (Unsupported, AttributeError, KeyError, RuntimeError, ValueError) as why:
+        raise Unsupported(f"it can't be told whether it moved the chamfers beside the selected faces: {why}") from None
+    entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
+    if "_owners" in entry:
+        entry["_owners"] = [name for name, _ in found]
 
 
 def _settle_by_points(component, entry, state):
@@ -5509,7 +6073,7 @@ def _settle_by_points(component, entry, state):
             was, now = on(name, point), on(name, pushed)
             if now and not was:
                 if index >= state["picked"]:
-                    moved.append([units.cm_to_mm(v) for v in point])
+                    moved.append((name, [units.cm_to_mm(v) for v in point]))
             elif index >= state["picked"] and not was and any(on(name, along(way)) for way in state["flat"]):
                 continue
             elif index < state["picked"] or not was or now:
@@ -5518,11 +6082,16 @@ def _settle_by_points(component, entry, state):
         raise
     except Exception:
         raise Unsupported(_NO_TANGENT) from None
-    entry["faces"] += moved
+    entry["faces"] += [point for _, point in moved]
+    if "_owners" in entry:
+        entry["_owners"] += [name for name, _ in moved]
 
 
 def _required(feature, key):
-    value = getattr(feature, key, None)
+    try:
+        value = _read(feature, key)
+    except AttributeError:
+        value = None
     if value is None:
         raise Unsupported(f'{type_name(feature)} {getattr(feature, "name", "")}: missing {key}')
     return value
@@ -5629,9 +6198,11 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     if getattr(ctx, 'read_only', False):
         raise Unsupported(f'ThreadFeature {name}: a linked design can only be read at its end, where '
                           'the cylinder already has its new size')
-    return dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
-                faces=[pick['point'] for pick in picks], distance_mm=None,
-                _thread=[_thread_cylinder(face, name) for face in faces])
+    entry = dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
+                 faces=[units.point3_mm(inner_point(face)) for face in faces], distance_mm=None,
+                 _thread=[_thread_cylinder(face, name) for face in faces])
+    _state_owners(entry, _bodies_picked(faces, feature, ctx))
+    return entry
 
 
 def _thread_cylinder(face, name):
@@ -5655,13 +6226,14 @@ def settle_thread(feature, entry):
     classes is needed, so this holds for every standard. Returns the rows it takes, one per amount;
     none when every cylinder already had the size of its thread."""
     name, before = entry['name'], entry.pop('_thread')
+    owners = entry.pop('_owners', None) or [entry.get('body')] * len(before)
     # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`,
     # in the same order.
     faces = items(getattr(feature, 'faces', None))
     if len(faces) != len(before) or any(type_name(face.geometry) != 'Cylinder' for face in faces):
         raise Unsupported(f"ThreadFeature {name}: Fusion doesn't give the cylinders it resized")
     amounts = {}
-    for point, old, face in zip(entry['faces'], before, faces):
+    for point, old, face, owner in zip(entry['faces'], before, faces, owners):
         new = _thread_cylinder(face, name)
         apart = [b - a for a, b in zip(old[2], new[2])]
         along = geometry.dot(apart, old[3])
@@ -5671,11 +6243,12 @@ def settle_thread(feature, entry):
         # A face moves outward from the material: a shaft grows, a hole gets smaller.
         amount = old[0] - new[0] if old[1] else new[0] - old[0]
         if abs(amount) > 1e-6:
-            amounts.setdefault(round(amount, 7), []).append((point, amount))
+            amounts.setdefault((round(amount, 7), owner), []).append((point, amount))
     rows = []
-    for moved in amounts.values():
+    for (_, owner), moved in amounts.items():
         number = len(rows) + 1
         rows.append({**entry, 'faces': [point for point, _ in moved], 'distance_mm': moved[0][1],
+                     **({'body': owner} if owner else {}),
                      **({'id': f"{entry['id']}_{number}", 'name': f'{name} ({number})'} if rows else {})})
     return rows
 
@@ -5969,87 +6542,6 @@ def settle_scale(feature, entry):
         expected = volume * factors[0] * factors[1] * factors[2]
         if abs(new_volume - expected) > 1e-4 * abs(expected):
             raise Unsupported(f'ScaleFeature {name}: the volume of {body_name} does not follow its factors')
-
-
-def extract_boundary_fill(feature, tid, name, suppressed, ctx):
-    """A new body from the selected cells between bodies and planes. settle_boundary_fill proves it
-    from the volume and box of those cells."""
-    if suppressed:
-        raise Unsupported(f'BoundaryFillFeature {name}: a suppressed fill has no result to check')
-    if int(_required(feature, 'operation')) != 3:
-        raise Unsupported(f'BoundaryFillFeature {name}: only a fill that makes a new body is supported')
-    bodies, planes = [], []
-    for picked in _raw(_required(feature, 'tools')):
-        tool = native(picked)
-        if type_name(tool) == 'BRepBody':
-            if str(tool.name) not in ctx.named_bodies:
-                raise Unsupported(f'BoundaryFillFeature {name}: no exported step names its tool body {tool.name}')
-            bodies.append(str(tool.name))
-            continue
-        plane = getattr(tool, 'geometry', None)
-        if type_name(plane) == 'Plane':
-            plane = _plane_there(_reference(picked, feature, ctx, f'BoundaryFillFeature {name}: a tool plane'),
-                                 plane)
-        normal = geometry.normalize(units.vector3(plane.normal)) if type_name(plane) == 'Plane' else [0, 0, 0]
-        axis = next((i for i in range(3) if abs(normal[i]) > 1 - 1e-9), None)
-        if axis is None:
-            raise Unsupported(f'BoundaryFillFeature {name}: a tool is neither a body nor a plane square to an axis')
-        planes.append(dict(base=('YZ', 'XZ', 'XY')[axis], offset_mm=units.point3_mm(plane.origin)[axis]))
-    if not bodies:
-        raise Unsupported(f'BoundaryFillFeature {name}: SolidCraft needs a body among the tools')
-    tries, volume, boxes = [], 0.0, []
-    for cell in items(_required(feature, 'bRepCells')):
-        if not cell.isSelected:
-            continue
-        solid = cell.cellBody
-        box = _box(solid, f'BoundaryFillFeature {name}')
-        # A cell is a temporary body. Fusion answers wrongly whether a point is inside one, and can
-        # end when asked again, so its points are checked on the body that the step makes.
-        tries.append([units.vector3(solid.physicalProperties.centerOfMass),
-                      [(low + high) / 2 for low, high in zip(*box)]])
-        volume += float(solid.volume)
-        boxes.append(box)
-    if not tries:
-        raise Unsupported(f'BoundaryFillFeature {name}: no selected cells')
-    entry = _native_item(tid, name, suppressed, 'boundary_fill', dict(
-        tools=bodies, planes=planes, cells=[], remove_tools=bool(_required(feature, 'isRemoveTools'))))
-    entry['_fill'] = dict(volume=volume, tries=tries, boxes=boxes, box=[[pick(box[side][axis] for box in boxes) for axis in range(3)]
-                                              for side, pick in enumerate((min, max))])
-    return entry
-
-
-def _point_in_cell(made, tries, box, others, name):
-    """A point in one cell, in cm: the cell's center of mass, or else the middle of its box.
-    SolidCraft picks the cell by it. The point is inside the body `made` of all selected cells and
-    outside the boxes of the other ones, so no other cell can hold it."""
-    import adsk.core
-    codes = []
-    for point in tries:
-        codes.append(int(made.pointContainment(adsk.core.Point3D.create(*point))))
-        # adsk.fusion.PointContainment: 0 is inside.
-        if codes[-1] == 0 and not any(all(low - 1e-6 <= v <= high + 1e-6 for low, v, high in zip(other[0], point, other[1]))
-                                      for other in others):
-            return point
-    shown = lambda values: [round(v, 4) for v in values]
-    raise Unsupported(f'BoundaryFillFeature {name}: no point is proven inside a selected cell (in cm: center of mass '
-                      f'{shown(tries[0])} has containment {codes[0]}, the middle of the box {shown(tries[1])} has '
-                      f'{codes[1]}, box {shown(box[0])} to {shown(box[1])})')
-
-
-def settle_boundary_fill(feature, entry):
-    name, check = entry['name'], entry.pop('_fill')
-    made = items(_required(feature, 'bodies'))
-    if len(made) != 1:
-        raise Unsupported(f'BoundaryFillFeature {name}: it made {len(made)} bodies, and only one can be named')
-    box = _box(made[0], f'BoundaryFillFeature {name}')
-    if (abs(float(made[0].volume) - check['volume']) > 1e-4 * check['volume']
-            or not all(geometry.close(now, expected, 1e-4) for now, expected in zip(box, check['box']))):
-        raise Unsupported(f'BoundaryFillFeature {name}: the body it made is not its selected cells')
-    boxes = check['boxes']
-    entry['parameters']['cells'] = [
-        [units.cm_to_mm(v) for v in _point_in_cell(made[0], tries, boxes[i], boxes[:i] + boxes[i + 1:], name)]
-        for i, tries in enumerate(check['tries'])]
-    entry['body_name'] = str(made[0].name)
 
 
 def _loft_chain(path, ctx):

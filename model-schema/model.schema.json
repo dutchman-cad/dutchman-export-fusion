@@ -2160,13 +2160,64 @@
         },
         "parameters": {
           "type": "object",
-          "description": "Tool bodies by name, axis planes with offsets in mm, and a point inside each cell.",
+          "description": "Tool bodies by name, tool planes, and a point inside each cell.",
           "required": [
             "tools",
             "planes",
             "cells",
             "remove_tools"
-          ]
+          ],
+          "properties": {
+            "planes": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "description": "A plane square to an axis, with its offset in mm.",
+                    "required": [
+                      "base",
+                      "offset_mm"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "description": "Any other plane.",
+                    "required": [
+                      "origin",
+                      "normal"
+                    ],
+                    "properties": {
+                      "origin": {
+                        "$ref": "#/$defs/point3"
+                      },
+                      "normal": {
+                        "$ref": "#/$defs/point3"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "operation": {
+              "enum": [
+                "new",
+                "join",
+                "cut"
+              ],
+              "description": "Without one, the cells become a new body."
+            },
+            "participants": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The bodies a join or a cut changes. A join keeps the name of the first one, and the others become part of it."
+            }
+          }
         }
       }
     },
@@ -2392,7 +2443,7 @@
     },
     "surface_trim": {
       "type": "object",
-      "description": "A surface body cut by a plane or by sketch curves along the sketch's normal.",
+      "description": "A surface body cut by a plane, by sketch curves along the sketch's normal, or by another surface body.",
       "required": [
         "body",
         "keep"
@@ -2449,6 +2500,19 @@
               }
             }
           }
+        },
+        "tool": {
+          "type": "object",
+          "description": "Another surface body, which cuts as it is and never past its end.",
+          "required": [
+            "body"
+          ],
+          "properties": {
+            "body": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       },
       "oneOf": [
@@ -2460,6 +2524,11 @@
         {
           "required": [
             "curves"
+          ]
+        },
+        {
+          "required": [
+            "tool"
           ]
         }
       ]
@@ -2495,6 +2564,13 @@
         "neighbours": {
           "type": "boolean",
           "description": "Whether the edges beside an extended edge go on in their own direction."
+        },
+        "mode": {
+          "enum": [
+            "natural",
+            "tangent"
+          ],
+          "description": "natural, the default, continues the surface; tangent adds a strip of its own, square to the edge."
         }
       }
     },

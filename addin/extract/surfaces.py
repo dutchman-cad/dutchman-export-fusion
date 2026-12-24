@@ -9,10 +9,11 @@ finished step, and refuses it by name when they differ. Checks are in cm, like F
 import math
 from types import SimpleNamespace
 
-from . import geometry, units
-from .common import items, native, param_value, token, type_name
+from . import cuts, geometry, units
+from .common import component_key, items, native, param_value, token, type_name
+from .cuts import curve_points as _curve_points
 from .features import (Unsupported, _box, _carried_point, _operation, _reference, _required,
-                       _split_tool_plane)
+                       _split_tool_plane, inner_point)
 
 NEAR = 1e-4  # cm: two places that count as one
 AREA = 1e-4  # relative
@@ -30,22 +31,6 @@ def _same_area(found, expected):
 
 
 # ---- curves
-
-def _curve_points(curve):
-    """Points along an evaluated curve, close enough to stand for it."""
-    if type_name(curve) == "Line3D":
-        return [units.vector3(curve.startPoint), units.vector3(curve.endPoint)]
-    try:
-        evaluator = curve.evaluator
-        ok, low, high = evaluator.getParameterExtents()
-        if ok:
-            ok, points = evaluator.getStrokes(low, high, 1e-6)
-    except (AttributeError, RuntimeError):
-        ok = False
-    if not ok or len(points) < 2:
-        raise Unsupported(f"a {type_name(curve) or 'curve'} can't be evaluated")
-    return [units.vector3(point) for point in points]
-
 
 def _closed_outline(curves):
     """The points around the one closed loop that the point lists make, or None."""
@@ -294,12 +279,14 @@ def _settle_swept(feature, entry, check):
 # ---- Patch
 
 def extract_patch(feature, tid, name, suppressed, ctx):
-    """A flat patch of one closed loop, from the curves of one sketch or the edges of one body."""
+    """A flat patch of one closed loop, from the curves of one sketch or the edges of one body. One that is
+    tangent to the faces beside it, or that passes through inner curves, is the same flat face when all
+    of those lie in its plane. settle shows from the finished face whether they do."""
     kind = "PatchFeature"
     if suppressed:
         _refuse(kind, name, "a suppressed patch has no result to check")
-    if items(getattr(feature, "interiorRailsAndPoints", None)):
-        _refuse(kind, name, "it also passes through interior curves or points")
+    bent = ("it also passes through interior curves or points"
+            if items(getattr(feature, "interiorRailsAndPoints", None)) else None)
     curves = [native(piece.entity) if type_name(piece) == "PathEntity" else piece
               for piece in items(_required(feature, "boundaryCurve"))]
     if not curves:
@@ -312,7 +299,9 @@ def extract_patch(feature, tid, name, suppressed, ctx):
         _refuse(kind, name, "its boundary is not one closed loop")
     flat = _flat_area(outline)
     if flat is None:
-        _refuse(kind, name, "its boundary is not flat, and how Fusion fills any other isn't stated")
+        # No single surface is right here. SolidCraft fits one of its own over the loop, with a tolerance.
+        _refuse(kind, name, "its boundary is not flat: SolidCraft fits a smooth surface of its own over such "
+                            "a loop, and Fusion doesn't state the rule that it fills one by")
     entry = dict(id=tid, name=name, kind="surface_patch", suppressed=suppressed, body_name=None)
     if edges:
         bodies = {str(edge.body.name) for edge in edges}
@@ -326,7 +315,7 @@ def extract_patch(feature, tid, name, suppressed, ctx):
                 _refuse(kind, name, "Fusion doesn't give the continuity of its edges")
         # adsk.fusion.SurfaceContinuityTypes: 0 is connected, without a tangent or a curvature.
         if any(int(value) != 0 for value in meets):
-            _refuse(kind, name, "it is tangent to the faces beside it")
+            bent = bent or "it is tangent to the faces beside it"
         entry.update(body=bodies.pop(), edges=[_pick(edge) for edge in edges])
         origin, normal = outline[0], flat[1]
     else:
@@ -336,7 +325,7 @@ def extract_patch(feature, tid, name, suppressed, ctx):
         place, _x, _y, up = curves[0].parentSketch.transform.getAsCoordinateSystem()
         origin, normal = units.vector3(place), geometry.normalize(units.vector3(up))
     _operation(feature, ctx, name)
-    entry["_surface"] = dict(area=flat[0], origin=origin, normal=normal)
+    entry["_surface"] = dict(area=flat[0], origin=origin, normal=normal, bent=bent)
     return entry
 
 
@@ -366,7 +355,8 @@ def _settle_patch(feature, entry, check):
     body = _one_body(feature, kind, name)
     faces = items(body.faces)
     if len(faces) != 1 or type_name(faces[0].geometry) != "Plane":
-        _refuse(kind, name, "it is not one flat face")
+        _refuse(kind, name, f"{check['bent']}, so it is not one flat face" if check["bent"]
+                else "it is not one flat face")
     plane = faces[0].geometry
     apart = [p - o for p, o in zip(units.vector3(plane.origin), check["origin"])]
     if (abs(abs(geometry.dot(geometry.normalize(units.vector3(plane.normal)), check["normal"])) - 1) > 1e-8
@@ -443,7 +433,7 @@ def _trimmed_body(feature, cells, name):
 
 
 def extract_trim(feature, tid, name, suppressed, ctx):
-    """One surface body trimmed by a plane, or a flat one by a sketch circle."""
+    """One surface body trimmed by a plane, by another surface body, or by sketch curves."""
     kind = "TrimFeature"
     if suppressed:
         _refuse(kind, name, "a suppressed trim has no result to check")
@@ -455,20 +445,32 @@ def extract_trim(feature, tid, name, suppressed, ctx):
     body = _trimmed_body(feature, cells, name)
     faces = [face for cell in cells for face in items(cell.cellBody.faces)]
     flat = all(type_name(face.geometry) == "Plane" for face in faces)
-    keep = [units.point3_mm(items(cell.cellBody.faces)[0].pointOnFace) for cell in kept]
+    keep, gone = ([units.vector3(inner_point(items(cell.cellBody.faces)[0])) for cell in cells
+                   if bool(cell.isSelected) is removed] for removed in (False, True))
     entry = dict(id=tid, name=name, kind="surface_trim", suppressed=suppressed, body=str(body.name))
+    keep_mm = [[units.cm_to_mm(v) for v in point] for point in keep]
+    # Several points pick pieces; a single one would keep its whole side.
+    picked_alone = keep_mm if len(keep_mm) > 1 else keep_mm * 2
     picked = _required(feature, "trimTool")
     tool = native(picked)
-    if type_name(tool) == "BRepBody" and len(items(tool.faces)) == 1:
+    sheet = _tool_sheet(tool, flat)
+    if sheet is None and type_name(tool) == "BRepBody" and len(items(tool.faces)) == 1:
         tool = items(tool.faces)[0]
-    if type_name(tool) == "SketchCircle":
-        entry["curves"] = _trim_circle(tool, cells, faces, flat, ctx, name)
-        entry["keep"] = keep
+    proven = False  # whether each piece was shown to be one that SolidCraft makes, so its point must fit
+    if sheet is not None:
+        _trim_by_sheet(sheet, picked, cells, body, feature, ctx, entry, name)
+        entry["keep"], proven = picked_alone, True
+    elif _cuts_by_curve(tool, faces, flat):
+        _trim_by_curve(tool, picked, cells, body, feature, ctx, entry, name)
+        entry["keep"], proven = picked_alone, True
+    elif type_name(tool) == "SketchCircle":
+        entry["curves"] = _trim_circle(tool, cells, ctx, name)
+        entry["keep"] = keep_mm
     else:
         plane = _split_tool_plane(tool)
         if plane is None:
             _refuse(kind, name, f"it trims with a {type_name(tool) or 'tool'} that is neither a plane, a flat "
-                                "face, a straight sketch line, nor a sketch circle")
+                                "face, a surface body, nor a sketch curve")
         relative = _reference(picked, feature, ctx, "trim tool")
         if relative:
             from .joints import turned
@@ -482,17 +484,84 @@ def extract_trim(feature, tid, name, suppressed, ctx):
         if 0 in sides:
             _refuse(kind, name, "the plane of its tool cuts more than the trim does")
         stay = {side for cell, side in zip(cells, sides) if not cell.isSelected}
-        gone = {side for cell, side in zip(cells, sides) if cell.isSelected}
-        if stay & gone:
-            # Several points pick pieces; a single one would keep its whole side.
-            entry["keep"] = keep if len(keep) > 1 else keep * 2
+        lost = {side for cell, side in zip(cells, sides) if cell.isSelected}
+        if stay & lost:
+            entry["keep"] = picked_alone
         elif len(stay) == 1:
-            entry["keep"] = keep[:1]
+            entry["keep"] = keep_mm[:1]
         else:
             _refuse(kind, name, "the pieces on each side of its tool don't show what it cuts")
         entry["plane"] = dict(origin=[units.cm_to_mm(v) for v in plane[0]], normal=plane[1])
-    entry["_surface"] = dict(area=sum(float(cell.cellBody.area) for cell in kept))
+    entry["_surface"] = dict(area=sum(float(cell.cellBody.area) for cell in kept),
+                             points=(keep, gone, proven))
     return entry
+
+
+# Sketch curves that SolidCraft takes as a tool, besides those that the plane of a line stands for.
+_CURVES = ("SketchLine", "SketchCircle", "SketchArc", "SketchEllipse", "SketchEllipticalArc", "SketchFittedSpline",
+           "SketchFixedSpline", "SketchControlPointSpline", "SketchConicCurve")
+
+
+def _tool_sheet(tool, flat):
+    """The surface body that cuts exactly as it is, or None for a tool that is read in another way. One
+    flat face cuts a flat surface along its plane, as it always did here."""
+    kind = type_name(tool)
+    if kind == "BRepBody":
+        faces = items(tool.faces)
+        alone = len(faces) == 1 and type_name(faces[0].geometry) == "Plane"
+        return None if alone and flat else tool
+    if kind == "BRepFace" and type_name(tool.geometry) != "Plane" or kind == "BRepFace" and not flat:
+        # A face that is a whole surface body is that body.
+        body = getattr(tool, "body", None)
+        if body is not None and body.isSolid is False and len(items(body.faces)) == 1:
+            return body
+    return None
+
+
+def _trim_by_sheet(sheet, picked, cells, body, feature, ctx, entry, name):
+    kind, tool = "TrimFeature", str(sheet.name)
+    if sheet.isSolid is not False:
+        _refuse(kind, name, f"it trims with the solid body {tool}, and SolidCraft takes a surface body only")
+    if tool == entry["body"]:
+        _refuse(kind, name, "it trims a surface with itself")
+    home, owner = getattr(feature, "parentComponent", None), getattr(sheet, "parentComponent", None)
+    if (_reference(picked, feature, ctx, "trim tool") or home is None
+            or owner is not None and component_key(owner) != component_key(home)):
+        _refuse(kind, name, f"its tool {tool} is in another component")
+    if [str(other.name) for other in items(home.bRepBodies)].count(tool) != 1:
+        _refuse(kind, name, f"the name of its tool {tool} doesn't name exactly one body")
+    try:
+        cuts.prove_sheet(sheet, [cell.cellBody for cell in cells], cuts.edge_chains(body))
+    except Unsupported as why:
+        _refuse(kind, name, str(why))
+    entry["tool"] = dict(body=tool)
+
+
+def _cuts_by_curve(tool, faces, flat):
+    """Whether a sketch curve is written as one. A straight line cuts a flat surface along its plane,
+    and a circle a flat surface that is parallel to its sketch, as they always did here."""
+    kind = type_name(tool)
+    if kind not in _CURVES or getattr(tool, "parentSketch", None) is None or kind == "SketchLine" and flat:
+        return False
+    if kind != "SketchCircle" or not flat:
+        return True
+    normal = geometry.normalize(units.vector3(tool.parentSketch.transform.getAsCoordinateSystem()[3]))
+    return any(abs(abs(geometry.dot(geometry.normalize(units.vector3(face.geometry.normal)), normal)) - 1) > 1e-8
+               for face in faces)
+
+
+def _trim_by_curve(tool, picked, cells, body, feature, ctx, entry, name):
+    kind = "TrimFeature"
+    if bool(getattr(tool, "isConstruction", False)):
+        _refuse(kind, name, "it trims with construction geometry")
+    sketch, ids = _sketch_curves([tool], ctx, f"{kind} {name}: the tool")
+    if _reference(picked, feature, ctx, "trim tool"):
+        _refuse(kind, name, "the sketch of its tool stands in another component")
+    try:
+        cuts.Swept([tool]).prove([cell.cellBody for cell in cells], cuts.edge_chains(body))
+    except Unsupported as why:
+        _refuse(kind, name, str(why))
+    entry["curves"] = dict(sketch=sketch, curves=ids)
 
 
 def _side(body, origin, normal):
@@ -504,14 +573,12 @@ def _side(body, origin, normal):
     return -1 if high <= NEAR and low < -NEAR else 0
 
 
-def _trim_circle(tool, cells, faces, flat, ctx, name):
+def _trim_circle(tool, cells, ctx, name):
+    """A circle over a flat surface parallel to its sketch, with its two pieces."""
     kind = "TrimFeature"
     sketch, ids = _sketch_curves([tool], ctx, f"{kind} {name}: the tool")
     _origin, _x, _y, up = tool.parentSketch.transform.getAsCoordinateSystem()
     normal = geometry.normalize(units.vector3(up))
-    if not flat or any(abs(abs(geometry.dot(geometry.normalize(units.vector3(face.geometry.normal)), normal))
-                           - 1) > 1e-8 for face in faces):
-        _refuse(kind, name, "its circle trims a surface that isn't flat and parallel to the sketch")
     circle = tool.worldGeometry
     area, center = math.pi * float(circle.radius) ** 2, units.vector3(circle.center)
 
@@ -535,20 +602,37 @@ def _settle_changed(feature, entry, check):
         _refuse(kind, name, "the body it leaves has another name than the one it changes")
     if not _same_area(body.area, check["area"]) or abs(float(body.area) - check["area"]) > check.get("near", math.inf):
         _refuse(kind, name, "the area it leaves is not the one its inputs give")
+    if "corners" in check:
+        left = [units.vector3(vertex.geometry) for vertex in items(body.vertices)]
+        if len(left) != len(check["corners"]) or any(
+                min(math.dist(corner, point) for point in left) > NEAR for corner in check["corners"]):
+            _refuse(kind, name, "its corners are not where its moved edges cross")
+    if "faces" in check:
+        extra = len(items(body.faces)) - check["faces"]
+        if extra not in (0, 1):
+            _refuse(kind, name, f"its tangent extension changes the number of faces by {extra}")
+        if extra:
+            entry["mode"] = "tangent"  # the strip is a face of its own
+    keep, gone, proven = check.get("points", ((), (), False))
+    stays, goes = ([cuts.on_body(body, point) for point in points] for points in (keep, gone))
+    # Without a measurement, the sides of a plane or a circle still show which piece is which.
+    if False in stays or True in goes or proven and (None in stays or None in goes):
+        _refuse(kind, name, "the points in its pieces don't show which of them it keeps")
 
 
 # ---- Extend
 
 def extract_extend(feature, tid, name, suppressed, ctx):
-    """Straight edges of flat faces, and round ends of cylinders, pushed out along their surface."""
+    """Straight edges of flat faces, and round ends of cylinders, pushed out along their surface. On
+    those a natural and a tangent extension have the same shape; settle tells them apart by the faces."""
     kind = "ExtendFeature"
     if suppressed:
         _refuse(kind, name, "a suppressed extend has no result to check")
     # adsk.fusion.SurfaceExtendTypes: 0 natural, 1 tangent, 2 perpendicular.
     how = int(_required(feature, "extendType"))
-    if how != 0:
-        _refuse(kind, name, {1: "a tangent extension adds a face, and SolidCraft continues the one that is there",
-                             2: "SolidCraft has no perpendicular extension"}.get(how, f"extension type {how}"))
+    if how not in (0, 1):
+        _refuse(kind, name, {2: "a perpendicular extension stands at 90 degrees to its surface, and SolidCraft's "
+                                "takes angles below that only"}.get(how, f"extension type {how}"))
     # adsk.fusion.SurfaceExtendAlignment: 0 free edges, 1 aligned with the edges beside them.
     aligned = int(_required(feature, "extendAlignment"))
     if aligned not in (0, 1):
@@ -562,15 +646,58 @@ def extract_extend(feature, tid, name, suppressed, ctx):
     body = edges[0].body
     if any(str(edge.body.name) != str(body.name) for edge in edges) or body.isSolid is not False:
         _refuse(kind, name, "its edges are not on one surface body")
+    if how == 1 and len(edges) > 1:
+        _refuse(kind, name, "a tangent extension of several edges doesn't state how its strips meet")
+    check = {}
     if any(math.dist(units.vector3(a.geometry), units.vector3(b.geometry)) <= NEAR
            for i, edge in enumerate(edges) for other in edges[:i]
            for a in _corners(edge) for b in _corners(other)):
-        _refuse(kind, name, "two of its edges meet, and how the corner is filled isn't stated")
-    added = sum(_strip(edge, distance, bool(aligned), name) for edge in edges)
+        if not aligned:
+            _refuse(kind, name, "two of its edges meet, and free edges don't state how the corner is filled")
+        check["corners"] = _moved_corners(body, edges, distance, name)
+        added = _flat_area(check["corners"])[0] - float(body.area)
+        if added <= 0:
+            _refuse(kind, name, "its edges don't move out")
+    else:
+        added = sum(_strip(edge, distance, bool(aligned), how == 1, name) for edge in edges)
+    if how == 1:
+        check["faces"] = len(items(body.faces))
     return dict(id=tid, name=name, kind="surface_extend", suppressed=suppressed, body=str(body.name),
                 edges=[_pick(edge) for edge in edges],
                 distance_mm=units.cm_to_mm(distance), neighbours=bool(aligned),
-                _surface=dict(area=float(body.area) + added, near=1e-3 * added))
+                _surface=dict(area=float(body.area) + added, near=1e-3 * added, **check))
+
+
+def _moved_corners(body, edges, distance, name):
+    """The corners of a flat surface with straight edges after some of them, which may meet, are moved
+    out. Each corner is where the lines of its two edges cross then, as SolidCraft makes it."""
+    kind, faces, sides = "ExtendFeature", items(body.faces), items(body.edges)
+    if (len(faces) != 1 or type_name(faces[0].geometry) != "Plane"
+            or any(type_name(side.geometry) != "Line3D" for side in sides)):
+        _refuse(kind, name, "two of its edges meet, which is only supported on one flat face with straight edges")
+    outline = _closed_outline([_curve_points(side.geometry) for side in sides])
+    flat = outline and _flat_area(outline)
+    if not flat:
+        _refuse(kind, name, "two of its edges meet on a surface with a hole or without one closed outline")
+    normal, lines = flat[1], []
+    for start, end in zip(outline, outline[1:] + outline[:1]):
+        way = geometry.normalize([b - a for a, b in zip(start, end)])
+        middle = [(a + b) / 2 for a, b in zip(start, end)]
+        picked = any(math.dist(middle, [(a + b) / 2 for a, b in zip(*_curve_points(edge.geometry))]) <= NEAR
+                     for edge in edges)
+        out = geometry.cross(way, normal)
+        lines.append(([a + distance * o for a, o in zip(start, out)] if picked else start, way, out))
+    corners = []
+    for (at, way, _out), (other, _way, out) in zip([lines[-1]] + lines[:-1], lines):
+        lean = geometry.dot(way, out)
+        if abs(lean) < 1e-6:
+            _refuse(kind, name, "two edges beside each other run in one line, so their corner isn't defined")
+        step = geometry.dot([o - a for o, a in zip(other, at)], out) / lean
+        corners.append([a + step * w for a, w in zip(at, way)])
+    for (_at, way, _out), start, end in zip(lines, corners, corners[1:] + corners[:1]):
+        if geometry.dot([b - a for a, b in zip(start, end)], way) <= NEAR:
+            _refuse(kind, name, "the edges beside an extended one meet before its distance")
+    return corners
 
 
 def _corners(edge):
@@ -581,7 +708,7 @@ def _corners(edge):
     return ends
 
 
-def _strip(edge, distance, aligned, name):
+def _strip(edge, distance, aligned, tangent, name):
     """The area that the extension of one edge adds."""
     kind = "ExtendFeature"
     faces = items(edge.faces)
@@ -615,6 +742,8 @@ def _strip(edge, distance, aligned, name):
     length = math.dist(start, end)
     # The edges beside it go on as they are, so the extended edge gets longer or shorter.
     slides = [geometry.dot(way, along) / abs(lean) for way, lean in zip(outward, leans)]
+    if tangent and any(abs(slide) > 1e-6 for slide in slides):
+        _refuse(kind, name, "a tangent extension beside slanted edges doesn't state where its sides run")
     if not aligned and any(abs(slide) > 1e-6 for slide in slides):
         _refuse(kind, name, "its edges are free of slanted ones beside them, and SolidCraft continues those")
     longer = length + distance * (slides[1] - slides[0])

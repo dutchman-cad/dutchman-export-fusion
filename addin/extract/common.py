@@ -108,12 +108,14 @@ NOT_CARRIED_OVER = {
 }
 
 
-def no_shape_notes(kind, label, suppressed):
+def no_shape_notes(kind, label, suppressed, why=None):
     """The Info note for a skipped item of NOT_CARRIED_OVER, and the warning for what is lost.
-    A suppressed item has no effect in Fusion either, so nothing is lost with it."""
+    A suppressed item has no effect in Fusion either, so nothing is lost with it. `why` is the reason,
+    where there is one to give."""
     if suppressed:
         return f"Info: {label}: suppressed {kind} skipped", None
-    return f"Info: {label}: {kind} carries no geometry; skipped", f"{label}: {NOT_CARRIED_OVER[kind]}"
+    return (f"Info: {label}: {kind} carries no geometry; skipped",
+            f"{label}: {NOT_CARRIED_OVER[kind]}" + (f" ({why})" if why else ""))
 
 
 _PLACED_TYPES = ("Occurrence", "Joint", "AsBuiltJoint", "JointOrigin")
@@ -164,6 +166,9 @@ class Context:
         self.host_design = None
         self.warnings = []
         self.step_directory = None
+        # A list where one body without a shape is noted and left out, instead of all of its
+        # component's: (name, why). None when that isn't wanted.
+        self.left_out = None
         # sketch entityToken -> timeline id, and entity token -> id within its sketch
         self.sketch_ids = {}
         self.sketch_entries = {}

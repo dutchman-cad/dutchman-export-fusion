@@ -15,7 +15,16 @@ Yes. Then, when a linked part would keep only its finished shape, or be left emp
 opens the linked design in Fusion and reads the part's steps in it, as in any other design.
 
 Fusion may recompute a linked design in memory while its timeline is rolled, and the assembly
-with it. After such an export, close the designs without saving.
+with it. Save your own changes first.
+
+Fusion may ask to save linked designs after such an export. The export changes nothing in them:
+it only moves their timelines back and forward. The message at the end names the designs:
+
+- **No unsaved changes before the export:** choose "Don't save" for the designs it names.
+- **Unsaved changes before the export:** check those designs yourself. Saving or discarding
+  also decides about your own changes.
+- **Not left as it was:** the message says so, and for a design with your own changes it says to
+  use Undo in Fusion.
 
 - **Assembly first:** everything of the assembly is read and checked before any linked design
   is opened. If the assembly differs afterwards, the export is kept, and a warning names the
@@ -24,8 +33,9 @@ with it. After such an export, close the designs without saving.
   keep their finished shape, and a warning names the design.
 
 - **Once:** each linked design is opened once, however many of its parts need it. A design
-  you already have open is used as it is and stays open. A design the export opened is closed
-  without saving, and the assembly becomes the active document again.
+  you already have open is used as it is and stays open, and so does one Fusion had already
+  loaded for the assembly. A design the export opened is closed without saving, and the
+  assembly becomes the active document again.
 - **Same version:** the export opens the version the assembly uses, also when a newer one
   exists. The part is matched by its component id, and its bodies must have the same count,
   volume, area, and center of mass as in the assembly.
@@ -143,6 +153,26 @@ with the frame of the second occurrence. Solving the joint then moves nothing.
 
 Any other joint with axes that aren't parallel, or a rigid one with its origins apart, is
 skipped with "joint axes are not parallel where the parts stand".
+
+## Rigid groups
+
+A rigid group becomes rigid as-built joints from one of its parts to each other one, so a
+group of N parts gets N - 1 joints. All of them use the frame of that one part, taken from
+its placement, so no part moves. The one part is the first that is grounded, or that sits in
+a grounded subassembly. Without one it's the first member. The joints are named after the
+group: `Group1`, `Group1 (2)`, and so on. Two parts that already have a rigid joint get no
+second one.
+
+A group inside a component or a linked design holds its parts in every placement of that
+component. A group of the top design holds the one copy that Fusion names.
+
+A group is written whole or not at all. It keeps its warning, with the number of members
+that can't be told, when a member is mirrored, suppressed, missing, or not exported, when
+two occurrences share its name, or when it's a subassembly with parts that the group doesn't
+name. SolidCraft gets the parts of a subassembly without the subassembly. A guess about which
+of them the group holds could free a part that Fusion holds. It could also lock one that moves.
+Fusion's list holds occurrences only, so a member that is the top component itself wouldn't
+show there.
 
 ## Limits and rest values
 

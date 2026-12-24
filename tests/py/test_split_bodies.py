@@ -7,7 +7,6 @@ import pytest
 
 import fakes
 from extract import extract_design
-from extract.features import _edge_reach
 from fakes import NS, obj, pt
 from test_extract import box_design, validate
 
@@ -49,7 +48,8 @@ def test_the_split_body_is_read_just_before_the_step():
 
 
 # A 40 x 30 x 10 mm block split by a quarter arc of radius 8 mm, in cm as Fusion gives it.
-# Fusion cuts along the arc's whole cylinder, so an arc in the middle leaves a disc and the rest.
+# Fusion goes on from the ends of an extended arc along their tangents, and cuts with one that isn't
+# extended as it is drawn. The volumes are those that Fusion measured.
 
 def vertex(x, y, z):
     return NS(geometry=pt(x, y, z))
@@ -59,14 +59,10 @@ def line(a, b):
     return NS(geometry=obj("Line3D"), startVertex=vertex(*a), endVertex=vertex(*b))
 
 
-def circle(x, y, z, r=.8):
-    return NS(geometry=obj("Circle3D", center=pt(x, y, z), normal=pt(0, 0, 1), radius=r))
-
-
-def quarter(z, r=.8):
-    on = r * math.cos(math.pi / 4)
-    return NS(geometry=obj("Arc3D", center=pt(0, 0, z), normal=pt(0, 0, 1), radius=r),
-              startVertex=vertex(r, 0, z), endVertex=vertex(0, r, z), pointOnEdge=pt(on, on, z))
+def quarter(z, center=(2, 1.5), r=.8):
+    (x, y), on = center, r * math.cos(math.pi / 4)
+    return NS(geometry=obj("Arc3D", center=pt(x, y, z), normal=pt(0, 0, 1), radius=r),
+              startVertex=vertex(x + r, y, z), endVertex=vertex(x, y + r, z), pointOnEdge=pt(x + on, y + on, z))
 
 
 def flat(normal, edges, on):
@@ -74,8 +70,11 @@ def flat(normal, edges, on):
     return NS(geometry=obj("Plane", origin=origin, normal=pt(*normal)), edges=list(edges), pointOnFace=pt(*on))
 
 
-def around(edges, on):
-    return NS(geometry=obj("Cylinder", axis=pt(0, 0, 1)), edges=list(edges), pointOnFace=pt(*on))
+def around(center=(2, 1.5), r=.8):
+    (x, y), on = center, r * math.cos(math.pi / 4)
+    sides = [line((x + r, y, 0), (x + r, y, 1)), line((x, y + r, 0), (x, y + r, 1))]
+    return NS(geometry=obj("Cylinder", axis=pt(0, 0, 1), origin=pt(x, y, 0), radius=r),
+              edges=[quarter(0, center, r), quarter(1, center, r), *sides], pointOnFace=pt(x + on, y + on, .5))
 
 
 def walls(*corners):
@@ -100,30 +99,23 @@ def piece(name, volume, faces):
 
 
 BLOCK = ((0, 0), (4, 0), (4, 3), (0, 3), (0, 0))
-CYLINDER = math.pi * .8 ** 2
+ENDS = [flat((0, 0, 1), loop(1, *BLOCK), (.5, .5, 1)), flat((0, 0, -1), loop(0, *BLOCK), (.5, .5, 0))]
 
 
-def disc_and_plate(disc_name="Body2", plate_name="Body1", plate_holes=True):
-    """The pieces for an arc in the middle of the block, at (20, 15) mm."""
-    disc = [flat((0, 0, 1), [circle(2, 1.5, 1)], (2, 1.5, 1)), flat((0, 0, -1), [circle(2, 1.5, 0)], (2, 1.5, 0)),
-            around([circle(2, 1.5, 0), circle(2, 1.5, 1)], (2.8, 1.5, .5))]
-    hole = (lambda z: [circle(2, 1.5, z)]) if plate_holes else (lambda z: [])
-    plate = [around([circle(2, 1.5, 0), circle(2, 1.5, 1)], (2.8, 1.5, .5)),
-             flat((0, 0, 1), loop(1, *BLOCK) + hole(1), (.5, .5, 1)),
-             flat((0, 0, -1), loop(0, *BLOCK) + hole(0), (.5, .5, 0)), *walls(*BLOCK)]
-    return [piece(plate_name, 12 - CYLINDER, plate), piece(disc_name, CYLINDER, disc)]
+def inside_pieces(first="Body1", second="Body2"):
+    """The pieces for an arc from (28, 15) to (20, 23) mm, both ends of it inside the block."""
+    cut = [around(), *walls((2.8, 0), (2.8, 1.5)), *walls((2, 2.3), (0, 2.3))]
+    low = [*ENDS, *walls((0, 2.3), (0, 0), (2.8, 0)), *cut]
+    high = [*ENDS, *walls((2.8, 0), (4, 0), (4, 3), (0, 3), (0, 2.3)), *cut]
+    return [piece(first, 6.302654824574366, low), piece(second, 5.697345175425634, high)]
 
 
 def corner_pieces():
-    """The pieces for an arc about the corner of the block at the origin."""
-    round_face = around([quarter(0), quarter(1)], (.8 * math.cos(math.pi / 4), .8 * math.sin(math.pi / 4), .5))
-    corner = [flat((0, 0, z or -1), loop(z, (0, .8), (0, 0), (.8, 0)) + [quarter(z)], (.2, .2, z))
-              for z in (0, 1)]
-    corner += walls((0, .8), (0, 0), (.8, 0)) + [round_face]
-    path = ((.8, 0), (4, 0), (4, 3), (0, 3), (0, .8))
-    rest = [round_face] + [flat((0, 0, z or -1), loop(z, *path) + [quarter(z)], (3, 2, z)) for z in (0, 1)]
-    rest += walls(*path)
-    return [piece("Body1", 12 - CYLINDER / 4, rest), piece("Body2", CYLINDER / 4, corner)]
+    """The pieces for an arc about the corner of the block at the origin, which cuts all through."""
+    corner = [*ENDS, *walls((0, .8), (0, 0), (.8, 0)), around((0, 0))]
+    rest = [*ENDS, *walls((.8, 0), (4, 0), (4, 3), (0, 3), (0, .8)), around((0, 0))]
+    size = math.pi * .8 ** 2 / 4
+    return [piece("Body1", 12 - size, rest), piece("Body2", size, corner)]
 
 
 class ArcSplit(Split):
@@ -138,17 +130,20 @@ class ArcSplit(Split):
         return self.after if self.design.timeline.markerPosition > 3 else []
 
 
-def arc_model(pieces, center=(2, 1.5), construction=False, suppressed=False):
+def arc_model(pieces, center=(2, 1.5), construction=False, suppressed=False, extended=True, turned=False):
     """Sketch2 holds a quarter arc of radius 8 mm from angle 0 to 90 degrees; Split1 uses it."""
     cx, cy = center
     arc = obj("SketchArc", centerSketchPoint=fakes.sketch_point(cx, cy, "ac"),
               startSketchPoint=fakes.sketch_point(cx + .8, cy, "as"),
               endSketchPoint=fakes.sketch_point(cx, cy + .8, "ae"), radius=.8,
               isConstruction=construction, geometry=NS(normal=pt(0, 0, 1)))
+    if turned:  # the arc runs the other way
+        arc.startSketchPoint, arc.endSketchPoint = arc.endSketchPoint, arc.startSketchPoint
+        arc.geometry.normal = pt(0, 0, -1)
     sketch = fakes.fake_sketch("sk2", arcs=[arc])
     arc.parentSketch = sketch
-    before = piece("Body1", 12.0, [])
-    step = ArcSplit(splittingTool=arc, before=[before], after=pieces)
+    before = piece("Body1", 12.0, [*ENDS, *walls(*BLOCK)])
+    step = ArcSplit(splittingTool=arc, before=[before], after=pieces, isSplittingToolExtended=extended)
     design, _ = box_design([fakes.timeline_object(sketch, "Sketch2"),
                             fakes.timeline_object(step, "Split1", suppressed)])
     step.design = design
@@ -168,44 +163,48 @@ def refusal(model):
 ON_ARC = 8 * math.cos(math.pi / 4)
 
 
-def test_an_arc_in_the_middle_cuts_its_whole_cylinder():
-    model = arc_model(disc_and_plate())
+@pytest.mark.parametrize("turned", [False, True])
+def test_an_extended_arc_goes_on_along_its_tangents(turned):
+    model = arc_model(inside_pieces(), turned=turned)
     row = split_row(model)
     assert (row["kind"], row["body"]) == ("split", "Body1"), row
-    sketch = next(entry for entry in model["timeline"] if entry["name"] == "Sketch2")
-    assert row["cylinder"]["sketch"] == sketch["id"]
-    assert row["cylinder"]["curve"] == sketch["arcs"][0]["id"]
-    assert row["cylinder"]["point"] == pytest.approx([20 + ON_ARC, 15 + ON_ARC, 0])
-    assert row["cylinder"]["distance_mm"] == pytest.approx(22)
-    # A point of the plate off the cylinder.
+    tool = model["timeline"][-2]
+    assert (tool["kind"], tool["name"], tool["visible"]) == ("sketch", "Split1 tool", False)
+    assert row["curve_tool"]["sketch"] == tool["id"] and row["curve_tool"]["curves"] == ["e1", "e2", "e3"]
+    assert row["curve_tool"]["point"] == pytest.approx([20 + ON_ARC, 15 + ON_ARC, 0])
+    assert row["curve_tool"]["distance_mm"] == pytest.approx(22)
+    # Down from (28, 15) and to the left from (20, 23), both far past the block.
+    ends = [(entry["start"], entry["end"]) for entry in tool["lines"]]
+    (one, down), (other, left) = ends[::-1] if turned else ends
+    assert (one, other) == (pytest.approx([28, 15]), pytest.approx([20, 23]))
+    assert down[0] == pytest.approx(28) and down[1] < -10
+    assert left[1] == pytest.approx(23) and left[0] < -10
+    arc, = tool["arcs"]
+    assert [arc["start"], arc["end"]] == [entry["start"] for entry in tool["lines"]]
     assert row["keep_name_at"] == pytest.approx([5, 5, 10])
     assert [body["name"] for body in row["result_bodies"]] == ["Body1", "Body2"]
-    assert "plane" not in row and "_cylinder" not in row
+    assert not any(key.startswith("_") for key in row)
     validate(model)
 
 
-def test_the_disc_can_be_the_piece_that_keeps_the_name():
-    row = split_row(arc_model(disc_and_plate("Body1", "Body2")))
-    assert row["keep_name_at"] == pytest.approx([20, 15, 10])
-
-
-def test_an_arc_about_a_corner_of_the_block():
-    row = split_row(arc_model(corner_pieces(), center=(0, 0)))
+@pytest.mark.parametrize("extended", [False, True])
+def test_an_arc_that_cuts_all_through_is_the_tool_as_it_is_drawn(extended):
+    model = arc_model(corner_pieces(), center=(0, 0), extended=extended)
+    row = split_row(model)
     assert row["kind"] == "split", row
-    assert row["cylinder"]["point"] == pytest.approx([ON_ARC, ON_ARC, 0])
-    assert row["keep_name_at"] == pytest.approx([30, 20, 0])
+    sketch = next(entry for entry in model["timeline"] if entry["name"] == "Sketch2")
+    assert row["curve_tool"]["sketch"] == sketch["id"]
+    assert row["curve_tool"]["curves"] == [sketch["arcs"][0]["id"]]
+    assert len([entry for entry in model["timeline"] if entry["kind"] == "sketch"]) == 2
 
 
-def test_a_piece_that_covers_the_axis_reaches_both_sides():
-    # The plate without its holes, as if Fusion had not cut all the way round.
-    reason = refusal(arc_model(disc_and_plate(plate_holes=False)))
-    assert "Split1" in reason and "reaches both sides of the arc's cylinder" in reason
-
-
-def test_a_cut_along_part_of_the_cylinder_only_is_refused():
-    pieces = disc_and_plate()
-    pieces[0].faces += walls((2, 1.5), (3, 1.5))
-    assert "reaches both sides" in refusal(arc_model(pieces))
+def around_the_other_way(pieces):
+    """The round face of a piece runs from the end of the arc to its start."""
+    for made in pieces:
+        for each in made.faces:
+            if each.geometry.objectType.endswith("Cylinder"):
+                for edge in each.edges[:2]:
+                    edge.pointOnEdge = pt(2 - .5657, 1.5 - .5657, edge.pointOnEdge.z)
 
 
 @pytest.mark.parametrize("change, reason", [
@@ -214,36 +213,29 @@ def test_a_cut_along_part_of_the_cylinder_only_is_refused():
     (lambda p: setattr(p[1], "name", "Body1"), "don't have the names"),
     (lambda p: setattr(p[0], "lumps", NS(count=2)), "in several lumps"),
     (lambda p: setattr(p[1].physicalProperties, "volume", 1.0), "and the body held 12000.0000 mm3"),
-    (lambda p: setattr(p[1].faces[2], "geometry", obj("Cone")), "a face of type Cone"),
-    (lambda p: setattr(p[1].faces[2].geometry, "axis", pt(1, 0, 0)), "crosses the cylinder's direction"),
-    (lambda p: setattr(p[1].faces[0].edges[0], "geometry", obj("NurbsCurve3D")), "an edge of type NurbsCurve3D"),
-    (lambda p: setattr(p[1].faces[0].edges[0].geometry, "normal", pt(1, 0, 0)), "tilted against the cylinder"),
+    (lambda p: p[0].faces.extend(walls((2.7, 0), (2.7, 1.5))), "doesn't go on from an end of the arc"),
+    (lambda p: p[0].faces.extend(walls((2.8, 1.5), (2.8, 3))), "doesn't go on from an end of the arc"),
+    (lambda p: p[0].faces.append(around(r=.7)), "a round face that isn't the arc's"),
+    (around_the_other_way, "beyond the ends of the arc"),
+    (lambda p: p[0].faces.pop(4), "no round face on the arc"),
 ])
 def test_pieces_that_do_not_prove_the_cut_are_refused(change, reason):
-    pieces = disc_and_plate()
+    pieces = inside_pieces()
     change(pieces)
     assert reason in refusal(arc_model(pieces))
+
+
+def test_an_arc_that_is_not_extended_cannot_go_on():
+    assert "says that the arc isn't extended" in refusal(arc_model(inside_pieces(), extended=False))
 
 
 @pytest.mark.parametrize("kw, reason", [
     (dict(construction=True), "the arc is construction geometry"),
     (dict(suppressed=True), "the timeline isn't there"),
+    (dict(extended=None), "doesn't say whether it is extended"),
 ])
 def test_an_arc_split_that_cannot_be_checked(kw, reason):
-    assert reason in refusal(arc_model(disc_and_plate(), **kw))
-
-
-def test_a_partial_arc_edge_is_measured_over_its_own_angles():
-    check = dict(center=[10.0, 0.0, 0.0], axis=[0.0, 0.0, 1.0], radius=8.0)
-    # From (8, 0) to (0, 8) about the origin; the axis stands at (10, 0).
-    near, far = _edge_reach(quarter(0), check, pytest.fail)
-    assert near == pytest.approx(2)
-    assert far == pytest.approx(math.hypot(10, 8))
-
-
-def test_a_line_edge_is_measured_at_its_nearest_point():
-    check = dict(center=[0.0, 0.0, 0.0], axis=[0.0, 0.0, 1.0], radius=8.0)
-    assert _edge_reach(line((-1, .5, 0), (2, .5, 1)), check, pytest.fail) == pytest.approx((5, math.hypot(20, 5)))
+    assert reason in refusal(arc_model(inside_pieces(), **kw))
 
 
 # A 40 x 30 x 10 mm block, Body1, split by another body's face, by a whole body, or by a sketch line.
@@ -444,6 +436,45 @@ def test_a_surface_body_without_faces_is_refused():
 def test_an_extended_face_that_solidcraft_continues_differently_is_refused(shape):
     cutter = tool_body()
     refused(tool_model(round_face(cutter, shape), True, cutter=cutter), f"BRepFace ({shape}) that is extended")
+
+
+def ball_cut(reach=.8, whole=False):
+    """Body1, 4 x 3 x 1 cm, cut by a flat stand-in for a spline face at x = 2 cm. The face goes `reach`
+    beyond the block in y and z, so a negative one ends inside it."""
+    def edge(a, b):
+        return NS(geometry=fakes.straight(a, b), faces=[NS()])
+
+    def wall(low, high):
+        corners = [(2, low[0], low[1]), (2, high[0], low[1]), (2, high[0], high[1]), (2, low[0], high[1])]
+        middle = pt(2, (low[0] + high[0]) / 2, (low[1] + high[1]) / 2)
+        return obj("BRepFace", geometry=obj("NurbsSurface"), pointOnFace=middle,
+                   edges=[edge(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                   evaluator=NS(getParameterAtPoint=lambda at: (True, at[1:]),
+                                isParameterOnFace=lambda at: all(a <= v <= b for a, v, b in zip(low, at, high)),
+                                getPointAtParameter=lambda at: (True, pt(2, *at))))
+    cutter = tool_body(faces=[])
+    face = wall((-reach, -reach), (3 + reach, 1 + reach))
+    cutter.faces, cutter.edges, face.body = [face], face.edges, cutter
+    after = [cut_piece("Body1", 9.0), cut_piece("Body2", 3.0)]
+    for made in after:
+        made.faces = [wall((0, 0), (3, 1)), *made.faces[1:]]
+        for other in made.faces[1:]:
+            other.edges = []
+        made.pointContainment = lambda point: ON if point[0] == 2 else OUTSIDE
+    return tool_model(cutter if whole else face, True, cutter=cutter, after=after)
+
+
+@pytest.mark.parametrize("whole, sheet", [(False, "faces"), (True, "body")])
+def test_an_extended_tool_that_cuts_no_farther_than_its_edge_is_written_as_it_is(whole, sheet):
+    row = split_row(ball_cut(whole=whole))
+    assert row["kind"] == "split", row.get("reason")
+    assert (row["tool"]["body"], row["tool_sheet"]) == ("Cutter", sheet)
+    assert not any(key.startswith("_") for key in row)
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_an_extended_tool_that_cuts_past_its_edge_is_refused(whole):
+    refused(ball_cut(reach=-.2, whole=whole), "that is extended", "cuts past the edge of its tool")
 
 
 @pytest.mark.parametrize("tool", ["face", "body", "line"])

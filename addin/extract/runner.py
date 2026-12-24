@@ -1,5 +1,6 @@
 """Writes the model next to the export and runs the module program on it."""
 
+import contextlib
 import gc
 import glob
 import math
@@ -554,17 +555,22 @@ def restore_marker(design, marker, count):
     now = at()
     where = "Its position can't be read now" if now is None else f"It's now at position {now}"
     return (f"{UNRESTORED_MARKER} {where}; it was at position {marker} of {count}. "
-            "Drag the marker back to where it was, or close the design without saving.")
+            "Drag the marker back to where it was.")
 
 
 RECOMPUTED = "Fusion recomputed"
 
-LINKED_MODIFIED = ("Fusion marks linked designs that the export read as modified, because it rolled their timelines "
-                   "back and forward. Close them without saving.")
+LINKED_ASKS = "Fusion may ask to save linked designs."
+LINKED_MODIFIED = (LINKED_ASKS + " The export changed nothing in them, it only moved their timelines back and "
+                   "forward. Choose \"Don't save\" for these: {}.")
+LINKED_UNRESTORED = LINKED_ASKS + " The export couldn't leave these as they were: {}. Choose \"Don't save\" for them."
+LINKED_CHECK = LINKED_ASKS + " These already had unsaved changes before the export, so check them yourself: {}."
+LINKED_UNDO = " The export couldn't leave these as they were: {}. Use Undo in Fusion."
 
 LINKED_QUESTION = ("Open linked designs to read their editable steps?\n\n"
-                   "Fusion may recompute the linked designs in memory, and this design with them. After the export, "
-                   "close them all without saving.\n\n"
+                   "Fusion may recompute the linked designs in memory, and this design with them. Save your own "
+                   "changes first. The message at the end of the export says what to do if Fusion asks to "
+                   "save.\n\n"
                    "Choose No to export without opening them.")
 
 
@@ -576,7 +582,7 @@ def has_linked(design):
                for occurrence in items(getattr(root, "allOccurrences", None)))
 
 
-def _changed_by_linked(design, named, marker, count, places, poses):
+def _changed_by_linked(design, named, marker, count, places, poses, was_modified):
     """The warning when reading the linked designs left the assembly different, else None."""
     from .common import timeline_of
     try:
@@ -592,8 +598,9 @@ def _changed_by_linked(design, named, marker, count, places, poses):
         what = f"it can't be checked: {exc}"
     if not what:
         return None
-    return (f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before "
-            "that. Close this design without saving.")
+    advice = ("Close this design without saving." if was_modified is False else
+              "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
+    return f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. {advice}"
 
 
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
@@ -658,14 +665,34 @@ def let_go(error=None):
     gc.collect()
 
 
+def _may_have_linked(design):
+    """As `has_linked`. True when that can't be read."""
+    try:
+        return has_linked(design)
+    except Exception:
+        return True
+
+
+def _has_bodies(design):
+    """Whether the export can have a body to store. True when that can't be read."""
+    from .common import items
+    try:
+        return any(items(component.bRepBodies) for component in items(design.allComponents))
+    except Exception:
+        return True
+
+
 def extract_preserving_design(app, design, extractor=None, open_linked=False):
     """ROG and the UI share this guard; errors and cancellation also run it.
 
     `open_linked` then opens linked designs for their steps, after the assembly has been read and
     found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
     """
-    from . import stray
+    from . import scratch, stray
     from .common import timeline_of
+    # A linked design is read by a run of its own inside the export's. That one uses the export's
+    # scratch document and leaves opening, closing, and the notes to it.
+    outer = scratch.current()
     timeline = timeline_of(design)
     was_modified = _modified(app)
     stray.forget()
@@ -676,10 +703,25 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
     stuck, elsewhere, failed = [], [], None
+    session = outer or scratch.Session(app)
     try:
-        model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+        with contextlib.nullcontext() if outer else session:
+            if outer is None:
+                # Opened before the first roll of a timeline, and never later. Linked designs can
+                # have bodies to store when the assembly has none.
+                if _may_have_linked(design) or _has_bodies(design):
+                    session.open()
+                session.seal()
+            session.strayed = False
+            model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+            if outer is not None and session.strayed:
+                raise RuntimeError("Fusion couldn't make it the active document again")
     except Exception as exc:
         failed = exc
+    except scratch.Lost as lost:
+        if outer is not None:
+            raise  # nothing inside the export may take this for one design's failure
+        failed = ExportStopped(str(lost), [])
     finally:
         stuck = collapse_groups(opened)
         if opened:
@@ -688,15 +730,19 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         stray.forget()
         opened = timeline = stands = None
         let_go(failed or sys.exc_info()[1])
+    notes = [] if outer is not None else session.notes
+    if failed is None and isinstance(model, dict) and notes:
+        model.setdefault("warnings", []).extend(notes)
     if failed is not None:
         try:
-            if not elsewhere:
+            if not elsewhere and not notes:
                 raise failed
-            # No model comes back to hold these names, so the error has to say them.
+            # No model comes back to hold these names and notes, so the error has to say them.
             known = isinstance(failed, ExportStopped)
+            said = [*([failed.marker_note] if known and failed.marker_note else []), *notes]
             raise ExportStopped(failed.cause if known else failed,
                                 sorted({*elsewhere, *(failed.moved if known else ())}),
-                                failed.marker_note if known else None) from failed
+                                "\n".join(said) or None) from failed
         finally:
             failed = None  # an error that its own function still holds is freed too late (see let_go)
     if stuck and isinstance(model, dict):
@@ -718,7 +764,7 @@ def put_back(poses, places):
 
 
 def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
-    from . import stray
+    from . import scratch, stray
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
@@ -750,6 +796,13 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         # The joints and placements are put back even when the marker can't be.
         marker_note = restore_marker(design, marker, count)
         stuck = put_back(poses, places)
+    if isinstance(error, scratch.Lost):
+        # No model may come back from this one, as an error model would let the export go on.
+        said = [marker_note] if marker_note else []
+        said += [UNRESTORED + ", ".join(stuck)] if stuck else []
+        if said:
+            error.args = ("\n".join([str(error), *said]),)
+        raise error.with_traceback(error.__traceback__)
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.
         raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, marker_note) from error
@@ -806,7 +859,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         named = design_bodies(design)
         for finish in later:
             finish(model)
-        recomputed = _changed_by_linked(design, named, marker, count, places, poses)
+        recomputed = _changed_by_linked(design, named, marker, count, places, poses, was_modified)
         if recomputed:
             model["warnings"].append(recomputed)
     if stuck and isinstance(model, dict):

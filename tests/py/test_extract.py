@@ -421,7 +421,7 @@ def test_input_edges_read_before_feature_and_exception_reason():
             raise RuntimeError('edge read failed')
     design, _ = box_design([fakes.timeline_object(BadFillet(), 'Fillet')])
     result = extract_design(fakes.fake_app(), design)
-    assert result['timeline'][-1]['reason'] == 'FilletFeature: Fusion could not provide the evaluated feature geometry'
+    assert result['timeline'][-1]['reason'] == "FilletFeature Fillet: Fusion doesn't give its edgeSets (edge read failed)"
     assert design.timeline.markerPosition == 3
 
 
@@ -835,22 +835,24 @@ class _LostProfile:
         raise RuntimeError("2 : InternalValidationError : res")
 
 
-@pytest.mark.parametrize("state,message,reason", [
+@pytest.mark.parametrize("state,message,said", [
     (1, "Profile 1 missing<b>1 Reference Failures</b><br/>The profile reference is lost.<br/>Profile 1 missing",
-     'ExtrudeFeature: Fusion marks it with a warning: "Profile 1 missing. 1 Reference Failures. The profile '
+     '; Fusion marks it with a warning: "Profile 1 missing. 1 Reference Failures. The profile '
      'reference is lost". Repair it in Fusion and export again to keep this step'),
-    (2, "", "ExtrudeFeature: Fusion marks it with an error. Repair it in Fusion and export again to keep this step"),
-    (4, "", "ExtrudeFeature: Fusion has not computed it. Repair it in Fusion and export again to keep this step"),
-    (0, "", "ExtrudeFeature: Fusion could not provide the evaluated feature geometry"),
+    (2, "", "; Fusion marks it with an error. Repair it in Fusion and export again to keep this step"),
+    (4, "", "; Fusion has not computed it. Repair it in Fusion and export again to keep this step"),
+    (0, "", ""),
 ])
-def test_a_feature_that_lost_its_input_says_what_fusion_says(state, message, reason):
+def test_a_feature_that_lost_its_input_says_what_fusion_says(state, message, said):
     entry = fakes.timeline_object(_LostProfile(), "Pocket")
     entry.healthState, entry.errorOrWarningMessage = state, message
     result = extract_design(fakes.fake_app(), fakes.fake_design([entry]))
     step = result["timeline"][-1]
-    assert (step["kind"], step["reason"]) == ("unsupported", reason)
-    assert any(w.startswith("Pocket: ExtrudeFeature could not be read: 2 : InternalValidationError : res")
-               for w in result["warnings"])
+    assert step["kind"] == "unsupported"
+    assert step["reason"].startswith("ExtrudeFeature Pocket: Fusion doesn't give its profile "
+                                     "(2 : InternalValidationError : res), and its faces can't stand in for it: ")
+    assert step["reason"].partition("; ")[2] == said.removeprefix("; ")
+    assert any(w.startswith("Pocket: ExtrudeFeature skipped: Fusion doesn't give its profile") for w in result["warnings"])
 
 
 @pytest.mark.parametrize("state,message,kept", [
@@ -1162,13 +1164,101 @@ def test_boundary_fill_of_two_cells_names_a_point_only_one_of_them_holds(monkeyp
 @pytest.mark.parametrize('change, reason', [
     ({'volume': 5.0}, 'not its selected cells'),
     ({'inside': 2}, 'no point is proven inside a selected cell (in cm: center of mass [1.0, 1.5, 0.5] has containment 2'),
-    ({'operation': 0}, 'new body'),
+    ({'operation': 2}, 'new body, joins, or cuts'),
     ({'tools': [obj('BRepBody', name='Elsewhere')]}, 'no exported step names'),
+    ({'tools': [obj('BRepBody', name='Body1', isSolid=False)]}, 'surface body'),
 ])
 def test_boundary_fill_that_is_not_proven_is_refused(monkeypatch, change, reason):
     _, entry = _fill(monkeypatch, **change)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _solid(name, *boxes, lumps=1):
+    # A body made of boxes, each two corners in cm, that touch but don't overlap.
+    def containment(point):
+        at = point.x, point.y, point.z
+        return 0 if any(all(a < v < b for a, v, b in zip(low, at, high)) for low, high in boxes) else 2
+    return obj('BRepBody', name=name, isSolid=True, lumps=NS(count=lumps), pointContainment=containment,
+               volume=sum(math.prod(b - a for a, b in zip(low, high)) for low, high in boxes),
+               boundingBox=NS(minPoint=pt(*(min(low[i] for low, _ in boxes) for i in range(3))),
+                              maxPoint=pt(*(max(high[i] for _, high in boxes) for i in range(3)))))
+
+
+def _changing_fill(monkeypatch, operation, cell, before, after, tools=('Body1',), remove=False, slope=(1, 0, 0)):
+    adsk = types.ModuleType('adsk')
+    adsk.core = NS(Point3D=NS(create=pt))
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', adsk.core)
+
+    class Owner:
+        name = 'Part'
+
+        @property
+        def bRepBodies(self):
+            return after if design.timeline.markerPosition > 2 else before
+    body = _solid('', cell)
+    body.physicalProperties = NS(centerOfMass=pt(*((a + b) / 2 for a, b in zip(*cell))))
+    plane = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(1, 0, 0), normal=pt(*slope)))
+    feature = obj('BoundaryFillFeature', operation=operation, isRemoveTools=remove, parentComponent=Owner(),
+                  tools=[*(obj('BRepBody', name=name, isSolid=True) for name in tools), plane],
+                  bRepCells=[NS(isSelected=True, cellBody=body)], bodies=after[:1])
+    design, _ = box_design([fakes.timeline_object(feature, 'Fill1')])
+    design.timeline.item(1).entity.bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))]
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+_BLOCK = (0, 0, 0), (4, 3, 1)
+_ON_TOP = (0, 0, 1), (1, 1, 2)
+
+
+def test_boundary_fill_that_joins_a_body(monkeypatch):
+    model, entry = _changing_fill(monkeypatch, 0, _ON_TOP, [_solid('Body1', _BLOCK)],
+                                  [_solid('Body1', _BLOCK, _ON_TOP)], slope=(.6, 0, .8))
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['parameters'] == {
+        'tools': ['Body1'], 'planes': [{'origin': [10, 0, 0], 'normal': [.6, 0, .8]}], 'cells': [[5, 5, 15]],
+        'remove_tools': False, 'operation': 'join', 'participants': ['Body1']}
+    assert 'body_name' not in entry and '_fill' not in entry
+    validate(model)
+
+
+def test_boundary_fill_that_cuts_its_tool(monkeypatch):
+    model, entry = _changing_fill(monkeypatch, 1, ((0, 0, 0), (1, 3, 1)), [_solid('Body1', _BLOCK)],
+                                  [_solid('Body1', ((1, 0, 0), (4, 3, 1)))])
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert (entry['parameters']['operation'], entry['parameters']['participants']) == ('cut', ['Body1'])
+    assert entry['parameters']['cells'] == [[5, 15, 5]]
+    validate(model)
+
+
+def test_boundary_fill_that_joins_nothing_makes_a_body(monkeypatch):
+    _, entry = _changing_fill(monkeypatch, 0, _ON_TOP, [_solid('Body1', _BLOCK)],
+                              [_solid('Body1', _BLOCK), _solid('Body2', _ON_TOP)])
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['body_name'] == 'Body2' and 'operation' not in entry['parameters']
+
+
+@pytest.mark.parametrize('operation, cell, after, reason', [
+    (0, _ON_TOP, [_solid('Body1', _BLOCK, ((0, 0, 1), (1, 2, 2)))], 'is not that body with its selected cells'),
+    (0, _ON_TOP, [_solid('Body1', _BLOCK, _ON_TOP, lumps=2)], "isn't one connected piece"),
+    (0, _ON_TOP, [_solid('Body1', _BLOCK)], '0 bodies changed'),
+    (1, ((0, 0, 0), (1, 3, 1)), [_solid('Body1', ((2, 0, 0), (4, 3, 1)))], 'without its selected cells'),
+    (1, ((0, 0, 0), (1, 3, 1)), [], 'no body that is left changed'),
+])
+def test_boundary_fill_that_changes_a_body_in_another_way_is_refused(monkeypatch, operation, cell, after, reason):
+    _, entry = _changing_fill(monkeypatch, operation, cell, [_solid('Body1', _BLOCK)], after)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_boundary_fill_names_the_body_that_a_join_takes_in():
+    fill = {'kind': 'boundary_fill', 'suppressed': False, 'parameters': {
+        'tools': ['A'], 'planes': [], 'cells': [[0, 0, 0]], 'remove_tools': False, 'operation': 'join',
+        'participants': ['A', 'B']}}
+    made = [{'kind': 'extrude', 'body_name': name} for name in ('A', 'B', 'C')]
+    assert features.named_bodies([*made, fill]) == {'A', 'C'}
 
 
 def _two_sided_shell(inside, outside, after):
@@ -1688,6 +1778,105 @@ def test_split_face_that_is_not_proven_is_refused(pieces, reason):
     _, entry = _split_face(tool, pieces)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _round_band(low, high, body=None):
+    # A cylinder of radius 1 cm around the z axis.
+    def ring(z):
+        points = [pt(math.cos(math.radians(n)), math.sin(math.radians(n)), z) for n in range(361)]
+        return NS(geometry=obj('Circle3D', evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                                        getStrokes=lambda a, b, near: (True, points))))
+    face = obj('BRepFace', geometry=obj('Cylinder', origin=pt(0, 0, 0), axis=pt(0, 0, 1), radius=1.0),
+               area=2 * math.pi * (high - low), pointOnFace=pt(-1, 0, (low + high) / 2), edges=[ring(low), ring(high)])
+    face.body = body
+    return face
+
+
+@pytest.mark.parametrize('pieces, reason', [
+    ([(0, 1), (1, 3)], None),
+    ([(0, 3)], 'not the pieces'),
+    ([(0, 2), (2, 3)], 'not cut along the whole plane'),
+])
+def test_split_face_of_a_cylinder(pieces, reason):
+    body = NS(name='Body1')
+    body.faces = [_round_band(0, 3, body)]
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(0, 0, 1), normal=pt(0, 0, 1)))
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=body.faces,
+                  bodies=[NS(name='Body1', faces=[_round_band(*span) for span in pieces])])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    if reason:
+        assert entry['kind'] == 'unsupported' and reason in entry['reason']
+        return
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['faces'] == [[-10, 0, 15]]
+    validate(model)
+
+
+def test_split_face_on_two_bodies_is_a_step_for_each():
+    bodies = [NS(name='Body1'), NS(name='Body2')]
+    for body in bodies:
+        body.faces = [_rectangle(0, 4, body)]
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=[body.faces[0] for body in bodies],
+                  bodies=[NS(name=body.name, faces=[_rectangle(0, 2), _rectangle(2, 4)]) for body in bodies])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    rows = extract_design(fakes.fake_app(), design)['timeline'][-2:]
+    assert [(row['kind'], row['name'], row['body']) for row in rows] == [
+        ('split_face', 'Division_b1', 'Body1'), ('split_face', 'Division_b2', 'Body2')]
+    assert not any('_split_face' in row for row in rows)
+
+
+def _ring_split(cut=1.0, others=0):
+    # A circle of radius 1 cm in the middle of the 4 x 3 cm top, drawn on the floor below it.
+    def ring(radius, z):
+        points = [pt(2 + radius * math.cos(math.radians(n)), 1.5 + radius * math.sin(math.radians(n)), z)
+                  for n in range(361)]
+        points[-1] = points[0]
+        return obj('Circle3D', evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                            getStrokes=lambda a, b, near: (True, points)))
+
+    def flat(area, *edges):
+        return obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 1), normal=pt(0, 0, 1)), area=area,
+                   pointOnFace=pt(.2, .2, 1), evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))),
+                   edges=[NS(geometry=edge) for edge in edges])
+    corners = [(0, 0, 1), (4, 0, 1), (4, 3, 1), (0, 3, 1)]
+    rim = [fakes.straight(a, b) for a, b in zip(corners, corners[1:] + corners[:1])]
+    circles = [obj('SketchCircle', isConstruction=False, radius=1.0, geometry=ring(1.0, 0.0),
+                   centerSketchPoint=fakes.sketch_point(2, 1.5, 'middle'))]
+    circles += [obj('SketchCircle', isConstruction=False, radius=.1, centerSketchPoint=fakes.sketch_point(n, 9, f'o{n}'))
+                for n in range(others)]
+    sketch = fakes.fake_sketch('rings', circles=circles)
+    for circle in circles:
+        circle.parentSketch = sketch
+    body = NS(name='Body1')
+    body.faces = [flat(12.0, *rim)]
+    body.faces[0].body = body
+    inner = math.pi * cut ** 2
+    pieces = [flat(12.0 - inner, *rim, ring(cut, 1.0)), flat(inner, ring(cut, 1.0))]
+    feature = obj('SplitFaceFeature', splittingTool=circles[:1], facesToSplit=body.faces,
+                  bodies=[NS(name='Body1', faces=pieces)])
+    design, _ = box_design([fakes.timeline_object(sketch, 'Rings'), fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_split_face_along_a_circle():
+    model, entry = _ring_split()
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['sketch'] == model['timeline'][2]['id'] and entry['loops'] is True
+    assert 'plane' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'cut': .8}, "isn't where its curves cut"),
+    ({'others': 1}, '1 of the 2 curves of sketch Rings'),
+])
+def test_split_face_along_a_circle_that_is_not_proven_is_refused(change, reason):
+    _, entry = _ring_split(**change)
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
 def _boxed(name, high, volume):
@@ -2543,6 +2732,68 @@ def test_extrude_independent_side_tapers(second):
     assert entry['taper_deg'] == pytest.approx(5)
     assert entry['taper2_deg'] == pytest.approx(second)
     validate(extract_design(fakes.fake_app(), design))
+
+
+def two_distances(first, second, taper=0, start=None):
+    design, _ = box_design()
+    ext = design.timeline.item(1).entity
+    ext.hasTwoExtents = True
+    ext.extentOne = obj('DistanceExtentDefinition', distance=fakes.param(first))
+    ext.extentTwo = obj('DistanceExtentDefinition', distance=fakes.param(second))
+    ext.taperAngleOne = fakes.param(math.radians(taper))
+    ext.taperAngleTwo = fakes.param(0)
+    if start:
+        ext.startExtent = obj('OffsetStartDefinition', offset=fakes.param(start))
+    return extract_design(fakes.fake_app(), design)['timeline'][1]
+
+
+def test_negative_second_distance_starts_the_extrude_inside_the_first_side():
+    entry = two_distances(1.5, -.5)
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': pytest.approx(10), 'direction': 'positive'}
+    assert entry['start_offset_mm'] == pytest.approx(5)
+    assert 'taper2_deg' not in entry
+
+
+@pytest.mark.parametrize('first,second,start,length', [
+    # Measured in Fusion, from the heights of the ends of a cut.
+    (1.5, -.5, 5, 10), (.5, -1.5, 5, 10),
+    # The barrels of a hinge, 7 mm wide: Fusion drew them from -44 to -37 mm and from -22 to -15 mm.
+    (-4.4, 3.7, -44, 7), (-1.5, 2.2, -22, 7),
+    # One side without any height: a printed carriage has -12 and 0 mm.
+    (-1.2, 0, -12, 12), (0, 1.2, -12, 12), (0, -1.2, 0, 12), (1.2, 0, 0, 12),
+])
+def test_two_distances_on_one_side_of_the_sketch_run_from_the_nearer_to_the_farther(first, second, start, length):
+    entry = two_distances(first, second)
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': pytest.approx(length), 'direction': 'positive'}
+    assert entry['start_offset_mm'] == pytest.approx(start)
+    assert 'taper2_deg' not in entry
+
+
+def test_two_negative_distances_run_to_both_sides_the_other_way_round():
+    # Measured in Fusion: -15 and -5 run from -15 to 5.
+    entry = two_distances(-1.5, -.5)
+    assert entry['extent'] == {'type': 'two_sides', 'distance_mm': pytest.approx(5), 'distance2_mm': pytest.approx(15)}
+    assert entry['start_offset_mm'] == 0
+
+
+@pytest.mark.parametrize('first,second,taper,reason', [
+    (.5, -.5, 0, 'it has no thickness'),
+    (0, 0, 0, 'it has no thickness'),
+    (-1.2, 0, 5, 'together with a taper'),
+    (1.5, -.5, 5, 'together with a taper'),
+    (-1.5, -.5, 5, 'together with a taper'),
+])
+def test_other_negative_two_sided_distances_are_refused(first, second, taper, reason):
+    entry = two_distances(first, second, taper)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_negative_second_distance_adds_to_the_start_that_the_extrude_has():
+    # Fusion cuts from 7 to 14 mm: 23450.22 mm3 are left of a 40 x 30 x 20 mm block with a 10 mm circle.
+    entry = two_distances(1.2, -.5, start=.2)
+    assert entry['extent'] == {'type': 'distance', 'distance_mm': pytest.approx(7), 'direction': 'positive'}
+    assert entry['start_offset_mm'] == pytest.approx(7)
 
 
 def test_extrude_modern_negative_extent_direction():
@@ -3796,7 +4047,7 @@ def test_extrude_target_validation_failure(fallback):
         assert entry['extent'] == {'type': 'distance', 'distance_mm': 21, 'direction': 'positive'}
     else:
         assert entry['kind'] == 'unsupported'
-        assert entry['reason'] == 'ExtrudeFeature Extrude1: to-entity extrude: target entity is unavailable'
+        assert entry['reason'].startswith('ExtrudeFeature Extrude1: to-entity extrude: target entity is unavailable, and ')
 
 
 @pytest.mark.parametrize('target_side', [0, 1])
@@ -4119,7 +4370,6 @@ def copied_offset():
 
 @pytest.mark.parametrize("step, reason", [
     (copied_chamfer, "which body this chamfer step picks"),
-    (copied_offset, "which body this offset_faces step picks"),
     (lambda: copied_fillet("Body1", "Body2"), "picks must be on one body"),
     (lambda: copied_fillet("Other"), "picks must be on one body"),
     (lambda: copied_cut([]), "must be stated by name"),
@@ -4129,6 +4379,11 @@ def test_steps_that_cannot_name_the_copied_body_are_refused(step, reason):
     refusals = [w for w in model["warnings"] if w.startswith("Later1: ")]
     assert len(refusals) == 1 and reason in refusals[0]
     assert not any(w.startswith("CopyPasteBody1: ") for w in model["warnings"])
+
+
+def test_an_offset_after_a_copied_body_names_its_body():
+    step = extract_design(fakes.fake_app(), copied_body_design([copied_offset()]))["timeline"][-1]
+    assert (step["kind"], step["body"]) == ("offset_faces", "Body2")
 
 
 def test_a_point_is_enough_once_only_one_body_is_left():
@@ -5904,6 +6159,38 @@ def test_a_region_alone_with_its_outer_curves_states_no_pick_point():
     assert all("pick_point" not in profile for profile in step["profiles"])
 
 
+@pytest.mark.parametrize("stroked", [True, False])
+def test_a_spline_in_several_pieces_is_picked_by_a_point_or_listed_once(stroked):
+    # Another curve cuts the spline, and SolidCraft can count its pieces in another way than Fusion.
+    spline = obj("SketchFittedSpline", token="arch", isConstruction=False, geometry=fakes.nurbs(
+        isPeriodic=False, degree=2, knots=[0, 0, 0, 1, 1, 1], controlPoints=[pt(0, 0), pt(1, 2), pt(2, 0)],
+        isRational=False))
+    base = fakes.sketch_line((2, 0), (0, 0), "base")
+    sketch = fakes.fake_sketch("arch", lines=[base], circles=[_sketch_circle(1, .5, .2, "window")])
+    sketch.sketchCurves.sketchFittedSplines = [spline]
+    pieces = [(spline, [(0, 0), (.5, .75), (1, 1)]), (spline, [(1, 1), (1.5, .75), (2, 0)]),
+              (base, [(2, 0), (1, 0)]), (base, [(1, 0), (0, 0)])]
+    outer = [_stroked(*piece) if stroked else NS(sketchEntity=piece[0]) for piece in pieces]
+    window = sketch.sketchCurves.sketchCircles[0]
+    inner = [_stroked(window, _round(1, .5, .2)) if stroked else NS(sketchEntity=window)]
+    profile = obj("Profile", parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=outer),
+                                                               NS(isOuter=False, profileCurves=inner)])
+    sketch.profiles = [profile]
+    extrude = obj("ExtrudeFeature", profile=[profile], operation=3, hasTwoExtents=False,
+                  extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1.0)),
+                  taperAngle=fakes.param(0.0), bodies=[])
+    design = fakes.fake_design([fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Arch")])
+    step = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert step["kind"] == "extrude", step
+    region = step["profiles"][0]
+    assert ("pick_point" in region) == stroked
+    if stroked:
+        x, y = (value / 10 for value in region["pick_point"])
+        assert math.hypot(x - 1, y - .5) > .21 and 0 < y < 1
+    else:
+        assert region["loops"][0]["curves"] == ["s1", "l1", "l1"]
+
+
 @pytest.mark.parametrize("extra,picked", [(((0.5, 0), (1.5, 0)), True), (((2, 0), (3, 0)), False),
                                           (((0, 0.5), (2, 0.5)), False)])
 def test_a_region_beside_a_line_that_runs_along_its_side_is_picked_by_a_point(extra, picked):
@@ -5950,3 +6237,352 @@ def test_the_interior_point_of_a_c_shape_lies_in_its_material():
 ])
 def test_no_interior_point_is_given_where_it_would_be_doubtful(shape):
     assert features._interior_point(shape) is None
+
+
+def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=True, shape=None):
+    """A part with `count` solids in one component, and a Fusion that counts the components added to
+    the open design and the documents opened."""
+    import sys
+    from extract.features import extract_base
+    from extract.common import Context
+    seen = dict(components=0, documents=0, closed=[])
+
+    class Bodies(list):
+        def add(self, body, base=None):
+            self.append(body)
+            return body
+
+    def body(name, holder):
+        made = NS(name=name, isSolid=is_solid)
+        made.deleteMe = lambda: holder.remove(made)
+        made.copyToComponent = lambda target: target.bRepBodies.add(body(name, target.bRepBodies))
+        return made
+
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            return path, component
+
+        def execute(self, options):
+            path, component = options
+            with open(path, 'w') as stream:
+                if shape:
+                    stream.write(shape)
+                    return True
+                for each in component.bRepBodies:
+                    stream.write("#1=MANIFOLD_SOLID_BREP('%s',#2);\n" % each.name)
+            return True
+
+    def new_component(matrix):
+        seen['components'] += 1
+        base = NS(startEdit=lambda: None, finishEdit=lambda: None)
+        part = NS(bRepBodies=Bodies(), features=NS(baseFeatures=NS(add=lambda: base)))
+        return NS(component=part, bRepBodies=part.bRepBodies, deleteMe=lambda: None)
+
+    users = NS(name='users')
+    app = NS(activeDocument=users)
+    root = NS(bRepBodies=Bodies())
+    scratch_design = NS(rootComponent=root, exportManager=Manager())
+
+    def add_document(kind):
+        if not scratch_opens:
+            raise RuntimeError('too many editable documents')
+        seen['documents'] += 1
+        document = NS(products=NS(itemByProductType=lambda _: scratch_design))
+        document.close = lambda save: seen['closed'].append((save, len(root.bRepBodies))) or True
+        app.activeDocument = document
+        return document
+
+    users.activate = lambda: setattr(app, 'activeDocument', users)
+    app.documents = NS(add=add_document)
+
+    def copied(source):
+        made = body('Body1', root.bRepBodies)
+        made.copyToComponent = source.copyToComponent
+        return made
+
+    core = NS(Matrix3D=NS(create=lambda: None), DocumentTypes=NS(FusionDesignDocumentType=0))
+    fusion = NS(TemporaryBRepManager=NS(get=lambda: NS(copy=copied)), Design=NS(cast=lambda d: d),
+                DesignTypes=NS(DirectDesignType=0))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=fusion))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', fusion)
+    bodies = []
+    bodies.extend(body(f'Solid{n}', bodies) for n in range(count))
+    component = NS(bRepBodies=bodies, parentDesign=NS(exportManager=Manager(),
+                   rootComponent=NS(occurrences=NS(addNewComponent=new_component))))
+    ctx = Context()
+    ctx.step_directory = str(tmp_path)
+
+    def run(context=None):
+        return extract_base(NS(bodies=list(bodies), parentComponent=component), 't1', 'Stored', False, context or ctx)
+    run.bodies = bodies
+    return app, run, seen
+
+
+@pytest.mark.parametrize('count', [2, 7])
+def test_stored_bodies_add_no_component_to_the_open_design(tmp_path, monkeypatch, count):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, count)
+    users = app.activeDocument
+    with scratch.Session(app) as session:
+        result = run()
+        assert app.activeDocument is users
+    assert [e['name'] for e in result['step_bodies']] == [f'Solid{n}' for n in range(count)]
+    assert all("'%s'" % e['name'] in e['step_text'] for e in result['step_bodies'])
+    assert (seen['components'], seen['documents']) == (0, 1)
+    # Closed once, without saving, and empty.
+    assert seen['closed'] == [(False, 0)] and session.notes == []
+    assert scratch.current() is None
+
+
+def test_stored_bodies_without_a_scratch_document_are_copied_as_before(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 3, scratch_opens=False)
+    with scratch.Session(app) as session:
+        result = run()
+    assert [e['name'] for e in result['step_bodies']] == ['Solid0', 'Solid1', 'Solid2']
+    assert seen['components'] == 6
+    assert len(session.notes) == 1 and 'too many editable documents' in session.notes[0]
+
+
+def test_the_scratch_document_is_closed_after_an_error(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    with pytest.raises(KeyboardInterrupt):
+        with scratch.Session(app):
+            run()
+            raise KeyboardInterrupt
+    assert seen['closed'] == [(False, 0)] and scratch.current() is None
+
+
+def test_a_failed_activation_leaves_the_users_design_active(tmp_path, monkeypatch):
+    # The first activation fails, and closing the scratch document makes a third one active.
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    users, other, tries = app.activeDocument, NS(name='other'), []
+    real = app.documents.add
+
+    def add(kind):
+        document = real(kind)
+        close = document.close
+        document.close = lambda save: close(save) and (setattr(app, 'activeDocument', other) or True)
+        return document
+
+    def activate():
+        tries.append(1)
+        if len(tries) > 1:
+            app.activeDocument = users
+
+    app.documents.add, users.activate = add, activate
+    with scratch.Session(app) as session:
+        result = run()
+    assert app.activeDocument is users and len(result['step_bodies']) == 2
+    assert seen['closed'] == [(False, 0)] and "couldn't be made active" in session.notes[0]
+
+
+def test_the_export_stops_when_the_users_design_cannot_be_made_active(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    app.activeDocument.activate = lambda: None
+    with pytest.raises(scratch.Lost, match='active document again'):
+        with scratch.Session(app):
+            run()
+
+
+def test_no_scratch_document_opens_once_sealed(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    with scratch.Session(app) as session:
+        session.seal()
+        run()
+    assert (seen['documents'], seen['components'], session.notes) == (0, 4, [])
+
+
+@pytest.mark.parametrize('solid', [True, False])
+def test_a_solid_that_comes_back_without_one_is_refused(tmp_path, monkeypatch, solid):
+    from extract.features import Unsupported
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2, is_solid=solid, shape='SHELL')
+    if solid:
+        with pytest.raises(Unsupported, match='Solid0'):
+            run()
+    else:
+        assert [e['step_text'] for e in run()['step_bodies']] == ['SHELL', 'SHELL']
+
+
+def test_one_body_that_cannot_be_copied_does_not_take_the_others_color(tmp_path, monkeypatch):
+    from extract import scratch, features
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 3)
+    asked = []
+    monkeypatch.setattr(features, 'component_key', lambda component: 'part')
+    monkeypatch.setattr(features, '_colored_step_text', lambda *a: asked.append(a) and None)
+    monkeypatch.setattr(features, '_with_color', lambda text, colored: text + 'colored')
+
+    def refuse(target):
+        raise RuntimeError('no')
+
+    bodies = run.bodies
+    bodies[0].copyToComponent = bodies[1].copyToComponent = refuse
+    for body in bodies:
+        body.parentComponent = NS(name='Plate')
+    with scratch.Session(app) as session:
+        result = run()
+    assert [e['step_text'].endswith('colored') for e in result['step_bodies']] == [False, False, True]
+    assert len(asked) == 1 and len(session.notes) == 1 and 'Solid0' in session.notes[0]
+
+
+def test_the_notes_of_the_scratch_document_are_in_the_error(tmp_path, monkeypatch):
+    from extract import runner
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2, scratch_opens=False)
+    design, _ = box_design()
+
+    def extractor(app_, design_):
+        raise ValueError('boom')
+
+    monkeypatch.setattr(runner, '_modified', lambda _: False)
+    with pytest.raises(runner.ExportStopped) as stopped:
+        runner.extract_preserving_design(app, design, extractor)
+    assert 'boom' in str(stopped.value) and 'too many editable documents' in str(stopped.value)
+
+
+def _linked_run(monkeypatch, tmp_path, inner_extractor, design_has_bodies=True):
+    """An export whose own extractor runs a second one, as for a linked design."""
+    from extract import runner
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    users = app.activeDocument
+    linked = NS(name='linked')
+    linked.activate = lambda: setattr(app, 'activeDocument', linked)
+    design, _ = box_design()
+    inner_design, _ = box_design()
+    monkeypatch.setattr(runner, '_modified', lambda _: False)
+    monkeypatch.setattr(runner, 'has_linked', lambda _: True)
+    monkeypatch.setattr(runner, '_has_bodies', lambda _: design_has_bodies)
+    seen.update(inner=None, during=[])
+
+    def extractor(app_, design_):
+        app.activeDocument = linked
+        try:
+            runner.extract_preserving_design(app, inner_design, lambda a, d: inner_extractor(run, app, linked))
+        except Exception as exc:
+            seen['inner'] = str(exc)
+        seen['during'].append(len(seen['closed']))
+        app.activeDocument = users
+        return dict(warnings=[], after=run())
+
+    return app, users, seen, lambda: runner.extract_preserving_design(app, design, extractor)
+
+
+def test_a_linked_design_uses_the_scratch_document_of_the_export(tmp_path, monkeypatch):
+    def inner(run, app, linked):
+        run()
+        assert app.activeDocument is linked
+        return dict(warnings=[])
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner, design_has_bodies=False)
+    model = export()
+    assert seen['inner'] is None and len(model['after']['step_bodies']) == 2
+    # One document for both, open until the export ends.
+    assert (seen['documents'], seen['components'], seen['during'], len(seen['closed'])) == (1, 0, [0], 1)
+    assert model['warnings'] == [] and app.activeDocument is users
+
+
+def test_an_occurrence_that_cannot_be_read_counts_as_a_linked_part(tmp_path, monkeypatch):
+    from extract import runner
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, lambda *_: dict(warnings=[]), design_has_bodies=False)
+
+    def unreadable(_):
+        raise RuntimeError('no')
+
+    monkeypatch.setattr(runner, 'has_linked', unreadable)
+    export()
+    assert len(seen['closed']) == 1 and app.activeDocument is users
+
+
+def test_a_failure_in_a_linked_design_leaves_the_scratch_document_usable(tmp_path, monkeypatch):
+    def inner(run, app, linked):
+        raise ValueError('unreadable')
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner)
+    export()
+    assert 'unreadable' in seen['inner'] and (seen['documents'], seen['components']) == (1, 0)
+
+
+def test_a_linked_design_that_cannot_be_made_active_again_keeps_its_shape(tmp_path, monkeypatch):
+    def inner(run, app, linked):
+        linked.activate = lambda: None
+        made = run.bodies[0].copyToComponent
+
+        def copy(target):
+            app.activeDocument = NS(name='third')
+            made(target)
+
+        run.bodies[0].copyToComponent = copy
+        run()
+        return dict(warnings=[])
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner)
+    export()
+    assert "couldn't make it the active document" in seen['inner'] and app.activeDocument is users
+
+
+def test_a_lost_design_of_the_user_stops_the_whole_export(tmp_path, monkeypatch):
+    from extract import runner
+
+    def inner(run, app, linked):
+        users = app.users
+        made = run.bodies[0].copyToComponent
+        users.activate = lambda: None
+
+        def copy(target):
+            made(target)
+            app.activeDocument = NS(name='third')
+
+        run.bodies[0].copyToComponent = copy
+        app.activeDocument = users
+        run()
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner)
+    app.users = users
+    with pytest.raises(runner.ExportStopped, match='active document again'):
+        export()
+    assert seen['inner'] is None and seen['during'] == []
+
+
+def test_a_direct_design_leaves_out_only_the_body_without_a_shape(tmp_path, monkeypatch):
+    from extract import features
+    from extract.common import Context
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 3, is_solid=True)
+    real = features._shape_text
+    monkeypatch.setattr(features, '_shape_text', lambda session, manager, design, body, path:
+                        'SHELL' if body.name == 'Solid1' else real(session, manager, design, body, path))
+    ctx = Context()
+    ctx.step_directory, ctx.left_out = str(tmp_path), []
+    result = run(ctx)
+    assert [e['name'] for e in result['step_bodies']] == ['Solid0', 'Solid2']
+    assert [name for name, _ in ctx.left_out] == ['Solid1']
+
+
+@pytest.mark.parametrize('fails', [{'Body2'}, {'Body1', 'Body2'}])
+def test_a_direct_design_names_the_left_out_bodies_and_stops_without_any(monkeypatch, fails):
+    from extract import features
+    from extract import model as model_module
+    design, _ = box_design()
+    design.designType = 0
+    component = NS(name='Plate', bRepBodies=[NS(name='Body1'), NS(name='Body2')])
+    design.allComponents = [component]
+
+    def stored(feature, tid, name, suppressed, ctx):
+        ctx.left_out.extend((b.name, 'no solid') for b in feature.bodies if b.name in fails)
+        return dict(id=tid, name=name, kind='base_step', suppressed=False,
+                    step_bodies=[dict(name=b.name, step_text='x') for b in feature.bodies if b.name not in fails])
+
+    monkeypatch.setattr(features, 'extract_base', stored)
+    monkeypatch.setattr(model_module, 'extract_bodies', lambda *_: [])
+    monkeypatch.setattr(model_module, 'extract_surface_bodies', lambda *_: [])
+    monkeypatch.setattr(features, 'extract_meshes', lambda *_: [])
+    if len(fails) == 2:
+        with pytest.raises(features.Unsupported, match='Plate/Body1, Plate/Body2'):
+            model_module._extract_part(fakes.fake_app(), design)
+        return
+    part = model_module._extract_part(fakes.fake_app(), design)
+    assert [e['name'] for row in part['timeline'] for e in row['step_bodies']] == ['Body1']
+    assert any('Plate: Body2 is left out' in note for note in part['warnings'])

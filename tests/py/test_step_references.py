@@ -139,7 +139,7 @@ def test_a_revolve_axis_of_a_component_in_the_same_place_is_read_as_it_is(kind):
 def face_of_other(beside):
     face = flat_face_at(1, [(1, 0), (2, 0), (2, 2), (1, 2)])
     face.body = NS(parentComponent=beside.other)
-    face.areaProperties = lambda: NS(centroid=pt(1, 1.5, 1))
+    face.centroid = pt(1, 1.5, 1)
     return beside.proxy(face)
 
 

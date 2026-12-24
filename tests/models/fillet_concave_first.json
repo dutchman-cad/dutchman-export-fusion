@@ -1,0 +1,202 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "fillet_concave_first"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            100,
+            0
+          ],
+          "construction": false
+        },
+        {
+          "id": "l2",
+          "start": [
+            100,
+            0
+          ],
+          "end": [
+            100,
+            20
+          ],
+          "construction": false
+        },
+        {
+          "id": "l3",
+          "start": [
+            100,
+            20
+          ],
+          "end": [
+            60,
+            20
+          ],
+          "construction": false
+        },
+        {
+          "id": "l4",
+          "start": [
+            60,
+            20
+          ],
+          "end": [
+            60,
+            38
+          ],
+          "construction": false
+        },
+        {
+          "id": "l5",
+          "start": [
+            60,
+            38
+          ],
+          "end": [
+            0,
+            38
+          ],
+          "construction": false
+        },
+        {
+          "id": "l6",
+          "start": [
+            0,
+            38
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Extrude1",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "t1",
+      "profiles": [
+        {
+          "loops": [
+            {
+              "outer": true,
+              "curves": [
+                "l1",
+                "l2",
+                "l3",
+                "l4",
+                "l5",
+                "l6"
+              ]
+            }
+          ]
+        }
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 50.0,
+        "direction": "positive"
+      },
+      "taper_deg": 0.0
+    },
+    {
+      "id": "t3",
+      "name": "Fillet1_s1",
+      "kind": "fillet",
+      "suppressed": false,
+      "tangent_chain": false,
+      "edge_sets": [
+        {
+          "radius_mm": 10.0,
+          "edges": [
+            {
+              "point": [
+                60.0,
+                20.0,
+                25.0
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "t3_s2",
+      "name": "Fillet1_s2",
+      "kind": "fillet",
+      "suppressed": false,
+      "tangent_chain": false,
+      "edge_sets": [
+        {
+          "radius_mm": 10.0,
+          "edges": [
+            {
+              "point": [
+                60.0,
+                38.0,
+                25.0
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bodies": [
+    {
+      "name": "Body1",
+      "volume_mm3": 154045.113066,
+      "area_mm2": 19537.445991,
+      "center_of_mass_mm": [
+        43.02243,
+        16.573004,
+        25.0
+      ]
+    }
+  ],
+  "warnings": []
+}
