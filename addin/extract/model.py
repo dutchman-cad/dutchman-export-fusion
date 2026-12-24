@@ -3,8 +3,8 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
-from . import places, region, unread
+from . import extrude_ends, extrude_taper, face_moves, features, object_end, primitive_operation, surfaces
+from . import places, region, unpicked_offset, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -477,11 +477,25 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 proof = entry.pop("_object_end", None)
                 if proof:
                     object_end.fill(finished("where it ends"), entry, proof)
-                    ctx.warn(f"Info: {name}: Fusion doesn't give the object it ends at; its flat end covers "
+                    lost_end = ("Fusion doesn't give the object it ends at" if proof["why"] == object_end.GONE
+                                else "Fusion doesn't say which way its offset from a point goes")
+                    ctx.warn(f"Info: {name}: {lost_end}; its flat end covers "
                              "the whole profile, so it is exported as a distance")
-                frame = entry.pop("_ends_on_model", None)
+                frame, last = entry.pop("_ends_on_model", None), entry.pop("_last_faces", None)
                 if frame and not suppressed:
-                    features.fill_through_all_end(finished("where its through-all side ends"), entry, frame)
+                    features.fill_through_all_end(finished("where its through-all side ends"), entry, frame, last)
+                heights = entry.pop("_end_heights", None)
+                if heights:
+                    extrude_ends.check_heights(finished("where its two sides end"), heights)
+                walls = entry.pop("_walls", None)
+                if walls:
+                    snapshot = extrude_taper.settle(finished("which way its side faces lean"), entry,
+                                                    walls, ctx.sketch_entries[entry["sketch"]]["plane"])
+                    if snapshot:
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
+                        ctx.warn(f"Info: {name}: with its taper it starts away from its sketch, so it is exported "
+                                 "from the outline it has there, which doesn't follow the sketch")
                 if entry.get("kind") == "sheet_face" and not suppressed:
                     # The sheet metal rule may only exist once the base flange has been made.
                     features.fill_sheet_face_rule(finished("its sheet metal rule"), entry)
