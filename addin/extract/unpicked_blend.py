@@ -44,6 +44,10 @@ def _is_lost(feature, kind):
     shell). False for a kind of step that has other reasons to be refused."""
     if kind == "shell":
         try:
+            features.shell_walls(feature)
+        except Unsupported:
+            return False  # its thickness is what can't be exported
+        try:
             picks = items(feature.inputEntities)
             return not picks or any(type_name(pick) != "BRepFace" or pick.pointOnFace is None for pick in picks)
         except _UNREADABLE:
