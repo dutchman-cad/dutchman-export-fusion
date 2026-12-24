@@ -145,6 +145,7 @@ def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
     from .linked import References, Unusable, identity, made_above, moved_out, read_linked, steps_above
+    from .motion_links import left_out as relations_left_out, why_left_out
     from .shared_steps import share_steps
     from .bodies import apply_looks, placed_looks, uneven_note
     from .screen_colors import ScreenColors
@@ -218,7 +219,8 @@ def extract_assembly(app, design, later=None):
                     # Said for the assembly, not in the part: a canvas or decal names no owner, and
                     # a warning inside a linked part makes the converter leave that part empty.
                     info, lost = no_shape_notes(kind, f"{owner_root.name}/{entry.name}",
-                                                bool(getattr(entry, 'isSuppressed', False)))
+                                                bool(getattr(entry, 'isSuppressed', False)),
+                                                why_left_out(entity) if kind == 'MotionLink' else None)
                     notes.append(info)
                     if lost:
                         warnings.append(lost)
@@ -581,7 +583,7 @@ def extract_assembly(app, design, later=None):
         listed[names] = matrix if listed.get(names, matrix) == matrix else None
         shown[names] = bool(getattr(occurrence, 'isLightBulbOn', True))
 
-    inspected = set()
+    inspected = {}  # component key -> the component
     joints = []
     # The model states joints for the top design only. Fusion lists a joint inside a component once,
     # seen through one placement of the component. It is written once for every place it stands, at
@@ -605,7 +607,7 @@ def extract_assembly(app, design, later=None):
         key = component_key(component)
         if key in inspected:
             return
-        inspected.add(key)
+        inspected[key] = component
         from .joints import extract_joint, side_path
         if key in unreadable or is_direct(getattr(component, 'parentDesign', design)):
             # No timeline names its groups then.
@@ -1074,6 +1076,9 @@ def extract_assembly(app, design, later=None):
             parts_inside.setdefault(inner[:depth], []).append(inner)
     place_joints()
     place_groups()
+    if not is_direct(design):
+        for said, new in zip((notes, warnings), relations_left_out(design, inspected.values(), notes + warnings)):
+            said.extend(new)
 
     marker = timeline.markerPosition
     shared = share_steps(design, timeline, entries, owned, given,

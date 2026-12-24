@@ -1776,6 +1776,42 @@ fn joint_values_and_lateral_offsets_are_preserved() {
 }
 
 #[test]
+fn a_motion_link_keeps_the_joints_where_they_stand() {
+    let mut model = read(repo_root().join("tests/models/joint_cylindrical.json"));
+    model["assembly"]["joints"][0]["name"] = json!("Crank");
+    model["assembly"]["joints"][0]["values"] = json!([20, 0]);
+    let mut slide = model["assembly"]["joints"][0].clone();
+    slide["name"] = json!("Slide");
+    slide["values"] = json!([0, 3]);
+    model["assembly"]["joints"]
+        .as_array_mut()
+        .unwrap()
+        .push(slide);
+    let link = json!({"a": "Crank", "ia": 0, "b": "Slide", "ib": 1, "ratio": 0.1, "offset": 1});
+    model["assembly"]["motion_links"] = json!([link]);
+    let result = emit(&model).unwrap();
+    let last = result.script["commands"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["command"], json!("joint.motion_link"));
+    assert_eq!(last["params"], link);
+
+    // Another offset would move the slide, and a joint that isn't there can't be linked.
+    for (key, value, reason) in [
+        ("offset", json!(2), "would move Slide"),
+        ("a", json!("Absent"), "Absent isn't exported"),
+        ("ib", json!(2), "has no motion 2"),
+    ] {
+        model["assembly"]["motion_links"] = json!([link]);
+        model["assembly"]["motion_links"][0][key] = value;
+        let result = emit(&model).unwrap();
+        assert!(result.warnings.iter().any(|note| note.contains(reason)));
+        let commands = result.script["commands"].as_array().unwrap();
+        assert!(commands
+            .iter()
+            .all(|command| command["command"] != "joint.motion_link"));
+    }
+}
+
+#[test]
 fn joint_invalid_axes_refuse_by_name() {
     let mut model = read(repo_root().join("tests/models/joint_rigid.json"));
     model["assembly"]["joints"][0]["a"]["x"] = json!([0, 0, 1]);

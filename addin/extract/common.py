@@ -101,6 +101,8 @@ NOT_CARRIED_OVER = {
     "RigidGroup": "the rigid group isn't carried over; its components keep their places, "
                   "but nothing holds them together",
     "MotionLink": "the motion link isn't carried over; the joints it links move independently",
+    "TangentRelationship": "the tangent relationship isn't carried over; its parts keep their places, "
+                           "but no longer slide along each other",
     "Canvas": "the canvas isn't carried over; its image is missing from the export",
     "UserCoordinateSystem": "the coordinate system isn't carried over; sketches and steps that use it "
                             "keep their places, but no longer follow it",

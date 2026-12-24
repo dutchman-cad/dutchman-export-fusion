@@ -2747,6 +2747,53 @@ fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// The command for a motion link between two joints that were written, each named once.
+///
+/// SolidCraft sets the following joint from the other one when it opens the design. A link that says
+/// something else than where that joint stands would move its part, so it is refused.
+fn motion_link(
+    link: &Value,
+    standing: &HashMap<String, Vec<f64>>,
+    shared_names: &HashSet<String>,
+) -> Result<Value, String> {
+    let number = |key: &str| {
+        link[key]
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("missing {key}"))
+    };
+    let side = |name: &str, channel: &str| -> Result<(String, u64, f64), String> {
+        let joint = need_str(link, name, "motion link")?;
+        if shared_names.contains(joint) {
+            return Err(format!("two joints have the name {joint}"));
+        }
+        let values = standing
+            .get(joint)
+            .ok_or_else(|| format!("the joint {joint} isn't exported"))?;
+        let index = link[channel]
+            .as_u64()
+            .ok_or_else(|| format!("missing {channel}"))?;
+        let value = usize::try_from(index)
+            .ok()
+            .and_then(|index| values.get(index))
+            .ok_or_else(|| format!("the joint {joint} has no motion {index}"))?;
+        Ok((joint.to_string(), index, *value))
+    };
+    let (a, ia, from) = side("a", "ia")?;
+    let (b, ib, stands) = side("b", "ib")?;
+    if a == b {
+        return Err("it links a joint with itself".to_string());
+    }
+    let (ratio, offset) = (number("ratio")?, number("offset")?);
+    if (ratio * from + offset - stands).abs() > 1e-4 {
+        return Err(format!("it would move {b} from where it stands"));
+    }
+    Ok(cmd(
+        "joint.motion_link",
+        json!({"a": a, "ia": ia, "b": b, "ib": ib, "ratio": ratio, "offset": offset}),
+    ))
+}
+
 fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
     #[derive(Clone)]
@@ -3290,6 +3337,9 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
     builder
         .commands
         .push(cmd("component.activate", json!({"component":"root"})));
+    // The values each joint stands at, for the motion links: name, then one value for each motion.
+    let mut standing: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut shared_names: HashSet<String> = HashSet::new();
     for joint in arr_of(assembly, "joints") {
         let result = (|| -> Result<(), String> {
             let name = need_str(joint, "name", "joint")?;
@@ -3404,12 +3454,33 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                 },
                 params,
             ));
+            let motions: usize = match kind {
+                "rigid" => 0,
+                "revolute" | "slider" => 1,
+                "cylindrical" | "pin_slot" => 2,
+                _ => 3,
+            };
+            let values = (0..motions)
+                .map(|i| joint["values"][i].as_f64().unwrap_or(0.0))
+                .collect();
+            if standing.insert(name.to_string(), values).is_some() {
+                shared_names.insert(name.to_string());
+            }
             Ok(())
         })();
         if let Err(reason) = result {
             builder
                 .warnings
                 .push(format!("Info: joint {}: {reason}; skipped", joint["name"]));
+        }
+    }
+    for link in arr_of(assembly, "motion_links") {
+        match motion_link(link, &standing, &shared_names) {
+            Ok(command) => builder.commands.push(command),
+            Err(reason) => builder.warnings.push(format!(
+                "motion link of {} and {}: {reason}; the joints move independently",
+                link["a"], link["b"]
+            )),
         }
     }
     // SolidCraft names a copy's body after the body and the placement. When a part's name holds a
