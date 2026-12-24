@@ -239,7 +239,7 @@ def test_curved_primitive_schema(kind):
     ({'_ends_on_model': True}, 'where its through-all side ends'),
     ({'kind': 'sheet_face'}, 'its sheet metal rule'),
     ({'_contour': None}, 'its sheet metal rule and faces'),
-    ({'_width': True}, 'its flange width'),
+    ({'_width': True}, 'the bend it makes'),
     ({'kind': 'split'}, 'the bodies it makes'),
 ])
 def test_result_reads_require_roll_after(monkeypatch, fields, reason):

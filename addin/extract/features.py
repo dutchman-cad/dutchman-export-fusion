@@ -1987,6 +1987,8 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
                 for sketch in wire["sketches"]:
                     sketch["plane"] = _move_plane(sketch["plane"], carried[0])
                 _carried_note(ctx, name, "path edge", carried[1])
+            for sketch in wire["sketches"]:
+                sketch["suppressed"] = suppressed
             path_sketches.extend(wire["sketches"])
             sid, eid = local.base_edge_refs[token(curve)]
         if sid is None or eid is None:

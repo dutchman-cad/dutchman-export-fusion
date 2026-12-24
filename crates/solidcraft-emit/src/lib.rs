@@ -752,7 +752,7 @@ fn copy_names(
     let names = arr_of(item, "body_names");
     let stated = names
         .iter()
-        .all(|name| name.as_str().map_or(false, |name| !name.is_empty()));
+        .all(|name| name.as_str().is_some_and(|name| !name.is_empty()));
     if names.len() != count || !stated {
         return Err(format!(
             "{name}: a move that copies has to name each of its {count} copies"

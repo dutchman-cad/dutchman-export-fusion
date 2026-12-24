@@ -467,7 +467,7 @@ def test_a_straight_relief_needs_no_strip_at_a_free_end():
 
 def plate(name, normal, spot, ends, body="Plate"):
     """A flat face of the sheet with one of its edges, in cm."""
-    return obj("BRepFace", entityToken=name, body=NS(name=body), area=9.0, pointOnFace=pt(*spot),
+    return obj("BRepFace", token=name, body=NS(name=body), area=9.0, pointOnFace=pt(*spot),
                geometry=obj("Plane"), evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))),
                edges=[NS(startVertex=_vertex(*ends[0]), endVertex=_vertex(*ends[1]))])
 

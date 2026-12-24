@@ -17,6 +17,9 @@ const DEEPEST: usize = 12;
 
 const DEGREE: f64 = std::f64::consts::PI / 180.0;
 
+/// A formula that can be written: the size's path in the model, where it goes in the commands, and its text.
+type Linked<'a> = (&'a str, Vec<(usize, String)>, String);
+
 /// A value in millimeters and radians, with the powers of length and angle in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Quantity {
@@ -699,7 +702,7 @@ impl Formulas {
         let Some(formulas) = item.get("formulas").and_then(Value::as_object) else {
             return;
         };
-        let mut linked: Vec<(&str, Vec<(usize, String)>, String)> = Vec::new();
+        let mut linked: Vec<Linked> = Vec::new();
         let mut kept: Vec<&str> = Vec::new();
         for (path, text) in formulas {
             let found = match self.read(text.as_str().unwrap_or("")) {
