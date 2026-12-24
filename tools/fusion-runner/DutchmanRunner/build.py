@@ -116,7 +116,8 @@ class Builder:
     def __init__(self, core, fusion, design):
         self.core, self.fusion, self.design = core, fusion, design
         self.components = {None: design.rootComponent}
-        self.sketches, self.features = {}, {}
+        self.sketches, self.features, self.planes, self.axes = {}, {}, {}, {}
+        self.named = [self.components, self.sketches, self.features, self.planes, self.axes]
 
     # What a step points at
 
@@ -141,8 +142,10 @@ class Builder:
         name = step.get("id")
         if name is None:
             return
-        if not isinstance(name, str) or name in self.sketches or name in self.features or name in self.components:
+        if not isinstance(name, str) or any(name in one for one in self.named):
             raise Refused(f"the id {name!r} is not a text, or another step has it")
+        if table in (self.planes, self.axes) and (name in PLANES or name in AXES):
+            raise Refused(f"every design has {name!r} already; give the step another id")
         table[name] = item if component is None else (item, component)
 
     def at(self, xyz):
@@ -172,7 +175,9 @@ class Builder:
         return found
 
     def plane(self, component, given, what):
-        """A plane by its name, or a flat face by a point inside it."""
+        """A plane by its name or the id of its step, or a flat face by a point inside it."""
+        if isinstance(given, str) and given in self.planes:
+            return self.own(self.planes, given, "plane", component)
         if isinstance(given, dict) and set(given) == {"face"}:
             return self.flat_face(component, point(given["face"], what))
         return getattr(component, choice(given, PLANES, what))
@@ -201,8 +206,13 @@ class Builder:
         sketch = component.sketches.addWithoutEdges(self.beside(component, place, xyz[2]) if xyz[2] else place)
         return sketch.sketchPoints.add(self.flat(sketch, xyz))
 
-    def axis(self, component, name, what):
-        return getattr(component, choice(name, AXES, what))
+    def axis(self, component, given, what):
+        """An axis by its name or the id of its step, or a straight edge or sketch line by a point on it."""
+        if isinstance(given, str) and given in self.axes:
+            return self.own(self.axes, given, "axis", component)
+        if isinstance(given, dict):
+            return self.curves(component, [given], what)[0]
+        return getattr(component, choice(given, AXES, what))
 
     def on_surface(self, face, spot):
         """Whether a point is on a face, inside its edges."""
@@ -672,6 +682,78 @@ class Builder:
         make.isSymmetric = False
         self.made(True, features, make, step, component)
 
+    def do_path_pattern(self, step):
+        component = self.component(step)
+        seeds, path = self.of(step, component), self.path(component, step.get("path"))
+        features = component.features.pathPatternFeatures
+        make = features.createInput(seeds, path, self.real(count(step.get("count"), "count")),
+                                    self.real(number(step.get("spacing"), "spacing") / 10.0),
+                                    self.fusion.PatternDistanceType.SpacingPatternDistanceType)
+        self.put(make, "startPoint", self.real(number(step.get("start", 0), "start", 0, 1)))
+        self.put(make, "isOrientationAlongPath", flag(step.get("turn", False), "turn"))
+        self.put(make, "isFlipDirection", flag(step.get("flip", False), "flip"))
+        self.put(make, "isSymmetric", flag(step.get("symmetric", False), "symmetric"))
+        self.made(True, features, make, step, component)
+
+    def way(self, step, ways):
+        """Which way of making something the step's fields are, exactly."""
+        given = set(step) - {"do", "id", "in"}
+        for way in ways:
+            if given == set(way.split()):
+                return way
+        raise Refused("this step needs the fields of exactly one way: " + "; ".join(way.replace(" ", ", ") for way in ways))
+
+    def pair(self, given, what, pick, most=2):
+        """`most` different things of a kind, each found by `pick`."""
+        if not isinstance(given, list) or len(given) != most:
+            raise Refused(f"{what} has to be a list with {most} entries")
+        if any(one == other for n, one in enumerate(given) for other in given[:n]):
+            raise Refused(f"two entries of {what} are the same")
+        return [pick(one) for one in given]
+
+    def do_plane(self, step):
+        component = self.component(step)
+        way = self.way(step, ("from offset", "from axis angle", "from round angle", "between", "points", "edges", "curve part"))
+        planes = component.constructionPlanes
+        base = self.plane(component, step["from"], "from") if "from" in step else None
+        turn = self.angle(number(step["angle"], "angle", -360, 360)) if "angle" in step else None
+        # What the plane goes by is found first: a point can need a new sketch.
+        if way == "from offset":
+            how, by = "setByOffset", [base, self.real(number(step["offset"], "offset") / 10.0)]
+        elif way == "from axis angle":
+            how, by = "setByAngle", [self.axis(component, step["axis"], "axis"), turn, base]
+        elif way == "from round angle":
+            how, by = "setByTangent", [self.face(component, point(step["round"], "round")), turn, base]
+        elif way == "between":
+            how, by = "setByTwoPlanes", self.pair(step["between"], "between", lambda one: self.plane(component, one, "between"))
+        elif way == "points":
+            how, by = "setByThreePoints", self.pair(step["points"], "points", lambda one: self.anchor(component, point(one, "points")), 3)
+        elif way == "edges":
+            how, by = "setByTwoEdges", self.pair(step["edges"], "edges", lambda one: self.edge(component, point(one, "edges")))
+        else:
+            curve = self.curves(component, [step["curve"]], "curve")[0]
+            how, by = "setByDistanceOnPath", [curve, self.real(number(step["part"], "part", 0, 1))]
+        make = planes.createInput()
+        self.made(getattr(make, how)(*by), planes, make, step, component, table=self.planes)
+
+    def do_axis(self, step):
+        component = self.component(step)
+        way = self.way(step, ("edge", "points", "between", "round", "square_to"))
+        if way == "edge":
+            how, by = "setByEdge", [self.edge(component, point(step["edge"], "edge"))]
+        elif way == "points":
+            how, by = "setByTwoPoints", self.pair(step["points"], "points", lambda one: self.anchor(component, point(one, "points")))
+        elif way == "between":
+            how, by = "setByTwoPlanes", self.pair(step["between"], "between", lambda one: self.plane(component, one, "between"))
+        elif way == "round":
+            how, by = "setByCircularFace", [self.face(component, point(step["round"], "round"))]
+        else:
+            xyz = point(step["square_to"], "square_to")
+            how, by = "setByPerpendicularAtPoint", [self.face(component, xyz), self.anchor(component, xyz)]
+        axes = component.constructionAxes
+        make = axes.createInput()
+        self.made(getattr(make, how)(*by), axes, make, step, component, table=self.axes)
+
     def do_mirror(self, step):
         component = self.component(step)
         features = component.features.mirrorFeatures
@@ -855,17 +937,17 @@ class Builder:
             if math.dist(self.center(body), wanted) > NEAR_CM:
                 raise Refused("Fusion moved a body to another place than the step says")
 
-    def made(self, ok, features, make, step, component, keep=True):
+    def made(self, ok, features, make, step, component, keep=True, table=None):
         """Add a step to the timeline, and refuse it when Fusion doesn't draw it."""
         if not ok:
             raise Refused("Fusion refused these values")
         feature = features.add(make)
         if feature is None:
             raise Refused("Fusion made nothing of it")
-        if feature.healthState == self.fusion.FeatureHealthStates.ErrorFeatureHealthState:
+        if getattr(feature, "healthState", None) == self.fusion.FeatureHealthStates.ErrorFeatureHealthState:
             raise Refused("Fusion marks the step as failed: " + (feature.errorOrWarningMessage or "it gave no reason"))
         if keep:
-            self.keep(step, self.features, feature, component)
+            self.keep(step, self.features if table is None else table, feature, component)
         return feature
 
 
@@ -881,6 +963,9 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "rectangular-pattern": (Builder.do_rectangular_pattern, {"of", "axis", "count", "spacing", "axis2", "count2", "spacing2"}),
     "circular-pattern": (Builder.do_circular_pattern, {"of", "axis", "count", "angle"}),
     "mirror": (Builder.do_mirror, {"of", "plane"}),
+    "path-pattern": (Builder.do_path_pattern, {"of", "path", "count", "spacing", "start", "turn", "flip", "symmetric"}),
+    "plane": (Builder.do_plane, {"from", "offset", "axis", "round", "angle", "between", "points", "edges", "curve", "part"}),
+    "axis": (Builder.do_axis, {"edge", "points", "between", "round", "square_to"}),
     "shell": (Builder.do_shell, {"faces", "bodies", "inside", "outside"}),
     "draft": (Builder.do_draft, {"faces", "plane", "angle", "flip"}),
     "split-body": (Builder.do_split_body, {"bodies", "tool", "extend"}),

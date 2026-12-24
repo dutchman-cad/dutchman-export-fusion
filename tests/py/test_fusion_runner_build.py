@@ -141,7 +141,8 @@ def test_a_link_out_of_the_base_folder_and_a_file_that_is_there(fusion, tmp_path
     ({**SKETCH, "id": "s2", "draw": [{"circle": [[0, 0, 5], 3]}]}, "5 mm away from the sketch's plane"),
     ({**SKETCH, "id": "s2", "draw": [{"helix": [[0, 0, 0]]}]}, "doesn't know 'helix'"),
     ({**SKETCH, "id": "s2", "draw": [{"line": [[0, 0, 0], [9, 0, 0]], "circle": [[0, 0, 0], 3]}]}, "one curve, point, or text"),
-    ({**SKETCH, "id": "s2", "draw": [{"line": [[0, 0, 0], [9, 0, 0]], "construction": 1}]}, "construction has to be true or false"),
+    ({**SKETCH, "id": "s2", "draw": [{"line": [[0, 0, 0], [9, 0, 0]], "construction": 1}]},
+     "construction has to be true or false"),
     ({**SKETCH, "id": "s2", "draw": [{"spline": [[0, 0, 0]]}]}, "2 to 100 points"),
     ({**SKETCH, "id": "s2", "draw": [{"spline": [[0, 0, 0], [9, 0, 0], [0, 0, 0]]}]}, "two points of a spline are the same"),
     ({**SKETCH, "id": "s2", "draw": [{"ellipse": [[0, 0, 0], [20, 0, 0], [25, 5, 0]]}]}, "no ellipse with that axis"),
@@ -215,6 +216,8 @@ def block(name="Body1", x0=0, x1=40):
 def drawn(fusion, tmp_path, *steps):
     """Draw these steps after a sketch in a design that has two blocks. Gives the features of the design."""
     fusion.root.bRepBodies = [block(), block("Body2", 60, 80), *fusion.more]
+    # The stand-in has one sketch for all planes, so every point is taken to lie on it.
+    fusion.root.sketches.addWithoutEdges.return_value.modelToSketchSpace = lambda spot: Point(spot.x, spot.y, 0)
     build.build(fusion.app, job(SKETCH, *steps), str(tmp_path))
     return fusion.root.features
 
@@ -418,14 +421,17 @@ def test_a_loft_from_a_face_to_a_sketch_with_rails(fusion, tmp_path):
 @pytest.mark.parametrize("step, why", [
     ({"do": "sweep", "sketch": "s1"}, "path has to be a list"),
     ({"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0), on_sketch(0, 5, 0)]}, "are the same curve"),
-    ({"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0)], "rail": [on_sketch(0, 6, 0)]}, "0 curves of the sketch"),
+    ({"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0), on_sketch(0, 9, 0)], "rail": [on_sketch(0, 6, 0)]},
+     "0 curves of the sketch"),
     ({"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0)]}, "aren't one path"),
     ({"do": "loft", "sections": [{"sketch": "s1"}]}, "at least two sections"),
-    ({"do": "loft", "sections": [{"sketch": "s1"}, {"point": [0, 0, 5]}, {"sketch": "s1"}]}, "section 2: only the first and the last"),
+    ({"do": "loft", "sections": [{"sketch": "s1"}, {"point": [0, 0, 5]}, {"sketch": "s1"}]},
+     "section 2: only the first and the last"),
     ({"do": "loft", "sections": [{"sketch": "s1", "end": "tangent"}, {"sketch": "s1"}]}, "end has to be one of: free, direction"),
     ({"do": "loft", "sections": [{"sketch": "s1", "weight": 2}, {"sketch": "s1"}]}, "'free' has no weight"),
     ({"do": "loft", "sections": [{"sketch": "s1", "profile": "all"}, {"sketch": "s1"}]}, "one area"),
-    ({"do": "loft", "sections": [{"sketch": "s1"}, {"sketch": "s1"}], "rails": [], "center_line": []}, "either rails or a center line"),
+    ({"do": "loft", "sections": [{"sketch": "s1"}, {"sketch": "s1"}], "rails": [], "center_line": []},
+     "either rails or a center line"),
 ])
 def test_what_sweep_and_loft_refuse(fusion, tmp_path, step, why):
     with_curves(fusion, (0, 5, 0), (0, 9, 0))
@@ -500,3 +506,66 @@ def test_what_a_thread_refuses(fusion, tmp_path, change, got, why):
 def test_what_a_hole_refuses(fusion, tmp_path, change, why):
     with pytest.raises(build.Refused, match=why):
         drawn(fusion, tmp_path, {"do": "hole", "at": [20, 10, 10], "diameter": 5, **change})
+
+
+def test_planes_of_every_kind_and_a_sketch_on_one(fusion, tmp_path):
+    curve, = with_curves(fusion, (0, 5, 0))
+    drawn(fusion, tmp_path,
+          {"do": "plane", "id": "p1", "from": "xy", "offset": 5},
+          {"do": "plane", "from": "p1", "axis": {"edge": [20, 0, 10]}, "angle": 30},
+          {"do": "plane", "from": "xy", "round": [20, 10, 10], "angle": 0},
+          {"do": "plane", "between": ["xy", {"face": [20, 10, 10]}]},
+          {"do": "plane", "points": [[0, 0, 0], [40, 0, 0], [0, 20, 5]]},
+          {"do": "plane", "edges": [[20, 0, 10], [70, 0, 10]]},
+          {"do": "plane", "curve": on_sketch(0, 5, 0), "part": 0.5},
+          {**SKETCH, "id": "s2", "on": "p1"})
+    planes, (one, two) = fusion.root.constructionPlanes, fusion.root.bRepBodies
+    make, first = planes.createInput.return_value, planes.add.return_value
+    make.setByAngle.assert_called_once_with(one.edges[0], "30.0 deg", first)
+    make.setByTangent.assert_called_once_with(one.faces[0], "0.0 deg", fusion.root.xYConstructionPlane)
+    make.setByTwoPlanes.assert_called_once_with(fusion.root.xYConstructionPlane, one.faces[0])
+    assert make.setByThreePoints.call_args.args[0] is fusion.root.originConstructionPoint
+    make.setByTwoEdges.assert_called_once_with(one.edges[0], two.edges[0])
+    make.setByDistanceOnPath.assert_called_once_with(curve, ("cm", 0.5))
+    assert fusion.root.sketches.addWithoutEdges.call_args.args == (first,)
+
+
+def test_axes_of_every_kind_and_steps_that_use_them(fusion, tmp_path):
+    features = drawn(
+        fusion, tmp_path,
+        {"do": "axis", "id": "a1", "edge": [20, 0, 10]}, {"do": "axis", "points": [[0, 0, 0], [40, 20, 0]]},
+        {"do": "axis", "between": ["xy", "xz"]}, {"do": "axis", "round": [20, 10, 10]},
+        {"do": "axis", "square_to": [20, 10, 10]}, {"do": "revolve", "id": "r1", "sketch": "s1", "axis": "a1"},
+        {"do": "circular-pattern", "of": ["r1"], "axis": {"edge": [70, 0, 10]}, "count": 3})
+    make, (one, two) = fusion.root.constructionAxes.createInput.return_value, fusion.root.bRepBodies
+    make.setByEdge.assert_called_once_with(one.edges[0])
+    make.setByTwoPlanes.assert_called_once_with(fusion.root.xYConstructionPlane, fusion.root.xZConstructionPlane)
+    make.setByCircularFace.assert_called_once_with(one.faces[0])
+    assert make.setByPerpendicularAtPoint.call_args.args[0] is one.faces[0]
+    assert features.revolveFeatures.createInput.call_args.args[1] is fusion.root.constructionAxes.add.return_value
+    assert features.circularPatternFeatures.createInput.call_args.args[1] is two.edges[0]
+
+
+def test_a_pattern_along_a_path(fusion, tmp_path):
+    with_curves(fusion, (0, 5, 0))
+    features = drawn(fusion, tmp_path, EXTRUDE, {"do": "path-pattern", "of": ["e1"], "path": [on_sketch(0, 5, 0)], "count": 4,
+                                                 "spacing": 8, "turn": True})
+    given = features.pathPatternFeatures.createInput.call_args.args
+    assert given[2:4] == (("cm", 4), ("cm", 0.8))
+    make = features.pathPatternFeatures.createInput.return_value
+    assert (make.isOrientationAlongPath, make.isSymmetric, make.startPoint) == (True, False, ("cm", 0.0))
+
+
+@pytest.mark.parametrize("step, why", [
+    ({"do": "plane", "from": "xy"}, "exactly one way: from, offset; from, axis, angle"),
+    ({"do": "plane", "from": "xy", "offset": 5, "angle": 5}, "exactly one way"),
+    ({"do": "plane", "id": "xy", "from": "xy", "offset": 5}, "every design has 'xy' already"),
+    ({"do": "plane", "between": ["xy", "xy"]}, "two entries of between are the same"),
+    ({"do": "plane", "points": [[0, 0, 0], [1, 0, 0]]}, "points has to be a list with 3 entries"),
+    ({"do": "axis", "edge": [20, 10, 10]}, "0 edges are at"),
+    ({"do": "revolve", "sketch": "s1", "axis": "s1"}, "axis has to be one of: x, y, z"),
+    ({"do": "path-pattern", "of": ["s1"], "path": [], "count": 3, "spacing": 5}, "no step with the id 's1'"),
+])
+def test_what_planes_and_axes_refuse(fusion, tmp_path, step, why):
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, step)

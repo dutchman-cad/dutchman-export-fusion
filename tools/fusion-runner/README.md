@@ -97,16 +97,19 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `do` | Fields |
 |---|---|
 | `component` | `id`, `at` (default `[0, 0, 0]`). Later steps with `"in": "<id>"` go into it, and use its own space. |
-| `sketch` | `id`, `on`: `"xy"`, `"xz"`, `"yz"`, `{"plane": "xy", "offset": 5}`, or `{"face": [x, y, z]}` (a flat face, by a point on it); `draw`: a list of what is in the next table |
+| `sketch` | `id`, `on`: a plane (see "Planes, axes, and tools") or `{"plane": "xy", "offset": 5}`; `draw`: a list of what is in the next table |
 | `extrude` | `sketch`, `distance` (negative: the other way), `operation`: `new` (default), `join`, `cut`, `intersect`; `taper`; `symmetric`; `profile`: a number, `"all"`, a point inside it, or `"text"` for the texts of the sketch (default 0) |
-| `revolve` | `sketch`, `axis`: `"x"`, `"y"`, `"z"`; `angle` (default 360), `operation`, `profile` |
+| `revolve` | `sketch`, `axis`; `angle` (default 360), `operation`, `profile` |
 | `fillet` | `edges`: a point on each, not at a corner; `radius` |
 | `chamfer` | `edges`, `distance`, `distance2` (optional) |
 | `hole` | `at`: a point on a flat face; `diameter`; one of `depth`, `"through": true`, and `to` (a plane or flat face); optional: `counterbore`: `{"diameter": 9, "depth": 4}` or `countersink`: `{"diameter": 10, "angle": 90}`, and `tip` (the angle of the drill's point) |
 | `thread` | `faces`: points on holes, or on shafts; `type`, `size`, and `class` as Fusion names them; `modeled` (default false), `left` (default false); `length` (without it, the whole face), and with it `offset` (default 0) and `from`: `high` (default) or `low`, the end of the cylinder that it starts at |
 | `rectangular-pattern` | `of`: ids of steps; `axis`, `count`, `spacing`; optional `axis2`, `count2`, `spacing2` |
 | `circular-pattern` | `of`, `axis`, `count`, `angle` (default 360) |
+| `path-pattern` | `of`, `path`, `count`, `spacing`; `start` (0 to 1, where on the path, default 0); `turn` (default false: the copies turn with the path), `flip`, `symmetric` (default false) |
 | `mirror` | `of`, `plane` (see "Planes, axes, and tools") |
+| `plane` | `id`, and the fields of one way. `from` (a plane) and `offset`; `from`, `axis`, and `angle`; `from`, `round` (a point on a round face that it touches), and `angle`; `between`: two planes; `points`: three points; `edges`: two edges; `curve` (one entry of a path) and `part` (0 to 1, where on the curve; the plane is square to it) |
+| `axis` | `id`, and one of `edge`: a point on a straight edge; `points`: two points; `between`: two planes that meet; `round`: a point on a round face; `square_to`: a point on a face that it is square to |
 | `shell` | `faces` to open, or `bodies` to hollow without an opening; `inside`, `outside`: thickness of the wall, one or both |
 | `draft` | `faces`, `plane` (the one that keeps its outline), `angle`, `flip` (default false: which way it leans) |
 | `split-body` | `bodies`, `tool`, `extend` (default true: the tool cuts on past its own end) |
@@ -119,7 +122,7 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 
 Faces, bodies, and edges are picked by a list with one point for each, such as `"faces": [[10, 10, 5]]`. The point has to be inside exactly one face, in or on exactly one solid, or on exactly one surface body. When a step needs a point where the design has none, `build` adds a sketch with that point to the timeline.
 
-**Planes, axes, and tools.** Where a step needs a plane, it can be `"xy"`, `"xz"`, `"yz"`, or `{"face": [x, y, z]}`. A `tool` can be a plane, `{"body": [x, y, z]}`, or a sketch curve, `{"sketch": "s2", "at": [x, y, z]}`, by a point on it.
+**Planes, axes, and tools.** Where a step needs a plane, it can be `"xy"`, `"xz"`, `"yz"`, the id of a `plane` step, or `{"face": [x, y, z]}`, a flat face by a point on it. An axis can be `"x"`, `"y"`, `"z"`, the id of an `axis` step, `{"edge": [x, y, z]}`, or a straight sketch line, `{"sketch": "s2", "at": [x, y, z]}`. A `tool` can be a plane, `{"body": [x, y, z]}`, or a sketch curve, `{"sketch": "s2", "at": [x, y, z]}`, by a point on it.
 
 **Paths.** A path is a list with a point on each of its curves: `{"sketch": "s2", "at": [x, y, z]}` for a sketch curve, or `{"edge": [x, y, z]}`. The curves have to meet end to end.
 
@@ -135,6 +138,9 @@ One example of each:
 {"do": "combine", "target": [5, 5, 5], "tools": [[30, 5, 5]], "operation": "cut", "keep_tools": true}
 {"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]}
 {"do": "move", "bodies": [[20, 10, 5]], "by": [50, 0, 0], "turn": {"axis": "z", "angle": 90}, "copy": true}
+{"do": "plane", "id": "p1", "from": "xy", "axis": {"edge": [20, 0, 0]}, "angle": 30}
+{"do": "axis", "id": "a1", "points": [[0, 0, 0], [40, 20, 0]]}
+{"do": "path-pattern", "of": ["h1"], "path": [{"edge": [20, 0, 10]}], "count": 4, "spacing": 8}
 {"do": "hole", "at": [10, 10, 10], "diameter": 5, "to": {"face": [30, 10, 0]}, "counterbore": {"diameter": 9, "depth": 4}}
 {"do": "thread", "faces": [[10, 7.5, 5]], "type": "ISO Metric profile", "size": "M6x1", "class": "6H", "length": 6}
 {"do": "sweep", "sketch": "s1", "path": [{"sketch": "s2", "at": [0, 0, 10]}, {"sketch": "s2", "at": [10, 0, 30]}], "twist": 90}
