@@ -3975,3 +3975,9 @@ def test_a_joint_that_fusion_cannot_state_is_skipped_and_the_export_goes_on(memb
     joints, notes = exported(refusing(top_joint(NS(jointType=0)), member))
     assert joints == [] and len(notes) == 1
     assert notes[0].endswith('; skipped') and 'InternalValidationError' in notes[0]
+
+
+def test_the_note_of_a_skipped_joint_names_the_sideways_value_that_fusion_refuses():
+    joints, notes = exported(refusing(top_joint(turn(bounds()), moved=(.3, 0, 0)), 'angleX'))
+    assert joints == []
+    assert notes[0].endswith("does not match where the parts stand; Fusion doesn't give its angleX; skipped")
