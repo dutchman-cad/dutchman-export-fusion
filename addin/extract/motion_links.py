@@ -4,9 +4,9 @@ relationships.
 SolidCraft has the same thing as a motion link: one value of a joint follows one value of another,
 as `ratio * value + offset`, in degrees and mm. link() works that out. What Fusion states for a
 motion link isn't confirmed, though, so why_left_out() names each link, and none is exported yet.
+scripts/probe-joints.py writes down what Fusion states.
 """
 from .common import items
-from .joints import ANGLES
 
 UNCONFIRMED = ("Fusion's values for its ratio and its direction aren't confirmed, and a wrong ratio would "
                'move the parts wrongly')
@@ -34,18 +34,6 @@ def link(first, second, step, moves, reverse=False):
     ratio = (-moves if reverse else moves) / step
     return dict(a=names[0], ia=first[1], b=names[1], ib=second[1], ratio=ratio,
                 offset=stands[1] - ratio*stands[0])
-
-
-def only_motion(row):
-    """Which value of an exported joint a link means, when it has just one."""
-    count = len(row.get('limits') or [])
-    if count != 1:
-        raise ValueError(f"the joint {row['name']} has {count} motions, and which one is linked isn't known")
-    return 0
-
-
-def is_angle(row, channel):
-    return channel in ANGLES.get(row['type'], ())
 
 
 def why_left_out(entity):

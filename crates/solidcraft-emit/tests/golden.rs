@@ -1787,10 +1787,14 @@ fn a_motion_link_keeps_the_joints_where_they_stand() {
         .as_array_mut()
         .unwrap()
         .push(slide);
-    let link = json!({"a": "Crank", "ia": 0, "b": "Slide", "ib": 1, "ratio": 0.1, "offset": 1});
+    let link = json!({"a": "Crank", "ia": 0, "b": "Slide", "ib": 1, "ratio": 0.1, "offset": 1.0});
     model["assembly"]["motion_links"] = json!([link]);
     let result = emit(&model).unwrap();
-    let last = result.script["commands"].as_array().unwrap().last().unwrap();
+    let last = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
     assert_eq!(last["command"], json!("joint.motion_link"));
     assert_eq!(last["params"], link);
 

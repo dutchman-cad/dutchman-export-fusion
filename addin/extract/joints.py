@@ -218,7 +218,7 @@ def seat_ball(row):
         raise ValueError("ball joint with an offset: Fusion doesn't say about which of its two points it turns")
     if math.dist(fixed['point'], moving['point']) > LENGTH:
         raise ValueError(MISMATCH)
-    moving.update(z=list(fixed['z']), x=list(fixed['x']))
+    moving.update(point=list(fixed['point']), z=list(fixed['z']), x=list(fixed['x']))
     row.update(flip=True, angle=0.0)
     return row
 
