@@ -4,7 +4,8 @@ import os
 import re
 
 from . import (boundary_fill, draft_faces, face_moves, face_split, features, mirror_proof, object_end,
-               path_patterns, placed_copies, primitive_operation, surfaces, thickening, unpicked_offset)
+               path_patterns, placed_copies, primitive_operation, surfaces, sweep_kinds, thickening,
+               unpicked_offset)
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -339,13 +340,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if ftype == "SweepFeature" and not suppressed:
                     # A path sketch may not have its own earlier timeline entry.
                     from .common import items
-                    for index, path_entry in enumerate(items(features.Reads(entity).path)):
+                    picks = [(f"{tid}_path_{index + 1}", "sweep path sketch", pick)
+                             for index, pick in enumerate(items(features.Reads(entity).path))]
+                    picks += [(f"{tid}_rail_{index + 1}", "sweep guide rail sketch", pick) for index, pick in
+                              enumerate(items(getattr(features.Reads(entity), "guideRail", None)))]
+                    for sid, what, path_entry in picks:
                         curve = getattr(path_entry, "entity", None)
                         parent = getattr(curve, "parentSketch", None)
                         if parent is not None:
-                            snapshot = features.input_sketch(entity, curve, parent, f"{tid}_path_{index + 1}",
-                                                             name, "sweep path sketch", ctx, read_only,
-                                                             suppressed)
+                            snapshot = features.input_sketch(entity, curve, parent, sid, name, what, ctx,
+                                                             read_only, suppressed)
                             if snapshot:
                                 timeline.append(snapshot)
                                 ctx.sketch_entries[snapshot["id"]] = snapshot
@@ -494,6 +498,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     object_end.fill(finished("where it ends"), entry, proof)
                     ctx.warn(f"Info: {name}: Fusion doesn't give the object it ends at; its flat end covers "
                              "the whole profile, so it is exported as a distance")
+                if "_sweep" in entry:
+                    for snapshot in sweep_kinds.settle(finished("where it ends"), entry, entry.pop("_sweep"), ctx):
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
                 frame = entry.pop("_ends_on_model", None)
                 if frame and not suppressed:
                     features.fill_through_all_end(finished("where its through-all side ends"), entry, frame)

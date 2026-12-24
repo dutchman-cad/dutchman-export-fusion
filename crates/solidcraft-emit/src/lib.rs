@@ -1974,6 +1974,38 @@ fn emit_sweep(
                 format!("{name}: unsupported sweep twist_deg (expected +/-1440 degrees)")
             })?,
     };
+    // The profile's size at the end of the path, from 1 at its start.
+    let end_scale = match item.get("end_scale") {
+        None => 1.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|v| (0.01..=100.0).contains(v))
+            .ok_or_else(|| format!("{name}: unsupported sweep end_scale (not 0.01 to 100)"))?,
+    };
+    let guide_rail = match item.get("guide_rail") {
+        None => None,
+        Some(rail) => {
+            // SolidCraft's rail sets the turn and the size of the profile itself.
+            if twist != 0.0 || end_scale != 1.0 || orientation != "perpendicular" {
+                return Err(format!(
+                    "{name}: a sweep's guide_rail takes no twist, end scale, or orientation"
+                ));
+            }
+            let sid = need_str(rail, "sketch", name)?;
+            let sketch = sketches
+                .get(sid)
+                .ok_or_else(|| format!("{name}: unknown guide_rail sketch"))?;
+            let curves = arr_of(rail, "curves");
+            if curves.is_empty() || !curves.iter().all(Value::is_string) {
+                return Err(format!("{name}: guide_rail lists no curves"));
+            }
+            let fit = need_str(item, "rail_fit", name)?;
+            if !matches!(fit, "scale" | "stretch") {
+                return Err(format!("{name}: unsupported sweep rail_fit"));
+            }
+            Some((json!([{"sketch": sketch, "curves": curves}]), fit))
+        }
+    };
     let inventor_path = item.get("path_sketch").is_some();
     if inventor_path && (profiles_param(item).is_none() || uses_points(item)) {
         return Err(format!(
@@ -2023,6 +2055,17 @@ fn emit_sweep(
     }
     if twist != 0.0 {
         params["twist"] = json!(twist);
+    }
+    if end_scale != 1.0 {
+        params["scale"] = json!(end_scale);
+    }
+    if let Some((rails, fit)) = guide_rail {
+        params["rails"] = rails;
+        params["rail_fit"] = json!(fit);
+        // With rails, SolidCraft refuses an orientation, even the default one.
+        if let Some(p) = params.as_object_mut() {
+            p.remove("orientation");
+        }
     }
     out.push(cmd("solid.sweep", params));
     Ok(())

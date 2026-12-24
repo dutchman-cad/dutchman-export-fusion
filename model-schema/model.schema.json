@@ -288,7 +288,41 @@
         "twist_deg": {
           "type": "number",
           "minimum": -1440,
-          "maximum": 1440
+          "maximum": 1440,
+          "description": "The turn of the profile about the path over its length, right-handed along the direction of travel, from none at the path's start."
+        },
+        "end_scale": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 100,
+          "description": "The profile's size at the end of the path, about the path. It changes evenly with the path's length, from 1 at its start."
+        },
+        "guide_rail": {
+          "type": "object",
+          "required": [
+            "sketch",
+            "curves"
+          ],
+          "properties": {
+            "sketch": {
+              "type": "string"
+            },
+            "curves": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "One rail beside the path. The profile's point where the rail starts stays on it. Goes with rail_fit, and without a twist or an end scale."
+        },
+        "rail_fit": {
+          "enum": [
+            "scale",
+            "stretch"
+          ],
+          "description": "Whether the guide rail sizes the profile both ways, or only across to the rail."
         },
         "kind": {
           "const": "sweep"
