@@ -169,11 +169,9 @@ def _with_glow(color, by_id):
                  for base, light in zip(color, glow))
 
 
-def _appearance_color(appearance, known, overridden=False):
-    """The base color of `appearance` as (red, green, blue), None when it can't be told."""
-    key = _look_key(appearance, overridden)
-    if key in known:
-        return known[key]
+def _base_and_shown(appearance):
+    """The base color of `appearance` as (red, green, blue), and the one it shows with the light that
+    it gives off. Both are None when they can't be told."""
     entries = _list(_get(appearance, "appearanceProperties"))
     by_id = {str(_get(entry, "id") or ""): entry for entry in entries}
     chosen = next((by_id[name] for name in _COLOR_PROPERTIES if name in by_id), None)
@@ -182,7 +180,16 @@ def _appearance_color(appearance, known, overridden=False):
         named = [entry for entry in colored if str(_get(entry, "name")) == "Color"]
         picks = named or colored
         chosen = picks[0] if len(picks) == 1 else None
-    color = _with_glow(None if chosen is None else _property_color(chosen), by_id)
+    base = None if chosen is None else _property_color(chosen)
+    return base, _with_glow(base, by_id)
+
+
+def _appearance_color(appearance, known, overridden=False):
+    """The color that `appearance` shows as (red, green, blue), None when it can't be told."""
+    key = _look_key(appearance, overridden)
+    if key in known:
+        return known[key]
+    color = _base_and_shown(appearance)[1]
     if key:
         known[key] = color
     return color

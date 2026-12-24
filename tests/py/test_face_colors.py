@@ -372,6 +372,40 @@ def test_the_faces_get_their_colors_on_screen():
     assert row["face_colors"] == [{"color": [250, 250, 250], "points_mm": [[10.0, 10.0, 10.0]]}]
 
 
+DISPLAY = lit((25, 25, 25), (141, 144, 147), 1100.0)
+
+
+@pytest.mark.parametrize("sides", [{}, {2: 1, 3: 1}])
+def test_a_lit_face_gets_its_light_that_the_file_leaves_out(sides):
+    # The file has a black body, or one whose top is black. Only the API knows that the top is lit.
+    top = face(DISPLAY, OVERRIDE, at=(1.0, 1.0, 1.0))
+    others = [face(BLUE, at=at) for at in ((1, 1, 0), (1, 0, .5), (1, 3, .5), (0, 1, .5), (2, 1, .5))]
+    colors = [WHITE_3MF, BLACK_3MF] if sides else [BLACK_3MF]
+    row, notes = alone(shaped(SIZE, ORANGE, top, *others), Writer(mesh(corners(SIZE), colors, sides)),
+                       (ORANGE, BLUE, DISPLAY))
+    assert row["color"] == ([250, 250, 250] if sides else [25, 25, 25]) and notes == []
+    (entry,) = row["face_colors"]
+    assert min(entry["color"]) >= 250 and entry["points_mm"] == [[10.0, 10.0, 10.0]]
+
+
+@pytest.mark.parametrize("shown, looks", [
+    (WHITE_3MF, (ORANGE, BLUE, DISPLAY)),  # the file has another color there than this appearance
+    (BLACK_3MF, (ORANGE, BLUE, DISPLAY, lit((90, 0, 0), (0, 90, 0), 500.0))),  # its ID isn't its own
+])
+def test_a_light_that_is_not_certain_is_left_out(shown, looks):
+    body = shaped(SIZE, ORANGE, face(DISPLAY, OVERRIDE, at=(1.0, 1.0, 1.0)), face(BLUE, at=(1, 1, 0)))
+    row, _ = alone(body, Writer(mesh(corners(SIZE), [shown])), looks)
+    assert row["color"] == [25 if shown == BLACK_3MF else 250] * 3 and "face_colors" not in row
+
+
+def test_a_body_that_is_lit_all_over_has_the_color_of_its_light():
+    faces = [face(DISPLAY, at=at) for at in ((1, 1, 0), (1, 1, 1), (1, 0, .5))]
+    screw = face(ORANGE, at=(1, 3, .5))
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF, WHITE_3MF], {8: 1, 9: 1}))
+    row, _ = alone(shaped(SIZE, ORANGE, *faces, *faces, *faces, *faces, screw), writer, (ORANGE, BLUE, DISPLAY))
+    assert min(row["color"]) >= 250
+
+
 def test_a_face_at_the_border_of_two_colors_is_named():
     faces = [face(ORANGE, at=(1, 0, 1)), face(ORANGE, at=(1, 1, 0))]
     writer = Writer(mesh(corners(SIZE), [BLACK_3MF, WHITE_3MF], {2: 1, 3: 1}))

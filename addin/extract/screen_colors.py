@@ -8,7 +8,10 @@ The design's own list shows them all alike too, so only the repeated ID tells th
 A 3MF file from Fusion has the colors on screen. It is written once for each linked design, into a
 temporary folder. Its objects are the placed bodies, nearly all with the same name, so a body is found
 by its shape: its corners are corners of the mesh, and the mesh lies in its box. When that isn't
-certain, the body gets its material's color, and `notes` says so."""
+certain, the body gets its material's color, and `notes` says so.
+
+The file has only the base color of an appearance that gives off light. When the ID of such an
+appearance is its own, the API tells which faces have it, and they get the color of the light."""
 
 import math
 import os
@@ -21,7 +24,7 @@ from collections import Counter
 
 from . import units
 from .appearance import (MAX_FACE_COLORS, _ODD_FACES, _PLACEMENTS_READ, _appearance_color, _as_placed,
-                         _face_point, _get, _list, _overrides)
+                         _base_and_shown, _face_point, _get, _list, _overrides)
 from .common import component_key, items
 
 # No further file is written after this long, and reading one stops there.
@@ -263,6 +266,7 @@ class ScreenColors:
     def __init__(self, design=None):
         self._design = design
         self._repeated = {}   # document -> the IDs that several of its appearances share
+        self._lit = {}        # document -> {ID: (base color, color with its light)}
         self._files = {}      # path of a placement -> _File, or the Unknown that it failed with
         self._single = 0
         self._spent = 0.0
@@ -275,6 +279,20 @@ class ScreenColors:
             counts = Counter(str(_get(look, "id") or "") for look in looks)
             self._repeated[key] = {name for name, count in counts.items() if name and count > 1}
         return self._repeated[key]
+
+    def _lights(self, component):
+        """The appearances of the component's design that give off light and have an ID of their own."""
+        key = component_key(component)[0]
+        if key not in self._lit:
+            shared, lights = self._shared_ids(component), {}
+            for look in _list(_get(_get(component, "parentDesign"), "appearances")):
+                name = str(_get(look, "id") or "")
+                if name and name not in shared:
+                    base, shown = _base_and_shown(look)
+                    if base != shown:
+                        lights[name] = base, shown
+            self._lit[key] = lights
+        return self._lit[key]
 
     def unsure(self, body, component, placements):
         """Whether the API can give another appearance than the one on screen for this body."""
@@ -305,7 +323,7 @@ class ScreenColors:
             if None in votes:
                 raise Unknown("its file has no color for it")
             shape = next(each for each in found if each.color == votes.most_common(1)[0][0])
-            return (*self._faces(body, shape, name), len(votes) > 1)
+            return (*self._faces(body, shape, name, self._lights(component)), len(votes) > 1)
         except Unknown as why:
             reason = str(why)
         except Exception as why:
@@ -449,16 +467,22 @@ class ScreenColors:
         return shape
 
     @staticmethod
-    def _faces(body, shape, name):
+    def _faces(body, shape, name, lights):
         """(the body's color, the faces with another one, notes)"""
-        if not shape.colors:
+        on_file = {shape.color, *shape.colors}
+        lights = {each: colors for each, colors in lights.items() if colors[0] in on_file}
+        if not shape.colors and not lights:
             return shape.color, [], []
         faces, looks, lost = _as_placed(_get(body, "faces")), {}, 0
         for face in faces:
             point = _face_point(face)
             color = None if point is None else shape.color_at(_moved(shape.matrix, point))
+            if lights and color is not None:
+                base, shown = lights.get(str(_get(_get(face, "appearance"), "id")), (None, None))
+                if base == color:  # the file agrees that the face has this appearance
+                    color = shown
             if color is None:
-                lost += 1
+                lost += bool(shape.colors)  # else the face has the color of the whole body
             else:
                 looks.setdefault(color, []).append(point)
         color = shape.color
