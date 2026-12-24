@@ -1,5 +1,6 @@
 """Writes the model next to the export and runs the module program on it."""
 
+import contextlib
 import gc
 import glob
 import math
@@ -675,6 +676,9 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     """
     from . import scratch, stray
     from .common import timeline_of
+    # A linked design is read by a run of its own inside the export's. That one uses the export's
+    # scratch document and leaves opening, closing, and the notes to it.
+    outer = scratch.current()
     timeline = timeline_of(design)
     was_modified = _modified(app)
     stray.forget()
@@ -685,17 +689,24 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
     stuck, elsewhere, failed = [], [], None
-    session = scratch.Session(app)
+    session = outer or scratch.Session(app)
     try:
-        with session:
-            # Opened before the first roll of the timeline, and never later.
-            if _has_bodies(design):
-                session.open()
-            session.seal()
+        with contextlib.nullcontext() if outer else session:
+            if outer is None:
+                # Opened before the first roll of a timeline, and never later. Linked designs can
+                # have bodies to store when the assembly has none.
+                if has_linked(design) or _has_bodies(design):
+                    session.open()
+                session.seal()
+            session.strayed = False
             model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+            if outer is not None and session.strayed:
+                raise RuntimeError("Fusion couldn't make it the active document again")
     except Exception as exc:
         failed = exc
     except scratch.Lost as lost:
+        if outer is not None:
+            raise  # nothing inside the export may take this for one design's failure
         failed = ExportStopped(str(lost), [])
     finally:
         stuck = collapse_groups(opened)
@@ -705,15 +716,16 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         stray.forget()
         opened = timeline = stands = None
         let_go(failed or sys.exc_info()[1])
-    if failed is None and isinstance(model, dict) and session.notes:
-        model.setdefault("warnings", []).extend(session.notes)
+    notes = [] if outer is not None else session.notes
+    if failed is None and isinstance(model, dict) and notes:
+        model.setdefault("warnings", []).extend(notes)
     if failed is not None:
         try:
-            if not elsewhere and not session.notes:
+            if not elsewhere and not notes:
                 raise failed
             # No model comes back to hold these names and notes, so the error has to say them.
             known = isinstance(failed, ExportStopped)
-            said = [*([failed.marker_note] if known and failed.marker_note else []), *session.notes]
+            said = [*([failed.marker_note] if known and failed.marker_note else []), *notes]
             raise ExportStopped(failed.cause if known else failed,
                                 sorted({*elsewhere, *(failed.moved if known else ())}),
                                 "\n".join(said) or None) from failed
@@ -738,7 +750,7 @@ def put_back(poses, places):
 
 
 def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
-    from . import stray
+    from . import scratch, stray
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
@@ -770,6 +782,11 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         # The joints and placements are put back even when the marker can't be.
         marker_note = restore_marker(design, marker, count)
         stuck = put_back(poses, places)
+    if isinstance(error, scratch.Lost):
+        # No model may come back from this one, as an error model would let the export go on.
+        if stuck:
+            error.args = (f"{error}\n{UNRESTORED}{', '.join(stuck)}",)
+        raise error.with_traceback(error.__traceback__)
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.
         raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, marker_note) from error

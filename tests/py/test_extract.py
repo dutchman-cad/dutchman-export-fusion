@@ -6120,8 +6120,8 @@ def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=Tr
     ctx = Context()
     ctx.step_directory = str(tmp_path)
 
-    def run():
-        return extract_base(NS(bodies=list(bodies), parentComponent=component), 't1', 'Stored', False, ctx)
+    def run(context=None):
+        return extract_base(NS(bodies=list(bodies), parentComponent=component), 't1', 'Stored', False, context or ctx)
     run.bodies = bodies
     return app, run, seen
 
@@ -6249,3 +6249,135 @@ def test_the_notes_of_the_scratch_document_are_in_the_error(tmp_path, monkeypatc
     with pytest.raises(runner.ExportStopped) as stopped:
         runner.extract_preserving_design(app, design, extractor)
     assert 'boom' in str(stopped.value) and 'too many editable documents' in str(stopped.value)
+
+
+def _linked_run(monkeypatch, tmp_path, inner_extractor, design_has_bodies=True):
+    """An export whose own extractor runs a second one, as for a linked design."""
+    from extract import runner
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    users = app.activeDocument
+    linked = NS(name='linked')
+    linked.activate = lambda: setattr(app, 'activeDocument', linked)
+    design, _ = box_design()
+    inner_design, _ = box_design()
+    monkeypatch.setattr(runner, '_modified', lambda _: False)
+    monkeypatch.setattr(runner, 'has_linked', lambda _: True)
+    monkeypatch.setattr(runner, '_has_bodies', lambda _: design_has_bodies)
+    seen.update(inner=None, during=[])
+
+    def extractor(app_, design_):
+        app.activeDocument = linked
+        try:
+            runner.extract_preserving_design(app, inner_design, lambda a, d: inner_extractor(run, app, linked))
+        except Exception as exc:
+            seen['inner'] = str(exc)
+        seen['during'].append(len(seen['closed']))
+        app.activeDocument = users
+        return dict(warnings=[], after=run())
+
+    return app, users, seen, lambda: runner.extract_preserving_design(app, design, extractor)
+
+
+def test_a_linked_design_uses_the_scratch_document_of_the_export(tmp_path, monkeypatch):
+    def inner(run, app, linked):
+        run()
+        assert app.activeDocument is linked
+        return dict(warnings=[])
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner, design_has_bodies=False)
+    model = export()
+    assert seen['inner'] is None and len(model['after']['step_bodies']) == 2
+    # One document for both, open until the export ends.
+    assert (seen['documents'], seen['components'], seen['during'], len(seen['closed'])) == (1, 0, [0], 1)
+    assert model['warnings'] == [] and app.activeDocument is users
+
+
+def test_a_failure_in_a_linked_design_leaves_the_scratch_document_usable(tmp_path, monkeypatch):
+    def inner(run, app, linked):
+        raise ValueError('unreadable')
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner)
+    export()
+    assert 'unreadable' in seen['inner'] and (seen['documents'], seen['components']) == (1, 0)
+
+
+def test_a_linked_design_that_cannot_be_made_active_again_keeps_its_shape(tmp_path, monkeypatch):
+    def inner(run, app, linked):
+        linked.activate = lambda: None
+        made = run.bodies[0].copyToComponent
+
+        def copy(target):
+            app.activeDocument = NS(name='third')
+            made(target)
+
+        run.bodies[0].copyToComponent = copy
+        run()
+        return dict(warnings=[])
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner)
+    export()
+    assert "couldn't make it the active document" in seen['inner'] and app.activeDocument is users
+
+
+def test_a_lost_design_of_the_user_stops_the_whole_export(tmp_path, monkeypatch):
+    from extract import runner
+
+    def inner(run, app, linked):
+        users = app.users
+        made = run.bodies[0].copyToComponent
+        users.activate = lambda: None
+
+        def copy(target):
+            made(target)
+            app.activeDocument = NS(name='third')
+
+        run.bodies[0].copyToComponent = copy
+        app.activeDocument = users
+        run()
+
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, inner)
+    app.users = users
+    with pytest.raises(runner.ExportStopped, match='active document again'):
+        export()
+    assert seen['inner'] is None and seen['during'] == []
+
+
+def test_a_direct_design_leaves_out_only_the_body_without_a_shape(tmp_path, monkeypatch):
+    from extract import features
+    from extract.common import Context
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 3, is_solid=True)
+    real = features._shape_text
+    monkeypatch.setattr(features, '_shape_text', lambda session, manager, design, body, path:
+                        'SHELL' if body.name == 'Solid1' else real(session, manager, design, body, path))
+    ctx = Context()
+    ctx.step_directory, ctx.left_out = str(tmp_path), []
+    result = run(ctx)
+    assert [e['name'] for e in result['step_bodies']] == ['Solid0', 'Solid2']
+    assert [name for name, _ in ctx.left_out] == ['Solid1']
+
+
+@pytest.mark.parametrize('fails', [{'Body2'}, {'Body1', 'Body2'}])
+def test_a_direct_design_names_the_left_out_bodies_and_stops_without_any(monkeypatch, fails):
+    from extract import features
+    from extract import model as model_module
+    design, _ = box_design()
+    design.designType = 0
+    component = NS(name='Plate', bRepBodies=[NS(name='Body1'), NS(name='Body2')])
+    design.allComponents = [component]
+
+    def stored(feature, tid, name, suppressed, ctx):
+        ctx.left_out.extend((b.name, 'no solid') for b in feature.bodies if b.name in fails)
+        return dict(id=tid, name=name, kind='base_step', suppressed=False,
+                    step_bodies=[dict(name=b.name, step_text='x') for b in feature.bodies if b.name not in fails])
+
+    monkeypatch.setattr(features, 'extract_base', stored)
+    monkeypatch.setattr(model_module, 'extract_bodies', lambda *_: [])
+    monkeypatch.setattr(model_module, 'extract_surface_bodies', lambda *_: [])
+    monkeypatch.setattr(features, 'extract_meshes', lambda *_: [])
+    if len(fails) == 2:
+        with pytest.raises(features.Unsupported, match='Plate/Body1, Plate/Body2'):
+            model_module._extract_part(fakes.fake_app(), design)
+        return
+    part = model_module._extract_part(fakes.fake_app(), design)
+    assert [e['name'] for row in part['timeline'] for e in row['step_bodies']] == ['Body1']
+    assert any('Plate: Body2 is left out' in note for note in part['warnings'])

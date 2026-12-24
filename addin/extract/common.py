@@ -166,6 +166,9 @@ class Context:
         self.host_design = None
         self.warnings = []
         self.step_directory = None
+        # A list where one body without a shape is noted and left out, instead of all of its
+        # component's: (name, why). None when that isn't wanted.
+        self.left_out = None
         # sketch entityToken -> timeline id, and entity token -> id within its sketch
         self.sketch_ids = {}
         self.sketch_entries = {}
