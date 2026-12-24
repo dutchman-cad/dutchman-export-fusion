@@ -98,7 +98,7 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 |---|---|
 | `component` | `id`, `at` (default `[0, 0, 0]`), `turn`: `{"axis": "z", "angle": 90}`. Later steps with `"in": "<id>"` go into it, and use its own space. |
 | `place` | Another placement of a component: `id`, `component`: the id of a `component` step; `at`, `turn` |
-| `sketch` | `id`, `on`: a plane (see "Planes, axes, and tools") or `{"plane": "xy", "offset": 5}`; `draw`: a list of what is in the next table |
+| `sketch` | `id`, `on`: a plane (see "Planes, axes, and tools") or `{"plane": "xy", "offset": 5}`; `draw`: a list of the entries in the last table of this section |
 | `extrude` | `sketch`; one of `distance` (negative: the other way), `"through": true`, and `to` (a plane or flat face); `flip` for the last two; with `distance` also `symmetric` or `distance2` (the other side); `operation`: `new` (default), `join`, `cut`, `intersect`; `bodies`: a point of each body it works on; `taper`; `wall`: `{"thickness": 2, "side": "one"}` for a thin wall along the outline, on side `one` (default), `two`, or `center`; `profile`: a number, `"all"`, a point inside it, or `"text"` for the texts of the sketch (default 0) |
 | `revolve` | `sketch`, `axis`; `angle` (default 360), `operation`, `profile` |
 | `fillet` | `edges`: a point on each, not at a corner; `radius` |
@@ -155,12 +155,12 @@ Faces, bodies, and edges are picked by a list with one point for each, such as `
 
 **Ends of a loft.** The first and the last section can have `end`: `"free"` (default), `"direction"` with an `angle` (a sketch), `"tangent"` or `"smooth"` (a face), `"sharp"` (default) or `"tangent"` (a point). All but `free` and `sharp` have a `weight` (default 1).
 
-One example of each:
+One example of each. Ids such as `s2`, `h1`, and `p1` stand for earlier steps:
 
 ```json
 {"do": "shell", "faces": [[20, 10, 10]], "inside": 2}
 {"do": "draft", "faces": [[0, 10, 5]], "plane": "xy", "angle": 3}
-{"do": "split-body", "bodies": [[20, 10, 5]], "tool": "yz"}
+{"do": "split-body", "bodies": [[20, 10, 5]], "tool": "p1"}
 {"do": "split-face", "faces": [[20, 10, 10]], "tool": {"sketch": "s2", "at": [20, 5, 10]}}
 {"do": "combine", "target": [5, 5, 5], "tools": [[30, 5, 5]], "operation": "cut", "keep_tools": true}
 {"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]}
