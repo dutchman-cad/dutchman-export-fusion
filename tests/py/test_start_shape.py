@@ -640,7 +640,9 @@ def test_a_shape_that_both_versions_store_is_written_once():
     part = exported(design)
     assert kinds(part) == ['base_step', 'offset_faces', 'base_step', 'fillet']
     start, late, _ = part['other']['timeline']
-    assert volumes(start) == [('Body1', '2')]
+    # No later step changes Body1, so behind the offset it has its finished shape already.
+    assert start['step_bodies'] == [{'name': 'Body1', 'same_as': {'row': 'stored', 'body': 'Body1'}}]
+    assert ('Body1', '2') in volumes(part['stored'])
     assert late['step_bodies'] == [{'name': 'Late', 'same_as': {'row': part['timeline'][2]['id'], 'body': 'Late'}}]
     assert sum(text.endswith('volume 7') for text in design.stored) == 1
 
