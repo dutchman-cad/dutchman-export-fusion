@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- State the name of each body that a split, mirror, or pattern makes, instead of expecting the one SolidCraft gives it. In a design with components, or with a body already called `Block (1)`, a later step could miss its body or use another one. A step whose body has no stated name is now left out, with the reason.
 - A linked design that Fusion had already loaded is no longer closed by the export, and when the export moved its timeline it now says that Fusion may ask to save it, and advises "Don't save" only for designs that had no unsaved changes before.
 - In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.
 - Export designs with many stored solids in much less time. Each solid was copied into new components of the open design, which takes Fusion seconds in a big design. The copies are now made in one unsaved document, which the add-in closes without saving.
