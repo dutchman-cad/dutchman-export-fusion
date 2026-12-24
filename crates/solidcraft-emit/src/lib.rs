@@ -2144,20 +2144,34 @@ const NUMBER_SIZES: [&str; 21] = [
     "6-40", "8-32", "8-36", "10-24", "10-32", "12-24", "12-28", "12-32", "10-28",
 ];
 
-/// The parameters for a hole's cosmetic thread, or None for a standard whose sizes SolidCraft may
-/// not know by Fusion's name for them. SolidCraft then only lists the thread; the hole keeps the
-/// diameter it is given.
-fn cosmetic_thread(thread: &Value) -> Option<Map<String, Value>> {
+/// SolidCraft's name for the size of a cosmetic thread, or None for a standard whose sizes it may
+/// not know by Fusion's name for them.
+fn thread_size(thread: &Value) -> Option<String> {
     let standard = str_of(thread, "standard")?;
     if !["ISO Metric profile", "ANSI Unified Screw Threads"].contains(&standard) {
         return None;
     }
-    let mut p = Map::new();
     let designation = str_of(thread, "designation")?;
     let numbered = standard == "ANSI Unified Screw Threads"
         && NUMBER_SIZES.contains(&designation.split(' ').next().unwrap_or(""));
     let sign = if numbered { "#" } else { "" };
-    p.insert("thread".into(), json!(format!("{sign}{designation}")));
+    Some(format!("{sign}{designation}"))
+}
+
+/// Whether a step only labels cylinders that already have their size: a cosmetic thread that states
+/// its standard. The shape doesn't depend on it, so it never costs a part its steps.
+fn is_thread_label(item: &Value) -> bool {
+    let params = &item["parameters"];
+    str_of(item, "kind") == Some("thread")
+        && params["modeled"].as_bool() == Some(false)
+        && params["standard"].is_string()
+}
+
+/// The parameters for a hole's cosmetic thread, or None when SolidCraft may not know its size.
+/// SolidCraft then only lists the thread; the hole keeps the diameter it is given.
+fn cosmetic_thread(thread: &Value) -> Option<Map<String, Value>> {
+    let mut p = Map::new();
+    p.insert("thread".into(), json!(thread_size(thread)?));
     if let Some(class) = str_of(thread, "class").filter(|class| !class.is_empty()) {
         p.insert("thread_class".into(), json!(class));
     }
@@ -2528,8 +2542,23 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
             Value::Object(values) => {
                 for (key, value) in values {
-                    if !["command", "operation", "type", "unit", "quantity", "path"]
-                        .contains(&key.as_str())
+                    // A thread's size and its other words are no names either: a design can have a
+                    // parameter that is called M6.
+                    if ![
+                        "command",
+                        "operation",
+                        "type",
+                        "unit",
+                        "quantity",
+                        "path",
+                        "designation",
+                        "class",
+                        "thread",
+                        "thread_class",
+                        "hand",
+                        "extent",
+                    ]
+                    .contains(&key.as_str())
                     {
                         rewrite(value, names, parameters);
                     }
@@ -2692,6 +2721,8 @@ fn is_body_feature(command: &Value) -> bool {
         .iter()
         .any(|group| kind.starts_with(group))
         && kind != "sheet.manage_rules"
+        // A cosmetic thread is only a label, which can still be taken out of the script.
+        && !(kind == "solid.thread" && command["params"]["modeled"] == false)
 }
 
 /// The names of a part's features, which together hide all its bodies. A feature
@@ -4379,6 +4410,14 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             }
                         }
                     }
+                    if is_thread_label(item) {
+                        let size = thread_size(&item["parameters"]).ok_or_else(|| {
+                            "SolidCraft may not know a size of this standard".to_string()
+                        })?;
+                        p.insert("name".into(), json!(name));
+                        p.insert("designation".into(), json!(size));
+                        p.remove("standard");
+                    }
                     let command = if kind == "coil_native" { "coil" } else { kind };
                     commands.push(cmd(&format!("solid.{command}"), Value::Object(p)));
                 }
@@ -4512,6 +4551,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             sidecars.truncate(sidecar_checkpoint);
             stored_files.retain(|files: &std::ops::Range<usize>| files.end <= sidecar_checkpoint);
             infos.truncate(info_checkpoint);
+            if is_thread_label(item) {
+                warnings.push(format!(
+                    "Info: {name}: the label of its cosmetic thread {} isn't carried over; the cylinder has the diameter Fusion gave it: {reason}",
+                    str_of(&item["parameters"], "designation").unwrap_or("")
+                ));
+                continue;
+            }
             let skip = format!("{kind} {name}: {reason}");
             warnings.push(format!("{skip}; skipped"));
             // These make no solid; a feature that needed one of them is refused itself.

@@ -207,8 +207,10 @@ or an emboss.
 ## Fusion threads
 
 A cosmetic thread resizes its cylinder. We measure the radius just before and just after the
-step and export the difference as `solid.offset_face`. That works for every standard and class. The thread's annotation data isn't carried over. Modeled threads are refused for
-both full-length and partial extents, because their shape differs from Fusion.
+step and export the difference as `solid.offset_face`. That works for every standard and class. An
+ISO metric or Unified thread also gets a cosmetic `solid.thread` with its size, class, hand, and
+length. Modeled threads are refused for both full-length and partial extents, because their shape
+differs from Fusion.
 The live probe confirms the high/low end and offset mapping
 ([measurements and limits](docs/fusion-partial-thread.md)).
 

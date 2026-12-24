@@ -4,7 +4,7 @@ import os
 import re
 
 from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
-from . import places, region, unread
+from . import places, region, threads, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -560,10 +560,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_rounded" in entry:
                     features.settle_fillet(finished("which edges it rounds"), entry)
                 if "_thread" in entry:
-                    rows = features.settle_thread(finished("the size of its cylinder"), entry)
-                    # What a pattern or mirror of this thread repeats.
+                    label, sized = entry.pop("_label", None), finished("the size of its cylinder")
+                    rows = features.settle_thread(sized, entry)
+                    labels = [threads.label_step(sized, entry, label, bool(rows), ctx)] if label else []
+                    labels = [row for row in labels if row]
+                    # What a pattern or mirror of this thread repeats: the shape, not the label.
                     ctx.split_steps[name] = [row["name"] for row in rows]
-                    if not rows:
+                    if not rows and not labels:
                         ctx.warn(f"Info: {name}: the cylinder already has the size of the thread, so it "
                                  "changes no shape; skipped")
                         n -= 1
@@ -572,7 +575,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     for row in rows:
                         if row.get("body") and row["body"] not in known:
                             del row["body"]
-                    entry, *others = rows
+                    entry, *others = rows + labels
                     timeline.append(entry)
                     timeline.extend(others)
                     done.append((tobj, entity, entry))
