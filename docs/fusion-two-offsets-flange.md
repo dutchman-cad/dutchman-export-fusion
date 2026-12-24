@@ -25,8 +25,8 @@ edge on a plate face of an exported base flange, along a line of its sketch.
 
 The side goes on across every bend: SolidCraft keeps each panel's material on the same side of the
 sheet. So for another edge, such as the far edge of an earlier flange, the add-in follows the smooth
-faces from its plate face to a face of the base flange. That face has to be on the same body, on the
-sketch plane or a thickness from it, and to have an edge on the sketch's outline. When both sides are
+faces from its plate face to a face of the base flange. That face has to be on the same body and lie on the
+sketch plane or a thickness from it. It has to have an edge on the sketch's outline. When both sides are
 reached, or none, the flange is refused. This part was read in SolidCraft's source and hasn't been
 measured.
 

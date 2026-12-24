@@ -103,9 +103,8 @@ With an even count, one side has one instance more, and the instances show which
 one. Two instances are a single one-sided pattern. An even count without an
 instance at the seed is refused.
 
-With a second direction, the two halves would repeat instances. The pattern is
-then one SolidCraft pattern, with `alignment` or `alignment2` set to `center`
-for each symmetric direction.
+With a second direction, the two halves would repeat instances. The pattern is then one SolidCraft pattern.
+Its `alignment` or `alignment2` is `center` for each symmetric direction.
 
 These are refused by name:
 
@@ -121,8 +120,8 @@ In a grid of 3 by 4, the instance after one step of direction one and two steps 
 A direction with `alignment` set to `center` is numbered one step ahead, one behind, two ahead, and so on.
 
 We haven't confirmed the order in which Fusion lists its elements, so neither its order nor its ids become
-numbers. The copies to skip are the places without the seed's faces just after the pattern, in the faces of the
-elements or in the new faces of the part. There must be as many as Fusion says are suppressed. Where the elements
+numbers. The copies to skip are the places without the seed's faces just after the pattern. The add-in looks
+in the faces of the elements or in the new faces of the part. There must be as many as Fusion says are suppressed. Where the elements
 state their positions, those have to be the same places.
 
 Each half of a direction that is symmetric on its own skips its own copies, and a half without any copy left isn't written.

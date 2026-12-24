@@ -41,7 +41,7 @@ SolidCraft 0.61 supports perpendicular and parallel orientation and twist throug
 ±1440 degrees. The exporter preserves these options. A sweep over a part of its
 path, or both ways from its profile, gets a path of exactly that length. A taper
 angle becomes SolidCraft's end scale where the two are the same shape: along a
-straight path, for one circle around it or straight sides all equally far from it.
+straight path, with one circle around it. Straight sides work too when all are equally far from it.
 One straight guide rail works beside a straight path. Fusion's end faces have to
 confirm each of these ([the limits](docs/fusion-steps.md#sweep)). Guide surfaces and
 other orientations retain named refusals. Synthetic command scripts validate the supported path forms;
@@ -226,8 +226,8 @@ distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), an
 named features or bodies. Patterns along straight edges and around round edges run the way
 Fusion's own instances do, and a symmetric direction becomes two patterns. When the direction or
 axis can't be read, the instances must prove it. Circular patterns are proven by the faces of their copies. This
-covers symmetric patterns. It covers suppressed copies too, as it does for rectangular patterns and patterns
-on a path. A rectangular pattern can be symmetric in both directions. Patterns on a path follow lines, arcs,
+covers symmetric patterns. It covers suppressed copies too. The same holds for patterns that are rectangular
+or on a path. A rectangular pattern can be symmetric in both directions. Patterns on a path follow lines, arcs,
 circles, ellipses, and splines by their true length ([how](docs/fusion-patterns.md)). Instances whose positions
 can't be matched are refused by name. A pattern of faces repeats the features that made exactly
 those faces, and is refused when no features did; occurrences and mixed seed kinds retain named

@@ -49,8 +49,8 @@ bounding box's largest y in mm):
 | Legacy | 15495.1186, 68.8453 | not built | 14990.2372, 58.9585 | no SolidCraft position |
 
 The flange there has T = 2, R = 1, and a width of 100. Moving the bend in by 1 mm takes 200 mm³, so
-the volumes say how far inside the edge each bend starts. The volumes of `outside`, which starts at
-the edge, are 16072.4689 and 15798.5276:
+the volumes say how far inside the edge each bend starts. `outside` starts at the edge. Its volumes are
+16072.4689 and 15798.5276:
 
 | Fusion | 60 degrees | 120 degrees | Formula |
 | --- | --- | --- | --- |
