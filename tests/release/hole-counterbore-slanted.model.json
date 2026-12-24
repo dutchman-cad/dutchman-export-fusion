@@ -1,0 +1,300 @@
+{
+ "bodies": [
+  {
+   "area_mm2": 4818.081890060995,
+   "center_of_mass_mm": [
+    22.251485218525993,
+    0.0,
+    7.718138536408632
+   ],
+   "name": "Body1",
+   "visible": true,
+   "volume_mm3": 17362.555724243255
+  }
+ ],
+ "parameters": [
+  {
+   "expression": "30.00 mm",
+   "kind": "model",
+   "name": "d1",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 30.0
+  },
+  {
+   "expression": "0.0 deg",
+   "kind": "model",
+   "name": "d2",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 0.0
+  },
+  {
+   "expression": "6.00 mm",
+   "kind": "model",
+   "name": "d3",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 6.000000000000001
+  },
+  {
+   "expression": "118.0 deg",
+   "kind": "model",
+   "name": "d4",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 118.00000000000001
+  },
+  {
+   "expression": "3.00 mm",
+   "kind": "model",
+   "name": "d5",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 3.0000000000000004
+  },
+  {
+   "expression": "11.00 mm",
+   "kind": "model",
+   "name": "d6",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 11.0
+  }
+ ],
+ "schema": "dutchman-export.model/1",
+ "source": {
+  "app": "fusion",
+  "app_version": "2707.1.38",
+  "document": "Untitled"
+ },
+ "timeline": [
+  {
+   "arcs": [],
+   "circles": [],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t1",
+   "kind": "sketch",
+   "lines": [
+    {
+     "construction": false,
+     "end": [
+      40.0,
+      0.0
+     ],
+     "id": "l1",
+     "start": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      40.0,
+      -20.0
+     ],
+     "id": "l2",
+     "start": [
+      40.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      0.0,
+      -10.0
+     ],
+     "id": "l3",
+     "start": [
+      40.0,
+      -20.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      0.0,
+      0.0
+     ],
+     "id": "l4",
+     "start": [
+      0.0,
+      -10.0
+     ]
+    }
+   ],
+   "name": "Sketch1",
+   "plane": {
+    "offset_mm": 0.0,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "standard": "XZ",
+    "x_dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "y_dir": [
+     0.0,
+     0.0,
+     -1.0
+    ]
+   },
+   "points": [],
+   "suppressed": false
+  },
+  {
+   "body_name": "Body1",
+   "extent": {
+    "direction": "symmetric",
+    "distance_mm": 30.0,
+    "type": "distance"
+   },
+   "id": "t2",
+   "kind": "extrude",
+   "name": "Extrude1",
+   "operation": "new",
+   "profiles": [
+    {
+     "loops": [
+      {
+       "curves": [
+        "l3",
+        "l2",
+        "l1",
+        "l4"
+       ],
+       "outer": true
+      }
+     ]
+    }
+   ],
+   "sketch": "t1",
+   "start_offset_mm": 0.0,
+   "suppressed": false,
+   "taper_deg": 0.0,
+   "targets": []
+  },
+  {
+   "arcs": [],
+   "circles": [],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t3",
+   "kind": "sketch",
+   "lines": [
+    {
+     "construction": false,
+     "end": [
+      43.65641250653994,
+      15.0
+     ],
+     "id": "l1",
+     "start": [
+      43.65641250653994,
+      -15.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      2.425356250363331,
+      15.0
+     ],
+     "id": "l2",
+     "start": [
+      43.65641250653994,
+      15.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      2.4253562503633304,
+      -15.0
+     ],
+     "id": "l3",
+     "start": [
+      2.425356250363331,
+      15.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      43.65641250653994,
+      -15.0
+     ],
+     "id": "l4",
+     "start": [
+      2.4253562503633304,
+      -15.0
+     ]
+    }
+   ],
+   "name": "Sketch2",
+   "plane": {
+    "origin": [
+     -2.3529411764705883,
+     0.0,
+     9.411764705882353
+    ],
+    "x_dir": [
+     0.9701425001453319,
+     0.0,
+     0.24253562503633297
+    ],
+    "y_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "points": [
+    {
+     "id": "p6",
+     "position": [
+      23.040884378451633,
+      0.0
+     ]
+    }
+   ],
+   "suppressed": false
+  },
+  {
+   "counterbore_depth_mm": 3.0000000000000004,
+   "counterbore_diameter_mm": 11.0,
+   "diameter_mm": 6.000000000000001,
+   "direction": [
+    0.24253562503633297,
+    -0.0,
+    -0.9701425001453319
+   ],
+   "extent": {
+    "type": "through_all"
+   },
+   "hole_type": "counterbore",
+   "id": "t4",
+   "kind": "hole",
+   "name": "Hole1",
+   "positions": [
+    [
+     20.0,
+     0.0,
+     15.0
+    ]
+   ],
+   "suppressed": false
+  }
+ ],
+ "units": "mm",
+ "warnings": [
+  "Info: Hole1: the 118 degree drill tip is left out; a through hole has no bottom"
+ ]
+}

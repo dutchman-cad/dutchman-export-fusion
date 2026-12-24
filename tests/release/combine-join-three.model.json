@@ -1,0 +1,436 @@
+{
+ "bodies": [
+  {
+   "area_mm2": 7000.0,
+   "center_of_mass_mm": [
+    40.0,
+    15.0,
+    5.0
+   ],
+   "name": "Body1",
+   "visible": true,
+   "volume_mm3": 24000.0
+  }
+ ],
+ "parameters": [
+  {
+   "expression": "10.00 mm",
+   "kind": "model",
+   "name": "d1",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 10.0
+  },
+  {
+   "expression": "0.0 deg",
+   "kind": "model",
+   "name": "d2",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 0.0
+  },
+  {
+   "expression": "10.00 mm",
+   "kind": "model",
+   "name": "d3",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 10.0
+  },
+  {
+   "expression": "0.0 deg",
+   "kind": "model",
+   "name": "d4",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 0.0
+  },
+  {
+   "expression": "10.00 mm",
+   "kind": "model",
+   "name": "d5",
+   "quantity": "length",
+   "unit": "mm",
+   "value": 10.0
+  },
+  {
+   "expression": "0.0 deg",
+   "kind": "model",
+   "name": "d6",
+   "quantity": "angle",
+   "unit": "deg",
+   "value": 0.0
+  }
+ ],
+ "schema": "dutchman-export.model/1",
+ "source": {
+  "app": "fusion",
+  "app_version": "2707.1.38",
+  "document": "Untitled"
+ },
+ "timeline": [
+  {
+   "arcs": [],
+   "circles": [],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t1",
+   "kind": "sketch",
+   "lines": [
+    {
+     "construction": false,
+     "end": [
+      40.0,
+      0.0
+     ],
+     "id": "l1",
+     "start": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      40.0,
+      30.0
+     ],
+     "id": "l2",
+     "start": [
+      40.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      0.0,
+      30.0
+     ],
+     "id": "l3",
+     "start": [
+      40.0,
+      30.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      0.0,
+      0.0
+     ],
+     "id": "l4",
+     "start": [
+      0.0,
+      30.0
+     ]
+    }
+   ],
+   "name": "Sketch1",
+   "plane": {
+    "offset_mm": 0.0,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "standard": "XY",
+    "x_dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "y_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "points": [],
+   "suppressed": false
+  },
+  {
+   "body_name": "Body1",
+   "extent": {
+    "direction": "positive",
+    "distance_mm": 10.0,
+    "type": "distance"
+   },
+   "id": "t2",
+   "kind": "extrude",
+   "name": "Extrude1",
+   "operation": "new",
+   "profiles": [
+    {
+     "loops": [
+      {
+       "curves": [
+        "l4",
+        "l1",
+        "l2",
+        "l3"
+       ],
+       "outer": true
+      }
+     ],
+     "point": [
+      20.0,
+      15.0
+     ]
+    }
+   ],
+   "sketch": "t1",
+   "start_offset_mm": 0.0,
+   "suppressed": false,
+   "taper_deg": 0.0,
+   "targets": []
+  },
+  {
+   "arcs": [],
+   "circles": [],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t3",
+   "kind": "sketch",
+   "lines": [
+    {
+     "construction": false,
+     "end": [
+      60.0,
+      0.0
+     ],
+     "id": "l1",
+     "start": [
+      30.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      60.0,
+      30.0
+     ],
+     "id": "l2",
+     "start": [
+      60.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      30.0,
+      30.0
+     ],
+     "id": "l3",
+     "start": [
+      60.0,
+      30.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      30.0,
+      0.0
+     ],
+     "id": "l4",
+     "start": [
+      30.0,
+      30.0
+     ]
+    }
+   ],
+   "name": "Sketch2",
+   "plane": {
+    "offset_mm": 0.0,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "standard": "XY",
+    "x_dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "y_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "points": [],
+   "suppressed": false
+  },
+  {
+   "body_name": "Body2",
+   "extent": {
+    "direction": "positive",
+    "distance_mm": 10.0,
+    "type": "distance"
+   },
+   "id": "t4",
+   "kind": "extrude",
+   "name": "Extrude2",
+   "operation": "new",
+   "profiles": [
+    {
+     "loops": [
+      {
+       "curves": [
+        "l4",
+        "l1",
+        "l2",
+        "l3"
+       ],
+       "outer": true
+      }
+     ],
+     "point": [
+      45.0,
+      15.0
+     ]
+    }
+   ],
+   "sketch": "t3",
+   "start_offset_mm": 0.0,
+   "suppressed": false,
+   "taper_deg": 0.0,
+   "targets": []
+  },
+  {
+   "arcs": [],
+   "circles": [],
+   "constraints": [],
+   "dimensions": [],
+   "id": "t5",
+   "kind": "sketch",
+   "lines": [
+    {
+     "construction": false,
+     "end": [
+      80.0,
+      0.0
+     ],
+     "id": "l1",
+     "start": [
+      50.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      80.0,
+      30.0
+     ],
+     "id": "l2",
+     "start": [
+      80.0,
+      0.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      50.0,
+      30.0
+     ],
+     "id": "l3",
+     "start": [
+      80.0,
+      30.0
+     ]
+    },
+    {
+     "construction": false,
+     "end": [
+      50.0,
+      0.0
+     ],
+     "id": "l4",
+     "start": [
+      50.0,
+      30.0
+     ]
+    }
+   ],
+   "name": "Sketch3",
+   "plane": {
+    "offset_mm": 0.0,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "standard": "XY",
+    "x_dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "y_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "points": [],
+   "suppressed": false
+  },
+  {
+   "body_name": "Body3",
+   "extent": {
+    "direction": "positive",
+    "distance_mm": 10.0,
+    "type": "distance"
+   },
+   "id": "t6",
+   "kind": "extrude",
+   "name": "Extrude3",
+   "operation": "new",
+   "profiles": [
+    {
+     "loops": [
+      {
+       "curves": [
+        "l4",
+        "l1",
+        "l2",
+        "l3"
+       ],
+       "outer": true
+      }
+     ],
+     "point": [
+      65.0,
+      15.0
+     ]
+    }
+   ],
+   "sketch": "t5",
+   "start_offset_mm": 0.0,
+   "suppressed": false,
+   "taper_deg": 0.0,
+   "targets": []
+  },
+  {
+   "id": "t7",
+   "keep_tools": false,
+   "kind": "combine",
+   "name": "Combine1",
+   "operation": "join",
+   "suppressed": false,
+   "target": "Body1",
+   "tools": [
+    "Body2",
+    "Body3"
+   ]
+  }
+ ],
+ "units": "mm",
+ "warnings": []
+}

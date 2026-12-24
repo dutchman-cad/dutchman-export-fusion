@@ -73,7 +73,7 @@ python3 scripts/check-rebuild.py target/release/dutchman-export-fusion /path/to/
 ```
 
 Give it `*.model.json` files, or folders that hold them. Always include `tests/release`: it holds
-assemblies whose features once went into the wrong part. CI builds that folder too. It emits and
+real exports that every change must still rebuild (see below). CI builds that folder too. It emits and
 builds each design and each part of an assembly, and compares volume, area, and center of mass with
 Fusion's numbers. Timeline steps that shape a body are counted as rebuilt, named (left out with a
 reason), or lost. It prints one line for each design or part that isn't fully rebuilt, with
@@ -83,3 +83,24 @@ Don't release while it exits with 1: a step is lost, a design differs, stops, or
 nothing was compared. "Not compared" means the model has no numbers to compare with; it is never a
 pass, so export that design again. Two designs are checked at a time; change that with `--jobs`, and
 the time limit of each design or part with `--timeout`.
+
+### The release set
+
+`tests/release` holds small real Fusion exports. Between them they cover each kind of step, and
+each way a body gets its place, that we have a real export of. CI builds every one in SolidCraft and
+compares it with Fusion's volume, area, and center of mass. `steps.json` says how many steps of each
+file SolidCraft must build itself. Sketches, planes, and stored geometry don't count, so a step that
+turns into stored geometry fails the test. `NOT-YET.md` lists exports that don't rebuild yet, with
+the reason.
+
+To add a file:
+
+1. Draw a small design of your own in a new Fusion document, don't save it under a name, and export
+   it. Everything in the file becomes public. Read all its names and notes.
+2. Copy the model to `tests/release/<what-it-covers>.model.json`, and add its number of steps to
+   `steps.json`.
+3. Run `python3 scripts/check-release-set.py`. It stops at a path, an e-mail address, an id, a key
+   it doesn't know, or a wrong number of steps, and it keeps the whole set under 3 MB. Look at the
+   values of a new key before you add the key to the script.
+
+If a file no longer rebuilds, fix the fault. Don't change its numbers to match.

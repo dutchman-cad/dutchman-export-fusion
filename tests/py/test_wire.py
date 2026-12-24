@@ -2,11 +2,11 @@ from types import SimpleNamespace as NS
 import pytest
 from extract.wire import extract_wires
 from extract.features import Unsupported, extract_base, extract_sweep
-from fakes import obj, pt
+from fakes import nurbs, obj, pt
 
 
 def wire(points, **kw):
-    g = obj('NurbsCurve3D', controlPoints=[pt(*p) for p in points], degree=2,
+    g = nurbs(controlPoints=[pt(*p) for p in points], degree=2,
             knots=[0,0,0,1,1,1], isPeriodic=False, isRational=False, **kw)
     edge = obj('BRepEdge', geometry=g)
     return NS(faces=[], edges=[edge]), edge
@@ -156,6 +156,6 @@ def test_registered_3d_sketch_path_is_never_flattened(monkeypatch):
 def test_3d_sketch_refused_before_registering_entities():
     from extract.sketch import extract_sketch
     ctx = NS(entity_ids={}, sketch_ids={})
-    with pytest.raises(Unsupported, match='3D sketch path/geometry'):
+    with pytest.raises(Unsupported, match="a 3D sketch: SolidCraft's sketches are flat"):
         extract_sketch(NS(is3D=True), 'p', 'Spatial path', False, ctx)
     assert ctx.entity_ids == ctx.sketch_ids == {}

@@ -1,5 +1,7 @@
 import pytest
 import json
+import subprocess
+import sys
 from types import SimpleNamespace as NS
 
 from extract import runner
@@ -18,7 +20,7 @@ def test_without_the_program_only_the_model_is_written(tmp_path):
     assert "not found" in result["messages"][0]
 
 
-def test_emit_then_validate_are_run_in_order(tmp_path):
+def test_one_complete_run_makes_and_checks_the_script(tmp_path):
     calls = []
 
     def fake_run(args, **kwargs):
@@ -29,21 +31,38 @@ def test_emit_then_validate_are_run_in_order(tmp_path):
     script = str(tmp_path / "part.solidcraft.json")
     result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
     assert result["emitted"] is True and result["validated"] is True
-    assert calls[0][:2] == ["/bin/dxf", "emit"]
-    assert calls[1] == ["/bin/scc", "--version"]
-    assert calls[2][:2] == ["/bin/dxf", "validate"]
-    assert calls[2][-2:] == ["--solidcraft-cli", "/bin/scc"]
+    assert calls[0] == ["/bin/scc", "--version"]
+    assert calls[1][:2] == ["/bin/dxf", "complete"]
+    assert calls[1][-2:] == ["--solidcraft-cli", "/bin/scc"]
+    assert len(calls) == 2
 
 
-def test_validate_is_skipped_without_solidcraft_cli(tmp_path):
+def test_names_outside_of_the_windows_code_page_come_through(tmp_path):
+    said = "warning: \u00c1rbol/\u00cdndice 2\u201d skipped"
+
+    def windows_run(args, **kwargs):
+        # A program that writes UTF-8, read as Windows reads it when nobody names the encoding.
+        kwargs.setdefault("encoding", "cp1252")
+        program = "import sys; sys.stderr.buffer.write(bytes.fromhex(sys.argv[1]))"
+        return subprocess.run([sys.executable, "-c", program, said.encode("utf-8").hex()], **kwargs)
+
+    result = runner.export_files({}, str(tmp_path / "part.solidcraft.json"), runner=windows_run, environ={},
+                                 which={"dutchman-export-fusion": "/bin/dxf"}.get)
+    assert result["emitted"] is True
+    assert result["messages"][0] == said
+
+
+def test_without_solidcraft_the_report_says_once_that_the_steps_were_not_checked(tmp_path):
     def fake_run(args, **kwargs):
-        return NS(returncode=0, stdout="", stderr="warning: x skipped\n")
+        return NS(returncode=0, stdout="", stderr="warning: x skipped\n"
+                  "warning: The steps weren't checked against Fusion, because no SolidCraft was given.\n")
 
     script = str(tmp_path / "part.solidcraft.json")
     result = runner.export_files({}, script, runner=fake_run, environ={},
                                  which={"dutchman-export-fusion": "/bin/dxf"}.get)
     assert result["emitted"] is True and result["validated"] is None
-    assert "warning: x skipped" in result["messages"]
+    assert result["messages"] == ["warning: x skipped",
+                                  "The steps weren't checked against Fusion, because solidcraft-cli was not found."]
 
 
 def test_a_failed_emit_is_reported(tmp_path):
@@ -167,6 +186,54 @@ def test_the_recompute_leaves_an_empty_timeline_alone():
     assert design.timeline.markerPosition == 0
 
 
+def test_a_move_the_recompute_undoes_is_put_back_before_the_export_reads_it():
+    import fakes
+    at = lambda x: NS(asArray=lambda: [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])  # noqa: E731
+    part = NS(name="Pin:1", transform2=at(6))
+
+    class Rolling:
+        count = position = 3
+
+        @property
+        def markerPosition(self):
+            return self.position
+
+        @markerPosition.setter
+        def markerPosition(self, value):
+            self.position, part.transform2 = value, at(0)  # the uncaptured move is lost
+
+    design = fakes.fake_design([])
+    design.timeline = Rolling()
+    design.rootComponent = NS(allOccurrences=[part])
+
+    def export(app, design):
+        return {'x': part.transform2.asArray()[3], 'warnings': []}
+
+    assert runner.extract_preserving_design(fakes.fake_app(), design, export) == {'x': 6, 'warnings': []}
+
+
+def test_the_guard_sees_a_surface_body_that_changed():
+    # Reading the pieces of a trim left the whole surface: 1200 mm2 where 900 mm2 were.
+    import fakes
+
+    class Sheet:
+        name, isSolid, area = "Body1", False, 9.0
+
+        @property
+        def physicalProperties(self):
+            raise RuntimeError("3 : a surface body has no mass")
+
+    sheet = Sheet()
+    design = fakes.fake_design([])
+    design.allComponents = [NS(name="Part", bRepBodies=[sheet])]
+
+    def export(app, design):
+        sheet.area = 12.0
+        return {"warnings": []}
+
+    assert "Export changed the design" in runner.extract_preserving_design(fakes.fake_app(), design, export)["error"]
+
+
 def test_guard_marker_off_by_one():
     # A marker setter that fails to restore must still fail the exact guard.
     import fakes
@@ -220,14 +287,17 @@ def test_the_program_beside_the_addin_comes_before_path(tmp_path):
 
 
 def test_a_model_without_bodies_is_not_called_a_mismatch(tmp_path):
+    said = "warning: The steps weren't checked against Fusion: the model lists no bodies"
+
     def fake_run(args, **kwargs):
-        failed = args[1] == "validate"
-        return NS(returncode=1 if failed else 0, stdout='{"ok": false, "compared": false}' if failed else "", stderr="")
+        if args[1] == "complete":
+            return NS(returncode=3, stdout="", stderr=said + "\n")
+        return NS(returncode=0, stdout="", stderr="")
 
     paths = {"dutchman-export-fusion": "/bin/dxf", "solidcraft-cli": "/bin/scc"}
     result = runner.export_files({}, str(tmp_path / "a.solidcraft.json"), runner=fake_run, environ={}, which=paths.get)
-    assert result["validated"] is None
-    assert "nothing to compare" in result["messages"][-1]
+    assert result["emitted"] is True and result["validated"] is None
+    assert result["messages"] == [said]
 
 
 def test_posed_joints_are_put_back():
@@ -380,6 +450,24 @@ def test_an_export_that_fails_still_names_what_stayed_moved():
     assert isinstance(stopped.value.__cause__, RuntimeError)
 
 
+@pytest.mark.parametrize('after_reading, after_closing, named', [
+    ([], ['Arm:1'], 'Arm:1'), (['Hinge'], ['Arm:1'], 'Arm:1, Hinge'), (['Hinge'], [], 'Hinge'), ([], [], None)])
+def test_a_failed_export_names_what_closing_a_timeline_group_moved(after_reading, after_closing, named, monkeypatch):
+    group = NS(name='Group1', isCollapsed=True)
+    design = NS(timeline=NS(markerPosition=3, count=3, timelineGroups=[group]), allComponents=[],
+                rootComponent=NS(allOccurrences=[]))
+    monkeypatch.setattr(runner, 'put_back', lambda poses, places: after_closing if group.isCollapsed else after_reading)
+
+    def extractor(app, design):
+        raise ValueError('synthetic failure')
+
+    with pytest.raises(runner.ExportStopped if named else ValueError) as stopped:
+        runner.extract_preserving_design(NS(activeDocument=NS(isModified=False)), design, extractor)
+    assert group.isCollapsed
+    said = 'synthetic failure'
+    assert str(stopped.value) == (f'The export stopped: {said}\n{runner.UNRESTORED}{named}' if named else said)
+
+
 def test_an_export_that_fails_cleanly_raises_its_own_error():
     design = NS(timeline=NS(markerPosition=3, count=3), allComponents=[], rootComponent=NS(allOccurrences=[]))
 
@@ -450,7 +538,7 @@ def test_a_solidcraft_that_does_not_start_is_not_reported_as_a_mismatch(tmp_path
     script = str(tmp_path / "part.solidcraft.json")
     result = runner.export_files({}, script, runner=fake_run, environ={}, which=paths.get)
     assert result["emitted"] is True and result["validated"] is None
-    assert "was not checked" in result["messages"][-1]
+    assert "weren't checked against Fusion" in result["messages"][-1]
     path, problem = runner.save_design(script, fake_run, {}, paths.get, [])
     assert path is None and "Windows 10 or newer" in problem
     assert "exit code 3" in runner.ask_version("/bin/scc", lambda args, **kw: NS(returncode=3))[1]
@@ -469,16 +557,16 @@ def test_the_newest_solidcraft_is_used_not_the_first_on_path(tmp_path):
     assert find({}, lambda name: str(old)) == (str(new), "SolidCraft 0.66.0", None)
     # A SolidCraft the person names is the one that is used, old or not.
     path, name, problem = find({"SOLIDCRAFT_CLI": str(old)}, lambda name: None)
-    assert (path, name) == (str(old), "SolidCraft 0.49.0") and "0.61 or newer" in problem
+    assert (path, name) == (str(old), "SolidCraft 0.49.0") and "0.62 or newer" in problem
     assert runner.find_solidcraft({}, lambda name: None, []) is None
 
 
-@pytest.mark.parametrize("version", ["0.43.0", "0.49.0", "0.51.0", "0.60.0"])
+@pytest.mark.parametrize("version", ["0.43.0", "0.49.0", "0.51.0", "0.61.0"])
 def test_a_solidcraft_that_is_too_old_is_named_and_nothing_is_built(tmp_path, version):
     script = str(tmp_path / "part.solidcraft.json")
     path, sentence = runner.save_design(script, _printing({"/bin/scc": version}), {}, lambda name: "/bin/scc", [])
     assert path is None
-    assert sentence == (f"SolidCraft {version} is too old for this exporter. Install SolidCraft 0.61 or newer and export "
+    assert sentence == (f"SolidCraft {version} is too old for this exporter. Install SolidCraft 0.62 or newer and export "
                         "again. The script is saved; there is no .sc design yet.")
 
 
@@ -501,7 +589,7 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
         {'command': 'browser.visibility', 'params': {'items': ['body'], 'visible': False}},
     ], 'occurrence_visibility': {'placements': [0], 'fallback_start': 1,
                                  'fallback_end': 2, 'body_hides': []}}))
-    runs = []
+    runs, opened = [], []
 
     def fake(args, **kwargs):
         if args[1] == '--version':
@@ -511,8 +599,9 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
                       {'paths': {}} if supports_paths else {'items': {}}}}), stderr='')
         data = json.load(open(args[2]))
         runs.append(data['commands'])
+        opened.append(args[args.index('--in') + 1] if '--in' in args else None)
         with open(args[args.index('--save') + 1], 'w') as target:
-            target.write('design')
+            target.write('design %d' % len(runs))
         return NS(returncode=0, stdout='[{"occurrence":42}]', stderr='')
 
     path, message = runner.save_design(str(script), fake, {}, lambda name: '/cli', [])
@@ -520,10 +609,44 @@ def test_occurrence_visibility_runs_after_build_with_actual_ids(tmp_path, suppor
     if supports_paths:
         assert len(runs) == 2
         assert len(runs[0]) == 1
-        assert runs[1] == [{'command': 'browser.visibility',
-                            'params': {'paths': [[42]], 'visible': False}}]
+        # The second run opens the design of the first one instead of building it again.
+        assert opened == [None, path]
+        assert runs[1] == [{'command': 'browser.visibility', 'params': {'paths': [[42]], 'visible': False}}]
+        assert open(path).read() == 'design 2'
     else:
         assert len(runs) == 1 and len(runs[0]) == 2
+
+
+@pytest.mark.parametrize('refuses', [False, True])
+def test_a_hidden_body_of_a_copy_is_named_by_its_placement_and_never_costs_the_design(tmp_path, refuses):
+    hide = {'command': 'browser.visibility', 'params': {'items': ['Clip (Part)'], 'visible': False}}
+    script = tmp_path / 'part.solidcraft.json'
+    script.write_text(json.dumps({'commands': [
+        {'command': 'component.create', 'params': {'name': 'Part'}},
+        {'command': 'occurrence.copy', 'params': {'component': 'Part'}}, hide,
+    ], 'occurrence_visibility': {'placements': [], 'fallback_start': 2, 'fallback_end': 3,
+                                 'body_hides': [hide, dict(hide, placement=1)]}}))
+    runs = []
+
+    def fake(args, **kwargs):
+        if args[1] == '--version':
+            return NS(returncode=0, stdout='solidcraft-cli 0.69.0', stderr='')
+        if args[1] == 'commands':
+            return NS(returncode=0, stdout='{"input": {"properties": {"paths": {}}}}', stderr='')
+        runs.append(json.load(open(args[2]))['commands'])
+        with open(args[args.index('--save') + 1], 'w') as target:
+            target.write('build %d' % len(runs))
+        if refuses and len(runs) == 2:
+            return NS(returncode=1, stdout='', stderr='error: no such body')
+        return NS(returncode=0, stdout='[{"occurrence":1},{"occurrence":147}]', stderr='')
+
+    path, message = runner.save_design(str(script), fake, {}, lambda name: '/cli', [])
+    assert [c['params']['items'] for c in runs[1]] == [['Clip (Part)'], ['"Clip (Part)"@occ[147]']]
+    if refuses:
+        assert open(path).read() == 'build 1'
+        assert 'hidden in Fusion are shown: error: no such body' in message
+    else:
+        assert open(path).read() == 'build 2' and message.endswith('built it.')
 
 
 @pytest.mark.parametrize("volume,tolerance", [(8, 2e-5), (1e-12, 1e-7), (0, 1e-7)])
@@ -582,8 +705,8 @@ def test_solidcraft_runs_from_the_script_folder(tmp_path):
 
     runner.export_files({}, str(script), runner=fake_run, environ={},
                         which={"dutchman-export-fusion": "/x/def", "solidcraft-cli": "/x/sc"}.get)
-    validates = [cwd for args, cwd in seen if "validate" in args]
-    assert validates == [str(tmp_path)]
+    checks = [cwd for args, cwd in seen if "complete" in args]
+    assert checks == [str(tmp_path)]
 
 
 def _copied(monkeypatch, name, platform):
@@ -714,3 +837,52 @@ def test_marker_recovery_always_restores_joint_and_placement(mode, cancel):
     assert part.x == 6
     assert timeline.attempts == 2
     assert timeline.end_calls == (0 if mode == 'once' else 1)
+
+
+def test_a_design_without_a_timeline_is_exported():
+    class Direct:
+        designType = 0
+        allComponents = ()
+        rootComponent = None
+
+        @property
+        def timeline(self):
+            raise RuntimeError('3 : this is not a parametric design')
+
+    app = NS(activeDocument=NS(isModified=False, name='d'), version='2')
+    assert runner.extract_preserving_design(app, Direct(), lambda a, d: {'warnings': []}) == {'warnings': []}
+
+
+def test_the_guard_keeps_an_assembly_as_it_was_after_opening_a_linked_design(monkeypatch):
+    """The whole export, as the add-in runs it: the guard of the assembly around the one of the design
+    that is opened inside it."""
+    from test_assembly import openable
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.allComponents = [host.rootComponent]
+    before = (own.timeline.markerPosition, host.timeline.markerPosition)
+    model = runner.extract_preserving_design(app, host, open_linked=True)
+    assert 'error' not in model and model['warnings'] == []
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert (own.timeline.markerPosition, host.timeline.markerPosition) == before
+    assert app.activeDocument.name == 'Assembly' and app.documents.count == 1
+
+
+def test_a_refused_step_brings_only_its_part_over_as_a_finished_shape(tmp_path):
+    paths = {'dutchman-export-fusion': '/bin/dxf', 'solidcraft-cli': '/bin/scc'}
+    for code, validated, said in ((0, True, 'kept as stored geometry'),
+                                  (1, False, 'does not match the Fusion bodies'),
+                                  (2, None, "weren't checked against Fusion, because the check failed")):
+        ran = []
+
+        def fake_run(args, code=code, ran=ran, **kwargs):
+            ran.append(args[1])
+            if args[1] == 'complete':
+                return NS(returncode=code, stdout='', stderr='warning: Bed: kept as stored geometry\n')
+            return NS(returncode=0, stdout='', stderr='')
+
+        result = runner.export_files({}, str(tmp_path / 'a.solidcraft.json'), runner=fake_run, environ={}, which=paths.get)
+        assert result['emitted'] is True and result['validated'] is validated
+        assert any(said in line for line in result['messages'])
+        # A failed try leaves the plain script behind, not a half-made one.
+        assert ran == ['--version', 'complete'] + (['emit'] if code == 2 else [])

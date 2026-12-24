@@ -4,22 +4,179 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- A linked design that Fusion had already loaded is no longer closed by the export, and when the export moved its timeline it now says that Fusion may ask to save it, and advises "Don't save" only for designs that had no unsaved changes before.
+- In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.
+- Export designs with many stored solids in much less time. Each solid was copied into new components of the open design, which takes Fusion seconds in a big design. The copies are now made in one unsaved document, which the add-in closes without saving.
+- Measure the center of mass on a mesh of the body when Fusion states one that can't be right: outside the body's box, or at the origin where the body isn't. A right body was then reported as different, or came over as finished shape. A note names the body, also when the mesh couldn't confirm the center.
+- Keep the order of the picks in a fillet with a convex and a concave edge on a flat wall too low for both rounds. Fusion leaves the round picked first in its place, and SolidCraft always the convex one, so the shape could come out slightly different. Such a fillet is now exported as one step after the other. It's refused with the reason when one of the two edges meets another edge of the step in a corner, or when the first round uses up the whole wall.
+- Read the bodies before a fillet or chamfer on smooth edges from before that step. A stored start shape could already hold the step.
+- Name the parts and joints that an export left in another place when it also stopped with an error. They were only named when the export went through.
+- Store a body where a Move step of another component, or of the whole design, moved it to. The step was left out with a note that it does nothing, and the body arrived in its old place.
+- Keep the size, class, and hand of an ISO metric or Unified cosmetic thread on its tapped hole. It was left out without a note. A thread SolidCraft doesn't take is left out with one.
+- Export designs on Windows whose names have letters such as Á or Í, or a closing curly quote. The add-in read the program's messages in the Windows code page, and the export could stop with a decoding error.
+- Export a part where it stands on screen when its move was never captured and the timeline has closed groups. The part arrived in its old place, and could be left there in the open design too, without a warning.
+- Keep sketches hidden in an assembly that also has a hidden part. The add-in showed all of them in the saved design, as lines that Fusion doesn't show.
+- Move an axis, direction, plane, or point that a step names in another component into the step's part, such as the axis of a revolve or circular pattern, a mirror plane, or the sketch point of a hole. It was read in its own component, so the step was built in the wrong place. A move along or about such a reference is refused by name.
+- Fix a revolve or coil about a straight edge of a body, which Fusion states by its two ends. The revolve was kept as finished shape.
+- Read a step that reaches into another component with both where they stood at that step, also when one of them was moved later. A cut through two parts could be built in the wrong place. After a move that wasn't captured, or a turned joint, such a step is refused by name.
+- Fix Split Body by a flat face that isn't extended, which was written as a whole plane, and export a split whose pieces can't be told apart by their boxes, such as one along a slanted plane.
+- Export Split Body when its tool is a round face, a surface body, or an extended straight sketch line, and a split of two or more solid bodies at once, which becomes one split for each. A solid body as the tool stays refused.
+- Keep an extrude editable when it stands in one component and cuts or joins a body of a component that's moved or turned, or placed several times. It's exported with that part, with its sketch moved into the part's own frame. The part was kept as finished shape.
+- Give each body its own color when several appearances of a design were copied from the same one in Fusion's library. All of them got the color of the first one that was read, so most of an assembly could arrive in one color.
+- Keep the colors of single faces, such as the white glass of a display on a dark body. A note said that they were lost, and now only names the ones that are. A body with one appearance set on every face gets that color.
+- Remove the copy of a face that a Thicken is built from. It stayed in the design as an extra surface.
+- Compare surface bodies with Fusion, by their count, area, and box. The model now lists them, and a part of surfaces alone has a finished shape to fall back on. A design of surfaces alone was reported as not checked, and a wrong surface beside solids wasn't noticed.
+- Fix a Patch or Extend on the round edge of a tube, which SolidCraft refused because the exporter pointed at the seam of the tube.
+- Pick a sketch region by a point inside it when another region of the sketch has the same outer curves, also when the region has holes, such as the two halves of a circle that a line crosses, each with a hole. SolidCraft stopped at such a step because the curves didn't say which region was meant.
+- Export a Move Face step or another plain feature of Fusion when faces need different offset distances and stand apart, such as a countersink that moves along its axis with a face far from it. Each distance becomes its own offset. Faces with different distances that touch, such as the top of a post and its chamfer, stay refused.
+- Move the sketch of an extrude, revolve, or sweep into the step's component when it stands in another component that is placed differently, along with the model axis, path edge, and target that the step reads. Such a step was built in the wrong place. Where the placements don't prove where it lies, the part is kept as finished shape with a note that names the other component.
+- Export parts where they stand on screen, also when a move was never captured in the timeline and
+  the export has to roll it to sort the steps.
+- Notice when an export would leave a surface body changed in the open design.
+- Hide the sketches of a part that's hidden, and the profiles that were taken from a face.
+- Export a sheet metal base flange whose sketch stands in another component than the flange, as Fusion can leave it when the flange and its body end up in the root component. It was refused, and the part stayed finished shape.
+- Name each timeline step that no part gets, such as a step of a component that holds no body or isn't written. It was left out without a word.
+- State the volume and center of a solid body for which Fusion gives a volume of zero at its highest accuracy, by asking at the next one. Such a part couldn't be compared with Fusion.
+- Fix a body that came over twice after it was moved to a component that isn't under its own, such as one beside it. Where it isn't certain that a body was moved, the part it came from is kept as a finished shape, with a note.
+- Keep the solid bodies of a component that has no steps and also holds a mesh, such as a mirrored copy of a component with a scan in it. Only the mesh arrived.
+- Give a linked part that loses its steps its finished shape in the color that Fusion shows. A transparent part stays transparent. Until now such a part could arrive empty, such as one with a mesh whose own design can't be read.
+- Fix a body that came over twice after it was moved into a component under its own, when that component kept other bodies. The steps now remove the moved body, and the component below gets the steps that made it, or its finished shape.
+- Fix Fusion closing by itself when a design was closed some time after its export, or when an export read linked designs. The exporter now lets go of everything it read before a document can close.
+- Name the first face that doesn't fit and count the faces that differ in the refusal of a press or pull that took tangent faces along. Also refuse such a step when a rounding only touches the plane of a moved flat face without running on from it, because SolidCraft would leave that rounding where it was.
+- Say in plain words why a step stays finished shape, for steps such as extrude, sweep, fillet, chamfer, shape moves, remove, combine, thicken, and split, instead of naming internal fields.
+- Add a table of what keeps every kind of Fusion step editable or leaves it as finished shape ([docs/fusion-steps.md](docs/fusion-steps.md)). Correct the pages that said hems and contour flanges are exported, and that split faces are refused.
+- Keep the color and transparency of a part that comes over as a finished shape when the export lists none of its bodies, such as a part that can't be read. It showed the color in its STEP file.
+- Say when the placed copies of a linked part show different colors, also when its steps come from its opened design. A part has one color, and the other colors were dropped without a note.
+- Give a body the color of its faces when all, or at least nine in ten, have the same appearance, however many faces it has. A body with more than 60 painted faces arrived in its material's color.
+- Keep the colors of single faces on a body that comes over as a finished shape. This holds for a see-through body too, and for one that gets another color than its STEP file states. They were replaced by one color for the whole body.
+- The exporter now needs SolidCraft 0.62 or newer. SolidCraft 0.61 ignores which piece of a split body keeps the name.
+- Keep only the refused part of an assembly as a finished shape when other parts have the same name. Until now the exporter couldn't tell which part SolidCraft had stopped at, so the whole design wasn't built.
+- Export the color and transparency that an assembly gives a part linked from another design, such as a printed part that the assembly paints green. Until now only the linked design's own look was read, so such a part arrived in its material's gray.
+- Hide the sketches that Fusion hides, in every placement of a part. Until now SolidCraft showed every sketch that no extrude, revolve, or similar step uses, so hidden outlines floated beside the model.
+- Export an Emboss or Deboss of a sketch text on a flat face as an editable step. The letters keep their shape as outline curves, but they can't be edited as text, and the faces and volume in Fusion have to agree with the outlines, or the step is refused. It was refused before.
+- Export a symmetric circular pattern as one editable pattern, when the faces of its copies show where they are. It was refused.
+- Export a circular pattern with suppressed copies, and skip the same copies in SolidCraft, when the faces show which ones are missing. It was refused.
+- Prove a circular pattern by the faces of its copies, and no longer by the transforms of its elements, which don't say where the copies are. A pattern whose transforms can't be read now exports when its faces show its direction.
+- Export a split by a sketch arc when the two pieces prove that the arc's whole cylinder cut them. SolidCraft makes a surface from the arc, splits the body with it, and removes it. It was refused.
+- Export a Move Face step or another plain feature of Fusion when its faces show one offset, one straight move, or one turned flat face. Until now such a step left every step before it as stored shape. The volume, box, and unchanged faces of the body have to agree, and a step they don't prove is refused with what didn't match.
+- Keep a press or pull that took tangent faces along when the faces of the body before and after it show which ones moved. Points on the faces did not always show it, and then every step before it stayed as stored shape.
+- Give a face offset to the one component whose bodies it changes, also when its faces are gone at the end of the timeline. An offset that changes several components is still refused, and the warning says why.
+- Export a profile with a fixed spline, such as a projected curve, when a SolidCraft sketch can hold the exact curve. A refused spline now says what is missing.
+- Export a blind counterbore hole that ends in a drill tip. It was refused.
+- Skip a fillet or chamfer that Fusion shows as failed and that selects only smooth edges, such as the line of a split face. It changes no shape, but SolidCraft refused it, so the part stayed as stored shape.
+- Refuse a loft with one guide rail by name, and keep the steps before it. SolidCraft grows every side of such a loft with the rail, so it gave another shape than in Fusion.
+- Keep the steps of a part that works on the copies of a patterned or mirrored body, such as combining them with a plate. SolidCraft gave the copies other names than Fusion, so the later step found no body. Each pattern or mirror now states the names that Fusion gave.
+- Give a fillet, chamfer, or cut that changes the bodies of several components to each of their parts. Each part gets its own edges or cut. Only the component the step stands in got it, so the others came out without it. A part whose share can't be taken out keeps its finished shape, and the warning names the step and the component it stands in.
+- Color each body as Fusion shows it. Parts that were black or green through an appearance on their component or occurrence arrived gray, the color of their material. Colors of single faces are kept.
+- Export a circular pattern when the faces of its instances prove it and their transforms don't. When neither does, the warning now shows where up to three instances were expected. It also shows where Fusion put them.
+- Export a boundary fill when a point of each cell is proven inside the body it makes. Asking Fusion about the cells themselves gave wrong answers. It could also end Fusion. When no point is proven, the warning gives the numbers.
+- Export a cosmetic tapped hole when Fusion doesn't say whether its thread is modeled and the hole's faces are all flat, round, or conical.
+- Export a new-body extrude of several regions as one step for each region, so that each body has its name. A paste of those bodies no longer stays as stored shape.
+- Bring a part whose steps give another shape than in Fusion over as its finished shape, and name what differs and by how much. The export now checks every part with SolidCraft as it makes the script, and `emit --solidcraft-cli` does too.
+- Say when the steps weren't checked against Fusion. That happens without SolidCraft, or when it can't build the design. A part that still differs after the fallback is named as such.
+- Export extrudes and revolves of open sketch curves as editable surface steps, when the area of the surface proves them. Before, one of them cost the part every step up to it. Tapers, ends at an object, and curves of model edges are refused by name.
+- Export a surface extrude or a surface revolve of a closed profile as a surface. It came over as a solid.
+- Export flat patches as editable steps. Their boundary is curves of one sketch or edges of one body. Other patches are refused by name.
+- Export stitches as editable steps, including those that close into a new solid.
+- Export trims as editable steps, when a plane, a flat face, or a straight sketch line cuts one surface body, or a sketch circle cuts a flat one.
+- Export natural extensions of straight edges of flat surfaces, and of the round ends of cylinders, as editable steps. Other extensions are refused by name.
+- Say in the warning that a coil can't be exported because Fusion's API gives none of its settings.
+- Say why a fillet with a different radius on each side, a chord length, or setback corners stays out. The notes spoke of an unresolved edge selection or a missing property.
+- Say when some faces of a body have an appearance of their own. A body that is rebuilt from its steps gets one color, and the others were lost without a note.
+- Keep the user parameters of a design that also has a text parameter; all of them were lost. A parameter that is an area or a mass is left out by name. Its number was off by the difference between Fusion's units and ours.
+- Say in the note when a joint is skipped because it is moved or tilted across its axis. The note only said that the joint doesn't match its parts.
+- Export rigid as-built joints. Fusion gives no position for them, so every one was skipped; they now hold the two parts where they stand.
+- Name the kind of a hem, and the direction of a contour flange, when it can't be exported. The notes said that Fusion didn't give them.
+- Keep curves in a sketch that come from projecting or intersecting other shapes. Fusion lists them apart from drawn splines, so profiles that used them were refused.
+- Refuse a thickened surface with rounded corners where its faces meet, by name. It came over with sharp corners.
+- Refuse a chamfer with a mitered or blended corner where its edges meet, by name. It came over with the default corner.
+- Refuse a fillet with a tangency weight other than 1, by name. It came over as a plain round of the same radius.
+- Say that a fillet couldn't be read when Fusion doesn't give the direction of a face beside its edge. The note spoke of a face offset.
+- Export rule fillets with one radius, once the faces they made show which edges they round. Refuse other rule fillets and full round fillets with the real reason; they were all called fillets without edge sets.
+- Export mesh bodies. A mesh with larger faces comes over as triangles. Every mesh was left out, because the add-in asked Fusion for a property it doesn't have.
+- Read which body a split divides from the property Fusion has for it, just before the step. Splits of several bodies at once are refused by name; only the first one was split.
+- Leave out the steps behind the timeline marker when an assembly is exported, and name them. A part could get steps that the design doesn't show.
+- Export the steps inside a closed timeline group. Fusion doesn't list them while the group is closed, so they were lost without a note. The export now opens the groups, reads the steps, and closes the groups again. It stops with the group's name when one can't be opened.
+- Build large assemblies faster. SolidCraft now reads the stored shapes several at a time before it builds the design, instead of one after the other during the build. The stored bodies of a part share a file where they can. A design with hidden parts is built once, not twice. The exporter also no longer copies every stored shape again for each placed part. Bodies, places, and what is hidden stay the same.
+- Drill tapped holes with the diameter the design cuts. They were drilled as plain holes with the tap drill diameter, which left too much material, and a modeled thread was lost without a note. Taper tapped holes are refused by name.
+- Move the tangent faces along when pressing or pulling a face moved them in the design, such as the two sides of a rounding. Only the picked face was moved, which made the rounding smaller instead of the part bigger. The step is refused by name when the moved faces aren't certain. A rounded corner that travels along with a moved flat edge keeps the step editable.
+- Join a mirrored body to its source when the design does. The join was lost without a note, so the part was rebuilt as two halves. A mirror whose join can't be read is now refused by name.
+- Export an equal-distance chamfer that selects a face, as a chamfer of the edges that face has just before the step.
+- Export Move Face as a face offset when flat faces move straight along their normals and the faces beside them only get longer or shorter. Other face moves are refused with the reason.
+- Say in the warning why a Delete Face step's faces couldn't be read.
+- Carry a flat face, construction plane, or vertex of another component into the extruded component's space for an extrude that starts or ends there. Its place was read as if both components stood at the same spot. The step is now refused, with the reason, when a placement is not certain.
+- Export a hole placed at the center of a circular edge if its position and direction agree with that edge as it is just before the step. These holes stayed as stored shape.
+- Export extrudes of sketch text as the exact outlines of the letters, with their holes, so the shape is right without the font. The text can't be edited as text, and the report says so.
+- Export a rectangular pattern whose second direction has a count above one and a distance of zero, with no line for that direction, as a pattern in the first direction alone. This covers patterns that only join or cut, and only when the instances prove it.
+- Export a paste of several bodies as one copy step for each body, when each copy's geometry fits only one source. Bodies that can't be told apart stay as stored shape.
+- Export a chamfer with several equal-distance edge sets as one step for each set, when the edges prove that no set changes another. Sets that meet, or lie close together, stay as stored shape.
+- Export boundary fills as editable steps when they make a new body from bodies and planes square to an axis.
+- Export embosses and debosses on one flat face. Fusion was asked for the faces the step made instead of the face it wraps onto, so they were skipped as wrapping across several faces. Text, offsets, and rotations stay stored shapes.
+- Export shells to both sides as editable steps, when the two thicknesses are equal. With different thicknesses they stay stored shapes.
+- Export split faces as editable steps, when the tool is a plane, a flat face, or a straight line that cuts right across. Other splitting tools stay stored shapes.
+- Export scaled bodies as editable steps, when the bodies afterward are where their factors put them.
+- Export patterns along a straight line as editable steps, when their instances show where they run. Every pattern on a path was skipped, because the add-in asked for a property Fusion doesn't have. Patterns along a curve stay stored shapes.
+- Export loft steps with free ends, guided ones too, as editable steps. Every loft was skipped, because the add-in asked Fusion for properties it doesn't have.
+- Export draft steps about a fixed plane on flat faces, as editable steps. Every draft was skipped, because the add-in asked Fusion for a property it doesn't have. A draft that splits a face at the plane, follows a parting line, or turns a curved face stays a stored shape.
+- Export face offsets that were made in one component on a body of another one. The step now goes to the part with that body; before, it cost the other part all its steps.
+- Move only a part's own faces with a face offset. Parts are built at the same place before they are moved, so a neighbor's face could be moved instead. The export now names the body, and builds the part away from the others when that body isn't known.
+- Say why a fillet has no readable edges: the step is suppressed or in a linked design, or its edges are gone in Fusion itself. The note then gives Fusion's own warning.
+- Export fillets that round picked faces or whole features. The part lost all its steps to one of them. The export now writes the edges themselves, and refuses the step by name unless the faces Fusion made show that exactly those edges were rounded.
+- Say what a body was split with when it isn't a plane or a flat face, such as a curved face, another body, or a sketch curve. The warning only showed a program error before.
+- Keep the steps after the last one that can't be exported. One such step used to turn its whole part into a finished shape. The part now starts from its bodies as they are just after that step, and every later step stays editable. The export list says which step it was, why, and how many steps the starting shape replaces.
+- Open linked designs that sit inside other linked designs too, so their parts keep editable steps. Fusion gives no reference to them on the occurrence, so they all stayed stored shapes. A design that still can't be used is named in one warning that gives the reason. It also lists the parts.
+- Keep the editable steps of a body that a linked design moved into a component under the one that made it. The steps were dropped, and the body stayed a stored shape. This needs the design opened, and the moved body to be exactly what those steps made.
+- Keep the steps that work on a moved body, such as cuts, fillets, and face offsets. They were refused as working on a body of another component, and the whole part became a stored shape.
+- Keep the editable steps of a body that was moved into a component under the one that made it in the same design, not only in a linked one.
+- Keep the steps when several components share the bodies that the component above them made. Each gets the steps and removes the bodies that aren't its own.
+- Keep the steps of a moved body when its component has been moved or turned since. Its placement carries the body with it.
+- Offer to open linked designs, off by default, to export editable steps that can't be read from inside the assembly. Fusion may recompute designs in memory then, so close them without saving. The part keeps its finished shape, with the reason, if that design can't be opened. The same applies if its version or bodies differ from those the assembly uses.
+- Keep panels of acrylic, polycarbonate, and glass see-through. They arrived opaque and hid everything inside.
+- Give a body that is rebuilt from its steps the color it has in the design. It came over in SolidCraft's blue-gray.
+- Export parts that an assembly places as a mirror image. Each was left out; it now comes over as a mirrored part, with its steps when they name every body and as its mirrored stored shape otherwise. Joints on such a placement are still skipped by name.
+- Export assemblies that hold direct-modeling designs. Fusion gives those no timeline and no parameters, which stopped the whole export; their parts now come over as stored shapes, in place.
+- Keep a stored body made of separate lumps, as one body for each lump, and stored surface bodies. One of them used to take all the other bodies of its part with it.
+- Keep the color of a body when its shape is exported as stored geometry.
+- Leave out a surface body that SolidCraft can't read, by name. One of them stopped the whole design.
+- Hide a part where the assembly hides it, also when its own design shows it.
+- Read sketches with an ellipse or another weighted curve that is kept as a spline. The weights were asked for in a way Fusion doesn't have, which lost the sketch with its extrudes.
+- Say in the warning where the exporter was reading when Fusion fails to give a feature's data.
+- Save the design also when SolidCraft refuses a step or builds a part wrong. The add-in now brings just that part over as its finished shape and names it; before, one refused step cost the whole design.
+- Name the right sketch lines for a profile whose sides lie on one straight line. Fusion names the first of those lines for all of them, and SolidCraft then refused the extrude.
+- Keep stored bodies with very small faces, such as a rounding of 0.01 mm. Fusion states an accuracy of 0.01 mm in every file, which made SolidCraft drop those faces. The body then had no volume. The exporter now states 0.001 mm.
+- Say what is wrong when a feature lost its sketch profile, face, or body in Fusion itself. The step comes over as a finished shape. The note now gives Fusion's own warning. With it you can repair the feature and export again.
+- Notice a part that is turned about its own center. The check compared volume, area, and center of mass, which such a turn doesn't change; it now also compares where each body reaches.
+- Hide each copy of a part by the name SolidCraft gives its body. A wrong name left every hidden part of the design visible.
+- Name hidden bodies of repeated parts the way SolidCraft does. A wrong name stopped the build. A large assembly with hidden parts also builds in seconds now, not minutes, and a part that can't be hidden is shown instead of losing the design.
+- Keep every body of a large assembly. A part whose steps are refused or left incomplete now comes over as its stored shape, with one warning, and the new `complete` command also switches the parts that `validate` finds wrong. `emit --stored` does it for parts you name.
+- Export patterns whose direction or axis can't be read, and symmetric patterns with an even count, when every instance proves where they run. Patterns that stay out now say what is missing.
+- Export box, cylinder, sphere, and torus steps when Fusion doesn't give their operation. Every box was skipped. The operation now comes from the part's bodies just before and just after the step, and a step that isn't certain is refused with the reason.
+- Export patterns of complete feature faces, along edges, and with an odd symmetric count when their instances prove the result; refuse unproven or suppressed patterns by name.
 - Add a guide for improving the export of your own designs with an AI agent. One prompt sets everything up, exports your designs, compares them with Fusion, and works through what is missing. It asks before it publishes anything, and your designs stay on your computer.
 - Start a two-sided extrude in the right place when its second distance is negative. The minus was dropped, and the shape came over wrong, without a warning. Negative distances that we can't confirm are refused with a reason.
+- Split a body inside a component. The script asked for the second piece by a name that SolidCraft doesn't use in an assembly, and the whole design stopped there.
 - Export many designs without a click. `tools/fusion-runner` is a small Fusion add-in that takes jobs as JSON files: open, export, build a made-up part, close, and quit. It runs no code from a job, and it never saves into your designs. `check.py` beside it compares the exports with Fusion's own numbers in SolidCraft.
 - Drill each hole in its own part of an assembly. Parts are built at the same place before they are moved, and a hole in a later part could go into an earlier one, without a warning. The export now names the hole's body. When that body isn't known, for example in a part with several bodies, the finished parts wait out of the way while this one is built. The same goes for fillets and chamfers, which could stop the whole design.
+- Use less memory when a large design is exported. Giving sketches with the same name their own names copied all the stored geometry of the design; now only the renamed sketches are copied.
 - Check before each release that exported designs rebuild in SolidCraft. The new check counts the steps that were rebuilt, left out with a reason, or lost, and fails when a step is lost or a body differs from Fusion.
 - Finish the export of large assemblies. It could stop at the end with "Export changed the design" when Fusion measured the area of some bodies very slightly differently after the timeline moved.
+- Rebuild 32 real exports in SolidCraft for every change, up from 6. They cover many more kinds of steps, and the check fails when a step comes back as stored geometry.
 - Compare the bodies of a part with Fusion's in any order. `validate` reported a difference when SolidCraft had made the same bodies in another order.
 - Build designs with several extrudes from model faces. Our helper sketches all had the same name, and SolidCraft stopped the whole design at the second one.
 - Keep the finished shape of a part that is hidden, has other parts below it, or has a closed inner void. It came over empty.
+- Rebuild parts whose first step changes a body that comes from outside the part, such as a pattern, a removal, or a face offset on a body that another component's feature made. The body's shape just before that step is now stored first. These parts came out empty.
+- Export a mirror of both bodies and features as two mirrors: first the bodies, then the features. It is still refused, with the reason, when it also joins the mirrored bodies, when its plane cuts through a selected body, or when a selected feature makes a body, and so is a later step that names a body it made when that body's name can't be told. A mirror of bodies only now stays joined to the original when Fusion joins it.
 - Put a joint's axis in the right direction when its parts are turned. A hinge, slider, or other moving joint between two parts turned the same way could come out with a wrong axis, without a warning.
 - Give each place of a repeated component its own joint positions. Parts inside it now stand where they do in that place, not where they do in the first one, and a joint whose stated position doesn't fit its parts is skipped by name.
+- Export joints with a one-sided limit or a rest value, and name what was left out: SolidCraft's joint limit needs both sides and has no rest value. Export as-built revolute, slider, and cylindrical joints that stand away from zero, with their limits counted from where the parts stand, and sliders of the top design along a custom direction when that direction is certain. All of these were skipped.
 - Export joints that sit inside a component of the assembly, once for each place where the component stands. They were skipped. A joint is still skipped, with the reason, when its placement is mirrored, an occurrence is missing, or a side can't be tied to one placed part. Joints of the top design whose part sits deeper in a subassembly now name the right part, and rigid joints whose two axes aren't parallel are exported when both origins are at one point.
 - Keep the features of a component that has a rigid group, motion link, canvas, or decal in its timeline. One such item, which makes no shape, turned the whole component into finished shape. The export now names each one that isn't carried over.
+- Export cosmetic threads in holes, on several holes at once, and of every standard and class. The new size is measured in Fusion; only some external metric threads came over before.
 - Start the Linux program on older systems. Debian 12 and Ubuntu 22.04 now work. It needed glibc 2.39; now it needs 2.35 or lower.
 - Write each parameter after the ones its formula uses. An older parameter can use a newer one in Fusion; the whole design then failed to build in SolidCraft.
 - State the unit of counts and of every parameter that isn't in millimeters, angles too. A count of 2 arrived as 2 mm, and a plain 5 in an inch parameter as 5 mm.
+- Export copied bodies (`CopyPasteBody`) and keep the part's other steps editable. A copy from another component arrives as a stored body. Later steps that can't say whether they work on the copy or on its source are refused by name.
+- Read each extrude's profile and each chamfer's edges just before the feature, and its results just after it, from a feature object fetched again at each position. A through-all extrude from a model face was refused because its profile was read after the feature had used the face up.
 - Keep the shape of a mirrored component. It came over empty, without a warning.
 - Keep every body of a part that is exported as finished shape. Only the first one came over when it had several.
 - Export extrudes that stop at a slanted or curved face or at a body, in either direction. The exporter looked for the target the wrong way, or at a single point of the face that often isn't under the profile, and kept the finished shape instead.
@@ -28,6 +185,7 @@ All notable changes to this project are listed here.
 - The copied list no longer starts with an invisible character on Windows.
 - Copy the export list on Windows when a body or feature name has a symbol, an emoji, or another character outside the Windows code page; the copy failed with "'charmap' codec can't encode characters".
 - Preserve mesh body names and hide hidden meshes in parts and assemblies using named OBJ imports.
+- Export a hole feature whose holes stop on a face at different depths as one hole step per depth, and a fillet that mixes variable and constant edge sets as one step per set. Sets that share a vertex, setback corners on a variable radius, blind counterbores with a drill tip, and to-object holes with an offset are refused by name.
 
 - Hide stored-geometry placements by occurrence path and name unnamed imported STEP solids so individual hidden bodies can be hidden.
 - Export extrudes whose profile is several flat faces in one plane. Holes and shared edges are kept. A curved face, or faces in different planes, are refused with that reason.
@@ -224,16 +382,7 @@ All notable changes to this project are listed here.
 
 ### Formats
 
-- Export Fusion one-sided to-object revolves from evaluated target points; retain symmetric angle support. Name unsupported mixed pattern seeds and explain G2 fillet refusals.
-- Docs: document the SolidCraft 0.61 extent and blend limits in README.md.
-
 ### Formats
-
-- Export Fusion chamfers with two distances and with a distance and an angle. Each distance runs
-  along the face Fusion names (the first face of the edge, or the second when flipped), as the
-  matching SolidCraft chamfer's `flip` setting. Edges that disagree about the order, vertical
-  edges, and non-positive second distances or angles keep named refusals.
-- Docs: list the chamfer kinds and their face rule in README.md.
 
 ### Formats
 

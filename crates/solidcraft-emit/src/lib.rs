@@ -4,11 +4,24 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod step_file;
+
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The schema string a model must carry.
 pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
+
+/// The key of the only part of a model that is not an assembly.
+pub const SINGLE_PART: &str = "part";
+
+/// A part written as its stored shape instead of its steps.
+#[derive(Debug, Clone)]
+pub struct StoredPart {
+    /// The part's document key in the assembly, or [`SINGLE_PART`].
+    pub key: String,
+    pub reason: String,
+}
 
 /// The result of an emit: the script and what could not be carried over.
 #[derive(Debug, Clone)]
@@ -24,10 +37,18 @@ pub struct Emitted {
     /// The subset of `named_bodies` that the model records as hidden. The script
     /// hides them with a trailing `browser.visibility` command.
     pub hidden_bodies: Vec<String>,
+    /// Names of the sketches that the model records as hidden and the script creates. The
+    /// script of a part hides them; an assembly hides them once for all placements of the part.
+    pub hidden_sketches: Vec<String>,
     /// Whether every solid body of the model is in `named_bodies`.
     pub all_bodies_named: bool,
+    /// The parts written as their `stored` shape instead of their steps.
+    pub stored: Vec<StoredPart>,
     /// In an assembly, the components of the parts that end with exactly one body.
     pub single_body_parts: Vec<String>,
+    /// In an assembly, the key of the part that each component of the script holds. Parts can
+    /// share a name, and a part with mirrored placements has a second component.
+    pub part_of_component: BTreeMap<String, String>,
 }
 
 /// A relative, generated filename and its STEP contents. Writers save these
@@ -37,23 +58,112 @@ pub struct Sidecar {
     pub path: String,
     pub text: String,
     pub body_name: String,
+    /// The names of all bodies in the file, `body_name` first: those of several Fusion bodies when
+    /// their files were put together. A Fusion body of separate lumps has one for each.
+    pub pieces: Vec<String>,
 }
 
-/// Where the text of the one solid in a STEP file starts, right after `KEYWORD(`. A solid with an
-/// inner void has a keyword of its own. None when the file holds no solid, or more than one.
-fn single_solid(text: &str) -> Option<usize> {
-    let mut starts = ["MANIFOLD_SOLID_BREP(", "BREP_WITH_VOIDS("]
-        .into_iter()
-        .flat_map(|keyword| {
-            text.match_indices(keyword)
-                .map(move |(at, _)| at + keyword.len())
-        });
-    let start = starts.next()?;
-    starts.next().is_none().then_some(start)
+/// Where the label of each solid in a STEP file starts, right after `KEYWORD(`. A solid with an
+/// inner void has a keyword of its own. A file without a solid gives its one surface body.
+/// Empty when the file holds neither, or several surface bodies.
+fn shape_labels(text: &str) -> Vec<usize> {
+    let after = |keyword: &'static str| {
+        text.match_indices(keyword)
+            .map(move |(at, _)| at + keyword.len())
+    };
+    let mut starts: Vec<usize> = after("MANIFOLD_SOLID_BREP(")
+        .chain(after("BREP_WITH_VOIDS("))
+        .collect();
+    if starts.is_empty() {
+        starts = after("SHELL_BASED_SURFACE_MODEL(").collect();
+        if starts.len() != 1 {
+            starts.clear();
+        }
+    }
+    starts.sort_unstable();
+    starts
 }
 
-// Only a single explicitly named solid can be mapped without guessing the
-// importer's generated names. Wires, assemblies and unnamed solids refuse.
+/// A STEP string label with the comma behind it.
+fn step_label(name: &str) -> String {
+    format!("'{}',", name.replace('\'', "''"))
+}
+
+/// The text with its shapes labeled `names`, in order. None when a label is neither empty nor
+/// the one in `old`, or the counts differ.
+fn relabel(text: &str, old: &[String], names: &[String]) -> Option<String> {
+    let starts = shape_labels(text);
+    if starts.is_empty() || starts.len() != names.len() || old.len() != names.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut done = 0;
+    for ((start, old), name) in starts.into_iter().zip(old).zip(names) {
+        let gap = text[start..].len() - text[start..].trim_start().len();
+        let label = start + gap;
+        let old = step_label(old);
+        let length = [old.as_str(), "'',"]
+            .into_iter()
+            .find(|had| text[label..].starts_with(had))?
+            .len();
+        out.push_str(&text[done..label]);
+        out.push_str(&step_label(name));
+        done = label + length;
+    }
+    out.push_str(&text[done..]);
+    Some(out)
+}
+
+/// The text with a stated accuracy of 0.001 mm where Fusion states 0.01 mm. Fusion writes 0.01 mm
+/// into every file, whatever the shape needs, and SolidCraft then reads a face of that size as
+/// having no area: the body came over as an open surface, without that face.
+pub fn fine_accuracy(text: String) -> String {
+    let stated = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),";
+    if text.contains(stated) && text.contains("SI_UNIT(.MILLI.,.METRE.)") {
+        text.replace(
+            stated,
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.001),",
+        )
+    } else {
+        text
+    }
+}
+
+// One face moved straight, or turned about an axis, with the faces around it following.
+fn move_face(item: &Value, name: &str) -> Result<Value, String> {
+    let triple = |key: &str| -> Result<Option<Value>, String> {
+        let Some(value) = item.get(key) else {
+            return Ok(None);
+        };
+        let finite = |v: &Value| v.as_f64().is_some_and(|n| n.is_finite() && n.abs() < 1e9);
+        match value.as_array() {
+            Some(a) if a.len() == 3 && a.iter().all(finite) => Ok(Some(value.clone())),
+            _ => Err(format!("{name}: move_face: {key} must be three numbers")),
+        }
+    };
+    let face = triple("face")?.ok_or_else(|| format!("{name}: move_face: no face"))?;
+    let mut params = json!({"name": name, "face": face});
+    if let Some(body) = item.get("body").and_then(Value::as_str) {
+        params["body"] = body.into();
+    }
+    if item.get("angle_deg").is_some() {
+        params["angle"] = need_num(item, "angle_deg", "move_face")?.into();
+        for key in ["axis", "origin"] {
+            params[key] = triple(key)?.ok_or_else(|| format!("{name}: move_face: no {key}"))?;
+        }
+    }
+    match triple("translate")? {
+        Some(translate) => params["translate"] = translate,
+        None if params.get("angle").is_none() => {
+            return Err(format!("{name}: move_face: no move"));
+        }
+        None => {}
+    }
+    Ok(params)
+}
+
+// Only explicitly named shapes can be mapped without guessing the importer's
+// generated names. Wires, assemblies and shapes with another name refuse.
 fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
     let bodies = arr_of(item, "step_bodies");
     if bodies.is_empty() {
@@ -64,25 +174,22 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
     for (j, body) in bodies.iter().enumerate() {
         let name = need_str(body, "name", "base STEP")?;
         let text = need_str(body, "step_text", name)?;
-        let prefix = format!("'{}',", name.replace('\'', "''"));
-        let certified =
-            single_solid(text)
-                .map(|start| text.split_at(start))
-                .filter(|(_, solid)| {
-                    let solid = solid.trim_start();
-                    !name.is_empty() && (solid.starts_with(&prefix) || solid.starts_with("'',"))
-                });
-        let Some((head, solid)) = certified else {
-            return Err(format!("base STEP body {name:?}: requires exactly one solid with the Fusion body name; root body identity cannot be certified"));
-        };
-        // names:solid below makes this certified single solid addressable.
-        // An empty STEP label has no importer-stable name; assign the model's
-        // body name in the payload before importing it.
-        let text = if solid.trim_start().starts_with("'',") {
-            format!("{head}{}", solid.replacen("'',", &prefix, 1))
-        } else {
-            text.to_owned()
-        };
+        // Fusion keeps separate lumps as one body; SolidCraft reads a body for each.
+        let pieces: Vec<String> = (1..=shape_labels(text).len())
+            .map(|n| {
+                if n == 1 {
+                    name.to_string()
+                } else {
+                    format!("{name} ({n})")
+                }
+            })
+            .collect();
+        let had = vec![name.to_string(); pieces.len()];
+        let text = Some(name)
+            .filter(|name| !name.is_empty())
+            .and_then(|_| relabel(text, &had, &pieces))
+            .map(fine_accuracy)
+            .ok_or_else(|| format!("base STEP body {name:?}: requires shapes with the Fusion body name; root body identity cannot be certified"))?;
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");
         commands.push(cmd(
@@ -91,16 +198,199 @@ fn base_steps(item: &Value, index: usize) -> Result<(Vec<Value>, Vec<Sidecar>), 
         ));
         commands.push(cmd(
             "component.move_bodies",
-            json!({"bodies":[name],"component":"root"}),
+            json!({"bodies":pieces,"component":"root"}),
         ));
         commands.push(cmd("component.activate", json!({"component":"root"})));
         sidecars.push(Sidecar {
             path,
             text,
             body_name: name.into(),
+            pieces,
         });
     }
     Ok((commands, sidecars))
+}
+
+/// Put the stored bodies of each step into one file where possible. This comes after the bodies
+/// are painted: until then each has a file of its own, so a color read from a file or written into
+/// it is that body's alone. `steps` holds the places of each step's files in `sidecars`.
+fn share_files(
+    commands: &mut Vec<Value>,
+    sidecars: &mut Vec<Sidecar>,
+    steps: &[std::ops::Range<usize>],
+    see_through: &HashSet<&str>,
+) {
+    let mut gone = HashSet::new();
+    for step in steps {
+        let mut texts = Vec::new();
+        let mut alone = Vec::new();
+        let mut taken: HashSet<String> = HashSet::new();
+        for file in sidecars.get(step.clone()).into_iter().flatten() {
+            // Two bodies of one name can't be told apart in one file. A see-through body keeps a
+            // file of its own.
+            let known = file.pieces.iter().any(|piece| taken.contains(piece));
+            alone.push(known || see_through.contains(file.body_name.as_str()));
+            taken.extend(file.pieces.iter().cloned());
+            texts.push(file.text.clone());
+        }
+        for (members, text) in step_file::together(texts, &alone) {
+            let Some((&first, others)) = members.split_first() else {
+                continue;
+            };
+            let first = step.start + first;
+            let mut pieces = Vec::new();
+            for other in others {
+                let other = step.start + other;
+                let Some(file) = sidecars.get(other) else {
+                    continue;
+                };
+                if move_along(commands, sidecars.get(first), file) {
+                    pieces.extend(file.pieces.iter().cloned());
+                    gone.insert(other);
+                }
+            }
+            if let Some(file) = sidecars.get_mut(first).filter(|_| !pieces.is_empty()) {
+                file.text = text;
+                file.pieces.extend(pieces);
+            }
+        }
+    }
+    let mut index = 0;
+    sidecars.retain(|_| {
+        index += 1;
+        !gone.contains(&(index - 1))
+    });
+}
+
+/// Take out the commands that read `file`, and move its body where `into` is read. Each Fusion
+/// body keeps a move of its own: the names in a move are the lumps of one body.
+fn move_along(commands: &mut Vec<Value>, into: Option<&Sidecar>, file: &Sidecar) -> bool {
+    let read = |commands: &[Value], path: &str| {
+        commands.iter().position(|command| {
+            command["command"] == "file.insert_step" && command["params"]["path"] == path
+        })
+    };
+    let Some(into) = into else {
+        return false;
+    };
+    // The file is read, its body is moved, and the root is made active again.
+    let Some(at) = read(commands, &file.path).filter(|at| at + 3 <= commands.len()) else {
+        return false;
+    };
+    let block: Vec<Value> = commands.drain(at..at + 3).collect();
+    let end = read(commands, &into.path).and_then(|start| {
+        commands
+            .iter()
+            .skip(start)
+            .position(|command| command["command"] == "component.activate")
+            .map(|found| start + found)
+    });
+    match (end, block.into_iter().nth(1)) {
+        (Some(end), Some(moved)) => {
+            commands.insert(end, moved);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A split by the cylinder of a sketch arc. A surface from the arc is the tool, because SolidCraft
+/// runs a face tool's cylinder on all the way round; the surface is removed after the split.
+fn emit_cylinder_split(
+    item: &Value,
+    index: usize,
+    sketches: &HashMap<String, String>,
+    named_bodies: &mut HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "split")?;
+    let body = need_str(item, "body", name)?;
+    let cylinder = need_val(item, "cylinder", name)?;
+    let sketch = sketches
+        .get(need_str(cylinder, "sketch", name)?)
+        .ok_or_else(|| format!("{name}: the sketch of the arc is not in the timeline before it"))?;
+    let keep = need_val(item, "keep_name_at", name)?;
+    let other = other_piece(item, name, body)?;
+    let tool = format!("__split_tool_{index}");
+    let second = format!("{body} (1)");
+    if named_bodies.contains(&tool)
+        || named_bodies.contains(&second)
+        || named_bodies.contains(other)
+    {
+        return Err(format!("{name}: input or result body identity collision"));
+    }
+    out.push(cmd(
+        "surface.extrude",
+        json!({"name": format!("{name} tool"), "sketch": sketch,
+            "curves": [need_str(cylinder, "curve", name)?], "body_name": tool,
+            "distance": need_num(cylinder, "distance_mm", name)?, "direction": "symmetric"}),
+    ));
+    out.push(cmd(
+        "solid.split_body",
+        json!({"body": body, "keep_name_at": keep,
+            "tool": {"body": tool, "point": need_val(cylinder, "point", name)?}}),
+    ));
+    out.push(cmd("solid.remove", json!({"bodies": [tool]})));
+    if other != second {
+        out.push(cmd("body.rename", json!({"body": second, "name": other})));
+    }
+    named_bodies.insert(body.to_string());
+    named_bodies.insert(other.to_string());
+    Ok(())
+}
+
+/// The name of the piece that a split in two doesn't leave under the body's own name.
+fn other_piece<'a>(item: &'a Value, name: &str, body: &str) -> Result<&'a str, String> {
+    let others: Vec<&str> = arr_of(item, "result_bodies")
+        .iter()
+        .filter_map(|result| str_of(result, "name"))
+        .filter(|made| *made != body)
+        .collect();
+    let [other] = others.as_slice() else {
+        return Err(format!("{name}: a split needs two named pieces"));
+    };
+    Ok(other)
+}
+
+/// A split that states which piece keeps the body's name: by a face of a body, by a whole surface
+/// body, or by a plane.
+fn emit_named_split(
+    item: &Value,
+    named_bodies: &mut HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "split")?;
+    let body = need_str(item, "body", name)?;
+    let other = other_piece(item, name, body)?;
+    let mut params = json!({"body": body, "keep_name_at": need_val(item, "keep_name_at", name)?});
+    match (item.get("tool"), item.get("plane")) {
+        (Some(tool), None) => {
+            let sheet = need_str(item, "tool_sheet", name)?;
+            if !matches!(sheet, "extended" | "faces" | "body") {
+                return Err(format!("{name}: unknown tool_sheet {sheet}"));
+            }
+            params["tool"] = json!({"body": need_str(tool, "body", name)?,
+                "point": need_val(tool, "point", name)?});
+            params["tool_sheet"] = json!(sheet);
+        }
+        (None, Some(plane)) => params["plane"] = plane.clone(),
+        _ => {
+            return Err(format!(
+                "{name}: a split needs one tool: a face, a body, or a plane"
+            ))
+        }
+    }
+    let second = format!("{body} (1)");
+    if named_bodies.contains(&second) || named_bodies.contains(other) {
+        return Err(format!("{name}: input or result body identity collision"));
+    }
+    out.push(cmd("solid.split_body", params));
+    if other != second {
+        out.push(cmd("body.rename", json!({"body": second, "name": other})));
+    }
+    named_bodies.insert(body.to_string());
+    named_bodies.insert(other.to_string());
+    Ok(())
 }
 
 // The planar split in 0.60.1 keeps the positive half-space under the input
@@ -449,11 +739,16 @@ fn profiles_param(item: &Value) -> Option<Value> {
     if profiles.is_empty() {
         return None;
     }
-    // SolidCraft takes one profile form per command: points only when every profile has an
-    // interior point, else every profile by its loops.
+    // Points are used when every profile has an interior point, else every profile goes by its
+    // loops, except one whose outer curves another region of its sketch has too: the exporter
+    // states `pick_point` for it, and SolidCraft takes points and curves in one list.
     let points = uses_points(item);
     let mut out = Vec::new();
     for prof in profiles {
+        if let Some(point) = prof.get("pick_point") {
+            out.push(json!({"point": point}));
+            continue;
+        }
         if let (true, Some(point)) = (points, prof.get("point")) {
             out.push(json!({"point": point}));
             continue;
@@ -496,6 +791,14 @@ fn validate_region_selection(item: &Value) -> Result<(), String> {
         return Err("profile_region_selection_mismatch: source regions cannot become fewer or larger loop selections".into());
     }
     Ok(())
+}
+
+/// Whether any profile is written as a point, which must then take exactly its region.
+fn picks_points(item: &Value) -> bool {
+    uses_points(item)
+        || arr_of(item, "profiles")
+            .iter()
+            .any(|p| p.get("pick_point").is_some())
 }
 
 /// Whether every profile of the feature is picked by an interior point.
@@ -986,7 +1289,7 @@ fn emit_extrude(
     }
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if uses_points(item) {
+        if picks_points(item) {
             p.insert("exact_regions".into(), json!(true));
         }
     }
@@ -1035,11 +1338,197 @@ fn emit_revolve(
     p.insert("operation".into(), json!(operation_of(item)));
     if let Some(profiles) = profiles_param(item) {
         p.insert("profiles".into(), profiles);
-        if uses_points(item) {
+        if picks_points(item) {
             p.insert("exact_regions".into(), json!(true));
         }
     }
     out.push(cmd("solid.revolve", Value::Object(p)));
+    Ok(())
+}
+
+/// The ids of the sketch curves a surface step uses.
+fn surface_curves<'a>(item: &'a Value, what: &str) -> Result<&'a [Value], String> {
+    let curves = arr_of(item, "curves");
+    if curves.is_empty()
+        || curves
+            .iter()
+            .any(|c| c.as_str().unwrap_or_default().is_empty())
+    {
+        return Err(format!("{what}: sketch curve ids required"));
+    }
+    Ok(curves)
+}
+
+/// A point or direction of three finite numbers.
+fn is_triple(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|p| p.len() == 3 && p.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)))
+}
+
+/// A list of points, with at least one.
+fn surface_points<'a>(item: &'a Value, key: &str, what: &str) -> Result<&'a [Value], String> {
+    let points = arr_of(item, key);
+    if points.is_empty() || !points.iter().all(is_triple) {
+        return Err(format!("{what}: explicit numeric {key} points required"));
+    }
+    Ok(points)
+}
+
+/// An extrude or a revolve of open or closed sketch curves, as a surface.
+fn emit_surface_sweep(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "surface")?;
+    let sketch_id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(sketch_id)
+        .ok_or_else(|| format!("{name}: sketch {sketch_id} is not in the timeline before it"))?;
+    let mut params = json!({"sketch": sketch, "curves": surface_curves(item, name)?, "name": name});
+    if let Some(body) = str_of(item, "body_name") {
+        params["body_name"] = json!(body);
+    }
+    if str_of(item, "kind") == Some("surface_revolve") {
+        let axis = need_val(item, "axis", name)?;
+        params["axis"] = json!(need_str(axis, "entity", name)?);
+        params["angle"] = json!(need_num(item, "angle_deg", name)?);
+        if let Some(angle) = num_of(item, "angle2_deg").filter(|v| *v != 0.0) {
+            params["angle2"] = json!(angle);
+        }
+        if item.get("symmetric").and_then(Value::as_bool) == Some(true) {
+            params["symmetric"] = json!(true);
+        }
+        out.push(cmd("surface.revolve", params));
+        return Ok(());
+    }
+    let extent = need_val(item, "extent", name)?;
+    params["distance"] = json!(need_num(extent, "distance_mm", name)?);
+    match str_of(extent, "type") {
+        Some("distance") => {
+            params["direction"] = json!(str_of(extent, "direction").unwrap_or("positive"));
+        }
+        Some("two_sides") => {
+            params["distance2"] = json!(need_num(extent, "distance2_mm", name)?);
+        }
+        other => return Err(format!("{name}: a surface extrude can't end at {other:?}")),
+    }
+    if let Some(offset) = num_of(item, "start_offset_mm").filter(|v| *v != 0.0) {
+        params["start_offset"] = json!(offset);
+    }
+    out.push(cmd("surface.extrude", params));
+    Ok(())
+}
+
+/// Patch, Stitch, Trim, and Extend. They find the bodies they work on by name.
+fn emit_surface_step(
+    item: &Value,
+    sketches: &HashMap<String, String>,
+    named_bodies: &mut HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "surface")?;
+    let body = str_of(item, "body");
+    let used = body
+        .into_iter()
+        .chain(arr_of(item, "bodies").iter().filter_map(Value::as_str));
+    for used in used {
+        if !named_bodies.contains(used) {
+            return Err(format!("{name}: no exported step names its body {used}"));
+        }
+    }
+    let sketch_curves = |from: &Value| -> Result<(String, Vec<Value>), String> {
+        let id = need_str(from, "sketch", name)?;
+        let sketch = sketches
+            .get(id)
+            .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
+        Ok((sketch.clone(), surface_curves(from, name)?.to_vec()))
+    };
+    match need_str(item, "kind", name)? {
+        "surface_patch" => {
+            let mut params = json!({"name": name});
+            if let Some(body) = body {
+                params["body"] = json!(body);
+                params["edges"] = json!(surface_points(item, "edges", name)?);
+            } else {
+                let (sketch, curves) = sketch_curves(item)?;
+                params["sketch"] = json!(sketch);
+                params["profiles"] = json!([{"curves": curves}]);
+            }
+            if let Some(made) = str_of(item, "body_name") {
+                params["body_name"] = json!(made);
+            }
+            out.push(cmd("surface.patch", params));
+        }
+        "surface_stitch" => {
+            let bodies: Vec<&str> = arr_of(item, "bodies")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            if bodies.len() < 2 {
+                return Err(format!("{name}: at least two surface bodies required"));
+            }
+            let tolerance = need_num(item, "tolerance_mm", name)?;
+            out.push(cmd(
+                "surface.stitch",
+                json!({"name": name, "bodies": bodies, "tolerance": tolerance}),
+            ));
+            for used in &bodies {
+                named_bodies.remove(*used);
+            }
+            // The others are sewn into the first body, which keeps its name.
+            let made = str_of(item, "body_name").unwrap_or(bodies[0]);
+            if named_bodies.contains(made) {
+                return Err(format!("{name}: another body already has the name {made}"));
+            }
+            if made != bodies[0] {
+                out.push(cmd("body.rename", json!({"body": bodies[0], "name": made})));
+            }
+            named_bodies.insert(made.to_string());
+        }
+        "surface_trim" => {
+            let mut params = json!({"name": name, "body": need_str(item, "body", name)?,
+                "keep": surface_points(item, "keep", name)?});
+            match (item.get("plane"), item.get("curves")) {
+                (Some(plane), None) => {
+                    if !["origin", "normal"]
+                        .iter()
+                        .all(|key| plane.get(*key).is_some_and(is_triple))
+                    {
+                        return Err(format!("{name}: the plane needs an origin and a normal"));
+                    }
+                    params["plane"] = plane.clone();
+                }
+                (None, Some(tool)) => {
+                    let (sketch, curves) = sketch_curves(tool)?;
+                    params["curves"] = json!({"sketch": sketch, "curves": curves});
+                }
+                _ => {
+                    return Err(format!(
+                        "{name}: a trim needs either a plane or sketch curves"
+                    ))
+                }
+            }
+            out.push(cmd("surface.trim", params));
+        }
+        _ => {
+            let distance = need_num(item, "distance_mm", name)?;
+            if distance <= 0.0 {
+                return Err(format!("{name}: a positive distance required"));
+            }
+            let neighbours = item
+                .get("neighbours")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| format!("{name}: missing neighbours"))?;
+            out.push(cmd(
+                "surface.extend",
+                json!({"name": name, "body": need_str(item, "body", name)?,
+                    "edges": surface_points(item, "edges", name)?, "distance": distance,
+                    "mode": "natural", "neighbours": neighbours}),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1183,7 +1672,7 @@ fn emit_sweep(
     }
     if let Some(profiles) = profiles_param(item) {
         params["profiles"] = profiles;
-        if uses_points(item) {
+        if picks_points(item) {
             params["exact_regions"] = json!(true);
         }
     }
@@ -1384,12 +1873,50 @@ fn emit_fillet(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+/// The Unified threads that are named by a number instead of a size in inches. SolidCraft writes
+/// them with a "#": without it, "1-64" would be a size in inches.
+const NUMBER_SIZES: [&str; 21] = [
+    "0-80", "1-64", "1-72", "2-56", "2-64", "3-48", "3-56", "4-40", "4-48", "5-40", "5-44", "6-32",
+    "6-40", "8-32", "8-36", "10-24", "10-32", "12-24", "12-28", "12-32", "10-28",
+];
+
+/// The parameters for a hole's cosmetic thread, or None for a standard whose sizes SolidCraft may
+/// not know by Fusion's name for them. SolidCraft then only lists the thread; the hole keeps the
+/// diameter it is given.
+fn cosmetic_thread(thread: &Value) -> Option<Map<String, Value>> {
+    let standard = str_of(thread, "standard")?;
+    if !["ISO Metric profile", "ANSI Unified Screw Threads"].contains(&standard) {
+        return None;
+    }
+    let mut p = Map::new();
+    let designation = str_of(thread, "designation")?;
+    let numbered = standard == "ANSI Unified Screw Threads"
+        && NUMBER_SIZES.contains(&designation.split(' ').next().unwrap_or(""));
+    let sign = if numbered { "#" } else { "" };
+    p.insert("thread".into(), json!(format!("{sign}{designation}")));
+    if let Some(class) = str_of(thread, "class").filter(|class| !class.is_empty()) {
+        p.insert("thread_class".into(), json!(class));
+    }
+    if thread.get("right_handed").and_then(Value::as_bool) == Some(false) {
+        p.insert("hand".into(), json!("left"));
+    }
+    Some(p)
+}
+
+fn emit_hole(item: &Value, out: &mut Vec<Value>, warnings: &mut Vec<String>) -> Result<(), String> {
     let name = need_str(item, "name", "hole")?;
     let what = format!("hole {name}");
+    let mut tapped = Map::new();
     if let Some(thread) = item.get("thread") {
         if thread.get("modeled").and_then(Value::as_bool) != Some(false) {
             return Err(format!("{what}: modeled or unknown tapped thread geometry"));
+        }
+        match cosmetic_thread(thread) {
+            Some(params) => tapped = params,
+            None => warnings.push(format!(
+                "Info: {name}: its cosmetic thread {} isn't carried over; the hole has the diameter Fusion cut",
+                str_of(thread, "designation").unwrap_or("")
+            )),
         }
     }
     let positions = arr_of(item, "positions");
@@ -1413,12 +1940,7 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             if !angle.is_finite() || angle <= 0.0 || angle > 180.0 {
                 return Err(format!("{what}: invalid tip_angle_deg {angle}"));
             }
-            // Countersinks preserve drill tips; counterbores require flat bottoms.
-            if hole_type == "counterbore" && angle < 180.0 {
-                return Err(format!(
-                    "{what}: conical bottom for {hole_type} is unsupported"
-                ));
-            }
+            // Under a counterbore or countersink the drill point ends the narrow hole.
             p.insert("tip_angle".into(), json!(angle));
             if hole_type == "simple" && angle < 180.0 {
                 p.insert("type".into(), json!("drilled"));
@@ -1462,6 +1984,7 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             format!("{name}_{}", i + 1)
         };
         p.insert("name".into(), json!(hole_name));
+        p.extend(tapped.clone());
         out.push(cmd("solid.hole", Value::Object(p)));
     }
     Ok(())
@@ -1505,9 +2028,125 @@ fn assembly_volume(assembly: &Value, items: &[Value], depth: usize) -> Result<f6
     Ok(total)
 }
 
+/// The determinant of a placement's rotation: negative when it shows the mirror image.
+fn handedness(m: &[f64; 12]) -> f64 {
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8])
+}
+
+/// The key of the script's component for a placed part. A mirrored placement can't be moved
+/// there, so it places a second component that holds the mirror image.
+fn part_key(leaf: &Value) -> Option<String> {
+    let doc = leaf["document"].as_str()?;
+    Some(if leaf["mirrored"] == true {
+        format!("{doc}\0mirrored")
+    } else {
+        doc.to_string()
+    })
+}
+
+/// Whether every body the part's steps end with has a name, so that all of them can be
+/// mirrored in SolidCraft and none is left as it was.
+fn steps_can_be_mirrored(emitted: &Emitted) -> bool {
+    let mut names = HashSet::new();
+    emitted.sidecars.is_empty()
+        && emitted.all_bodies_named
+        && !emitted.named_bodies.is_empty()
+        && emitted.named_bodies.iter().all(|name| names.insert(name))
+        && emitted
+            .warnings
+            .iter()
+            .all(|note| note.starts_with("Info:"))
+        && !arr_of(&emitted.script, "commands").iter().any(|command| {
+            command["command"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("surface."))
+        })
+}
+
+/// The script for a part that is placed mirrored, and the names of the bodies to mirror at its
+/// end. The steps are kept when they name every body; else the stored shape is mirrored.
+fn mirrorable(
+    model: &Value,
+    emitted: Emitted,
+    kept: Option<Kept>,
+) -> Result<(Emitted, Option<Kept>, Vec<String>), String> {
+    let has_mesh = |emitted: &Emitted| emitted.sidecars.iter().any(|s| s.path.ends_with(".obj"));
+    let pieces = |emitted: &Emitted| -> Vec<String> {
+        emitted
+            .sidecars
+            .iter()
+            .flat_map(|sidecar| sidecar.pieces.iter().cloned())
+            .collect()
+    };
+    if has_mesh(&emitted) {
+        return Err("it has a mesh body, which can't be mirrored".into());
+    }
+    // Stored geometry names every body it brings.
+    let stored_only = arr_of(model, "timeline").iter().all(|item| {
+        matches!(
+            str_of(item, "kind"),
+            Some("base_step" | "empty_base" | "base_wire")
+        )
+    });
+    if kept.is_some() || stored_only {
+        let bodies = pieces(&emitted);
+        return Ok((emitted, kept, bodies));
+    }
+    if steps_can_be_mirrored(&emitted) {
+        let bodies = emitted.named_bodies.clone();
+        return Ok((emitted, kept, bodies));
+    }
+    let makes_bodies = !emitted.sidecars.is_empty()
+        || arr_of(&emitted.script, "commands")
+            .iter()
+            .any(is_body_feature);
+    if !makes_bodies && arr_of(model, "bodies").is_empty() {
+        return Ok((emitted, kept, Vec::new()));
+    }
+    let (stored, kept) = stored_part(model, "its steps can't be mirrored safely")
+        .map_err(|why| format!("its steps can't be mirrored safely, and {why}"))?;
+    if has_mesh(&stored) {
+        return Err("it has a mesh body, which can't be mirrored".into());
+    }
+    let bodies = pieces(&stored);
+    Ok((stored, Some(kept), bodies))
+}
+
+/// The commands that turn `bodies` of the active component into their mirror image, under the
+/// same names. The plane is the part's own YZ plane, which the placement allows for.
+fn mirror_commands(bodies: &[String]) -> Vec<Value> {
+    if bodies.is_empty() {
+        return Vec::new();
+    }
+    let images: Vec<String> = bodies
+        .iter()
+        .map(|body| format!("{body} mirrored"))
+        .collect();
+    let mut commands = vec![
+        cmd(
+            "solid.mirror",
+            json!({"bodies":bodies,"plane":"YZ","combine":false,"body_names":images}),
+        ),
+        cmd("solid.remove", json!({"bodies":bodies})),
+    ];
+    commands.extend(
+        images
+            .iter()
+            .zip(bodies)
+            .map(|(image, body)| cmd("body.rename", json!({"body":image,"name":body}))),
+    );
+    commands
+}
+
 /// A name for a part in the assembly's tree: the part's own name, made unique.
 /// SolidCraft finds components by name, and `root` is the design itself.
-fn component_name(document: &str, occurrence: &str, used: &mut HashSet<String>) -> String {
+fn component_name(
+    document: &str,
+    occurrence: &str,
+    suffix: &str,
+    used: &mut HashSet<String>,
+) -> String {
     let file = document.trim();
     let stem = match file.rsplit_once('.') {
         Some((stem, end)) if end.eq_ignore_ascii_case("ipt") => stem.trim(),
@@ -1519,7 +2158,8 @@ fn component_name(document: &str, occurrence: &str, used: &mut HashSet<String>) 
         stem
     };
     let base = if base.is_empty() { "Part" } else { base };
-    let mut name = base.to_string();
+    let base = format!("{base}{suffix}");
+    let mut name = base.clone();
     let mut number = 1;
     while name.eq_ignore_ascii_case("root") || !used.insert(name.to_lowercase()) {
         number += 1;
@@ -1543,14 +2183,17 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
         }
     }
     for command in commands {
-        for key in ["name", "body_name"] {
-            if let Some(name) = command["params"][key].as_str() {
-                let qualified = parameters
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{name} ({component})"));
-                names.insert(name.to_string(), qualified);
-            }
+        let listed = command["params"]["body_names"].as_array();
+        for name in ["name", "body_name"]
+            .iter()
+            .filter_map(|key| command["params"][*key].as_str())
+            .chain(listed.into_iter().flatten().filter_map(Value::as_str))
+        {
+            let qualified = parameters
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| format!("{name} ({component})"));
+            names.insert(name.to_string(), qualified);
         }
     }
     // STEP imports name their solids in the payload, not in a body_name
@@ -1611,11 +2254,40 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             _ => {}
         }
     }
+    // SolidCraft names the second piece of a split after the qualified body, `Body1 (Part) (1)`.
+    // Until that piece is renamed, `Body1 (1)` means it, even when a final name is spelled the same.
+    let mut pieces: HashMap<String, String> = HashMap::new();
     commands
         .iter()
         .cloned()
         .map(|mut command| {
-            rewrite(&mut command, &names, &parameters);
+            let mut known = names.clone();
+            known.extend(pieces.clone());
+            let is = |kind: &str| command["command"] == kind;
+            let (split, rename) = (is("solid.split_body"), is("body.rename"));
+            let body = command["params"]["body"].as_str().map(str::to_string);
+            let removed = if is("solid.remove") {
+                arr_of(&command["params"], "bodies").to_vec()
+            } else {
+                Vec::new()
+            };
+            let new_name = command["params"].get("name").cloned();
+            rewrite(&mut command, &known, &parameters);
+            if let Some(mut name) = new_name {
+                rewrite(&mut name, &names, &parameters);
+                command["params"]["name"] = name;
+            }
+            for gone in removed.iter().filter_map(Value::as_str) {
+                pieces.remove(gone);
+            }
+            if let Some(body) = body {
+                if split {
+                    let whole = command["params"]["body"].as_str().unwrap_or(&body);
+                    pieces.insert(format!("{body} (1)"), format!("{whole} (1)"));
+                } else if rename {
+                    pieces.remove(&body);
+                }
+            }
             command
         })
         .collect()
@@ -1681,7 +2353,17 @@ fn flatten_placements_recover(
             if item["document"].as_str().is_some() {
                 let mut leaf = item.clone();
                 leaf["name"] = json!(name);
-                leaf["matrix_mm"] = json!(world);
+                // A reflected placement is a mirror of the part's own X axis, which the
+                // mirrored part holds, followed by a rigid placement. Two cancel out.
+                let mut rigid = world;
+                let mirrored = handedness(&world) < 0.0;
+                if mirrored {
+                    for row in 0..3 {
+                        rigid[row * 4] = -rigid[row * 4] + 0.0;
+                    }
+                }
+                leaf["mirrored"] = json!(mirrored);
+                leaf["matrix_mm"] = json!(rigid);
                 // Propagate ancestor visibility through every nesting level, including
                 // visible children of a hidden assembly occurrence.
                 leaf["visible"] = json!(shown);
@@ -1765,18 +2447,21 @@ fn name_body_features(commands: &mut [Value], suffix: &str) -> Vec<String> {
     features
 }
 
-/// The documents with a placement that shows in the design.
+/// The parts, by [`part_key`], with a placement that shows in the design.
 fn shown_documents(leaves: &[Value], documents: &Value) -> HashSet<String> {
     leaves
         .iter()
         .filter(|leaf| leaf["visible"].as_bool() != Some(false))
-        .filter_map(|leaf| leaf["document"].as_str())
-        .filter(|doc| !documents.get(doc).is_some_and(all_hidden))
-        .map(str::to_string)
+        .filter(|leaf| {
+            leaf["document"]
+                .as_str()
+                .is_some_and(|doc| !documents.get(doc).is_some_and(all_hidden))
+        })
+        .filter_map(part_key)
         .collect()
 }
 
-fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
+fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
     let refusals = arr_of(assembly, "refusals");
     #[derive(Clone)]
     struct PartBodies {
@@ -1789,8 +2474,13 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     #[derive(Clone)]
     struct Builder<'a> {
         documents: &'a Value,
+        /// Documents to write as their stored shape, each with the reason.
+        forced: &'a BTreeMap<String, String>,
+        stored: Vec<StoredPart>,
+        /// Documents with a placement that isn't mirrored.
+        upright: HashSet<String>,
         definitions: HashMap<String, String>,
-        /// Per document: the definition's id and the part's body names, for
+        /// Per [`part_key`]: the definition's id and the part's body names, for
         /// naming bodies in each placement.
         parts: HashMap<String, PartBodies>,
         parameters: HashMap<String, Value>,
@@ -1800,13 +2490,18 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         sidecars: Vec<Sidecar>,
         infos: Vec<String>,
         next: u64,
-        /// Documents with a visible placement.
+        /// Parts, by [`part_key`], with a visible placement and a visible body.
         shown: HashSet<String>,
-        /// Documents to hide by their features.
+        /// Parts, by [`part_key`], with a visible placement.
+        placed_in_view: HashSet<String>,
+        /// Parts to hide by their features.
         hidden_parts: BTreeSet<String>,
         /// Commands that hide bodies. They run after every placement, because a
         /// copy takes over what is hidden in the part it copies.
         hides: Vec<Value>,
+        /// Sketches are hidden by name, which the build already knows, so these stay out of the
+        /// commands that `occurrence_visibility` replaces.
+        sketch_hides: Vec<Value>,
         hidden_placements: Vec<usize>,
         body_hides: Vec<Value>,
         /// Component names taken so far, in lower case.
@@ -1819,8 +2514,8 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         /// by its name, or by the feature that made it. A feature name covers every
         /// placement of the part, so it only serves a part with no visible placement;
         /// stored geometry is hidden by the recorded occurrence path.
-        fn hide(&mut self, _name: &str, doc: &str, occurrence: &str, visible: bool) {
-            let Some(part) = self.parts.get(doc) else {
+        fn hide(&mut self, key: &str, doc: &str, occurrence: &str, visible: bool) {
+            let Some(part) = self.parts.get(key) else {
                 return;
             };
             let visible = visible && !self.documents.get(doc).is_some_and(all_hidden);
@@ -1828,7 +2523,7 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
             if !visible && !part.all_named {
                 if !part.features.is_empty() {
                     // Once for the part, after its last placement.
-                    self.hidden_parts.insert(doc.into());
+                    self.hidden_parts.insert(key.into());
                     return;
                 }
                 // The placement is recorded in occurrence_visibility even when
@@ -1893,18 +2588,21 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                     .and_then(|doc| documents.get(doc))
                     .and_then(|source| source["source"]["document"].as_str())
                     .unwrap_or("");
-                let known = item["document"]
-                    .as_str()
-                    .is_some_and(|doc| self.definitions.contains_key(doc));
+                let key = part_key(item);
+                let mirrored = item["mirrored"] == true;
+                let known = key
+                    .as_ref()
+                    .is_some_and(|key| self.definitions.contains_key(key));
                 let component = if known {
                     String::new()
                 } else {
-                    component_name(document, name, &mut self.used)
+                    let suffix = if mirrored { " (mirrored)" } else { "" };
+                    component_name(document, name, suffix, &mut self.used)
                 };
                 let mut occurrence = format!("{component}:1");
-                if let Some(doc) = item["document"].as_str() {
-                    if let Some(first) = self.definitions.get(doc) {
-                        let count = self.copies.entry(doc.into()).or_insert(1);
+                if let (Some(doc), Some(key)) = (item["document"].as_str(), key.as_deref()) {
+                    if let Some(first) = self.definitions.get(key) {
+                        let count = self.copies.entry(key.into()).or_insert(1);
                         *count += 1;
                         occurrence = format!("{first}:{count}");
                         self.commands.push(cmd(
@@ -1923,29 +2621,65 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             }
                         };
                         let linked = source["source"]["linked"].as_bool() == Some(true);
-                        let result = emit(source);
-                        let refused = result.as_ref().map_or(true, |part| {
-                            !part.sidecars.is_empty()
-                                || part.warnings.iter().any(|note| !note.starts_with("Info:"))
+                        let result = emit_part(source, self.forced.get(doc).map(String::as_str));
+                        let refused = result.as_ref().map_or(true, |(part, kept)| {
+                            kept.is_none()
+                                && (!part.sidecars.is_empty()
+                                    || part.warnings.iter().any(|note| !note.starts_with("Info:")))
                         });
-                        let emitted = if linked && refused {
-                            self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
-                            emit(&json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}))?
+                        let (emitted, kept) = if linked && refused {
+                            let reason = match &result {
+                                Ok((part, _)) => part
+                                    .warnings
+                                    .iter()
+                                    .find(|note| !note.starts_with("Info:"))
+                                    .cloned()
+                                    .unwrap_or_else(|| "it needs stored files".into()),
+                                Err(reason) => reason.clone(),
+                            };
+                            match stored_part(source, &reason) {
+                                Ok((emitted, kept)) => (emitted, Some(kept)),
+                                Err(_) => {
+                                    self.warnings.push(format!("{document} is linked from another design and one of its features could not be read; it is left empty"));
+                                    let empty = json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []});
+                                    (emit(&empty)?, None)
+                                }
+                            }
                         } else {
                             match result {
-                                Ok(emitted) => emitted,
+                                Ok(part) => part,
                                 Err(reason) => {
                                     self.warnings
                                         .push(format!("{name}: {reason}; document left empty"));
-                                    emit(
-                                        &json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []}),
-                                    )?
+                                    let empty = json!({"schema": MODEL_SCHEMA, "timeline": [], "bodies": []});
+                                    (emit(&empty)?, None)
                                 }
                             }
                         };
+                        let (emitted, kept, mirror) = if mirrored {
+                            mirrorable(source, emitted, kept)
+                                .map_err(|why| format!("mirrored placement: {why}"))?
+                        } else {
+                            (emitted, kept, Vec::new())
+                        };
+                        // A stored mirror image says nothing about the steps of the part itself.
+                        if let Some(kept) = kept
+                            .as_ref()
+                            .filter(|_| !mirrored || !self.upright.contains(doc))
+                        {
+                            if !self.stored.iter().any(|part| part.key == doc) {
+                                self.stored.push(StoredPart {
+                                    key: doc.into(),
+                                    reason: kept.reason.clone(),
+                                });
+                            }
+                        }
                         for note in &emitted.warnings {
                             if note.starts_with("Info:") {
                                 self.infos.push(note.clone());
+                            } else if kept.as_ref().is_some_and(|kept| &kept.note == note) {
+                                // It names the part already.
+                                self.warnings.push(note.clone());
                             } else {
                                 self.warnings.push(format!("{name}: {note}"));
                             }
@@ -1958,11 +2692,6 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                         ));
                         let source_commands = arr_of(&emitted.script, "commands");
                         let mut commands = qualify_commands(source_commands, id, &component);
-                        let features = if self.shown.contains(doc) || emitted.all_bodies_named {
-                            Vec::new()
-                        } else {
-                            name_body_features(&mut commands, &format!(" ({component})"))
-                        };
                         // Bodies are hidden by the names the commands gave them.
                         let qualified = |body: &String| {
                             let shares_parameter = source_commands.iter().any(|command| {
@@ -1975,12 +2704,23 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                 format!("{body} ({component})")
                             }
                         };
+                        let bodies: Vec<String> = mirror.iter().map(qualified).collect();
+                        let face_colors = mirrored_face_colors(&mut commands, &bodies);
+                        commands.extend(mirror_commands(&bodies));
+                        commands.extend(face_colors);
+                        let features = if self.shown.contains(key) || emitted.all_bodies_named {
+                            Vec::new()
+                        } else {
+                            name_body_features(&mut commands, &format!(" ({component})"))
+                        };
                         // Imported solids take their names from STEP, rather than a
                         // command parameter. Match the qualified references without
                         // changing any of the stored geometry.
                         for sidecar in &emitted.sidecars {
                             let path = format!("document-{id}/{}", sidecar.path);
                             let body_name = qualified(&sidecar.body_name);
+                            let pieces: Vec<String> =
+                                sidecar.pieces.iter().map(qualified).collect();
                             let text = if sidecar.path.ends_with(".obj") {
                                 let (_, geometry) = sidecar
                                     .text
@@ -1988,17 +2728,14 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                     .ok_or("mesh missing object label")?;
                                 format!("o {body_name}\n{geometry}")
                             } else {
-                                let (head, solid) = single_solid(&sidecar.text)
-                                    .map(|start| sidecar.text.split_at(start))
-                                    .ok_or("sidecar missing certified solid")?;
-                                let old = format!("'{}',", sidecar.body_name.replace('\'', "''"));
-                                let new = format!("'{}',", body_name.replace('\'', "''"));
-                                format!("{head}{}", solid.replacen(&old, &new, 1))
+                                relabel(&sidecar.text, &sidecar.pieces, &pieces)
+                                    .ok_or("sidecar missing certified solid")?
                             };
                             self.sidecars.push(Sidecar {
                                 path: path.clone(),
                                 text,
                                 body_name,
+                                pieces,
                             });
                             for (source, command) in source_commands.iter().zip(commands.iter_mut())
                             {
@@ -2038,8 +2775,27 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                                 }
                             }
                         }
+                        // A sketch belongs to the component, which its copies share, so
+                        // one command hides it in every placement. A part that shows in no
+                        // placement shows none of its sketches either.
+                        let sketches: Vec<String> = if self.placed_in_view.contains(key) {
+                            emitted.hidden_sketches.iter().map(qualified).collect()
+                        } else {
+                            source_commands
+                                .iter()
+                                .filter(|command| command["command"] == "sketch.create")
+                                .filter_map(|command| command["params"]["name"].as_str())
+                                .map(|name| qualified(&name.to_owned()))
+                                .collect()
+                        };
+                        if !sketches.is_empty() {
+                            self.sketch_hides.push(cmd(
+                                "browser.visibility",
+                                json!({"items": sketches, "visible": false}),
+                            ));
+                        }
                         for command in &commands {
-                            // Hiding is written per placement below.
+                            // Hiding bodies is written per placement below.
                             if command["command"] == "browser.visibility" {
                                 continue;
                             }
@@ -2058,9 +2814,14 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             }
                             self.commands.push(command.clone());
                         }
-                        self.definitions.insert(doc.into(), component.clone());
+                        if mirrored {
+                            self.infos.push(format!(
+                                "{name}: mirrored placement; placed as the mirrored part {component}"
+                            ));
+                        }
+                        self.definitions.insert(key.into(), component.clone());
                         self.parts.insert(
-                            doc.into(),
+                            key.into(),
                             PartBodies {
                                 named: emitted.named_bodies.iter().map(qualified).collect(),
                                 hidden: emitted.hidden_bodies.iter().map(qualified).collect(),
@@ -2100,23 +2861,37 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                             self.documents.get(doc).is_some_and(all_hidden)
                                 && self
                                     .parts
-                                    .get(doc)
+                                    .get(key.as_deref().unwrap_or(doc))
                                     .is_some_and(|part| !part.all_named && part.features.is_empty())
                         });
+                // The placement command returns the actual occurrence id.
+                let placement = self.commands.iter().rposition(|command| {
+                    command["command"] == "component.create"
+                        || command["command"] == "occurrence.copy"
+                });
                 if !visible || hidden_stored_part {
-                    // The placement command returns the actual occurrence id.
-                    if let Some(index) = self.commands.iter().rposition(|command| {
-                        command["command"] == "component.create"
-                            || command["command"] == "occurrence.copy"
-                    }) {
-                        self.hidden_placements.push(index);
-                    }
+                    self.hidden_placements.extend(placement);
                 }
-                if let Some(doc) = item["document"].as_str() {
+                if let (Some(doc), Some(key)) = (item["document"].as_str(), key.as_deref()) {
                     let start = self.hides.len();
-                    self.hide(name, doc, &occurrence, visible);
-                    if visible {
-                        self.body_hides.extend_from_slice(&self.hides[start..]);
+                    self.hide(key, doc, &occurrence, visible);
+                    if visible && self.hides.len() > start {
+                        let part = &self.parts[key];
+                        let bodies = if self.documents.get(doc).is_some_and(all_hidden) {
+                            &part.named
+                        } else {
+                            &part.hidden
+                        };
+                        let mut hide = cmd(
+                            "browser.visibility",
+                            json!({"items": bodies, "visible": false}),
+                        );
+                        if known {
+                            // Which name a copy's body has is known once every part is.
+                            hide["placement"] = json!(placement);
+                            hide["occurrence"] = json!(occurrence);
+                        }
+                        self.body_hides.push(hide);
                     }
                 }
             }
@@ -2150,6 +2925,13 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     }
     let mut builder = Builder {
         documents: &assembly["documents"],
+        forced,
+        stored: Vec::new(),
+        upright: leaves
+            .iter()
+            .filter(|leaf| leaf["mirrored"] != true)
+            .filter_map(|leaf| leaf["document"].as_str().map(str::to_string))
+            .collect(),
         definitions: HashMap::new(),
         parts: HashMap::new(),
         parameters: HashMap::new(),
@@ -2164,8 +2946,14 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         infos: Vec::new(),
         next: 0,
         shown: shown_documents(&leaves, &assembly["documents"]),
+        placed_in_view: leaves
+            .iter()
+            .filter(|leaf| leaf["visible"].as_bool() != Some(false))
+            .filter_map(part_key)
+            .collect(),
         hidden_parts: BTreeSet::new(),
         hides: Vec::new(),
+        sketch_hides: Vec::new(),
         hidden_placements: Vec::new(),
         body_hides: Vec::new(),
         used: HashSet::new(),
@@ -2174,25 +2962,38 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
     builder.warnings.extend(placement_warnings);
     builder.infos.extend(rename_notes);
     for leaf in &leaves {
+        // The commands and the stored files only grow. Copying all of them for every placement
+        // took most of the time of a large assembly, so they are cut back instead.
+        let commands = std::mem::take(&mut builder.commands);
+        let sidecars = std::mem::take(&mut builder.sidecars);
+        let (command_count, sidecar_count) = (commands.len(), sidecars.len());
         let checkpoint = builder.clone();
+        builder.commands = commands;
+        builder.sidecars = sidecars;
         if let Err(reason) = builder.walk(std::slice::from_ref(leaf), "root", 0) {
+            let mut commands = std::mem::take(&mut builder.commands);
+            let mut sidecars = std::mem::take(&mut builder.sidecars);
+            commands.truncate(command_count);
+            sidecars.truncate(sidecar_count);
             builder = checkpoint;
+            builder.commands = commands;
+            builder.sidecars = sidecars;
             builder
                 .warnings
                 .push(format!("{}: {reason}; skipped", leaf["name"]));
         }
     }
+    builder.commands.append(&mut builder.sketch_hides);
     let fallback_start = builder.commands.len();
     builder.commands.append(&mut builder.hides);
-    for doc in &builder.hidden_parts {
-        if let Some(part) = builder.parts.get(doc) {
+    for key in &builder.hidden_parts {
+        if let Some(part) = builder.parts.get(key) {
             let hide = cmd(
                 "browser.visibility",
                 json!({"features": part.features, "visible": false}),
             );
             if leaves.iter().any(|leaf| {
-                leaf["document"].as_str() == Some(doc.as_str())
-                    && leaf["visible"].as_bool() == Some(true)
+                part_key(leaf).as_ref() == Some(key) && leaf["visible"].as_bool() == Some(true)
             }) {
                 builder.body_hides.push(hide.clone());
             }
@@ -2325,8 +3126,39 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
                 .push(format!("Info: joint {}: {reason}; skipped", joint["name"]));
         }
     }
+    // SolidCraft names a copy's body after the body and the placement. When a part's name holds a
+    // slash, or another body has that name, it uses the placement's id, which the copy returns.
+    let bodies: HashSet<&String> = builder
+        .parts
+        .values()
+        .flat_map(|part| &part.named)
+        .collect();
+    let marked = |name: &str| name.contains("@occ[");
+    let by_id = builder
+        .definitions
+        .values()
+        .any(|part| part.contains('/') || marked(part.as_str()))
+        || bodies.iter().any(|body| marked(body.as_str()));
+    for hide in &mut builder.body_hides {
+        let Some(fields) = hide.as_object_mut() else {
+            continue;
+        };
+        let Some(occurrence) = fields.remove("occurrence") else {
+            continue;
+        };
+        let names: Vec<String> = arr_of(&fields["params"], "items")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|body| format!("{body} ({})", occurrence.as_str().unwrap_or("")))
+            .collect();
+        if !by_id && !names.iter().any(|name| bodies.contains(name)) {
+            fields["params"]["items"] = json!(names);
+            fields.remove("placement");
+        }
+    }
     let mut script = json!({"commands":builder.commands});
-    if !builder.hidden_placements.is_empty() {
+    let copied = |hide: &Value| hide.get("placement").is_some();
+    if !builder.hidden_placements.is_empty() || builder.body_hides.iter().any(copied) {
         script["occurrence_visibility"] = json!({
             "placements": builder.hidden_placements,
             "body_hides": builder.body_hides,
@@ -2341,6 +3173,14 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         .map(|(_, component)| component.clone())
         .collect();
     single_body_parts.sort();
+    let part_of_component = builder
+        .definitions
+        .iter()
+        .map(|(key, component)| {
+            let part = key.split_once('\0').map_or(key.as_str(), |(part, _)| part);
+            (component.clone(), part.to_string())
+        })
+        .collect();
     Ok(Emitted {
         script,
         warnings: builder.warnings,
@@ -2348,52 +3188,62 @@ fn emit_assembly(assembly: &Value) -> Result<Emitted, String> {
         sidecars: builder.sidecars,
         named_bodies: Vec::new(),
         hidden_bodies: Vec::new(),
+        hidden_sketches: Vec::new(),
         all_bodies_named: false,
+        stored: builder.stored,
         single_body_parts,
+        part_of_component,
     })
 }
 
 /// Timeline items with a sketch whose name is already taken, with a free one in its place. That
 /// includes the sketches inside a stored wire. SolidCraft refuses the whole script at a second
-/// feature of the same name, and features address a sketch by its id.
-fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
-    fn sketch_names(item: &mut Value) -> Vec<&mut Value> {
+/// feature of the same name, and features address a sketch by its id. Only the items that change
+/// are copied: the others can hold hundreds of megabytes of stored geometry.
+/// A hidden sketch also gives up the name of a body: SolidCraft takes that name for the body.
+fn renamed_sketches(timeline: &[Value], bodies: &[Value]) -> HashMap<usize, Value> {
+    /// The sketch names in an item, each with its JSON pointer.
+    fn sketch_names(item: &Value) -> Vec<(String, &str)> {
         match str_of(item, "kind") {
-            Some("sketch") => item.get_mut("name").into_iter().collect(),
-            Some("base_wire") => item
-                .get_mut("sketches")
-                .and_then(Value::as_array_mut)
+            Some("sketch") => str_of(item, "name")
+                .map(|name| ("/name".to_owned(), name))
                 .into_iter()
-                .flatten()
-                .filter_map(|sketch| sketch.get_mut("name"))
+                .collect(),
+            Some("base_wire") => arr_of(item, "sketches")
+                .iter()
+                .enumerate()
+                .filter_map(|(at, sketch)| {
+                    Some((format!("/sketches/{at}/name"), str_of(sketch, "name")?))
+                })
                 .collect(),
             _ => Vec::new(),
         }
     }
-    let mut items = timeline.to_vec();
     // Names given so far. The other features keep theirs, so those come first.
-    let mut given: HashSet<String> = items
+    let mut given: HashSet<&str> = timeline
         .iter()
         .filter(|item| !matches!(str_of(item, "kind"), Some("sketch" | "base_wire")))
-        .filter_map(|item| str_of(item, "name").map(str::to_owned))
+        .filter_map(|item| str_of(item, "name"))
         .collect();
     // A new name must not be one that a later sketch has of its own either.
-    let mut reserved = given.clone();
-    for item in &mut items {
+    let mut reserved: HashSet<String> = given.iter().map(|&name| name.to_owned()).collect();
+    for item in timeline {
         reserved.extend(
             sketch_names(item)
-                .iter()
-                .filter_map(|name| name.as_str().map(str::to_owned)),
+                .into_iter()
+                .map(|(_, name)| name.to_owned()),
         );
     }
-    let mut renamed = HashMap::new();
-    for (index, mut item) in items.into_iter().enumerate() {
-        let mut changed = false;
-        for slot in sketch_names(&mut item) {
-            let Some(base) = slot.as_str().map(str::to_owned) else {
-                continue;
-            };
-            if given.insert(base.clone()) {
+    let bodies: HashSet<&str> = bodies
+        .iter()
+        .filter_map(|body| str_of(body, "name"))
+        .collect();
+    reserved.extend(bodies.iter().map(|&name| name.to_owned()));
+    let mut renamed: HashMap<usize, Value> = HashMap::new();
+    for (index, item) in timeline.iter().enumerate() {
+        let hidden = item["visible"].as_bool() == Some(false);
+        for (pointer, base) in sketch_names(item) {
+            if given.insert(base) && !(hidden && bodies.contains(base)) {
                 continue;
             }
             let mut number = 2;
@@ -2402,17 +3252,181 @@ fn renamed_sketches(timeline: &[Value]) -> HashMap<usize, Value> {
                 number += 1;
                 name = format!("{base} {number}");
             }
-            *slot = json!(name);
-            changed = true;
-        }
-        if changed {
-            renamed.insert(index, item);
+            let copy = renamed.entry(index).or_insert_with(|| item.clone());
+            if let Some(slot) = copy.pointer_mut(&pointer) {
+                *slot = json!(name);
+            }
         }
     }
     renamed
 }
 
-pub fn emit(model: &Value) -> Result<Emitted, String> {
+/// The names of the sketches that the design hides, of those that `commands` create. A step
+/// that was left out took its sketch with it.
+fn hidden_sketches(
+    timeline: &[Value],
+    renamed: &HashMap<usize, Value>,
+    commands: &[Value],
+) -> Vec<String> {
+    let created: HashSet<&str> = commands
+        .iter()
+        .filter(|command| command["command"] == "sketch.create")
+        .filter_map(|command| command["params"]["name"].as_str())
+        .collect();
+    timeline
+        .iter()
+        .enumerate()
+        .map(|(index, item)| renamed.get(&index).unwrap_or(item))
+        .filter(|item| str_of(item, "kind") == Some("sketch"))
+        .filter(|item| item["visible"].as_bool() == Some(false))
+        .filter_map(|item| str_of(item, "name"))
+        .filter(|name| created.contains(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The parts of a model with their documents: every placed document of an assembly by its
+/// key, else the model itself as [`SINGLE_PART`].
+pub fn parts(model: &Value) -> Vec<(&str, &Value)> {
+    fn placed<'a>(items: &'a [Value], depth: usize, keys: &mut BTreeSet<&'a str>) {
+        if depth > 60 {
+            return;
+        }
+        for item in items {
+            if item["suppressed"].as_bool() == Some(true) {
+                continue;
+            }
+            if let Some(key) = item["document"].as_str() {
+                keys.insert(key);
+            }
+            placed(arr_of(item, "children"), depth + 1, keys);
+        }
+    }
+    let Some(assembly) = model.get("assembly") else {
+        return vec![(SINGLE_PART, model)];
+    };
+    let mut keys = BTreeSet::new();
+    placed(arr_of(assembly, "occurrences"), 0, &mut keys);
+    keys.into_iter()
+        .filter_map(|key| {
+            assembly["documents"]
+                .get(key)
+                .map(|document| (key, document))
+        })
+        .collect()
+}
+
+/// The name of a part, as its document states it.
+pub fn part_name(document: &Value) -> &str {
+    document["source"]["document"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(SINGLE_PART)
+}
+
+/// The key of the part `selector` names: a document key, or a part name that only one
+/// part has.
+pub fn resolve_part(model: &Value, selector: &str) -> Result<String, String> {
+    let parts = parts(model);
+    if parts.iter().any(|(key, _)| *key == selector) {
+        return Ok(selector.to_string());
+    }
+    let named: Vec<&str> = parts
+        .iter()
+        .filter(|(_, document)| part_name(document) == selector)
+        .map(|(key, _)| *key)
+        .collect();
+    match named.as_slice() {
+        [key] => Ok((*key).to_string()),
+        [] => Err(format!("no part has the key or name {selector:?}")),
+        keys => Err(format!(
+            "several parts are named {selector:?}; give one of their keys: {}",
+            keys.join(", ")
+        )),
+    }
+}
+
+/// Why a part was written as its stored shape, and the warning that says so.
+struct Kept {
+    reason: String,
+    note: String,
+}
+
+/// A part's `stored` shape in place of its steps. Meshes are not in it, so they stay.
+fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
+    let mut item = model.get("stored").ok_or("no stored shape")?.clone();
+    if str_of(&item, "kind") != Some("base_step") {
+        return Err("the stored shape is not a base_step item".into());
+    }
+    let shapes: Vec<Value> = arr_of(&item, "step_bodies")
+        .iter()
+        .filter(|body| {
+            str_of(body, "step_text").map_or(true, |text| !shape_labels(text).is_empty())
+        })
+        .cloned()
+        .collect();
+    item["step_bodies"] = Value::Array(shapes);
+    let mut timeline = vec![item];
+    timeline.extend(
+        arr_of(model, "timeline")
+            .iter()
+            .filter(|step| str_of(step, "kind") == Some("base_mesh"))
+            .cloned(),
+    );
+    let mut part = model.clone();
+    part["timeline"] = Value::Array(timeline);
+    let (mut emitted, loss) = emit_steps(&part)?;
+    if let Some(loss) = loss {
+        return Err(loss);
+    }
+    let note = format!("{}: kept as stored shape: {reason}", part_name(model));
+    emitted.warnings.push(note.clone());
+    Ok((
+        emitted,
+        Kept {
+            reason: reason.to_string(),
+            note,
+        },
+    ))
+}
+
+/// One part: its steps, or its stored shape when that is asked for (`forced`, the reason) or
+/// when the steps are refused or leave a body missing or incomplete.
+fn emit_part(model: &Value, forced: Option<&str>) -> Result<(Emitted, Option<Kept>), String> {
+    check_record(model)?;
+    let mut unusable = None;
+    if let Some(reason) = forced {
+        match stored_part(model, reason) {
+            Ok((emitted, kept)) => return Ok((emitted, Some(kept))),
+            Err(why) => unusable = Some(why),
+        }
+    }
+    match emit_steps(model) {
+        Ok((mut emitted, loss)) => {
+            let untried = unusable.is_none() && model.get("stored").is_some();
+            if let (Some(reason), true) = (&loss, untried) {
+                match stored_part(model, reason) {
+                    Ok((emitted, kept)) => return Ok((emitted, Some(kept))),
+                    Err(why) => unusable = Some(why),
+                }
+            }
+            if let Some(why) = unusable {
+                emitted.warnings.push(format!(
+                    "{}: its stored shape can't be used, so its steps are kept: {why}",
+                    part_name(model)
+                ));
+            }
+            Ok((emitted, None))
+        }
+        Err(reason) => match stored_part(model, &reason) {
+            Ok((emitted, kept)) => Ok((emitted, Some(kept))),
+            Err(_) => Err(reason),
+        },
+    }
+}
+
+/// Refuse an error record and a model of another schema.
+fn check_record(model: &Value) -> Result<(), String> {
     if let Some(error) = str_of(model, "error") {
         return Err(error.to_string());
     }
@@ -2422,6 +3436,17 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             "unsupported model schema {schema:?}; expected {MODEL_SCHEMA:?}"
         ));
     }
+    Ok(())
+}
+
+/// The script for a model.
+pub fn emit(model: &Value) -> Result<Emitted, String> {
+    emit_with(model, &BTreeMap::new())
+}
+
+/// [`emit`], writing the parts in `forced` (key to reason) as their stored shape.
+pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
+    check_record(model)?;
     if let Some(assembly) = model.get("assembly") {
         let metadata_result = (|| -> Result<(), String> {
             // Older synthetic models have no assembly mass record.
@@ -2481,7 +3506,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             }
             Ok(())
         })();
-        let mut emitted = emit_assembly(assembly)?;
+        let mut emitted = emit_assembly(assembly, forced)?;
         if let Err(reason) = metadata_result {
             emitted
                 .warnings
@@ -2495,6 +3520,21 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         );
         return Ok(emitted);
     }
+    let (mut emitted, kept) = emit_part(model, forced.get(SINGLE_PART).map(String::as_str))?;
+    if let Some(kept) = kept {
+        emitted.stored.push(StoredPart {
+            key: SINGLE_PART.into(),
+            reason: kept.reason,
+        });
+    }
+    Ok(emitted)
+}
+
+/// The script for one part's steps, and the first reason when a body is missing or incomplete
+/// because a step was left out.
+fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
+    let mut first_skip: Option<String> = None;
+    let mut body_lost = false;
     let mut commands: Vec<Value> = Vec::new();
     // Extractor diagnostics describe losses not necessarily encoded in timeline items.
     // Preserve them in the CLI report instead of reporting a silent conversion.
@@ -2511,8 +3551,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
 
     let mut sidecars = Vec::new();
+    let mut stored_files = Vec::new();
+    let see_through: HashSet<&str> = arr_of(model, "bodies")
+        .iter()
+        .filter(|body| opacity_of(body).is_some())
+        .filter_map(|body| str_of(body, "name"))
+        .collect();
     let timeline = arr_of(model, "timeline");
-    let renamed = renamed_sketches(timeline);
+    let renamed = renamed_sketches(timeline, arr_of(model, "bodies"));
     for (index, item) in timeline.iter().enumerate() {
         let item = renamed.get(&index).unwrap_or(item);
         let kind = str_of(item, "kind").unwrap_or("");
@@ -2695,9 +3741,14 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     {
                         return Err("offset_faces: explicit numeric face points required".into());
                     }
-                    commands.push(cmd("solid.offset_face", json!({"name": name,
-                        "faces": faces, "distance": need_num(item, "distance_mm", "offset_faces")?})));
+                    let mut params = json!({"name": name,
+                        "faces": faces, "distance": need_num(item, "distance_mm", "offset_faces")?});
+                    if let Some(body) = item.get("body").and_then(Value::as_str) {
+                        params["body"] = body.into();
+                    }
+                    commands.push(cmd("solid.offset_face", params));
                 }
+                "move_face" => commands.push(cmd("solid.transform_face", move_face(item, name)?)),
                 "chamfer" => emit_chamfer(item, &mut commands)?,
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
                 "rectangular_pattern" | "circular_pattern" => {
@@ -2734,7 +3785,16 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         }
                         params.insert("combine".into(), combine.clone());
                     }
+                    if let Some(names) = item.get("body_names") {
+                        params.insert("body_names".into(), names.clone());
+                    }
                     commands.push(cmd("solid.mirror", Value::Object(params)));
+                }
+                "split" if item.get("cylinder").is_some() => {
+                    emit_cylinder_split(item, index, &sketches, &mut named_bodies, &mut commands)?;
+                }
+                "split" if item.get("keep_name_at").is_some() => {
+                    emit_named_split(item, &mut named_bodies, &mut commands)?;
                 }
                 "split" => {
                     let body = need_str(item, "body", "split")?;
@@ -2843,6 +3903,65 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                     }
                     commands.push(cmd("solid.split_face", Value::Object(params)));
                 }
+                "scale" => {
+                    let p = need_val(item, "parameters", "scale")?;
+                    let bodies = arr_of(p, "bodies");
+                    if bodies.is_empty()
+                        || bodies
+                            .iter()
+                            .any(|b| b.as_str().map_or(true, |n| !named_bodies.contains(n)))
+                    {
+                        return Err(format!(
+                            "{name}: every scaled body needs the name an exported step gave it"
+                        ));
+                    }
+                    need_val(p, "origin", "scale")?;
+                    if p.get("factor").is_none() && p.get("factors").is_none() {
+                        return Err(format!("{name}: missing factor"));
+                    }
+                    commands.push(cmd("solid.scale", p.clone()));
+                }
+                "boundary_fill" => {
+                    let p = need_val(item, "parameters", "boundary_fill")?;
+                    let tools = arr_of(p, "tools");
+                    if tools.is_empty()
+                        || tools
+                            .iter()
+                            .any(|t| t.as_str().map_or(true, |n| !named_bodies.contains(n)))
+                    {
+                        return Err(format!(
+                            "{name}: every tool body needs the name an exported step gave it"
+                        ));
+                    }
+                    let mut planes = Vec::new();
+                    for (number, plane) in arr_of(p, "planes").iter().enumerate() {
+                        let base = need_str(plane, "base", "boundary_fill plane")?;
+                        let offset = need_num(plane, "offset_mm", "boundary_fill plane")?;
+                        if offset == 0.0 {
+                            planes.push(base.to_string());
+                            continue;
+                        }
+                        let made = format!("{name} plane {}", number + 1);
+                        commands.push(cmd(
+                            "construct.plane.offset",
+                            json!({"base": base, "offset": offset, "name": made}),
+                        ));
+                        planes.push(made);
+                    }
+                    let mut params = json!({"name": name, "tools": tools, "planes": planes,
+                        "cells": need_val(p, "cells", "boundary_fill")?, "operation": "new",
+                        "remove_tools": p.get("remove_tools").and_then(Value::as_bool).unwrap_or(false)});
+                    if let Some(body) = str_of(item, "body_name") {
+                        params["body_name"] = json!(body);
+                    }
+                    commands.push(cmd("solid.boundary_fill", params));
+                }
+                "surface_extrude" | "surface_revolve" => {
+                    emit_surface_sweep(item, &sketches, &mut commands)?
+                }
+                "surface_patch" | "surface_stitch" | "surface_trim" | "surface_extend" => {
+                    emit_surface_step(item, &sketches, &mut named_bodies, &mut commands)?
+                }
                 "revolve" => emit_revolve(item, &sketches, &mut commands)?,
                 "coil" => emit_coil(item, &sketches, &mut commands)?,
                 "coil_native" | "thread" | "emboss" | "draft" => {
@@ -2879,6 +3998,16 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                             .get(id)
                             .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
                         p.insert("sketch".into(), json!(sketch));
+                        // Loop picks, as a sketch text has, are written as an extrude writes them.
+                        let view = Value::Object(p.clone());
+                        let profiles = arr_of(&view, "profiles");
+                        let has = |key: &str| profiles.iter().any(|p| p.get(key).is_some());
+                        if has("pick_point") || (has("loops") && !uses_points(&view)) {
+                            validate_region_selection(&view)?;
+                            if let Some(profiles) = profiles_param(&view) {
+                                p.insert("profiles".into(), profiles);
+                            }
+                        }
                     }
                     let command = if kind == "coil_native" { "coil" } else { kind };
                     commands.push(cmd(&format!("solid.{command}"), Value::Object(p)));
@@ -2887,7 +4016,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                 "loft" | "rib" | "web" => emit_loft_wall(item, &sketches, &mut commands)?,
                 "sweep" => emit_sweep(item, &sketches, &mut commands)?,
                 "fillet" => emit_fillet(item, &mut commands)?,
-                "hole" => emit_hole(item, &mut commands)?,
+                "hole" => emit_hole(item, &mut commands, &mut warnings)?,
                 // Sketches carry evaluated frames; no standalone plane command is needed.
                 "construction_plane" => {
                     need_val(item, "plane", "construction plane")?;
@@ -2930,6 +4059,19 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         Value::Object(params),
                     ));
                 }
+                // A body that the design renamed when it moved it to another component.
+                "rename_body" => {
+                    let body = need_str(item, "body", name)?;
+                    let made = need_str(item, "body_name", name)?;
+                    if !named_bodies.contains(body) || named_bodies.contains(made) {
+                        return Err(format!(
+                            "{name}: body {body:?} can't be renamed to {made:?}"
+                        ));
+                    }
+                    named_bodies.remove(body);
+                    named_bodies.insert(made.to_string());
+                    commands.push(cmd("body.rename", json!({"body": body, "name": made})));
+                }
                 "base_wire" => {
                     for sketch in arr_of(item, "sketches") {
                         emit_sketch(sketch, &mut commands)?;
@@ -2964,16 +4106,19 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
                         path,
                         text: format!("o {body}\n{geometry}"),
                         body_name: body.into(),
+                        pieces: vec![body.into()],
                     });
                     named_bodies.insert(body.into());
                 }
                 "base_step" => {
                     let (steps, files) = base_steps(item, index)?;
                     for file in &files {
-                        named_bodies.insert(file.body_name.clone());
+                        named_bodies.extend(file.pieces.iter().cloned());
                     }
                     commands.extend(steps);
+                    let start = sidecars.len();
                     sidecars.extend(files);
+                    stored_files.push(start..sidecars.len());
                 }
                 "empty_base" => {}
                 "unsupported" => {
@@ -2996,11 +4141,26 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
         if let Err(reason) = result {
             commands.truncate(checkpoint);
             named_bodies = body_checkpoint;
-            warnings.push(format!("{kind} {name}: {reason}; skipped"));
+            let skip = format!("{kind} {name}: {reason}");
+            warnings.push(format!("{skip}; skipped"));
+            // These make no solid; a feature that needed one of them is refused itself.
+            body_lost |= !matches!(
+                kind,
+                "sketch" | "construction_plane" | "base_wire" | "base_mesh"
+            );
+            first_skip.get_or_insert(skip);
         } else {
             for c in &commands[checkpoint..] {
-                if let Some(body) = c.get("params").and_then(|p| str_of(p, "body_name")) {
+                let Some(params) = c.get("params") else {
+                    continue;
+                };
+                if let Some(body) = str_of(params, "body_name") {
                     named_bodies.insert(body.to_string());
+                }
+                for body in arr_of(params, "body_names") {
+                    if let Some(body) = body.as_str() {
+                        named_bodies.insert(body.to_string());
+                    }
                 }
             }
         }
@@ -3051,18 +4211,511 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
             json!({"items": hidden_bodies, "visible": false}),
         ));
     }
+    let hidden_sketches = hidden_sketches(timeline, &renamed, &commands);
+    if !hidden_sketches.is_empty() {
+        commands.push(cmd(
+            "browser.visibility",
+            json!({"items": hidden_sketches, "visible": false}),
+        ));
+    }
     let all_bodies_named = named.len() == solids.len();
+    paint_bodies(model, &mut sidecars, &named_bodies, &mut commands);
+    paint_faces(model, &sidecars, &named_bodies, &mut commands, &mut infos);
+    share_files(&mut commands, &mut sidecars, &stored_files, &see_through);
 
-    Ok(Emitted {
+    let emitted = Emitted {
         script: json!({ "commands": commands }),
         warnings,
         infos,
         sidecars,
         named_bodies: named,
         hidden_bodies,
+        hidden_sketches,
         all_bodies_named,
+        stored: Vec::new(),
         single_body_parts: Vec::new(),
-    })
+        part_of_component: BTreeMap::new(),
+    };
+    Ok((emitted, first_skip.filter(|_| body_lost)))
+}
+
+/// The color of a body without any that has to be see-through.
+const PLAIN_COLOR: [u8; 3] = [160, 160, 160];
+
+/// How see-through a body is: `None` for a solid look.
+fn opacity_of(body: &Value) -> Option<f64> {
+    body["opacity"]
+        .as_f64()
+        .filter(|opacity| (0.0..1.0).contains(opacity))
+}
+
+/// Color and see-through bodies. The design states the color it shows each body with, which
+/// can differ from the one in a stored shape's STEP text: that is the material's, also where an
+/// appearance on a component or an occurrence covers it. The STEP text brings no transparency,
+/// and a body rebuilt from steps brings neither, so it takes the color of its stored shape when
+/// the design states none. An assigned body appearance replaces the colors of single faces in
+/// an imported shape, so where there are some, the color and the transparency go into the STEP
+/// text instead.
+fn paint_bodies(
+    model: &Value,
+    sidecars: &mut [Sidecar],
+    named_bodies: &HashSet<String>,
+    commands: &mut Vec<Value>,
+) {
+    let stored = arr_of(&model["stored"], "step_bodies");
+    // A part can be left without body rows, as a linked one with a step that can't be read.
+    // Its stored shape then says itself how it looks. A body's own row wins.
+    let shapes = arr_of(model, "timeline")
+        .iter()
+        .filter(|item| str_of(item, "kind") == Some("base_step"))
+        .flat_map(|item| arr_of(item, "step_bodies"))
+        .filter(|shape| shape.get("color").is_some() || shape.get("opacity").is_some());
+    let mut painted = HashSet::new();
+    for body in arr_of(model, "bodies").iter().chain(shapes) {
+        let Some(name) = str_of(body, "name") else {
+            continue;
+        };
+        if str_of(body, "kind") == Some("mesh") || !painted.insert(name) {
+            continue;
+        }
+        let opacity = opacity_of(body);
+        let shown = shown_color(body);
+        let imported = sidecars
+            .iter_mut()
+            .find(|sidecar| sidecar.body_name == name);
+        let (bodies, color) = if let Some(sidecar) = imported {
+            let stated = step_color(&sidecar.text);
+            let color = match opacity {
+                None => {
+                    let Some(color) = shown.filter(|color| Some(*color) != stated) else {
+                        continue;
+                    };
+                    color
+                }
+                Some(_) => shown.or(stated).unwrap_or(PLAIN_COLOR),
+            };
+            if let Some(text) = recolor_solids(&sidecar.text, color, opacity) {
+                sidecar.text = text;
+                continue;
+            }
+            (sidecar.pieces.clone(), shown.or(stated))
+        } else if named_bodies.contains(name) {
+            let color = shown.or_else(|| {
+                stored
+                    .iter()
+                    .find(|shape| str_of(shape, "name") == Some(name))
+                    .and_then(|shape| str_of(shape, "step_text"))
+                    .and_then(step_color)
+            });
+            if color.is_none() && opacity.is_none() {
+                continue;
+            }
+            (vec![name.to_string()], color)
+        } else {
+            continue;
+        };
+        let mut params = json!({"bodies": bodies, "color": color.unwrap_or(PLAIN_COLOR)});
+        if let Some(opacity) = opacity {
+            params["opacity"] = json!(opacity);
+        }
+        commands.push(cmd("appearance.assign", params));
+    }
+}
+
+/// Color the faces that look other than their body, each picked by a point on it. A face's
+/// appearance wins over its body's, in an imported shape too, so this follows the body's color.
+fn paint_faces(
+    model: &Value,
+    sidecars: &[Sidecar],
+    named_bodies: &HashSet<String>,
+    commands: &mut Vec<Value>,
+    infos: &mut Vec<String>,
+) {
+    for body in arr_of(model, "bodies") {
+        let entries = arr_of(body, "face_colors");
+        let Some(name) = str_of(body, "name") else {
+            continue;
+        };
+        if entries.is_empty() || str_of(body, "kind") == Some("mesh") {
+            continue;
+        }
+        let target = match sidecars.iter().find(|sidecar| sidecar.body_name == name) {
+            Some(sidecar) => match sidecar.pieces.as_slice() {
+                [piece] => Ok(piece.as_str()),
+                _ => Err("it comes over as several bodies"),
+            },
+            None if named_bodies.contains(name) => Ok(name),
+            None => Err("the script has no name for it"),
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(why) => {
+                infos.push(format!(
+                    "{name}: the colors of single faces are not exported: {why}"
+                ));
+                continue;
+            }
+        };
+        for entry in entries {
+            let points: Vec<&Value> = arr_of(entry, "points_mm")
+                .iter()
+                .filter(|point| is_triple(point))
+                .collect();
+            let Some(color) = shown_color(entry).filter(|_| !points.is_empty()) else {
+                infos.push(format!(
+                    "{name}: a color of single faces has no usable color or point and is not exported"
+                ));
+                continue;
+            };
+            let mut params = json!({"body": target, "faces": points, "color": color});
+            if let Some(opacity) = entry["opacity"]
+                .as_f64()
+                .filter(|opacity| (0.0..1.0).contains(opacity))
+            {
+                params["opacity"] = json!(opacity);
+            }
+            commands.push(cmd("appearance.assign", params));
+        }
+    }
+}
+
+/// Take the face colors of `bodies` out of `commands`, with their points mirrored as
+/// [`mirror_commands`] mirrors the bodies. They belong after it: before it the points don't lie
+/// on the faces.
+fn mirrored_face_colors(commands: &mut Vec<Value>, bodies: &[String]) -> Vec<Value> {
+    let (mut moved, kept): (Vec<Value>, Vec<Value>) =
+        std::mem::take(commands).into_iter().partition(|command| {
+            command["command"] == "appearance.assign"
+                && command["params"]["faces"].is_array()
+                && bodies
+                    .iter()
+                    .any(|body| command["params"]["body"].as_str() == Some(body.as_str()))
+        });
+    *commands = kept;
+    for command in &mut moved {
+        let points = command
+            .pointer_mut("/params/faces")
+            .and_then(Value::as_array_mut);
+        for x in points
+            .into_iter()
+            .flatten()
+            .filter_map(|point| point.get_mut(0))
+        {
+            if let Some(value) = x.as_f64() {
+                *x = json!(-value);
+            }
+        }
+    }
+    moved
+}
+
+/// The color that the design shows a body with, when it states one.
+fn shown_color(body: &Value) -> Option<[u8; 3]> {
+    let channels: Vec<u8> = arr_of(body, "color")
+        .iter()
+        .filter_map(Value::as_f64)
+        .filter(|value| (0.0..=255.0).contains(value) && value.fract() == 0.0)
+        .map(|value| value as u8)
+        .collect();
+    <[u8; 3]>::try_from(channels).ok()
+}
+
+/// One record of a STEP file.
+struct StepRecord {
+    /// Where it stands in the text, from its `#` through its semicolon.
+    at: std::ops::Range<usize>,
+    number: String,
+    /// What follows `=`, without spaces and quoted names.
+    body: String,
+}
+
+/// The numbered records of a STEP file, in the order of the text.
+fn step_records(text: &str) -> Vec<StepRecord> {
+    // Records end at a semicolon outside quotes; quoted names are dropped on the way.
+    let mut records = Vec::new();
+    let mut record = String::new();
+    let mut start = None;
+    let mut quoted = false;
+    for (index, c) in text.char_indices() {
+        if start.is_none() && !c.is_whitespace() {
+            start = Some(index);
+        }
+        match c {
+            '\'' => quoted = !quoted,
+            _ if quoted || c.is_whitespace() => {}
+            ';' => {
+                if let Some((number, body)) = record
+                    .strip_prefix('#')
+                    .and_then(|record| record.split_once('='))
+                {
+                    records.push(StepRecord {
+                        at: start.unwrap_or(index)..index + 1,
+                        number: number.to_string(),
+                        body: body.to_string(),
+                    });
+                }
+                record.clear();
+                start = None;
+            }
+            _ => record.push(c),
+        }
+    }
+    records
+}
+
+/// The numbers of the records that a record refers to, in order.
+fn references(record: &str) -> Vec<String> {
+    record
+        .split('#')
+        .skip(1)
+        .map(|part| part.chars().take_while(char::is_ascii_digit).collect())
+        .collect()
+}
+
+fn is_solid(record: &str) -> bool {
+    record.starts_with("MANIFOLD_SOLID_BREP(") || record.starts_with("BREP_WITH_VOIDS(")
+}
+
+/// The item that a styled item gives its styles to, and how many references follow the styles:
+/// an overriding item names the item it styles before the styled item that it overrides.
+fn styled_target(record: &str) -> Option<(String, usize)> {
+    let after = if record.starts_with("STYLED_ITEM(") {
+        1
+    } else if record.starts_with("OVER_RIDING_STYLED_ITEM(") {
+        2
+    } else {
+        return None;
+    };
+    let mut named = references(record);
+    named.truncate(named.len().checked_sub(after - 1)?);
+    Some((named.pop()?, after))
+}
+
+/// The number of the first color record behind the styles of a styled item.
+fn style_color(records: &HashMap<&str, &str>, record: &str, after: usize) -> Option<String> {
+    let mut queue = references(record);
+    queue.truncate(queue.len().checked_sub(after)?);
+    let mut seen = HashSet::new();
+    while let Some(number) = queue.pop() {
+        let Some(inside) = records.get(number.as_str()) else {
+            continue;
+        };
+        if inside.starts_with("COLOUR_RGB(") {
+            return Some(number);
+        }
+        if seen.insert(number) {
+            queue.extend(references(inside));
+        }
+    }
+    None
+}
+
+/// Add the records of a surface style that has the color of record `rgb`, see-through when an
+/// opacity is given. They are numbered from `next`; the number of the assignment that a styled
+/// item names is returned.
+fn surface_style(added: &mut String, next: &mut u64, rgb: &str, opacity: Option<f64>) -> u64 {
+    let mut number = || {
+        *next += 1;
+        *next - 1
+    };
+    let [fill_color, fill, surface_fill] = [number(), number(), number()];
+    added.push_str(&format!(
+        "#{fill_color}=FILL_AREA_STYLE_COLOUR('',#{rgb});\n\
+         #{fill}=FILL_AREA_STYLE('',(#{fill_color}));\n\
+         #{surface_fill}=SURFACE_STYLE_FILL_AREA(#{fill});\n"
+    ));
+    let mut elements = format!("#{surface_fill}");
+    if let Some(opacity) = opacity {
+        let [transparent, rendering] = [number(), number()];
+        let transparency = format!("{:.15}", 1.0 - opacity);
+        added.push_str(&format!(
+            "#{transparent}=SURFACE_STYLE_TRANSPARENT({transparency});\n\
+             #{rendering}=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#{rgb},(#{transparent}));\n"
+        ));
+        elements.push_str(&format!(",#{rendering}"));
+    }
+    let [side, usage, style] = [number(), number(), number()];
+    added.push_str(&format!(
+        "#{side}=SURFACE_SIDE_STYLE('',({elements}));\n\
+         #{usage}=SURFACE_STYLE_USAGE(.BOTH.,#{side});\n\
+         #{style}=PRESENTATION_STYLE_ASSIGNMENT((#{usage}));\n"
+    ));
+    style
+}
+
+/// The STEP text with `color` on its solids and the colors of single faces left as they are.
+/// With an opacity, the solids and the colored faces get it too. None for a file without
+/// colored faces or without a solid.
+fn recolor_solids(text: &str, color: [u8; 3], opacity: Option<f64>) -> Option<String> {
+    let records = step_records(text);
+    let bodies: HashMap<&str, &str> = records
+        .iter()
+        .map(|record| (record.number.as_str(), record.body.as_str()))
+        .collect();
+    let is_face = |number: &str| {
+        bodies
+            .get(number)
+            .is_some_and(|body| body.starts_with("ADVANCED_FACE("))
+    };
+    let has_colored_faces = records
+        .iter()
+        .filter_map(|record| styled_target(&record.body))
+        .any(|(number, _)| is_face(&number));
+    let mut unstyled: Vec<&str> = records
+        .iter()
+        .filter(|record| is_solid(&record.body))
+        .map(|record| record.number.as_str())
+        .collect();
+    if !has_colored_faces || unstyled.is_empty() {
+        return None;
+    }
+    // Half the range is left free, so numbering the new records can't overflow.
+    let last = records
+        .iter()
+        .filter_map(|record| record.number.parse::<u64>().ok())
+        .max()
+        .filter(|last| *last < u64::MAX / 2)?;
+    let rgb = last + 1;
+    let [r, g, b] = color.map(|channel| format!("{:.15}", f64::from(channel) / 255.0));
+    let mut added = format!("#{rgb}=COLOUR_RGB('',{r},{g},{b});\n");
+    let mut next = rgb + 1;
+    let style = surface_style(&mut added, &mut next, &rgb.to_string(), opacity);
+    let mut edits = Vec::new();
+    // One see-through style for each color of a face, under the face's own color record.
+    let mut face_styles: HashMap<String, u64> = HashMap::new();
+    for record in &records {
+        let Some((target, after)) = styled_target(&record.body) else {
+            continue;
+        };
+        if bodies
+            .get(target.as_str())
+            .is_some_and(|body| is_solid(body))
+        {
+            // An overriding item of a solid keeps its style.
+            if after != 1 {
+                continue;
+            }
+            unstyled.retain(|number| *number != target);
+            edits.push((
+                record.at.clone(),
+                format!("#{}=STYLED_ITEM('',(#{style}),#{target});", record.number),
+            ));
+        } else if opacity.is_some() && is_face(&target) {
+            let Some(own) = style_color(&bodies, &record.body, after) else {
+                continue;
+            };
+            let style = *face_styles
+                .entry(own)
+                .or_insert_with_key(|own| surface_style(&mut added, &mut next, own, opacity));
+            let number = &record.number;
+            let line = match references(&record.body).pop().filter(|_| after == 2) {
+                Some(over) => {
+                    format!("#{number}=OVER_RIDING_STYLED_ITEM('',(#{style}),#{target},#{over});")
+                }
+                None => format!("#{number}=STYLED_ITEM('',(#{style}),#{target});"),
+            };
+            edits.push((record.at.clone(), line));
+        }
+    }
+    let mut new_items = String::new();
+    for solid in &unstyled {
+        let item = next;
+        next += 1;
+        added.push_str(&format!("#{item}=STYLED_ITEM('',(#{style}),#{solid});\n"));
+        new_items.push_str(&format!("#{item},"));
+    }
+    // The file lists its styled items in one presentation record.
+    let list = records.iter().find(|record| {
+        record
+            .body
+            .starts_with("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION(")
+    });
+    if let Some(list) = list.filter(|_| !new_items.is_empty()) {
+        // The list is the first parenthesis that opens on a reference.
+        if let Some(found) = text
+            .get(list.at.clone())
+            .and_then(|record| record.find("(#"))
+        {
+            let first = list.at.start + found + 1;
+            edits.push((first..first, new_items));
+        }
+    }
+    let end = text.rfind("ENDSEC;").unwrap_or(text.len());
+    edits.push((end..end, added));
+    edits.sort_by_key(|(at, _)| at.start);
+    let mut out = String::with_capacity(text.len() + 1024);
+    let mut done = 0;
+    for (at, new) in edits {
+        out.push_str(text.get(done..at.start)?);
+        out.push_str(&new);
+        done = at.end;
+    }
+    out.push_str(text.get(done..)?);
+    Some(out)
+}
+
+/// The one color that a STEP file gives its solids, or none when it states none or several.
+/// A color of some faces only is left out.
+fn step_color(text: &str) -> Option<[u8; 3]> {
+    let records: HashMap<String, String> = step_records(text)
+        .into_iter()
+        .map(|record| (record.number, record.body))
+        .collect();
+    let mut solid_colors = BTreeSet::new();
+    let mut face_colors = BTreeSet::new();
+    let mut styled_faces = HashSet::new();
+    for record in records.values() {
+        if !record.starts_with("STYLED_ITEM(") {
+            continue;
+        }
+        let mut queue = references(record);
+        // The styled shape comes last, after the styles.
+        let Some(number) = queue.pop() else {
+            continue;
+        };
+        let item = records.get(&number).map_or("", String::as_str);
+        let colors = if is_solid(item) {
+            &mut solid_colors
+        } else if item.starts_with("ADVANCED_FACE(") {
+            styled_faces.insert(number);
+            &mut face_colors
+        } else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        while let Some(number) = queue.pop() {
+            let Some(inside) = records.get(&number) else {
+                continue;
+            };
+            if !seen.insert(number) {
+                continue;
+            }
+            if let Some(values) = inside.strip_prefix("COLOUR_RGB(") {
+                let channels: Vec<u8> = values
+                    .trim_end_matches(')')
+                    .split(',')
+                    .skip(1)
+                    .filter_map(|value| value.parse::<f64>().ok())
+                    .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
+                    .collect();
+                if let Ok(color) = <[u8; 3]>::try_from(channels) {
+                    colors.insert(color);
+                }
+            }
+            queue.extend(references(inside));
+        }
+    }
+    // Face by face, the color is the body's only when every face has it.
+    let faces = records
+        .values()
+        .filter(|record| record.starts_with("ADVANCED_FACE("))
+        .count();
+    let mut colors = if solid_colors.is_empty() && styled_faces.len() == faces {
+        face_colors
+    } else {
+        solid_colors
+    };
+    colors.pop_first().filter(|_| colors.is_empty())
 }
 
 /// Turn every number in `v` into a float, so `40` and `40.0` compare equal.
@@ -3109,6 +4762,47 @@ mod refusal_tests {
             .any(|c| c["command"] == "file.insert_mesh"));
     }
 
+    #[test]
+    fn a_split_in_a_component_renames_the_piece_that_solidcraft_made() {
+        let rename =
+            |body: &str, name: &str| cmd("body.rename", json!({"body": body, "name": name}));
+        let split = |body: &str| cmd("solid.split_body", json!({"body": body}));
+        let commands = [
+            cmd(
+                "solid.extrude",
+                json!({"name": "Extrude1", "body_name": "Block"}),
+            ),
+            split("Block"),
+            rename("Block", "__split_1_0"),
+            rename("Block (1)", "__split_1_1"),
+            rename("__split_1_0", "Block"),
+            rename("__split_1_1", "Block (1)"),
+            cmd("solid.remove", json!({"bodies": ["Block (1)"]})),
+        ];
+        let got = qualify_commands(&commands, 2, "Part");
+        assert_eq!(got[1]["params"]["body"], "Block (Part)");
+        // The piece as SolidCraft named it, then the final name, qualified like any other.
+        assert_eq!(got[3]["params"]["body"], "Block (Part) (1)");
+        assert_eq!(got[5]["params"]["name"], "Block (1) (Part)");
+        assert_eq!(got[6]["params"]["bodies"], json!(["Block (1) (Part)"]));
+
+        // Without a rename, a later step still finds the second piece.
+        let kept = [commands[0].clone(), split("Block"), commands[6].clone()];
+        let got = qualify_commands(&kept, 2, "Part");
+        assert_eq!(got[2]["params"]["bodies"], json!(["Block (Part) (1)"]));
+
+        // Once that piece is removed, a later body with its name is that later body.
+        let mut later = kept.to_vec();
+        later.push(cmd(
+            "solid.extrude",
+            json!({"name": "Extrude2", "body_name": "Block (1)"}),
+        ));
+        later.push(commands[6].clone());
+        let got = qualify_commands(&later, 2, "Part");
+        assert_eq!(got[2]["params"]["bodies"], json!(["Block (Part) (1)"]));
+        assert_eq!(got[3]["params"]["body_name"], "Block (1) (Part)");
+        assert_eq!(got[4]["params"]["bodies"], json!(["Block (1) (Part)"]));
+    }
     #[test]
     fn assembly_mesh_label_matches_qualified_visibility() {
         let model = json!({"schema":MODEL_SCHEMA,"assembly":{"documents":{"part":mesh_part()},
@@ -3221,6 +4915,404 @@ mod refusal_tests {
         );
     }
 
+    /// The stored shape of the base STEP model, as the exporter adds it to a part.
+    fn stored_shape() -> Value {
+        let base: Value =
+            serde_json::from_str(include_str!("../../../tests/models/base_step.json")).unwrap();
+        base["timeline"][0].clone()
+    }
+
+    fn refused_part(document: &str, linked: bool) -> Value {
+        json!({"schema": MODEL_SCHEMA, "source":{"document":document,"linked":linked},
+            "stored": stored_shape(), "bodies":[{"name":"Seed"}], "timeline":[
+                {"kind":"unsupported","name":"A","fusion_type":"LoftFeature","reason":"no loft"},
+                {"kind":"unsupported","name":"B","reason":"no other"}]})
+    }
+
+    #[test]
+    fn a_refused_step_gives_the_stored_shape_with_one_warning() {
+        let emitted = emit(&refused_part("Block", false)).unwrap();
+        assert_eq!(emitted.sidecars.len(), 1);
+        assert_eq!(emitted.sidecars[0].body_name, "Seed");
+        assert_eq!(emitted.named_bodies, ["Seed"]);
+        assert_eq!(
+            emitted.warnings,
+            ["Block: kept as stored shape: unsupported A: A: LoftFeature: no loft"]
+        );
+        assert_eq!(emitted.stored.len(), 1);
+        assert_eq!(emitted.stored[0].key, SINGLE_PART);
+        let mut without = refused_part("Block", false);
+        without.as_object_mut().unwrap().remove("stored");
+        let emitted = emit(&without).unwrap();
+        assert!(emitted.sidecars.is_empty() && emitted.stored.is_empty());
+        assert_eq!(emitted.warnings.len(), 2);
+    }
+
+    #[test]
+    fn a_stored_shape_without_body_rows_shows_the_look_it_carries() {
+        let mut part = json!({"schema": MODEL_SCHEMA, "source":{"document":"Block"},
+            "stored": stored_shape(), "bodies":[], "timeline":[]});
+        part["stored"]["step_bodies"][0]["color"] = json!([0, 200, 0]);
+        part["stored"]["step_bodies"][0]["opacity"] = json!(0.3);
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let looks = |part: &Value| {
+            let emitted = emit_with(part, &forced).unwrap();
+            appearances(arr_of(&emitted.script, "commands"))
+        };
+        assert_eq!(
+            looks(&part),
+            [json!({"bodies":["Seed"],"color":[0, 200, 0],"opacity":0.3})]
+        );
+        // The body's own row wins over what the stored shape carries.
+        part["bodies"] = json!([{"name":"Seed","color":[10, 10, 10]}]);
+        assert_eq!(
+            looks(&part),
+            [json!({"bodies":["Seed"],"color":[10, 10, 10]})]
+        );
+    }
+
+    #[test]
+    fn a_stored_shape_waits_until_it_is_needed_or_asked_for() {
+        let part = json!({"schema": MODEL_SCHEMA, "source":{"document":"Block"},
+            "stored": stored_shape(), "bodies":[], "timeline":[]});
+        assert!(emit(&part).unwrap().sidecars.is_empty());
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let emitted = emit_with(&part, &forced).unwrap();
+        assert_eq!(emitted.sidecars.len(), 1);
+        assert_eq!(emitted.warnings, ["Block: kept as stored shape: asked for"]);
+    }
+
+    #[test]
+    fn a_linked_part_in_an_assembly_keeps_its_stored_shape() {
+        let place = |name: &str| json!({"name":name,"document":"c1","suppressed":false,"grounded":false,"visible":true,"matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0]});
+        let model = json!({"schema": MODEL_SCHEMA, "bodies":[], "timeline":[], "assembly":{
+            "documents":{"c1": refused_part("Block", true)},
+            "occurrences":[place("Block:1"), place("Block:2")], "refusals":[]}});
+        let emitted = emit(&model).unwrap();
+        assert_eq!(
+            emitted.warnings,
+            ["Block: kept as stored shape: unsupported A: A: LoftFeature: no loft"]
+        );
+        assert_eq!(emitted.sidecars.len(), 1);
+        assert_eq!(emitted.sidecars[0].path, "document-1/base-0-0.step");
+        assert_eq!(emitted.sidecars[0].body_name, "Seed (Block)");
+        assert_eq!(emitted.stored[0].key, "c1");
+        assert_eq!(resolve_part(&model, "c1").unwrap(), "c1");
+        assert_eq!(resolve_part(&model, "Block").unwrap(), "c1");
+        assert!(resolve_part(&model, "Other").is_err());
+    }
+
+    /// A STEP file in the shape Fusion writes: one styled solid with a second style that no
+    /// styled item uses, and a color of one face.
+    fn styled_step(name: &str) -> String {
+        format!(
+            "#1=MANIFOLD_SOLID_BREP('{name}',#9);\n\
+             #2=STYLED_ITEM('',(#3),#1);\n\
+             #3=PRESENTATION_STYLE_ASSIGNMENT((#4));\n\
+             #4=SURFACE_STYLE_FILL_AREA(#5);\n\
+             #5=COLOUR_RGB('Opaque(40,80,120); #1',0.156862745098039,0.313725490196078,\n0.470588235294118);\n\
+             #6=COLOUR_RGB('Steel',0.5,0.5,0.5);\n\
+             #7=OVER_RIDING_STYLED_ITEM('',(#6),#8,#2);\n"
+        )
+    }
+
+    /// [`styled_step`] with the face that it colors, listed as Fusion writes a STEP file.
+    fn faced_step(name: &str) -> String {
+        format!(
+            "{}#8=ADVANCED_FACE('',(),#9,.T.);\nENDSEC;\n",
+            styled_step(name)
+        )
+    }
+
+    fn painted_part_of(opacity: Option<f64>, text: String) -> Value {
+        let mut part = painted_part(opacity);
+        part["stored"]["step_bodies"] = json!([{"name":"Body1","step_text":text}]);
+        part
+    }
+
+    #[test]
+    fn a_see_through_stored_shape_keeps_the_colors_of_its_faces() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let part = painted_part_of(Some(0.3), faced_step("Body1"));
+        let emitted = emit_with(&part, &forced).unwrap();
+        // An assigned appearance would replace the face's color.
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        let text = &emitted.sidecars[0].text;
+        // Records 9 to 17 are the color and see-through style of the solid, 18 to 25 that of
+        // the face, under the face's own color record.
+        assert!(text.contains("#2=STYLED_ITEM('',(#17),#1);"));
+        assert!(text.contains("#7=OVER_RIDING_STYLED_ITEM('',(#25),#8,#2);"));
+        assert!(text.contains("#18=FILL_AREA_STYLE_COLOUR('',#6);"));
+        assert!(text.contains("#13=SURFACE_STYLE_TRANSPARENT(0.700000000000000);"));
+        assert!(text.contains("#21=SURFACE_STYLE_TRANSPARENT(0.700000000000000);"));
+        assert!(text
+            .contains("#14=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#9,(#13));"));
+        assert!(text.contains("#15=SURFACE_SIDE_STYLE('',(#12,#14));"));
+        assert_eq!(step_color(text), Some([40, 80, 120]));
+        // An opaque one needs nothing: its STEP text already has that color.
+        let part = painted_part_of(None, faced_step("Body1"));
+        let emitted = emit_with(&part, &forced).unwrap();
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        assert!(!emitted.sidecars[0].text.contains("TRANSPARENT"));
+    }
+
+    #[test]
+    fn an_opaque_stored_shape_keeps_overriding_face_colors_under_another_color() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let mut part = painted_part_of(None, faced_step("Body1"));
+        part["bodies"][0]["color"] = json!([10, 10, 10]);
+        let emitted = emit_with(&part, &forced).unwrap();
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        let text = &emitted.sidecars[0].text;
+        assert_eq!(step_color(text), Some([10, 10, 10]));
+        assert!(text.contains("#7=OVER_RIDING_STYLED_ITEM('',(#6),#8,#2);"));
+    }
+
+    fn appearances(commands: &[Value]) -> Vec<Value> {
+        commands
+            .iter()
+            .filter(|command| command["command"] == "appearance.assign")
+            .map(|command| command["params"].clone())
+            .collect()
+    }
+
+    fn painted_part(opacity: Option<f64>) -> Value {
+        let mut part: Value =
+            serde_json::from_str(include_str!("../../../tests/models/box.json")).unwrap();
+        part["timeline"][1]["body_name"] = json!("Body1");
+        part["stored"] = stored_shape();
+        part["stored"]["step_bodies"] = json!([{"name":"Body1","step_text":styled_step("Body1")}]);
+        if let Some(opacity) = opacity {
+            part["bodies"][0]["opacity"] = json!(opacity);
+        }
+        part
+    }
+
+    #[test]
+    fn a_color_of_every_face_is_the_color_of_the_body() {
+        let text = "#1=ADVANCED_FACE('',(),#8,.T.);\n#2=STYLED_ITEM('',(#3),#1);\n\
+                    #3=COLOUR_RGB('a',1.,0.,0.);\n";
+        assert_eq!(step_color(text), Some([255, 0, 0]));
+        let partly = format!("{text}#4=ADVANCED_FACE('',(),#8,.T.);\n");
+        assert_eq!(step_color(&partly), None);
+    }
+
+    #[test]
+    fn a_rebuilt_body_takes_the_color_and_opacity_of_the_design() {
+        let commands = |part: &Value| appearances(arr_of(&emit(part).unwrap().script, "commands"));
+        assert_eq!(
+            commands(&painted_part(None)),
+            [json!({"bodies":["Body1"],"color":[40,80,120]})]
+        );
+        assert_eq!(
+            commands(&painted_part(Some(0.3))),
+            [json!({"bodies":["Body1"],"color":[40,80,120],"opacity":0.3})]
+        );
+        let mut plain = painted_part(Some(0.3));
+        plain.as_object_mut().unwrap().remove("stored");
+        assert_eq!(
+            commands(&plain),
+            [json!({"bodies":["Body1"],"color":PLAIN_COLOR,"opacity":0.3})]
+        );
+        plain["bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("opacity");
+        assert!(commands(&plain).is_empty());
+    }
+
+    #[test]
+    fn the_color_the_design_shows_wins_over_the_one_in_the_step_text() {
+        let commands = |part: &Value| appearances(arr_of(&emit(part).unwrap().script, "commands"));
+        let mut part = painted_part(None);
+        part["bodies"][0]["color"] = json!([10, 10, 10]);
+        assert_eq!(
+            commands(&part),
+            [json!({"bodies":["Body1"],"color":[10,10,10]})]
+        );
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let stored = emit_with(&part, &forced).unwrap();
+        assert_eq!(
+            appearances(arr_of(&stored.script, "commands")),
+            [json!({"bodies":["Body1"],"color":[10,10,10]})]
+        );
+        // The color the STEP text already has needs no command.
+        part["bodies"][0]["color"] = json!([40, 80, 120]);
+        let stored = emit_with(&part, &forced).unwrap();
+        assert!(appearances(arr_of(&stored.script, "commands")).is_empty());
+    }
+
+    #[test]
+    fn colored_faces_stay_when_the_solid_gets_another_color() {
+        let text = "#1=MANIFOLD_SOLID_BREP('a',#9);\n#2=ADVANCED_FACE('',(),#9,.T.);\n\
+                    #3=STYLED_ITEM('',(#4),#1);\n#4=COLOUR_RGB('',0.5,0.5,0.5);\n\
+                    #5=STYLED_ITEM('',(#6),#2);\n#6=COLOUR_RGB('',1.,0.,0.);\nENDSEC;\n";
+        let painted = recolor_solids(text, [10, 20, 30], None).unwrap();
+        assert_eq!(step_color(&painted), Some([10, 20, 30]));
+        assert!(painted.contains("#5=STYLED_ITEM('',(#6),#2);"));
+        assert!(painted.ends_with("ENDSEC;\n"));
+        // A solid without a color of its own gets a styled item, listed with the others.
+        let bare = text.replace("#3=STYLED_ITEM('',(#4),#1);\n", "").replace(
+            "ENDSEC;",
+            "#8=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#5),#9);\nENDSEC;",
+        );
+        let painted = recolor_solids(&bare, [10, 20, 30], None).unwrap();
+        assert_eq!(step_color(&painted), Some([10, 20, 30]));
+        assert!(painted.contains("REPRESENTATION('',(#16,#5),#9);"));
+        // Without colored faces, the assigned appearance does it.
+        assert_eq!(recolor_solids(&styled_step("a"), [10, 20, 30], None), None);
+    }
+
+    #[test]
+    fn a_see_through_stored_shape_stays_see_through_wherever_it_is_placed() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let emitted = emit_with(&painted_part(None), &forced).unwrap();
+        // Its STEP text brings the color.
+        assert!(appearances(arr_of(&emitted.script, "commands")).is_empty());
+        let emitted = emit_with(&painted_part(Some(0.3)), &forced).unwrap();
+        assert_eq!(
+            appearances(arr_of(&emitted.script, "commands")),
+            [json!({"bodies":["Body1"],"color":[40,80,120],"opacity":0.3})]
+        );
+
+        let place = |name: &str, x: i32| json!({"name":name,"document":"c1","suppressed":false,"grounded":false,"visible":true,"matrix_mm":[x,0,0,0,0,1,0,0,0,0,1,0]});
+        let mut part = painted_part(Some(0.3));
+        part["source"]["document"] = json!("Door");
+        let model = json!({"schema": MODEL_SCHEMA, "bodies":[], "timeline":[], "assembly":{
+            "documents":{"c1": part},
+            "occurrences":[place("Door:1", 1), place("Door:2", 1), place("Door:3", -1)],
+            "refusals":[]}});
+        let Emitted {
+            script,
+            part_of_component,
+            ..
+        } = emit(&model).unwrap();
+        let both = [("Door", "c1"), ("Door (mirrored)", "c1")];
+        assert_eq!(
+            part_of_component,
+            both.map(|(component, part)| (component.to_string(), part.to_string()))
+                .into()
+        );
+        let commands = arr_of(&script, "commands");
+        // Once for the part and once for its mirrored copy, each before any mirroring.
+        assert_eq!(
+            appearances(commands),
+            [
+                json!({"bodies":["Body1 (Door)"],"color":[40,80,120],"opacity":0.3}),
+                json!({"bodies":["Body1 (Door (mirrored))"],"color":[40,80,120],"opacity":0.3}),
+            ]
+        );
+    }
+
+    fn face_colored(mut part: Value) -> Value {
+        part["bodies"][0]["face_colors"] = json!([
+            {"color":[250,250,250],"points_mm":[[5.0,6.0,7.0],[8.0,9.0,10.0]]},
+            {"color":[200,0,0],"opacity":0.3,"points_mm":[[1.0,2.0,3.0]]}
+        ]);
+        part
+    }
+
+    fn face_commands() -> [Value; 2] {
+        [
+            json!({"body":"Body1","faces":[[5.0,6.0,7.0],[8.0,9.0,10.0]],"color":[250,250,250]}),
+            json!({"body":"Body1","faces":[[1.0,2.0,3.0]],"color":[200,0,0],"opacity":0.3}),
+        ]
+    }
+
+    #[test]
+    fn face_colors_follow_the_color_of_the_body() {
+        let forced = BTreeMap::from([(SINGLE_PART.to_string(), "asked for".to_string())]);
+        let [white, red] = face_commands();
+        let part = face_colored(painted_part(None));
+        let rebuilt = emit(&part).unwrap();
+        assert!(rebuilt.stored.is_empty());
+        assert_eq!(
+            appearances(arr_of(&rebuilt.script, "commands")),
+            [
+                json!({"bodies":["Body1"],"color":[40,80,120]}),
+                white.clone(),
+                red.clone()
+            ]
+        );
+        // The STEP text of a stored shape already has the color of the body.
+        let stored = emit_with(&part, &forced).unwrap();
+        assert_eq!(
+            appearances(arr_of(&stored.script, "commands")),
+            [white, red]
+        );
+    }
+
+    #[test]
+    fn a_model_without_face_colors_is_written_as_before() {
+        let part = painted_part(Some(0.3));
+        let plain = emit(&part).unwrap();
+        assert_eq!(
+            appearances(arr_of(&plain.script, "commands")),
+            [json!({"bodies":["Body1"],"color":[40,80,120],"opacity":0.3})]
+        );
+        let mut empty = part.clone();
+        empty["bodies"][0]["face_colors"] = json!([]);
+        let empty = emit(&empty).unwrap();
+        assert_eq!(empty.script, plain.script);
+        assert_eq!(empty.infos, plain.infos);
+        // Face colors only add their own commands.
+        let colored = emit(&face_colored(part)).unwrap();
+        let others: Vec<&Value> = arr_of(&colored.script, "commands")
+            .iter()
+            .filter(|command| {
+                command["command"] != "appearance.assign"
+                    || command["params"].get("faces").is_none()
+            })
+            .collect();
+        assert_eq!(
+            others,
+            arr_of(&plain.script, "commands").iter().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn face_colors_of_a_body_without_a_name_are_noted() {
+        let mut part = face_colored(painted_part(None));
+        part["bodies"][0]["name"] = json!("Elsewhere");
+        let emitted = emit(&part).unwrap();
+        assert!(appearances(arr_of(&emitted.script, "commands"))
+            .iter()
+            .all(|params| params.get("faces").is_none()));
+        assert!(emitted.infos.contains(
+            &"Elsewhere: the colors of single faces are not exported: the script has no name for it"
+                .to_string()
+        ));
+    }
+
+    #[test]
+    fn face_colors_of_a_mirrored_part_are_mirrored_with_it() {
+        let place = json!({"name":"Door:1","document":"c1","suppressed":false,"grounded":false,"visible":true,"matrix_mm":[-1,0,0,0,0,1,0,0,0,0,1,0]});
+        let mut part = face_colored(painted_part(None));
+        part["source"]["document"] = json!("Door");
+        let model = json!({"schema": MODEL_SCHEMA, "bodies":[], "timeline":[], "assembly":{
+            "documents":{"c1": part}, "occurrences":[place], "refusals":[]}});
+        let script = emit(&model).unwrap().script;
+        let commands = arr_of(&script, "commands");
+        let mirror = commands
+            .iter()
+            .position(|command| command["command"] == "solid.mirror")
+            .unwrap();
+        let faces: Vec<(usize, &Value)> = commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| {
+                command["params"].get("faces").is_some()
+                    && command["command"] == "appearance.assign"
+            })
+            .collect();
+        assert_eq!(faces.len(), 2);
+        assert!(faces.iter().all(|(at, _)| *at > mirror));
+        assert_eq!(
+            faces[1].1["params"],
+            json!({"body":"Body1 (Door (mirrored))","faces":[[-1.0,2.0,3.0]],"color":[200,0,0],"opacity":0.3})
+        );
+    }
+
     #[test]
     fn unreadable_linked_part_keeps_other_occurrences() {
         let placement = |name: &str, document: &str| {
@@ -3248,6 +5340,26 @@ mod refusal_tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn components_of_parts_with_the_same_name_state_their_part() {
+        let placement = |name: &str, document: &str| {
+            json!({
+                "name":name, "document":document, "matrix_mm":[1,0,0,0,0,1,0,0,0,0,1,0],
+                "grounded":false, "visible":true
+            })
+        };
+        let part = json!({"schema": MODEL_SCHEMA, "source":{"document":"Block"}, "timeline":[]});
+        let model = json!({"schema": MODEL_SCHEMA, "assembly":{
+            "documents":{"c1":part, "c2":part},
+            "occurrences":[placement("a:1","c2"),placement("b:1","c1"),placement("a:2","c2")],
+            "refusals":[]
+        }});
+        let stated = emit(&model).unwrap().part_of_component;
+        assert_eq!(stated.len(), 2);
+        assert_eq!(stated["Block"], "c2");
+        assert_eq!(stated["Block (2)"], "c1");
     }
 
     #[test]
@@ -3328,6 +5440,93 @@ mod body_name_tests {
     }
 
     #[test]
+    fn a_split_by_a_face_names_the_piece_that_keeps_the_name() {
+        let item = json!({"name": "Split1", "body": "Body1", "keep_name_at": [1.0, 2.0, 3.0],
+            "tool": {"body": "Cutter", "point": [4.0, 5.0, 6.0]}, "tool_sheet": "faces",
+            "result_bodies": [{"name": "Body1"}, {"name": "Body4"}]});
+        let (mut named, mut out) = (HashSet::new(), Vec::new());
+        emit_named_split(&item, &mut named, &mut out).expect("split");
+        assert_eq!(
+            out,
+            [
+                cmd(
+                    "solid.split_body",
+                    json!({"body": "Body1", "keep_name_at": [1.0, 2.0, 3.0],
+                        "tool": {"body": "Cutter", "point": [4.0, 5.0, 6.0]}, "tool_sheet": "faces"})
+                ),
+                cmd("body.rename", json!({"body": "Body1 (1)", "name": "Body4"})),
+            ]
+        );
+        assert!(named.contains("Body1") && named.contains("Body4"));
+    }
+
+    #[test]
+    fn a_named_split_needs_one_tool_and_two_pieces() {
+        let plane = json!({"origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]});
+        let tool = json!({"body": "Cutter", "point": [4.0, 5.0, 6.0]});
+        let pieces = json!([{"name": "Body1"}, {"name": "Body1 (1)"}]);
+        let base = json!({"name": "Split1", "body": "Body1", "keep_name_at": [1.0, 2.0, 3.0],
+            "result_bodies": pieces});
+        let refused = |edit: &dyn Fn(&mut Value)| {
+            let mut item = base.clone();
+            edit(&mut item);
+            emit_named_split(&item, &mut HashSet::new(), &mut Vec::new()).is_err()
+        };
+        assert!(refused(&|_| {}));
+        assert!(refused(&|item| {
+            item["plane"] = plane.clone();
+            item["tool"] = tool.clone();
+        }));
+        assert!(refused(&|item| {
+            item["tool"] = tool.clone();
+            item["tool_sheet"] = json!("whole");
+        }));
+        assert!(refused(&|item| {
+            item["plane"] = plane.clone();
+            item["result_bodies"] = json!([{"name": "Body1"}]);
+        }));
+        // A plane alone is enough, and the second piece already has the right name.
+        let mut item = base.clone();
+        item["plane"] = plane.clone();
+        let mut out = Vec::new();
+        emit_named_split(&item, &mut HashSet::new(), &mut out).expect("split");
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn a_split_by_an_arc_cuts_with_a_surface_and_removes_it() {
+        let item = json!({"name": "Split1", "body": "Body1", "keep_name_at": [0.0, 0.0, 5.0],
+            "cylinder": {"sketch": "t3", "curve": "a1", "point": [10.0, 0.0, 0.0],
+                "distance_mm": 22.0},
+            "result_bodies": [{"name": "Body1"}, {"name": "Body2"}]});
+        let sketches = HashMap::from([("t3".to_string(), "Sketch2".to_string())]);
+        let (mut named, mut out) = (HashSet::new(), Vec::new());
+        emit_cylinder_split(&item, 4, &sketches, &mut named, &mut out).expect("split");
+        let commands: Vec<&str> = out.iter().filter_map(|c| str_of(c, "command")).collect();
+        assert_eq!(
+            commands,
+            [
+                "surface.extrude",
+                "solid.split_body",
+                "solid.remove",
+                "body.rename"
+            ]
+        );
+        assert_eq!(out[0]["params"]["curves"], json!(["a1"]));
+        assert_eq!(out[0]["params"]["distance"], json!(22.0));
+        assert_eq!(
+            out[1]["params"]["tool"],
+            json!({"body": "__split_tool_4", "point": [10.0, 0.0, 0.0]})
+        );
+        assert_eq!(out[1]["params"]["keep_name_at"], json!([0.0, 0.0, 5.0]));
+        assert_eq!(
+            out[3]["params"],
+            json!({"body": "Body1 (1)", "name": "Body2"})
+        );
+        assert!(named.contains("Body1") && named.contains("Body2"));
+    }
+
+    #[test]
     fn removing_a_body_only_a_split_named_is_refused() {
         let emitted = emit(&split_then_remove("Body2")).expect("partial emission");
         let script = emitted.script.to_string();
@@ -3335,6 +5534,20 @@ mod body_name_tests {
         assert!(!script.contains("solid.remove"), "{script}");
         let warnings = emitted.warnings.join("\n");
         assert!(warnings.contains("\"Body2\" was not named"), "{warnings}");
+    }
+
+    #[test]
+    fn a_renamed_body_is_known_by_its_new_name_only() {
+        let mut model = split_then_remove("Body1");
+        let timeline = model["timeline"].as_array_mut().expect("timeline");
+        let split = timeline.len() - 2;
+        timeline[split] = json!({"kind": "rename_body", "name": "Name Lid", "body": "Body1",
+            "body_name": "Lid"});
+        let emitted = emit(&model).expect("partial emission");
+        let script = emitted.script.to_string();
+        assert!(script.contains("body.rename"), "{script}");
+        assert!(!script.contains("solid.remove"), "{script}");
+        assert_eq!(emitted.warnings.len(), 1, "{:?}", emitted.warnings);
     }
 
     #[test]
@@ -3394,6 +5607,64 @@ mod profile_compatibility_tests {
             out[0]["params"]["profiles"],
             json!([{"point":[1,1]},{"point":[3,1]}])
         );
+    }
+
+    #[test]
+    fn a_crossed_circle_with_holes_is_picked_by_points_beside_curve_picks() {
+        let region = |hole: &str, x: f64| {
+            json!({"pick_point":[x, 8.0], "loops":[{"outer":true,"curves":["c7","l6"]},
+                {"outer":false,"curves":[hole]}]})
+        };
+        let item = json!({"name":"Halves", "sketch":"s", "operation":"new",
+            "extent":{"type":"distance", "distance_mm":10},
+            "profiles":[region("c1", -4.0), region("c2", 4.0),
+                {"loops":[{"outer":true,"curves":["c8"]}]}]});
+        let mut sketches = HashMap::new();
+        sketches.insert("s".into(), "Sketch2".into());
+        let mut out = Vec::new();
+        validate_region_selection(&item).unwrap();
+        emit_extrude(&item, &sketches, &mut out, &mut Vec::new()).unwrap();
+        assert_eq!(out[0]["params"]["exact_regions"], json!(true));
+        assert_eq!(
+            out[0]["params"]["profiles"],
+            json!([{"point":[-4.0, 8.0]}, {"point":[4.0, 8.0]}, {"curves":["c8"]}])
+        );
+    }
+
+    #[test]
+    fn emboss_of_loop_picks_is_written_as_an_extrude_writes_them() {
+        let mut model: Value =
+            serde_json::from_str(include_str!("../../../tests/models/emboss.json")).unwrap();
+        let outer = json!({"outer":true,"curves":["l1","l2","l3","l4"]});
+        let hole = json!({"outer":false,"curves":["hole"]});
+        model["timeline"][2]["parameters"]["profiles"] =
+            json!([{"loops":[outer.clone()]}, {"loops":[outer.clone(), hole.clone()]}]);
+        let script = emit(&model).unwrap().script;
+        let commands = script["commands"].as_array().unwrap();
+        let emboss = commands
+            .iter()
+            .find(|c| c["command"] == "solid.emboss")
+            .unwrap();
+        assert_eq!(
+            emboss["params"]["profiles"],
+            json!([{"curves":["l1","l2","l3","l4"]}, {"loops":[outer.clone(), hole.clone()]}])
+        );
+        // A region that shares its outer curves goes by its point.
+        let mut profiles = |picks: Value| {
+            model["timeline"][2]["parameters"]["profiles"] = picks;
+            let script = emit(&model).unwrap().script;
+            let commands = script["commands"].as_array().unwrap();
+            let emboss = commands.iter().find(|c| c["command"] == "solid.emboss");
+            emboss.unwrap()["params"]["profiles"].clone()
+        };
+        let loops = json!([outer, hole]);
+        assert_eq!(
+            profiles(json!([{"loops": loops, "pick_point": [1.0, 2.0]}])),
+            json!([{"point": [1.0, 2.0]}])
+        );
+        // Picks that already have points stay as they are.
+        let picked = json!([{"loops": loops, "point": [1.0, 2.0]}]);
+        assert_eq!(profiles(picked.clone()), picked);
     }
 
     #[test]
@@ -3486,6 +5757,40 @@ mod assembly_recovery_tests {
             .warnings
             .iter()
             .any(|s| s.contains("metadata")));
+    }
+}
+
+#[cfg(test)]
+mod move_face_tests {
+    use super::*;
+
+    fn params(row: Value) -> Value {
+        let model = json!({"schema": MODEL_SCHEMA, "timeline": [row]});
+        let output = emit(&model).unwrap();
+        arr_of(&output.script, "commands")
+            .iter()
+            .find(|c| c["command"] == "solid.transform_face")
+            .unwrap()["params"]
+            .clone()
+    }
+
+    #[test]
+    fn emits_a_moved_and_a_turned_face() {
+        assert_eq!(
+            params(
+                json!({"id":"t1", "name":"Move", "kind":"move_face", "body":"Body1",
+                "face":[20,15,10], "translate":[1,0,0]})
+            ),
+            json!({"name":"Move", "body":"Body1", "face":[20,15,10], "translate":[1,0,0]})
+        );
+        assert_eq!(
+            params(
+                json!({"id":"t1", "name":"Turn", "kind":"move_face", "face":[20,15,10],
+                "axis":[0,1,0], "origin":[0,0,10], "angle_deg":5.5})
+            ),
+            json!({"name":"Turn", "face":[20,15,10], "axis":[0,1,0], "origin":[0,0,10],
+                "angle":5.5})
+        );
     }
 }
 

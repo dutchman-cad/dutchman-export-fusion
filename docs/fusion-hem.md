@@ -1,5 +1,9 @@
 # Fusion single hems
 
+Every hem that Fusion adds is refused today. Fusion states a kind for each hem, and how its size
+and bend position map onto SolidCraft's hem isn't proven yet, so the step stays finished shape.
+The conversion below is used only when a feature states no kind at all.
+
 Fusion 2707's live API and built-body datum check establish that a hem's
 free end sits L below the outer apex of the fold regardless of its gap.
 `definition.length` and `definition.gap` are ModelParameters in cm.

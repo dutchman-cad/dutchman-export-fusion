@@ -1,14 +1,22 @@
 import copy
+import gc
+import itertools
 import json
 import math
 from pathlib import Path
+import time
+import traceback
+import weakref
 
 import pytest
 import fakes
 from fakes import NS
-from extract import extract_design
+from extract import extract_design, features
+from extract import model as model_module
 from extract.assembly import matrix_mm
-from test_extract import box_design, validate
+from extract.runner import (LINKED_ASKS, LINKED_MODIFIED, LINKED_UNRESTORED, MODIFIED, RECOMPUTED, extract_preserving_design,
+                            has_linked)
+from test_extract import _base_flange, box_design, validate
 
 
 def occurrence(name, component, x=0, **flags):
@@ -69,6 +77,15 @@ def test_captured_positions_skipped_without_changing_model():
     assert design.timeline.markerPosition == original_marker
 
 
+def test_a_component_whose_bodies_are_gone_builds_none():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part = next(iter(model['assembly']['documents'].values()))
+    assert [item['kind'] for item in part['timeline']] == ['sketch']
+
+
 @pytest.mark.parametrize('separate_component', [False, True])
 def test_component_mirror_exports_evaluated_occurrences(separate_component):
     design, leaf = assembly_design()
@@ -124,6 +141,33 @@ def test_mirrored_component_without_steps_keeps_its_shape(monkeypatch, readable)
     assert ('kept as stored geometry' if readable else 'it is left empty') in part['warnings'][-1]
 
 
+def test_a_component_without_steps_keeps_its_solids_beside_its_meshes(monkeypatch):
+    record_steps(monkeypatch)
+    design, leaf = assembly_design()
+    leaf.bRepBodies, leaf.meshBodies, leaf.parentDesign = [stored_body()], [scan_mesh()], design
+    design.timeline, design.exportManager = fakes.Timeline([]), 'manager'
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part, = model['assembly']['documents'].values()
+    assert [s['kind'] for s in part['timeline']] == ['base_step', 'base_mesh']
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+    assert part['timeline'][1]['body_name'] == 'Scan'
+    assert [b['name'] for b in part['bodies']] == ['Body1', 'Scan']
+    assert 'stored' not in part  # the shapes are written once
+    assert part['warnings'] == ['Block: no feature of its own makes its bodies; kept as stored geometry']
+
+
+def test_an_opened_design_with_only_a_mesh_step_does_not_replace_the_solid(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    leaf.meshBodies = own.rootComponent.meshBodies = [scan_mesh()]
+    host.timeline = own.timeline = fakes.Timeline([])
+    model = open_and_extract(app, host)
+    validate(model)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step', 'base_mesh']
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+
+
 def test_mixed_component_body_mirror_still_refused():
     design, leaf = assembly_design()
     mirror = fakes.obj('MirrorFeature', parentComponent=leaf,
@@ -134,7 +178,7 @@ def test_mixed_component_body_mirror_still_refused():
     design.timeline = fakes.Timeline(entries + [fakes.timeline_object(mirror, 'MixedMirror')])
     model = extract_design(fakes.fake_app(), design)
     part = next(iter(model['assembly']['documents'].values()))
-    assert any('mirror requires all bodies or all features' in warning for warning in part['warnings'])
+    assert any('mirror inputs can only be bodies and features; selected: Occurrence, BRepBody Body1' in warning for warning in part['warnings'])
     assert not any('mirror of components skipped' in warning for warning in model['warnings'])
 
 
@@ -177,6 +221,28 @@ def test_named_joint_origin_and_placement_refusals():
     assert any('Block:1' in r for r in a['refusals'])
     assert any('Hinge' in r and 'limits and offsets' in r for r in model['warnings'])
     assert sum('Pin origin' in r for r in model['warnings']) == 1
+
+
+def test_mirrored_placements_are_exported_with_their_reflection():
+    design, leaf = assembly_design()
+    mirrored = [-1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+    design.rootComponent.occurrences[1].transform2 = NS(asArray=lambda: mirrored)
+    sub = NS(name='Sub', entityToken='sub', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
+    sub.occurrences[0].transform2 = NS(asArray=lambda: mirrored)
+    holder = occurrence('Sub:1', sub)
+    holder.transform2 = NS(asArray=lambda: mirrored)
+    design.rootComponent.occurrences.append(holder)
+    design.allComponents.append(sub)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    a = model['assembly']
+    assert a['refusals'] == []
+    assert a['occurrences'][1]['matrix_mm'] == [-1,0,0,40, 0,1,0,0, 0,0,1,0]
+    assert a['occurrences'][2]['matrix_mm'][0] == -1
+    # Both placements of the part inside a mirrored one come over; the converter composes them.
+    child = a['occurrences'][2]['children'][0]
+    assert child['matrix_mm'][0] == -1
+    assert len({a['occurrences'][0]['document'], a['occurrences'][1]['document'], child['document']}) == 1
 
 
 def test_visibility_suppression_and_cycles():
@@ -244,12 +310,6 @@ def test_joint_types_frames_and_limits(kind, as_built):
     validate(model)
     assert model['assembly']['refusals'] == []
     assert model['assembly']['joints'] == [row]
-
-
-def test_joint_one_sided_limit_refuses():
-    from extract.joints import limit
-    with pytest.raises(ValueError, match='one-sided'):
-        limit(NS(isMinimumValueEnabled=True, isMaximumValueEnabled=False), 10)
 
 
 @pytest.mark.parametrize('owned', [False, True])
@@ -519,6 +579,44 @@ def test_placements_are_read_before_any_part_rolls_the_timeline_back():
     assert a['occurrences'][1]['matrix_mm'][3] == 40
 
 
+@pytest.mark.parametrize('stays', [False, True])
+def test_a_part_moved_back_while_the_steps_are_sorted_is_put_back_before_it_is_read(monkeypatch, stays):
+    # Finding out which component a step changes rolls the timeline, and that undoes an uncaptured move.
+    from extract import assembly
+    design, _ = assembly_design()
+    second = design.rootComponent.occurrences[1]
+    on_screen, captured = [1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1], [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+
+    class Second:
+        cells = on_screen
+
+        @property
+        def transform2(self):
+            cells = list(self.cells)
+            return NS(asArray=lambda: cells)
+
+        @transform2.setter
+        def transform2(self, matrix):
+            if not stays:
+                self.cells = matrix.asArray()
+
+    kept = {name: value for name, value in vars(second).items() if name != 'transform2'}
+    second = Second()
+    vars(second).update(kept)
+    design.rootComponent.occurrences[1] = second
+    design.rootComponent.allOccurrences = list(design.rootComponent.occurrences)
+    refuse_collapsed = assembly.refuse_collapsed
+
+    def rolls(entry):
+        second.cells = captured
+        return refuse_collapsed(entry)
+    monkeypatch.setattr(assembly, 'refuse_collapsed', rolls)
+    model = extract_design(fakes.fake_app(), design)
+    assert model['assembly']['occurrences'][1]['matrix_mm'][3] == (0 if stays else 40)
+    said = [w for w in model['warnings'] if 'moved these back while their steps were read' in w]
+    assert [second.name in w for w in said] == ([True] if stays else [])
+
+
 def test_a_suppressed_occurrence_is_read_from_its_timeline_entry():
     design, _ = assembly_design()
     first = design.rootComponent.occurrences[0]
@@ -609,8 +707,8 @@ def test_timeline_ownership_exception_refuses_only_named_item(failure):
                 return self
             raise AttributeError(attr)
 
-    marker = design.timeline.markerPosition
     design.timeline._items.append(Broken())
+    marker = design.timeline.markerPosition = design.timeline.count
     model = extract_design(fakes.fake_app(), design)
     validate(model)
     assert model['assembly']['refusals'] == []
@@ -800,6 +898,21 @@ def test_nested_linked_revolve_reads_each_design_once():
     assert kinds == {'Block': ['sketch', 'extrude'], 'Turned': ['sketch', 'revolve']}
 
 
+def test_a_linked_part_that_keeps_bodies_removes_the_one_it_moved_down():
+    """Without its design open, only the names show which body went to the component under it."""
+    host, leaf, linked = linked_fixture()
+    moved, kept = fakes.fake_body('Body1', 1, 6, (0, 0, 0)), fakes.fake_body('Body2', 2, 6, (5, 0, 0))
+    host.timeline, extrude = fakes.Timeline([]), linked.timeline.entries[1].entity
+    extrude.bodies, leaf.bRepBodies = [moved], [kept]
+    child = NS(name='Cap', entityToken='cap', occurrences=[], bRepBodies=[moved], parentDesign=linked)
+    leaf.occurrences = [occurrence('Cap:1', child)]
+    linked.allComponents = [leaf, child]
+    model = extract_design(fakes.fake_app(), host)
+    part = by_name(model)['Block']
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude', 'remove']
+    assert part['timeline'][-1]['bodies'] == ['Body1']
+
+
 def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
     host, leaf, linked = linked_fixture()
 
@@ -817,8 +930,10 @@ def test_unreadable_linked_timeline_keeps_bodies_and_names_component():
         'Block is linked from another design and one of its features could not be read; it is left empty']
 
 
-def test_nested_linked_extrude_never_reads_rollback_only_participants():
+def test_nested_linked_extrude_never_reads_rollback_only_participants(monkeypatch):
+    record_steps(monkeypatch)
     host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
     nested, _ = box_design()
     child = nested.allComponents[0]
     child.name, child.entityToken, child.occurrences = 'Nested', 'nested', []
@@ -1412,6 +1527,16 @@ def test_parts_stand_where_each_placement_has_them():
     assert second == pytest.approx([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 10])
 
 
+def test_a_part_hidden_in_one_placement_only():
+    # The part's own design shows it; the assembly hides it in the second placement.
+    design, _, _ = turned_hinge()
+    for placed in design.rootComponent.allOccurrences:
+        placed.isLightBulbOn = not (placed.name == 'Arm:1' and placed.assemblyContext.name == 'Frame:2')
+    places = extract_design(fakes.fake_app(), design)['assembly']['occurrences']
+    assert [[row['visible'] for row in place['children'] if row['name'] == 'Arm:1'] for place in places] == [
+        [True], [False]]
+
+
 def refused(design, name):
     joints, notes = exported(design)
     assert name not in [j['name'] for j in joints]
@@ -1503,7 +1628,7 @@ def test_an_as_built_joint_takes_its_position_from_the_parts_only():
     # The lid turned a quarter turn about -Z through its hinge at (10, 55) mm: (x, y) -> (y - 45, 65 - x)
     # for a point of Frame, and the lid stands 50 mm along Y, so (x, y) -> (y + 5, 65 - x).
     lid = [0, 1, 0, .5, -1, 0, 0, 6.5, 0, 0, 1, 0, 0, 0, 0, 1]
-    reason = 'as-built joint with nonzero motion requires rebased limits'
+    reason = 'as-built joint with nonzero motion: its axis direction (rotationAxis) is not stated'
     design, frame, _ = two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7), {('Frame:2', 'Lid:1'): lid})
     # Fusion lists the first placement twice.
     design.rootComponent.allAsBuiltJoints = frame.asBuiltJoints*2
@@ -1511,10 +1636,12 @@ def test_an_as_built_joint_takes_its_position_from_the_parts_only():
     assert 'Frame:1/Lid hinge' in [j['name'] for j in exported(design)[0]]
 
     design, frame, _ = two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7), {('Frame:1', 'Lid:1'): lid})
-    frame.asBuiltJoints[0].jointMotion.rotationValue = math.pi/2
+    motion = frame.asBuiltJoints[0].jointMotion
+    motion.rotationValue, motion.rotationAxis = math.pi/2, 2
     design.rootComponent.allAsBuiltJoints = frame.asBuiltJoints*2
-    assert refused(design, 'Frame:1/Lid hinge') == reason
-    second = next(j for j in exported(design)[0] if j['name'] == 'Frame:2/Lid hinge')
+    joints, notes = exported(design)
+    assert notes == [] and 'Frame:1/Lid hinge' in [j['name'] for j in joints]
+    second = next(j for j in joints if j['name'] == 'Frame:2/Lid hinge')
     for side in ('a', 'b'):
         assert second[side]['point'] == pytest.approx([-110, 3, 115])
         assert second[side]['z'] == pytest.approx([0, 1, 0])
@@ -1709,3 +1836,1735 @@ def test_a_hinge_picked_on_a_part_that_is_neither_side(as_built, turn, exports):
     else:
         assert joints == []
         assert len(notes) == 1 and 'deep geometry axes are not confirmed' in notes[0]
+def pasted_component_design(solids=1, steps=(), solid_type="MANIFOLD_SOLID_BREP"):
+    """Block's 40 x 30 x 10 mm body, pasted into the empty component Pasted."""
+    design, leaf = assembly_design()
+
+    class Manager:
+        def createSTEPExportOptions(self, path, component):
+            assert component.name == 'Pasted'
+            return path
+
+        def execute(self, path):
+            with open(path, 'w') as stream:
+                stream.write(f"#1={solid_type}('Body1',#2);" * solids)
+            return True
+    props = NS(volume=12.0, area=38.0, centerOfMass=fakes.pt(2, 1.5, 0.5))
+    pasted = NS(name='Pasted', entityToken='pasted', occurrences=[], bRepBodies=[],
+                parentDesign=NS(exportManager=Manager()))
+    source, copied = [fakes.obj('BRepBody', name='Body1', isSolid=True, faces=[NS()] * 6,
+                                physicalProperties=props, parentComponent=c) for c in (leaf, pasted)]
+    leaf.bRepBodies, pasted.bRepBodies = [source], [copied]
+    design.allComponents.append(pasted)
+    design.rootComponent.occurrences[1] = occurrence('Pasted:1', pasted)
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    paste = fakes.obj('CopyPasteBody', parentComponent=pasted, sourceBody=[source], bodies=[copied])
+    entries.append(fakes.timeline_object(paste, 'CopyPasteBody1'))
+    for index, step in enumerate(steps):
+        step.parentComponent = pasted
+        entries.append(fakes.timeline_object(step, f'Later{index + 1}'))
+    design.timeline = fakes.Timeline(entries)
+    return design
+
+
+def pasted_part(model):
+    return next(d for d in model['assembly']['documents'].values() if d['source']['document'] == 'Pasted')
+
+
+def pasted_edge():
+    return fakes.obj('BRepEdge', pointOnEdge=fakes.pt(4, 3, 0.5), body=NS(name='Body1'))
+
+
+def test_body_copied_from_another_component_is_stored_and_later_steps_stay():
+    fillet = fakes.obj('FilletFeature', edgeSets=[fakes.obj(
+        'ConstantRadiusFilletEdgeSet', radius=fakes.param(0.2), edges=[pasted_edge()])])
+    model = extract_design(fakes.fake_app(), pasted_component_design(steps=[fillet]))
+    validate(model)
+    part = pasted_part(model)
+    assert [item['kind'] for item in part['timeline']] == ['base_step', 'fillet']
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+    # Both components' bodies have this edge, so the fillet must say whose it rounds.
+    assert part['timeline'][1]['body'] == 'Body1'
+    assert part['warnings'] == []
+
+
+def test_point_pick_on_a_body_copied_from_another_component_is_refused():
+    chamfer = fakes.obj('ChamferFeature', edgeSets=[fakes.obj(
+        'EqualDistanceChamferEdgeSet', distance=fakes.param(0.1), edges=[pasted_edge()])])
+    part = pasted_part(extract_design(fakes.fake_app(), pasted_component_design(steps=[chamfer])))
+    assert [item['id'] for item in part['timeline']] == ['stored1']
+    assert any('which body this chamfer step picks' in warning for warning in part['warnings'])
+
+
+def test_copied_body_stored_as_several_solids_is_refused():
+    part = pasted_part(extract_design(fakes.fake_app(), pasted_component_design(solids=2)))
+    assert any('could not be stored as one solid' in warning for warning in part['warnings'])
+
+
+def test_copied_body_in_a_linked_design_is_refused():
+    from extract import features
+    from extract.common import Context
+    ctx = Context()
+    ctx.read_only = True
+    with pytest.raises(features.Unsupported, match='linked design can only be read at its end'):
+        features.extract_copy_body(fakes.obj('CopyPasteBody'), 't1', 'CopyPasteBody1', False, ctx)
+
+
+def test_copied_body_with_an_inner_void_keeps_its_history():
+    model = extract_design(fakes.fake_app(), pasted_component_design(solid_type="BREP_WITH_VOIDS"))
+    part = pasted_part(model)
+    assert [item["kind"] for item in part["timeline"]] == ["base_step"]
+    assert part["timeline"][0]["id"] == "t1"
+    assert "BREP_WITH_VOIDS(" in part["timeline"][0]["step_bodies"][0]["step_text"]
+    assert part["warnings"] == []
+    validate(model)
+
+
+# Limits, rest values, and motion. Fusion's values are in cm and radians, the model's in mm and degrees.
+
+def bounds(low=None, high=None, rest=None):
+    return NS(isMinimumValueEnabled=low is not None, minimumValue=low or 0,
+              isMaximumValueEnabled=high is not None, maximumValue=high or 0,
+              isRestValueEnabled=rest is not None, restValue=rest or 0)
+
+
+def degrees(value):
+    return value * 3.141592653589793 / 180
+
+
+def top_joint(motion, as_built=False, moved=(0, 0, 0), first=STILL, second=STILL):
+    """A design with one joint, on its top component, whose moving side stands `moved` cm away."""
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    root.occurrences = [at('Block:1', leaf, first), at('Block:2', leaf, second)]
+    moving = joint_geometry()
+    moving.origin = NS(**dict(zip('xyz', moved)))
+    joint = NS(name='Travel', jointMotion=motion, occurrenceOne=root.occurrences[0],
+               occurrenceTwo=root.occurrences[1], geometry=joint_geometry(), geometryOrOriginOne=moving,
+               geometryOrOriginTwo=joint_geometry(), isFlipped=False, offset=NS(value=0), angle=NS(value=0))
+    setattr(root, 'asBuiltJoints' if as_built else 'joints', [joint])
+    return design
+
+
+def slide(limits, value=0, direction=2, **extra):
+    return NS(jointType=2, slideDirection=direction, slideLimits=limits, slideValue=value, **extra)
+
+
+def turn(limits, value=0, **extra):
+    return NS(jointType=1, rotationAxis=2, rotationLimits=limits, rotationValue=value, **extra)
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+@pytest.mark.parametrize('motion,left_out', [
+    (slide(bounds(low=-.7)), 'slide limits: only the minimum (-7 mm)'),
+    (slide(bounds(high=1.9)), 'slide limits: only the maximum (19 mm)'),
+    (turn(bounds(low=degrees(-30))), 'rotation limits: only the minimum (-30 degrees)'),
+    (turn(bounds(high=degrees(90))), 'rotation limits: only the maximum (90 degrees)')])
+def test_a_one_sided_limit_is_left_out_by_name(motion, left_out, as_built):
+    joints, notes = exported(top_joint(motion, as_built))
+    assert [j['limits'] for j in joints] == [[None]]
+    assert notes == [f'Info: Root/Travel: exported without {left_out} is set, and a joint limit needs both sides']
+
+
+def test_a_one_sided_limit_leaves_the_other_motion_limited():
+    motion = NS(jointType=3, rotationAxis=2, rotationLimits=bounds(low=0), rotationValue=0,
+                slideLimits=bounds(-.7, 1.9), slideValue=0)
+    joints, notes = exported(top_joint(motion))
+    assert joints[0]['limits'] == [None, [-7, 19]]
+    assert len(notes) == 1 and 'without rotation limits: only the minimum (0 degrees)' in notes[0]
+
+
+@pytest.mark.parametrize('limits,expected', [(bounds(-.7, 1.9, rest=.4), [-7, 19]), (bounds(rest=.4), None)])
+def test_a_rest_value_is_left_out_by_name_and_the_limits_stay(limits, expected):
+    joints, notes = exported(top_joint(slide(limits)))
+    assert joints[0]['limits'] == [expected]
+    assert notes == ['Info: Root/Travel: the rest value (4 mm) of the slide limits was left out']
+
+
+def test_what_was_left_out_is_named_for_each_placement_of_a_component():
+    design, _, frame, hinge = frame_with_hinge()
+    hinge.jointMotion.rotationLimits = bounds(high=degrees(90))
+    design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
+    seen_through(hinge, design.rootComponent.occurrences[0])
+    joints, notes = exported(design)
+    assert [j['limits'] for j in joints] == [[None], [None]]
+    assert [note.split(': exported without rotation limits')[0] for note in notes] == [
+        'Info: Frame:1/Hinge', 'Info: Frame:2/Hinge']
+
+
+@pytest.mark.parametrize('motion,expected', [
+    # The parts stand at 20 degrees: -30 - 20 = -50 and 90 - 20 = 70.
+    (turn(bounds(degrees(-30), degrees(90)), degrees(20)), [[-50, 70]]),
+    # The parts stand at -20 degrees: -30 + 20 = -10 and 90 + 20 = 110.
+    (turn(bounds(degrees(-30), degrees(90)), degrees(-20)), [[-10, 110]]),
+    # The parts stand at 3 mm: -7 - 3 = -10 and 19 - 3 = 16.
+    (slide(bounds(-.7, 1.9), .3), [[-10, 16]]),
+    # The parts stand at -4 mm: -7 + 4 = -3 and 19 + 4 = 23.
+    (slide(bounds(-.7, 1.9), -.4), [[-3, 23]]),
+    (slide(bounds(-.7, 1.9), .3, direction=0), [[-10, 16]]),
+    # At the upper stop: -7 - 19 = -26 and 19 - 19 = 0.
+    (slide(bounds(-.7, 1.9), 1.9), [[-26, 0]]),
+    (slide(bounds(), .3), [None]),
+    (NS(jointType=3, rotationAxis=2, rotationLimits=bounds(degrees(-30), degrees(90)),
+        rotationValue=degrees(20), slideLimits=bounds(-.7, 1.9), slideValue=.3), [[-50, 70], [-10, 16]])])
+def test_as_built_limits_count_from_where_the_parts_stand(motion, expected):
+    joints, notes = exported(top_joint(motion, as_built=True))
+    assert notes == []
+    assert len(joints[0]['limits']) == len(expected)
+    for got, want in zip(joints[0]['limits'], expected):
+        assert got == (want and pytest.approx(want, abs=1e-9))
+    assert 'values' not in joints[0]
+
+
+def unstated(motion, member):
+    delattr(motion, member)
+    return motion
+
+
+@pytest.mark.parametrize('motion,reason', [
+    (unstated(turn(bounds(-1, 1), .5), 'rotationAxis'), r'axis direction \(rotationAxis\) is not stated'),
+    (unstated(slide(bounds(-1, 1), .5), 'slideDirection'), r'axis direction \(slideDirection\) is not stated'),
+    (slide(bounds(-1, 1), 1.5), 'stands outside its limits'),
+    (NS(jointType=4, rotationAxis=2, slideDirection=2, rotationLimits=bounds(), rotationValue=0,
+        slideLimits=bounds(-1, 1), slideValue=.5), 'as-built pin_slot joint with nonzero motion'),
+    (NS(jointType=5, normalDirection=2, primarySlideLimits=bounds(-1, 1), primarySlideValue=.5,
+        secondarySlideLimits=bounds(), secondarySlideValue=0, rotationLimits=bounds(), rotationValue=0),
+     'as-built planar joint with nonzero motion'),
+    (NS(jointType=6, rollLimits=bounds(), rollValue=0, pitchLimits=bounds(), pitchValue=0,
+        yawLimits=bounds(-1, 1), yawValue=.5), 'ball joint away from its rest position')])
+def test_an_as_built_joint_that_cannot_be_rebased_is_refused(motion, reason):
+    from extract.joints import extract_joint
+    joint = top_joint(motion, as_built=True).rootComponent.asBuiltJoints[0]
+    with pytest.raises(ValueError, match=reason):
+        extract_joint(joint, True)
+
+
+def custom(value=0, limits=None, vector=(.6, .8, 0)):
+    return slide(limits or bounds(-1, 2), value, direction=3, slideDirectionVector=fakes.pt(*vector))
+
+
+@pytest.mark.parametrize('vector', [(.6, .8, 0), (3, 4, 0)])
+def test_a_custom_slide_direction_becomes_the_joint_axis(vector):
+    # 5 mm along (0.6, 0.8, 0) is (3, 4, 0) mm. Block:1 is turned, but in its space the same numbers
+    # would be the direction (-0.8, 0.6, 0), and the part would stand at (-4, 3, 0) mm.
+    joints, notes = exported(top_joint(custom(.5, vector=vector), moved=(.3, .4, 0), first=TURN_Z))
+    assert notes == []
+    row = joints[0]
+    for side in ('a', 'b'):
+        assert row[side]['z'] == pytest.approx([.6, .8, 0])
+        assert row[side]['x'] == pytest.approx([0, 0, 1])
+    assert (row['a']['point'], row['b']['point']) == ([0, 0, 0], pytest.approx([3, 4, 0]))
+    assert (row['values'], row['limits'], row['flip']) == ([5], [[-10, 20]], True)
+
+
+def test_an_as_built_custom_slide_direction_with_motion():
+    joints, notes = exported(top_joint(custom(.5), as_built=True))
+    assert notes == []
+    assert joints[0]['a']['z'] == pytest.approx([.6, .8, 0])
+    assert joints[0]['limits'] == [[-15, 15]]  # -10 - 5 and 20 - 5
+
+
+@pytest.mark.parametrize('change,reason', [
+    (dict(first=TURN_Z), "can't be shown to be in the top design's space"),
+    (dict(second=TURN_Z), "can't be shown to be in the top design's space"),
+    (dict(first=TURN_Z, as_built=True, motion=custom(.5)), 'as-built geometry owner is unavailable'),
+    (dict(moved=(-.4, .3, 0), motion=custom(.5)), 'joint position does not match'),
+    (dict(motion=custom(vector=(0, 0, 0))), 'slideDirectionVector has no length'),
+    (dict(motion=slide(bounds(-1, 1), direction=3)), 'slideDirectionVector is unavailable')])
+def test_an_uncertain_custom_slide_direction_is_refused(change, reason):
+    joints, notes = exported(top_joint(**dict(dict(motion=custom()), **change)))
+    assert joints == []
+    assert len(notes) == 1 and reason in notes[0] and notes[0].endswith('; skipped')
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_custom_slide_direction_inside_a_component_is_refused(as_built):
+    design, _, frame, hinge = frame_with_hinge(as_built)
+    hinge.jointMotion = custom()
+    design.rootComponent.occurrences = [at('Frame:1', frame)]
+    seen_through(hinge, *design.rootComponent.occurrences)
+    joints, notes = exported(design)
+    assert joints == []
+    assert len(notes) == 1 and 'not supported yet for a joint inside a component; skipped' in notes[0]
+
+
+def test_as_built_limits_are_rebased_separately_in_each_placement():
+    lid = [0, 1, 0, .5, -1, 0, 0, 6.5, 0, 0, 1, 0, 0, 0, 0, 1]
+    design, frame, _ = two_frames(TURN_Z, LEANING, (9.5, 3, 4), (4.5, 3, 3.7),
+                                  {('Frame:2', 'Lid:1'): lid})
+    motion = frame.asBuiltJoints[0].jointMotion
+    motion.rotationAxis = 2
+    motion.rotationLimits = bounds(degrees(-30), degrees(120))
+    joints, notes = exported(design)
+    assert notes == []
+    by_name = {j['name']: j for j in joints}
+    assert by_name['Frame:1/Lid hinge']['limits'][0] == pytest.approx([-30, 120])
+    assert by_name['Frame:2/Lid hinge']['limits'][0] == pytest.approx([-120, 30])
+    assert all('values' not in by_name[f'Frame:{i}/Lid hinge'] for i in (1, 2))
+
+
+class NoHistory:
+    """A design made with direct modeling: Fusion raises when it is asked for its timeline."""
+    designType = 0
+
+    def __init__(self, source, manager):
+        self.__dict__.update({k: v for k, v in vars(source).items()
+                              if k not in ('timeline', 'userParameters', 'allParameters')})
+        self.exportManager = manager
+
+    def refuse(self):
+        raise RuntimeError('3 : this is not a parametric design')
+
+    timeline = userParameters = allParameters = property(refuse)
+
+
+def stored_body():
+    body = fakes.fake_body('Body1', 1, 6, (0, 0, 0))
+    body.entityToken, body.faces = 'b1', [1]
+    return body
+
+
+def record_steps(monkeypatch):
+    """Notes which design's export manager writes each component's STEP file."""
+    written = []
+    monkeypatch.setattr(features, '_step_text',
+                        lambda manager, component, path: written.append((manager, component.name)) or 'STEP')
+    monkeypatch.setattr(features, '_solids', lambda text: 1)
+    return written
+
+
+def test_design_without_a_timeline_exports_its_parts_as_finished_shapes(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf = assembly_design()
+    direct = NoHistory(host, 'host manager')
+    leaf.bRepBodies = [stored_body()]
+    leaf.parentDesign = direct
+    model = extract_design(fakes.fake_app(), direct)
+    part = model['assembly']['documents']['c1']
+    assert model['assembly']['refusals'] == []
+    assert [(s['kind'], [b['name'] for b in s['step_bodies']]) for s in part['timeline']] == [('base_step', ['Body1'])]
+    assert part['warnings'] == ['Info: Block: the design has no timeline in Fusion (direct modeling), so its shapes are '
+                                'exported without steps']
+    assert model['warnings'] == [] and written == [('host manager', 'Block')]
+
+
+def test_linked_design_without_a_timeline_is_exported_through_the_open_design(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    source = NoHistory(linked, 'linked manager')
+    leaf.parentDesign = source
+    leaf.bRepBodies = [stored_body()]
+    model = extract_design(fakes.fake_app(), host)
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['base_step']
+    # Without the mark the converter treats the part like any other, stored shapes included.
+    assert 'linked' not in part['source']
+    assert model['warnings'] == [] and written == [('host manager', 'Block')]
+
+
+def test_linked_part_with_an_unreadable_feature_keeps_its_shape(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    leaf.bRepBodies = [stored_body()]
+    linked.timeline.entries[1].entity = NS(objectType='adsk::fusion::NewKindFeature', parentComponent=leaf)
+    model = extract_design(fakes.fake_app(), host)
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['base_step'] and 'linked' not in part['source']
+    assert not [note for note in part['warnings'] if not note.startswith('Info:')]
+    assert model['warnings'] == ['Block is linked from another design and its features could not all be read; its shape '
+                                 'is kept as stored geometry']
+    assert written == [('host manager', 'Block')]
+
+
+def scan_mesh(name='Scan'):
+    """A mesh body of one triangle."""
+    drawn = NS(nodeCoordinates=[fakes.pt(0, 0, 0), fakes.pt(1, 0, 0), fakes.pt(0, 1, 0)], triangleNodeIndices=[0, 1, 2],
+               quadNodeIndices=[], polygonNodeIndices=[])
+    return NS(name=name, mesh=drawn, isLightBulbOn=True)
+
+
+def test_a_linked_part_left_without_steps_gets_its_finished_shape_and_look(monkeypatch):
+    """The design's timeline can't be read, and a mesh stands beside the solid."""
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    leaf.bRepBodies = [stored_body()]
+    overridden_in_assembly(host, leaf)
+    # See-through, as Fusion shows it where the assembly places it.
+    leaf.bRepBodies[0].createForAssemblyContext = lambda _: NS(appearance=None, faces=[], visibleOpacity=0.5)
+    leaf.meshBodies = [scan_mesh()]
+
+    class Unloaded:
+        @property
+        def count(self):
+            raise RuntimeError('not loaded')
+
+    linked.timeline = Unloaded()
+    model = extract_design(fakes.fake_app(), host)
+    validate(model)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step', 'base_mesh']
+    assert [b['name'] for b in part['timeline'][0]['step_bodies']] == ['Body1']
+    look = next(row for row in part['bodies'] if row['name'] == 'Body1')
+    assert (look['color'], look['opacity']) == ([0, 200, 0], 0.5)
+    assert 'linked' not in part['source']
+    assert model['warnings'] == ['Block is linked from another design and its features could not all be read; its shape '
+                                 'is kept as stored geometry']
+    assert written == [('host manager', 'Block')]
+
+
+def test_a_part_read_without_rolling_that_loses_its_steps_gets_its_finished_shape(monkeypatch):
+    """Fusion fails to say which design the component is of, so its steps are read but not kept."""
+    written = record_steps(monkeypatch)
+    design, leaf = assembly_design()
+
+    class Unsaid:
+        name, entityToken, occurrences = 'Block', 'block', []
+        bRepBodies = [stored_body()]
+
+        @property
+        def parentDesign(self):
+            raise RuntimeError('unavailable')
+
+    unsaid = Unsaid()
+    overridden_in_assembly(design, unsaid)
+    for placed in design.rootComponent.occurrences:
+        placed.component = unsaid
+    for entry in design.timeline._items:
+        entry.entity.parentComponent = unsaid
+    design.allComponents, design.exportManager = [design.rootComponent, unsaid], 'manager'
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step']
+    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]  # no body row is left to state it
+    assert model['warnings'][-1].endswith('its shape is kept as stored geometry')
+    assert written == [('manager', 'Block')]
+
+
+def test_part_with_steps_also_carries_its_stored_shape(monkeypatch):
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    leaf.bRepBodies = [stored_body()]
+    # A clock that moves a second at each reading, so the cost is long enough to be said.
+    monkeypatch.setattr(time, 'monotonic', itertools.count().__next__)
+    model = extract_design(fakes.fake_app(), host)
+    validate(model)
+    part = model['assembly']['documents']['c1']
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert part['source']['linked']
+    assert part['stored']['kind'] == 'base_step'
+    assert [b['name'] for b in part['stored']['step_bodies']] == ['Body1']
+    assert 'Info: stored shapes written beside the steps: 1 STEP file(s) in 1.0 s' in model['warnings']
+    # A linked design is only open for reading, so the open design writes the file.
+    assert written == [('host manager', 'Block')]
+
+
+def test_a_stored_shape_that_cannot_be_written_is_only_noted(monkeypatch):
+    def refuse(manager, component, path):
+        raise features.Unsupported('no STEP today')
+    monkeypatch.setattr(features, '_step_text', refuse)
+    design, _ = box_design()
+    component = design.allComponents[0]
+    component.name, component.bRepBodies = 'Block', [stored_body()]
+    component.parentDesign = NS(exportManager='manager')
+    part = extract_design(fakes.fake_app(), design)
+    assert 'stored' not in part
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert 'Info: Block: no stored shape to fall back on: no STEP today' in part['warnings']
+
+
+# A linked design that is opened for its steps. From inside the assembly the extrude's profile can't
+# be read; in its own design it can.
+
+class UnreadableProfile:
+    def __init__(self, extrude):
+        self.extrude = extrude
+
+    def __getattr__(self, name):
+        if name == 'profile':
+            raise RuntimeError('unreadable')
+        return getattr(self.extrude, name)
+
+
+def opened_design(component_id='block-id', body=None):
+    """The linked design as it reads when it is open itself."""
+    design, _ = box_design()
+    component = design.allComponents[0]
+    component.name, component.entityToken, component.id = 'Block', 'block-own', component_id
+    component.occurrences = []
+    component.bRepBodies = [body or stored_body()]
+    for entry in design.timeline._items:
+        entry.entity.parentComponent = component
+    design.rootComponent, design.exportManager = component, 'linked manager'
+    component.parentDesign = design
+    return design
+
+
+def reference_to(occurrence_, file_id, version, latest=None):
+    data = fakes.DataFile(file_id, version)
+    if latest:
+        data = fakes.DataFile(file_id, latest, [data])
+    occurrence_.documentReference = NS(version=version, dataFile=data)
+
+
+def openable(monkeypatch, version=3, latest=None, **design):
+    written = record_steps(monkeypatch)
+    host, leaf, linked = linked_fixture()
+    host.exportManager = 'host manager'
+    linked.parentDocument.name = 'linked'
+    leaf.id, leaf.bRepBodies = 'block-id', [stored_body()]
+    linked.timeline.entries[1].entity = UnreadableProfile(linked.timeline.entries[1].entity)
+    for placed in host.rootComponent.occurrences:
+        reference_to(placed, 'linked', version, latest)
+    app = fakes.fusion_app(host)
+    host.parentDocument = app.activeDocument
+    own = opened_design(**design)
+    app.documents.cloud[('linked', version)] = ('Block v3', own)
+    fakes.rolls_only_when_active(own, app)
+    return app, host, leaf, own, written
+
+
+def open_and_extract(app, host):
+    return extract_design(app, host, open_linked=True)
+
+
+def linked_part(model):
+    return model['assembly']['documents']['c1']
+
+
+FALLBACK = ('Block is linked from another design and its features could not all be read; its shape is kept '
+            'as stored geometry; the linked design could not be used: ')
+
+
+def unusable(reason, *parts, design='linked'):
+    return (f'The linked design {design} could not be used: {reason}. These parts keep what the assembly '
+            f"shows: {', '.join(parts or ('Block',))}")
+
+
+def assert_stored(model, reason):
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
+    assert model['warnings'] == [FALLBACK + reason]
+
+
+def assert_unusable(model, reason):
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
+    assert model['warnings'] == [unusable(reason),
+                                 FALLBACK[:FALLBACK.index('; the linked design')]]
+
+
+def test_a_linked_part_gets_its_steps_from_its_own_design(monkeypatch):
+    app, host, leaf, own, written = openable(monkeypatch)
+    assembly = app.activeDocument
+    model = open_and_extract(app, host)
+    validate(model)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert part['parameters'][0]['name'] == 'L'
+    assert part['bodies'][0]['volume_mm3'] == 1000
+    assert part['source']['document'] == 'Block'
+    assert 'linked' not in part['source']  # so the converter treats it like any other part
+    assert part['stored']['kind'] == 'base_step' and part['stored']['id'] == 'stored'
+    assert model['warnings'] == [] and model['assembly']['refusals'] == []
+    assert model['source']['document'] == 'Assembly'
+    # Two placements, one design: opened once, closed, and the assembly is active again.
+    assert app.log == [('open', 'linked', 3, False), ('close', 'Block v3')]
+    assert app.activeDocument is assembly and app.documents.opened_now == [assembly]
+    assert [o['document'] for o in model['assembly']['occurrences']] == ['c1', 'c1']
+    assert written == [('host manager', 'Block')]
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def test_the_version_the_assembly_uses_is_opened_when_a_newer_one_exists(monkeypatch):
+    app, host, *_ = openable(monkeypatch, latest=5)
+    part = linked_part(open_and_extract(app, host))
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert app.log[0] == ('open', 'linked', 3, False)
+
+
+def test_another_version_than_the_assembly_uses_keeps_the_stored_shape(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    for placed in host.rootComponent.occurrences:
+        placed.documentReference = NS(version=2, dataFile=fakes.DataFile('linked', 5))
+    model = open_and_extract(app, host)
+    assert_unusable(model, 'the assembly uses version 2, and Fusion only offers version 5')
+    assert app.log == []
+
+
+def test_a_document_of_another_version_than_asked_for_is_closed_unread(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    opening = app.documents.open
+
+    def newer(data_file, visible):
+        document = opening(data_file, visible)
+        document.dataFile = fakes.DataFile('linked', 4)
+        return document
+    app.documents.open = newer
+    assert_unusable(open_and_extract(app, host), 'Fusion opened something else than version 3 of it')
+    assert app.log[-1] == ('close', 'Block v3') and app.activeDocument.name == 'Assembly'
+
+
+@pytest.mark.parametrize('body', [(13.0, 38.0, (2.0, 1.5, 0.5)), (12.0, 39.0, (2.0, 1.5, 0.5)),
+                                  (12.0, 38.0, (2.1, 1.5, 0.5)), None])
+def test_other_bodies_in_the_linked_design_keep_the_stored_shape(monkeypatch, body):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    component = own.rootComponent
+    if body:
+        component.bRepBodies = [fakes.fake_body('Body1', *body)]
+    else:
+        component.bRepBodies = [stored_body(), stored_body()]
+    model = open_and_extract(app, host)
+    assert_stored(model, 'its bodies differ from those of the linked component')
+    assert app.log[-1] == ('close', 'Block v3') and app.activeDocument.name == 'Assembly'
+
+
+def test_another_component_in_the_linked_design_is_not_taken(monkeypatch):
+    app, host, *_ = openable(monkeypatch, component_id='other')
+    assert_stored(open_and_extract(app, host), 'it has no component with the same id')
+
+
+def test_a_linked_design_that_cannot_be_opened_keeps_the_stored_shape(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    app.documents.cloud.clear()
+    model = open_and_extract(app, host)
+    assert_unusable(model, "Fusion couldn't open it: 3 : the file can't be downloaded")
+    assert app.activeDocument.name == 'Assembly'
+
+
+def test_a_linked_design_the_user_has_open_stays_open(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    users = fakes.Document(app, 'Block v3', fakes.DataFile('linked', 3), own)
+    own.parentDocument = users
+    app.documents.opened_now.append(users)
+    model = open_and_extract(app, host)
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['sketch', 'extrude']
+    assert app.log == [] and not users.closed
+    assert app.activeDocument.name == 'Assembly'
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def preloaded(app, own, **how):
+    """The linked design as Fusion lists it after it loaded it for the assembly, without a tab."""
+    loaded = fakes.Document(app, 'Block v3', fakes.DataFile('linked', 3), own, visible=False, **how)
+    own.parentDocument = loaded
+    app.documents.opened_now.append(loaded)
+    return loaded
+
+
+def test_a_document_fusion_loaded_before_the_export_stays_loaded_with_a_note(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    loaded = preloaded(app, own)
+    model = guarded(app, host)
+    assert app.log == [] and not loaded.closed
+    assert model['warnings'] == [LINKED_MODIFIED.format('Block v3')]
+
+
+def test_a_document_the_export_opened_is_closed_without_a_note(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    model = guarded(app, host)
+    assert app.log == [('open', 'linked', 3, False), ('close', 'Block v3')]
+    assert model['warnings'] == []
+
+
+@pytest.mark.parametrize('modified', [False, True])
+def test_a_loaded_document_that_refuses_to_be_active_is_reopened_only_unmodified(monkeypatch, modified):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    preloaded(app, own, activates=False).isModified = modified
+    part = linked_part(guarded(app, host))
+    if modified:
+        assert app.log == [] and [s['kind'] for s in part['timeline']] == ['base_step']
+    else:
+        assert app.log == [('close', 'Block v3'), ('open', 'linked', 3, True)]
+        assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+
+
+def test_an_error_halfway_puts_the_marker_of_a_loaded_design_back(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    preloaded(app, own)
+
+    def broken(before, roll=own.timeline._items[1].rollTo):
+        roll(before)
+        raise ValueError('broken halfway')
+    own.timeline._items[1].rollTo = broken
+    model = guarded(app, host)
+    assert own.timeline.markerPosition == own.timeline.count
+    assert LINKED_MODIFIED.format('Block v3') in model['warnings']
+
+
+@pytest.mark.parametrize('visible', [True, False])
+@pytest.mark.parametrize('recomputed', [False, True])
+def test_a_design_with_unsaved_changes_is_never_to_be_discarded(monkeypatch, visible, recomputed):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    loaded = preloaded(app, own)
+    loaded.isVisible, loaded.isModified = visible, True
+    if recomputed:
+        recomputes(own, own.rootComponent.bRepBodies[0])
+    model = guarded(app, host)
+    assert not loaded.closed
+    assert not any("Don't save" in w or 'without saving' in w for w in model['warnings'])
+    asks = [w for w in model['warnings'] if w.startswith(LINKED_ASKS)]
+    assert len(asks) == 1 and 'had unsaved changes' in asks[0] and 'Block v3' in asks[0]
+    assert ('Use Undo in Fusion' in asks[0]) is recomputed
+
+
+def test_a_check_that_fails_after_the_roll_says_the_design_was_not_left_as_it_was(monkeypatch):
+    from extract import linked
+    app, host, leaf, own, _ = openable(monkeypatch)
+    preloaded(app, own)
+    real, calls = linked.changed_bodies, []
+
+    def fails(before, after):
+        calls.append(1)
+        raise RuntimeError('unreadable')
+    monkeypatch.setattr(linked, 'changed_bodies', fails)
+    model = guarded(app, host)
+    assert calls and LINKED_UNRESTORED.format('Block v3') in model['warnings']
+
+
+class FromFusion:
+    """Stands for an object of Fusion's that only a reference to itself keeps."""
+
+    def __init__(self):
+        self.itself = self
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_nothing_of_a_design_is_kept_when_its_document_closes(monkeypatch, fails):
+    from extract import model as model_module
+    app, host, *_ = openable(monkeypatch)
+    original, close, left, closed = model_module._extract_part, fakes.Document.close, [], []
+
+    def read(app_, design, **options):
+        kept = FromFusion()
+        left.append(weakref.ref(kept))
+        if fails and app_.activeDocument.name != 'Assembly':
+            raise RuntimeError('broken')
+        return original(app_, design, **options)
+
+    def closing(document, save):
+        closed.append([ref() is None for ref in left])
+        return close(document, save)
+
+    monkeypatch.setattr(model_module, '_extract_part', read)
+    monkeypatch.setattr(fakes.Document, 'close', closing)
+    gc.disable()  # Python may also look for such objects on its own at any time
+    try:
+        extract_preserving_design(app, host, open_linked=True)
+        after = [ref() is None for ref in left]
+    finally:
+        gc.enable()
+    assert len(closed) == 1 and closed[0] and all(closed[0])
+    assert len(after) >= len(closed[0]) and all(after)
+
+
+def test_an_export_that_fails_keeps_nothing_of_the_design(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    left = []
+
+    def broken(app_, design):
+        kept = FromFusion()
+        left.append(weakref.ref(kept))
+        raise RuntimeError('broken')
+
+    gc.disable()
+    try:
+        with pytest.raises(RuntimeError, match='broken') as stopped:
+            extract_preserving_design(app, host, broken)
+        assert left[0]() is None
+        assert 'in broken' in ''.join(traceback.format_exception(stopped.type, stopped.value, stopped.tb))
+    finally:
+        gc.enable()
+
+
+def test_a_document_that_refuses_to_be_active_while_hidden_is_opened_visibly(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    app.documents.activates = False
+    part = linked_part(open_and_extract(app, host))
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert app.log == [('open', 'linked', 3, False), ('close', 'Block v3'),
+                       ('open', 'linked', 3, True), ('close', 'Block v3')]
+
+
+@pytest.mark.parametrize('error', [RuntimeError('broken'), KeyboardInterrupt()])
+def test_the_assembly_is_active_again_after_an_error(monkeypatch, error):
+    from extract import model as model_module
+    app, host, *_ = openable(monkeypatch)
+    original = model_module._extract_part
+
+    def fail(app_, design, **options):
+        if app_.activeDocument.name != 'Assembly':
+            raise error
+        return original(app_, design, **options)
+    monkeypatch.setattr(model_module, '_extract_part', fail)
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            open_and_extract(app, host)
+    else:
+        assert_stored(open_and_extract(app, host), 'reading it failed: broken')
+    assert app.log[-1] == ('close', 'Block v3')
+    assert app.activeDocument.name == 'Assembly'
+
+
+def test_nothing_is_opened_for_a_linked_design_without_a_timeline(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    leaf.parentDesign = NoHistory(leaf.parentDesign, 'linked manager')
+    model = open_and_extract(app, host)
+    assert app.log == [] and model['warnings'] == []
+
+
+def test_an_unsupported_step_in_the_opened_design_keeps_the_stored_shape_by_name(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    own.timeline._items[1].entity = NS(objectType='adsk::fusion::NewKindFeature',
+                                       parentComponent=own.rootComponent)
+    model = open_and_extract(app, host)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step']
+    assert any('Extrude1' in note and 'kept as stored geometry' in note for note in part['warnings'])
+    assert 'stored' not in part and 'linked' not in part['source']
+    assert model['warnings'] == []
+
+
+def test_a_linked_part_left_empty_gets_its_steps(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+
+    def refuse(manager, component, path):
+        if component.parentDesign.exportManager != 'linked manager':
+            raise features.Unsupported('no STEP today')
+    monkeypatch.setattr(features, '_step_text', refuse)
+    model = open_and_extract(app, host)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert model['warnings'] == []
+
+
+def test_a_component_nested_in_a_linked_design_is_found_by_its_id(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    nested = own.rootComponent
+    top = NS(name='Top', entityToken='top', id='top-id', bRepBodies=[], occurrences=[], parentDesign=own)
+    own.rootComponent, own.allComponents = top, [top, nested]
+    model = open_and_extract(app, host)
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['sketch', 'extrude']
+    assert list(model['assembly']['documents']) == ['c1']
+
+
+def two_designs(monkeypatch):
+    """Block is linked from one design, and Deep inside it from another."""
+    app, host, leaf, own, _ = openable(monkeypatch)
+    child_view, _ = box_design()
+    child = child_view.allComponents[0]
+    child.name, child.entityToken, child.id, child.occurrences = 'Deep', 'deep', 'deep-id', []
+    child.bRepBodies = [stored_body()]
+    for entry in child_view.timeline._items:
+        entry.entity.parentComponent = child
+    child_view.timeline._items[1].entity = UnreadableProfile(child_view.timeline._items[1].entity)
+    source = fakes.component_document([child], 'deep')
+    source.rootComponent, source.timeline = child, ReadOnlyTimeline(child_view.timeline)
+    leaf.occurrences = [occurrence('Deep:1', child)]
+    reference_to(leaf.occurrences[0], 'deep', 7)
+    deep = opened_design(component_id='deep-id')
+    app.documents.cloud[('deep', 7)] = ('Deep v7', deep)
+    fakes.rolls_only_when_active(deep, app)
+    return app, host, leaf, own, child, deep
+
+
+def test_a_design_linked_inside_a_linked_design_is_opened_once_too(monkeypatch):
+    app, host, *_ = two_designs(monkeypatch)
+    model = open_and_extract(app, host)
+    parts = {d['source']['document']: [s['kind'] for s in d['timeline']]
+             for d in model['assembly']['documents'].values()}
+    assert parts == {'Block': ['sketch', 'extrude'], 'Deep': ['sketch', 'extrude']}
+    assert sorted(row[:2] for row in app.log if row[0] == 'open') == [('open', 'deep'), ('open', 'linked')]
+    assert app.documents.count == 1 and model['warnings'] == []
+
+
+def test_joints_and_placements_are_the_same_with_and_without_the_opened_design(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    opened = open_and_extract(app, host)['assembly']
+    app.documents.cloud.clear()
+    closed = open_and_extract(app, host)['assembly']
+    assert opened['occurrences'] == closed['occurrences']
+    assert list(opened['documents']) == list(closed['documents'])
+
+
+def test_linked_designs_are_not_opened_unless_asked(monkeypatch):
+    app, host, *_ = openable(monkeypatch)
+    model = extract_design(app, host)
+    assert app.log == []
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step'] and 'stored' not in part
+    assert model['warnings'] == ['Block is linked from another design and its features could not all be read; its '
+                                 'shape is kept as stored geometry']
+    host.rootComponent.allOccurrences = host.rootComponent.occurrences
+    assert has_linked(host)
+    for placed in host.rootComponent.occurrences:
+        placed.isReferencedComponent = False
+    assert not has_linked(host)
+
+
+def recomputes(design, *bodies):
+    """Rolling `design`'s timeline makes Fusion compute `bodies` anew, with another volume."""
+    for entry in design.timeline._items:
+        def roll(before, roll=entry.rollTo):
+            done = roll(before)
+            for body in bodies:
+                body.physicalProperties.volume = 1.5
+            return done
+        entry.rollTo = roll
+
+
+def guarded(app, host):
+    return extract_preserving_design(app, host, open_linked=True)
+
+
+def test_an_assembly_that_changes_while_linked_designs_are_read_keeps_the_export(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    recomputes(own, leaf.bRepBodies[0])
+    app.activeDocument.isModified = False
+    model = guarded(app, host)
+    assert 'error' not in model
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['sketch', 'extrude']
+    said = [w for w in model['warnings'] if w.startswith(RECOMPUTED)]
+    assert len(said) == 1
+    assert 'body Body1 of part Block' in said[0] and said[0].endswith('Close this design without saving.')
+    assert MODIFIED not in model['warnings']
+
+
+def test_an_assembly_that_changes_before_that_is_still_an_error_and_nothing_is_opened(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.timeline = fakes.Timeline([])
+
+    def change(app_, design, later):
+        model = extract_design(app_, design, later=later)
+        leaf.bRepBodies[0].physicalProperties.volume = 2.0
+        return model
+    model = extract_preserving_design(app, host, change, open_linked=True)
+    assert 'body mass properties' in model['error']
+    assert app.log == []
+
+
+def test_only_the_parts_of_a_recomputed_linked_design_keep_their_stored_shape(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    recomputes(deep, deep.rootComponent.bRepBodies[0])
+    model = guarded(app, host)
+    parts = {d['source']['document']: [s['kind'] for s in d['timeline']]
+             for d in model['assembly']['documents'].values()}
+    assert parts == {'Block': ['sketch', 'extrude'], 'Deep': ['base_step']}
+    said = [w for w in model['warnings'] if w.startswith(RECOMPUTED)]
+    assert len(said) == 1
+    assert said[0].startswith('Fusion recomputed the linked design Deep v7 while it was read: body Body1')
+    assert 'It was closed without saving.' in said[0]
+    assert any(w.startswith('The linked design Untitled could not be used: Fusion recomputed it while it was read')
+               and w.endswith('shows: Deep') for w in model['warnings'])
+    assert app.activeDocument.name == 'Assembly' and app.documents.count == 1
+
+
+def test_one_note_says_that_linked_designs_are_marked_as_modified(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    for (file_id, version), name, design in ((('linked', 3), 'Block v3', own), (('deep', 7), 'Deep v7', deep)):
+        users = fakes.Document(app, name, fakes.DataFile(file_id, version), design)
+        design.parentDocument = users
+        app.documents.opened_now.append(users)
+    model = guarded(app, host)
+    assert model['warnings'] == [LINKED_MODIFIED.format('Deep v7, Block v3')]
+    assert app.log == []
+
+
+def test_a_recomputed_design_that_stays_open_says_to_close_it(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    users = fakes.Document(app, 'Block v3', fakes.DataFile('linked', 3), own)
+    own.parentDocument = users
+    app.documents.opened_now.append(users)
+    recomputes(own, own.rootComponent.bRepBodies[0])
+    model = guarded(app, host)
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
+    assert any(w.startswith(RECOMPUTED) and w.endswith('when Fusion asks about it.') for w in model['warnings'])
+    assert LINKED_MODIFIED not in model['warnings'] and not users.closed
+
+
+class Nested:
+    """An occurrence inside a linked design, as Fusion gives it in an assembly."""
+
+    def __init__(self, placed):
+        vars(self).update(vars(placed))
+        vars(self).pop('documentReference', None)
+
+    @property
+    def documentReference(self):
+        raise RuntimeError('3 : Cannot get allDocumentReferences of a non-top-level document.')
+
+
+def listed(app, file_id, *versions):
+    """What the assembly's document lists among its references of every depth."""
+    found = [NS(version=version, dataFile=fakes.DataFile(file_id, version)) for version in versions]
+    app.activeDocument.allDocumentReferences = getattr(app.activeDocument, 'allDocumentReferences', []) + found
+
+
+def test_a_design_reached_only_through_another_linked_design_is_opened(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    leaf.occurrences = [Nested(leaf.occurrences[0])]
+    listed(app, 'deep', 7)
+    model = open_and_extract(app, host)
+    parts = {d['source']['document']: [s['kind'] for s in d['timeline']]
+             for d in model['assembly']['documents'].values()}
+    assert parts == {'Block': ['sketch', 'extrude'], 'Deep': ['sketch', 'extrude']}
+    assert ('open', 'deep', 7, False) in app.log and model['warnings'] == []
+
+
+def test_of_two_listed_versions_the_one_the_component_comes_from_is_opened(monkeypatch):
+    app, host, leaf, own, child, deep = two_designs(monkeypatch)
+    leaf.occurrences = [Nested(leaf.occurrences[0])]
+    child.parentDesign.parentDocument.dataFile.versionNumber = 7
+    listed(app, 'deep', 6, 7)
+    open_and_extract(app, host)
+    assert ('open', 'deep', 7, False) in app.log
+
+
+def test_one_warning_names_a_design_that_cannot_be_used_and_all_its_parts(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    other = NS(name='Cap', entityToken='cap', id='cap-id', occurrences=[], bRepBodies=[stored_body()],
+               parentDesign=leaf.parentDesign)
+    host.rootComponent.occurrences.append(occurrence('Cap:1', other))
+    reference_to(host.rootComponent.occurrences[-1], 'linked', 3)
+    app.documents.cloud.clear()
+    model = open_and_extract(app, host)
+    said = [w for w in model['warnings'] if 'could not be used' in w]
+    assert said == [unusable("Fusion couldn't open it: 3 : the file can't be downloaded",
+                                            'Block', 'Cap')]
+
+
+def moved_down(monkeypatch, moved=0, extra=()):
+    """Holder's steps make a body, which is then moved into Block below it, in a linked design."""
+    app, host, leaf, own, _ = openable(monkeypatch)
+    linked = leaf.parentDesign
+    holder = NS(name='Holder', entityToken='holder', id='holder-id', bRepBodies=[], parentDesign=linked,
+                occurrences=[Nested(occurrence('Block:1', leaf))])
+    for entry in linked.timeline.entries:
+        entry.entity.parentComponent = holder
+    listed(app, 'linked', 3)
+    host.rootComponent.occurrences = [occurrence('Holder:1', holder)]
+    reference_to(host.rootComponent.occurrences[0], 'linked', 3)
+
+    class Holder:
+        name, entityToken, id, parentDesign, meshBodies = 'Holder', 'holder-own', 'holder-id', own, ()
+        occurrences = [occurrence('Block:1', None, moved)]
+
+        @property
+        def bRepBodies(self):  # it has them after the extrude and before they are moved
+            return [stored_body(), *extra] if own.timeline.markerPosition == 2 else []
+    above = Holder()
+    child = NS(name='Block', entityToken='block-own', id='block-id', occurrences=[],
+               bRepBodies=[stored_body()], parentDesign=own)
+    above.occurrences[0].component = child
+    for entry in own.timeline._items:
+        entry.entity.parentComponent = above
+    own.timeline = fakes.Timeline(own.timeline._items
+                                  + [fakes.timeline_object(fakes.obj('Occurrence'), 'Body->Comp1')])
+    own.rootComponent, own.allComponents = above, [above, child]
+    fakes.rolls_only_when_active(own, app)
+    return app, host, own
+
+
+def by_name(model):
+    return {d['source']['document']: d for d in model['assembly']['documents'].values()}
+
+
+def test_a_body_moved_into_a_component_below_takes_the_steps_that_made_it(monkeypatch):
+    app, host, own = moved_down(monkeypatch)
+    model = open_and_extract(app, host)
+    validate(model)
+    parts = by_name(model)
+    assert [s['kind'] for s in parts['Block']['timeline']] == ['sketch', 'extrude']
+    assert parts['Block']['bodies'][0]['volume_mm3'] == 1000
+    assert [s['kind'] for s in parts['Holder']['timeline']] == ['empty_base']
+    assert all(note.startswith('Info:') for note in parts['Holder']['warnings'])
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def box_body(name, volume, x, owner=None):
+    """A body with its center and box at `x`."""
+    body = fakes.fake_body(name, volume, 6, (x, 0, 0))
+    body.entityToken, body.faces = f'{name}-{volume}-{x}', [1]
+    body.boundingBox = NS(minPoint=fakes.pt(x - 1, -1, -1), maxPoint=fakes.pt(x + 1, 1, 1))
+    body.parentComponent = owner
+    return body
+
+
+def moved_apart(monkeypatch, above_bodies, *children, one_step=False):
+    """Holder's steps make `above_bodies`, one extrude for each unless `one_step`, then each child,
+    given as (name, occurrence x, body), gets one of them."""
+    app, host, own = moved_down(monkeypatch)
+    above = own.rootComponent
+    for body in above_bodies:
+        body.parentComponent = above
+    *made_by, move = own.timeline._items
+    first = made_by[1].entity
+    first.bodies = above_bodies if one_step else above_bodies[:1]
+    for number, body in enumerate([] if one_step else above_bodies[1:], 2):
+        sketch = fakes.box_sketch(f'sk{number}', 1, 1)
+        extrude = fakes.obj('ExtrudeFeature', profile=fakes.profile_for(sketch), operation=3, hasTwoExtents=False,
+                            extentDefinition=fakes.obj('DistanceExtentDefinition', distance=fakes.param(1.0)),
+                            taperAngle=fakes.param(0.0), bodies=[body], parentComponent=above)
+        sketch.parentComponent = above
+        made_by += [fakes.timeline_object(sketch, f'Sketch{number}'),
+                    fakes.timeline_object(extrude, f'Extrude{number}')]
+    own.timeline = fakes.Timeline(made_by + [move])
+    fakes.rolls_only_when_active(own, app)
+    moved = own.timeline.count - 1
+    type(above).bRepBodies = property(
+        lambda _: above_bodies if 2 <= own.timeline.markerPosition <= moved else [])
+
+    def child(name, body):
+        class Child:
+            entityToken, id, parentDesign, occurrences = f'{name}-own', f'{name}-id', own, ()
+
+            @property
+            def bRepBodies(self):
+                return [body] if own.timeline.markerPosition == own.timeline.count else []
+        Child.name = name
+        return Child()
+    made = [(child(name, body), x, name, body) for name, x, body in children]
+    above.occurrences = [occurrence(f'{name}:1', part, x) for part, x, name, _ in made]
+    own.allComponents = [above, *(part for part, *_ in made)]
+    placed, linked = [], []
+    for part, x, name, body in made:
+        seen = NS(name=name, entityToken=name, id=f'{name}-id', occurrences=[], bRepBodies=[body],
+                  parentDesign=host.rootComponent.occurrences[0].component.occurrences[0].component.parentDesign)
+        placed.append(occurrence(f'{name}:1', seen, x))
+        linked.append(Nested(placed[-1]))
+    host.rootComponent.occurrences[0].component.occurrences = linked
+    return app, host, own
+
+
+def test_components_that_share_the_bodies_of_one_each_remove_the_others(monkeypatch):
+    app, host, own = moved_apart(monkeypatch, [box_body('Body1', 1, 0), box_body('Body2', 2, 5)],
+                                 ('Foot', 0, box_body('Body1', 1, 0)), ('Pad', 0, box_body('Body1', 2, 5)))
+    model = open_and_extract(app, host)
+    validate(model)
+    parts = by_name(model)
+    foot, pad = parts['Foot']['timeline'], parts['Pad']['timeline']
+    assert [s['kind'] for s in foot] == ['sketch', 'extrude', 'sketch', 'extrude', 'remove']
+    assert foot[-1]['bodies'] == ['Body2']
+    assert [s['kind'] for s in pad] == ['sketch', 'extrude', 'sketch', 'extrude', 'remove', 'rename_body']
+    assert pad[-2]['bodies'] == ['Body1']
+    assert (pad[-1]['body'], pad[-1]['body_name']) == ('Body2', 'Body1')
+    assert parts['Pad']['bodies'][0]['volume_mm3'] == 2000
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def test_bodies_that_no_step_names_cannot_be_split_between_components(monkeypatch):
+    app, host, own = moved_apart(monkeypatch, [box_body('Body1', 1, 0), box_body('Body2', 2, 5)],
+                                 ('Foot', 0, box_body('Body1', 1, 0)), ('Pad', 0, box_body('Body1', 2, 5)),
+                                 one_step=True)
+    model = open_and_extract(app, host)
+    foot = by_name(model)['Foot']
+    assert [s['kind'] for s in foot['timeline']] == ['base_step']
+    assert any('no exported step of Holder names the body Body2' in note
+               for note in foot['warnings'] + model['warnings'])
+
+
+def test_a_component_moved_since_takes_the_steps_and_keeps_its_placement(monkeypatch):
+    app, host, own = moved_apart(monkeypatch, [box_body('Body1', 1, 0)], ('Block', 5, box_body('Body1', 1, 0)))
+    model = open_and_extract(app, host)
+    validate(model)
+    assert [s['kind'] for s in by_name(model)['Block']['timeline']] == ['sketch', 'extrude']
+    assert model['assembly']['occurrences'][0]['children'][-1]['matrix_mm'][3] == 50
+
+
+@pytest.mark.parametrize('above, body, reason', [
+    # The body was moved on its own inside its component: the steps don't make it there.
+    ([(1, 0)], (1, 3), 'not where Block holds them'),
+    ([(1, 0)], (4, 0), "don't make exactly these bodies"),
+    # Two bodies that can't be told apart, neither with the body's name.
+    ([(1, 0), (1, 0)], (1, 0), "don't make exactly these bodies"),
+])
+def test_steps_from_above_are_only_taken_for_exactly_their_bodies(monkeypatch, above, body, reason):
+    there = [box_body(f'Body{n}', *each) for n, each in enumerate(above, 2)]
+    app, host, own = moved_apart(monkeypatch, there, ('Block', 0, box_body('Body1', *body)))
+    model = open_and_extract(app, host)
+    block = by_name(model)['Block']
+    assert [s['kind'] for s in block['timeline']] == ['base_step']
+    assert any('the steps of Holder' in note and reason in note
+               for note in block['warnings'] + model['warnings'])
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def test_steps_from_above_that_work_on_the_moved_body_are_its_own(monkeypatch):
+    """Until the move, Fusion says the body belongs to the component the steps stand in."""
+    app, host, own = moved_down(monkeypatch)
+    above = own.rootComponent
+    body = stored_body()
+    body.parentComponent = above
+    sketch = fakes.box_sketch('sk2', 1, 1)
+    cut = fakes.obj('ExtrudeFeature', profile=fakes.profile_for(sketch), operation=1, hasTwoExtents=False,
+                    extentDefinition=fakes.obj('DistanceExtentDefinition', distance=fakes.param(1.0)),
+                    taperAngle=fakes.param(0.0), participantBodies=[body], parentComponent=above)
+    sketch.parentComponent = above
+    *made, moved = own.timeline._items
+    own.timeline = fakes.Timeline(made + [fakes.timeline_object(sketch, 'Sketch2'),
+                                          fakes.timeline_object(cut, 'Cut1'), moved])
+    fakes.rolls_only_when_active(own, app)
+    type(above).bRepBodies = property(lambda _: [body] if 2 <= own.timeline.markerPosition <= 4 else [])
+    made[1].entity.bodies = [body]
+
+    class Block:  # it has the body only once it is moved there
+        name, entityToken, id, parentDesign, occurrences = 'Block', 'block-own', 'block-id', own, ()
+
+        @property
+        def bRepBodies(self):
+            return [stored_body()] if own.timeline.markerPosition == own.timeline.count else []
+    above.occurrences[0].component = child = Block()
+    own.allComponents = [above, child]
+    model = open_and_extract(app, host)
+    validate(model)
+    block = by_name(model)['Block']
+    assert [s['kind'] for s in block['timeline']] == ['sketch', 'extrude', 'sketch', 'extrude']
+    assert block['timeline'][-1]['operation'] == 'cut'
+    assert not [w for w in block['warnings'] if 'another component' in w]
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def moved_inside(monkeypatch, *children, above_bodies=None, kept=(), one_step=False, beside=False):
+    """As moved_apart, with the move inside the top design: (name, occurrence x, body) under Holder,
+    which keeps the `kept` bodies. With `beside`, they are moved to components next to it."""
+    record_steps(monkeypatch)
+    design, _ = box_design()
+    bodies = [*(above_bodies or [body for _, _, body in children]), *kept]
+    *made_by, = design.timeline._items
+    for body in bodies:
+        body.parentComponent = None
+    made_by[1].entity.bodies = bodies if one_step else bodies[:1]
+    for number, body in enumerate([] if one_step else bodies[1:], 2):
+        sketch = fakes.box_sketch(f'sk{number}', 1, 1)
+        extrude = fakes.obj('ExtrudeFeature', profile=fakes.profile_for(sketch), operation=3, hasTwoExtents=False,
+                            extentDefinition=fakes.obj('DistanceExtentDefinition', distance=fakes.param(1.0)),
+                            taperAngle=fakes.param(0.0), bodies=[body])
+        made_by += [fakes.timeline_object(sketch, f'Sketch{number}'),
+                    fakes.timeline_object(extrude, f'Extrude{number}')]
+    design.timeline = fakes.Timeline(made_by + [fakes.timeline_object(fakes.obj('Occurrence'), 'Body->Comp1')])
+    moved = design.timeline.count - 1
+
+    class Holder:
+        name, entityToken, meshBodies, parentDesign = 'Holder', 'holder', (), design
+
+        @property
+        def bRepBodies(self):
+            return bodies if 2 <= design.timeline.markerPosition <= moved else list(kept)
+    above = Holder()
+    for entry in design.timeline._items:
+        entry.entity.parentComponent = above
+    for body in bodies:
+        body.parentComponent = above
+
+    def child(name, body):
+        class Child:
+            entityToken, occurrences, parentDesign = f'{name}-own', (), design
+
+            @property
+            def bRepBodies(self):
+                return [body] if design.timeline.markerPosition == design.timeline.count else []
+        Child.name = name
+        return Child()
+    parts = [child(name, body) for name, _, body in children]
+    above.occurrences = [occurrence(f'{name}:1', part, x) for part, (name, x, _) in zip(parts, children)]
+    placed = [occurrence('Holder:1', above)]
+    if beside:
+        placed, above.occurrences = placed + above.occurrences, []
+    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=placed)
+    design.rootComponent = root
+    design.allComponents = [root, above, *parts]
+    design.exportManager = 'manager'
+    return design
+
+
+def test_a_body_moved_into_a_component_of_the_same_design_keeps_its_steps(monkeypatch):
+    design = moved_inside(monkeypatch, ('Block', 5, box_body('Body1', 1, 0)))
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    assert [s['kind'] for s in parts['Block']['timeline']] == ['sketch', 'extrude']
+    assert parts['Block']['bodies'][0]['volume_mm3'] == 1000
+    assert [s['kind'] for s in parts['Holder']['timeline']] == ['sketch']  # no second copy of the body
+    assert model['assembly']['occurrences'][0]['children'][-1]['matrix_mm'][3] == 50
+    assert design.timeline.markerPosition == design.timeline.count
+    assert not any("isn't exported" in warning for warning in model['warnings'])  # the parts under it have the steps
+
+
+def test_components_of_the_same_design_share_the_steps_and_remove_the_others(monkeypatch):
+    design = moved_inside(monkeypatch, ('Foot', 0, box_body('Body1', 1, 0)), ('Pad', 0, box_body('Body2', 2, 5)))
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    for name, other in (('Foot', 'Body2'), ('Pad', 'Body1')):
+        steps = parts[name]['timeline']
+        assert [s['kind'] for s in steps] == ['sketch', 'extrude', 'sketch', 'extrude', 'remove']
+        assert steps[-1]['bodies'] == [other]
+    assert not any("isn't exported" in warning for warning in model['warnings'])  # the parts under it have the steps
+
+
+def test_a_body_moved_on_its_own_in_the_same_design_stays_a_finished_shape(monkeypatch):
+    design = moved_inside(monkeypatch, ('Block', 0, box_body('Body1', 1, 3)),
+                          above_bodies=[box_body('Body1', 1, 0)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    block = by_name(model)['Block']
+    assert [s['kind'] for s in block['timeline']] == ['base_step']
+    assert any('Block: the steps of Holder make bodies of this size, but not where Block holds them' in note
+               for note in block['warnings'])
+    assert design.timeline.markerPosition == design.timeline.count
+
+
+def kinds(part):
+    return [s['kind'] for s in part['timeline']]
+
+
+TWO_EXTRUDES = ['sketch', 'extrude', 'sketch', 'extrude']
+
+
+def test_a_component_that_keeps_bodies_removes_the_one_it_moved_down(monkeypatch):
+    design = moved_inside(monkeypatch, ('Block', 5, box_body('Body1', 1, 0)), kept=[box_body('Body2', 2, 5)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    for name, other in (('Holder', 'Body1'), ('Block', 'Body2')):
+        assert kinds(parts[name]) == [*TWO_EXTRUDES, 'remove']
+        assert parts[name]['timeline'][-1]['bodies'] == [other]
+    assert [b['name'] for b in parts['Holder']['bodies']] == ['Body2']
+    assert [b['name'] for b in parts['Block']['bodies']] == ['Body1']
+    assert design.timeline.markerPosition == design.timeline.count
+
+
+def test_a_body_moved_down_is_removed_above_when_it_stays_a_finished_shape_below(monkeypatch):
+    """Moved on its own since, the component under it can't take the steps."""
+    design = moved_inside(monkeypatch, ('Block', 0, box_body('Body1', 1, 3)), above_bodies=[box_body('Body1', 1, 0)],
+                          kept=[box_body('Body2', 2, 5)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    assert kinds(parts['Block']) == ['base_step']
+    assert any('Block: no feature of its own makes its bodies' in note for note in parts['Block']['warnings'])
+    assert kinds(parts['Holder']) == [*TWO_EXTRUDES, 'remove']
+    assert parts['Holder']['timeline'][-1]['bodies'] == ['Body1']
+
+
+def test_a_body_moved_down_and_changed_there_is_removed_above(monkeypatch):
+    before = box_body('Body1', 1, 0)
+    design = moved_inside(monkeypatch, ('Block', 0, box_body('Body1', 3, 0)), above_bodies=[before],
+                          kept=[box_body('Body2', 2, 5)])
+    block = design.allComponents[2]
+    sketch = fakes.box_sketch('own', 1, 1)
+    sketch.parentComponent = block
+    design.timeline = fakes.Timeline(design.timeline._items + [fakes.timeline_object(sketch, 'Own')])
+    moved = design.timeline.count - 2
+    type(design.allComponents[1]).bRepBodies = property(
+        lambda self: [before, box_body('Body2', 2, 5)] if 2 <= design.timeline.markerPosition <= moved
+        else [box_body('Body2', 2, 5)])
+    # Just before its own step, the body is in Block as the steps above made it.
+    type(block).bRepBodies = property(lambda _: [before] if design.timeline.markerPosition == moved + 1
+                                      else [box_body('Body1', 3, 0)] if design.timeline.markerPosition > moved + 1
+                                      else [])
+    model = extract_design(fakes.fake_app(), design)
+    holder = by_name(model)['Holder']
+    assert kinds(holder) == [*TWO_EXTRUDES, 'remove']
+    assert holder['timeline'][-1]['bodies'] == ['Body1']
+    assert design.timeline.markerPosition == design.timeline.count
+
+
+def test_a_moved_body_that_no_step_names_leaves_the_part_above_a_finished_shape(monkeypatch):
+    design = moved_inside(monkeypatch, ('Block', 0, box_body('Body1', 1, 0)), kept=[box_body('Body2', 2, 5)],
+                          one_step=True)
+    # A component with one under it has each body written from a temporary copy.
+    monkeypatch.setattr(features, '_isolated_step_text', lambda manager, home, body, path: 'STEP')
+    monkeypatch.setattr(features, '_colored_step_text', lambda *_: None)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    assert kinds(parts['Block']) == ['base_step']
+    assert kinds(parts['Holder']) == ['base_step']
+    assert [b['name'] for b in parts['Holder']['timeline'][0]['step_bodies']] == ['Body2']
+    assert any('no exported step names the body Body1' in note
+               for note in parts['Holder']['warnings'] + model['warnings'])
+
+
+def test_a_copy_of_a_body_that_is_still_there_is_not_removed(monkeypatch):
+    kept = box_body('Body2', 1, 0)
+    design = moved_inside(monkeypatch, ('Block', 0, box_body('Body1', 1, 0)), above_bodies=[box_body('Body9', 4, 9)],
+                          kept=[kept])
+    type(design.allComponents[1]).bRepBodies = property(lambda _: [kept])
+    model = extract_design(fakes.fake_app(), design)
+    parts = by_name(model)
+    assert 'remove' not in kinds(parts['Holder'])
+    assert kinds(parts['Block']) == ['base_step']
+
+
+def test_a_body_moved_to_a_component_beside_the_one_that_made_it_arrives_once(monkeypatch):
+    design = moved_inside(monkeypatch, ('Block', 5, box_body('Body1', 1, 0)), kept=[box_body('Body2', 2, 5)],
+                          beside=True)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    assert kinds(parts['Holder']) == [*TWO_EXTRUDES, 'remove']
+    assert parts['Holder']['timeline'][-1]['bodies'] == ['Body1']
+    assert kinds(parts['Block']) == ['base_step']
+    assert [b['name'] for b in parts['Block']['bodies']] == ['Body1']
+    assert design.timeline.markerPosition == design.timeline.count
+
+
+def test_a_body_that_may_have_been_moved_leaves_the_part_a_finished_shape(monkeypatch):
+    """Another name in another place: only its volume and area are alike."""
+    design = moved_inside(monkeypatch, ('Block', 0, box_body('Lid', 1, 7)), above_bodies=[box_body('Body1', 1, 0)],
+                          kept=[box_body('Body2', 2, 5)], beside=True)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    parts = by_name(model)
+    assert kinds(parts['Holder']) == ['base_step']
+    assert [b['name'] for b in parts['Holder']['timeline'][0]['step_bodies']] == ['Body2']
+    assert kinds(parts['Block']) == ['base_step']
+    assert any("Holder: it isn't certain whether the body Body1 was moved to another component" in note
+               for note in parts['Holder']['warnings'] + model['warnings'])
+
+
+def test_an_opened_design_removes_the_body_it_moved_down_too(monkeypatch):
+    kept = box_body('Body2', 2, 5)
+    app, host, own = moved_apart(monkeypatch, [box_body('Body1', 1, 0), kept],
+                                 ('Block', 0, box_body('Body1', 1, 0)))
+    above = own.rootComponent
+    moved = own.timeline.count - 1
+    bodies = above.bRepBodies
+    type(above).bRepBodies = property(
+        lambda _: [box_body('Body1', 1, 0, above), kept] if 2 <= own.timeline.markerPosition <= moved else [kept])
+    # The assembly places the component above, with the body it keeps.
+    host.rootComponent.occurrences[0].component.bRepBodies = [kept]
+    assert bodies == []
+    model = open_and_extract(app, host)
+    validate(model)
+    parts = by_name(model)
+    for name, other in (('Holder', 'Body1'), ('Block', 'Body2')):
+        assert kinds(parts[name]) == [*TWO_EXTRUDES, 'remove']
+        assert parts[name]['timeline'][-1]['bodies'] == [other]
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def test_steps_after_a_step_that_cannot_be_exported_stay_in_an_opened_design(monkeypatch):
+    from test_start_shape import REASON, Design, grow, odd, own_box
+    app, host, leaf, own, _ = openable(monkeypatch)
+    monkeypatch.undo()  # the design below writes real stand-in STEP files
+    sketch, extrude = own_box('Body1')
+    step = lambda entry: (entry[0], entry[1], 'Block', {('Block', key[1]): v for key, v in entry[3].items()})
+    opened = Design(['Block'], [step(sketch), step(extrude), step(odd(Body1=3)(None)),
+                                step(grow(4, 'Offset2')(lambda name='Body1': lambda: opened.body('Block', name)))])
+    block = opened.parts['Block']
+    block.id = 'block-id'
+    opened.allComponents = [opened.root, block]
+    app.documents.cloud[('linked', 3)] = ('Block v3', opened)
+    fakes.rolls_only_when_active(opened, app)
+    leaf.bRepBodies = opened.at_marker('Block')
+    part = linked_part(open_and_extract(app, host))
+    assert [(s['kind'], s['name']) for s in part['timeline']] == [('base_step', 'Odd1 start'),
+                                                                 ('offset_faces', 'Offset2')]
+    assert any(REASON in note and 'stays editable' in note for note in part['warnings'])
+
+
+def test_a_rigid_as_built_joint_holds_the_parts_where_they_stand():
+    # Fusion gives no geometry for a rigid as-built joint.
+    design = top_joint(NS(jointType=0), as_built=True, second=TURN_Z)
+    design.rootComponent.asBuiltJoints[0].geometry = None
+    joints, notes = exported(design)
+    assert notes == []
+    frame = dict(point=[TURN_Z[3] * 10, TURN_Z[7] * 10, TURN_Z[11] * 10], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints == [dict(name='Travel', type='rigid', as_built=True, a=dict(frame, occurrence='Block:2'),
+                           b=dict(frame, occurrence='Block:1'))]
+
+
+@pytest.mark.parametrize('seen', [True, False])
+def test_a_rigid_as_built_joint_in_a_component_placed_twice(seen):
+    design, _, frame, hinge = frame_with_hinge(as_built=True)
+    frame.occurrences[1].transform2 = NS(asArray=lambda: shifted(STILL, x=2))
+    hinge.jointMotion, hinge.geometry = NS(jointType=0), None
+    placed = [at('Frame:1', frame, TURN_X), at('Frame:2', frame, TURN_Z)]
+    design.rootComponent.occurrences = placed if seen else placed[1:]
+    if seen:
+        seen_through(hinge, placed[0])
+    joints, notes = exported(design)
+    assert notes == []
+    ends = {joint['name']: joint['a']['point'] for joint in joints}
+    # Block:2 stands 20 mm along X of its frame: X stays X in the first one, and is Y in the second.
+    turned = {'Frame:2/Hinge': [TURN_Z[3]*10, TURN_Z[7]*10 + 20, TURN_Z[11]*10]}
+    if seen:
+        turned['Frame:1/Hinge'] = [TURN_X[3]*10 + 20, TURN_X[7]*10, TURN_X[11]*10]
+    assert ends == turned
+    assert all('values' not in joint and joint['type'] == 'rigid' for joint in joints)
+
+
+def test_another_as_built_joint_without_geometry_is_refused():
+    design = top_joint(turn(bounds()), as_built=True)
+    design.rootComponent.asBuiltJoints[0].geometry = None
+    joints, notes = exported(design)
+    assert joints == [] and 'joint API member geometry is unavailable' in notes[0]
+
+
+@pytest.mark.parametrize('member, words', [('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y')])
+def test_a_joint_moved_across_its_axis_says_so(member, words):
+    design = top_joint(turn(bounds()), moved=(.3, 0, 0))
+    joint = design.rootComponent.joints[0]
+    setattr(joint, member, NS(value=.3))
+    joints, notes = exported(design)
+    assert joints == []
+    assert f'joint position does not match where the parts stand; the joint sets {words}' in notes[0]
+
+
+def test_a_rigid_joint_with_a_tilt_still_holds_parts_that_meet():
+    design = top_joint(NS(jointType=0))
+    design.rootComponent.joints[0].angleX = NS(value=.4)
+    joints, notes = exported(design)
+    assert notes == [] and [joint['type'] for joint in joints] == ['rigid']
+    assert not [key for key in joints[0] if key.startswith('_')]
+
+
+def green():
+    entry = NS(id='generic_diffuse', name='Color', value=NS(red=0, green=200, blue=0))
+    return NS(id='green', name='Green', appearanceProperties=[entry])
+
+
+def overridden_in_assembly(host, leaf):
+    """The assembly paints its placements of the part green; the part's own design doesn't."""
+    host.rootComponent.allOccurrences = host.rootComponent.occurrences
+    for placed in host.rootComponent.occurrences:
+        placed.appearance = green()
+    for body in leaf.bRepBodies:
+        body.createForAssemblyContext = lambda occurrence: NS(appearance=None, faces=[])
+
+
+def test_a_color_that_the_assembly_gives_a_linked_part_is_read():
+    host, leaf, _ = linked_fixture()
+    overridden_in_assembly(host, leaf)
+    model = extract_design(fakes.fake_app(), host)
+    assert linked_part(model)['bodies'][0]['color'] == [0, 200, 0]
+
+
+def test_the_looks_of_the_assembly_stay_when_the_linked_design_is_opened(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    overridden_in_assembly(host, leaf)
+    leaf.sketches = [NS(name='Sketch1', isLightBulbOn=False)]
+    part = linked_part(open_and_extract(app, host))
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
+    assert part['bodies'][0]['color'] == [0, 200, 0]
+    assert part['timeline'][0]['visible'] is False
+
+
+def shade(red, green_, blue):
+    entry = NS(id='generic_diffuse', name='Color', value=NS(red=red, green=green_, blue=blue))
+    name = f'{red},{green_},{blue}'
+    return NS(id=name, name=name, appearanceProperties=[entry])
+
+
+RED, BLUE = [200, 0, 0], [0, 0, 200]
+
+
+def placed_block(*looks, own=None, around=(), material=None):
+    """The color of a part with the given overrides on its placements, on the occurrences around
+    each, innermost first, and of its own component."""
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    placements = []
+    for n, look in enumerate(looks):
+        above = None
+        for outer in reversed(around[n] if around else ()):
+            above = NS(appearance=outer and shade(*outer), assemblyContext=above)
+        placed = occurrence(f'Block:{n + 1}', leaf, 4 * n)
+        placed.appearance, placed.assemblyContext = look and shade(*look), above
+        placements.append(placed)
+    root.occurrences = root.allOccurrences = placements
+    leaf.appearance = own and shade(*own)
+    leaf.parentDesign = NS(rootComponent=NS(allOccurrencesByComponent=lambda _: placements),
+                           activeOccurrence=None, exportManager='manager')
+    for body in leaf.bRepBodies:
+        body.material = NS(appearance=material and shade(*material))
+        body.createForAssemblyContext = lambda occurrence: NS(appearance=None, faces=[])
+    part = linked_part(extract_design(fakes.fake_app(), design))
+    return part['bodies'][0].get('color'), [n for n in part['warnings'] if 'different colors' in n]
+
+
+def test_an_occurrence_color_wins_over_the_parts_own():
+    assert placed_block(RED, own=BLUE, material=[1, 1, 1]) == (RED, [])
+    assert placed_block(None, own=BLUE, material=[1, 1, 1]) == (BLUE, [])
+
+
+def test_an_occurrence_color_wins_through_nested_assemblies():
+    # Only an assembly around the part is painted.
+    assert placed_block(None, own=BLUE, around=[[None, RED]]) == (RED, [])
+    # The innermost override wins.
+    assert placed_block(None, own=BLUE, around=[[RED, [0, 200, 0]]]) == (RED, [])
+    assert placed_block(RED, own=BLUE, around=[[[0, 200, 0]]]) == (RED, [])
+
+
+@pytest.mark.parametrize('looks, color', [
+    ((RED, BLUE), RED),        # as many of each: the first placement's
+    ((BLUE, RED), BLUE),
+    ((RED, BLUE, BLUE), BLUE),
+])
+def test_one_part_in_two_colors_keeps_one_and_says_so(looks, color):
+    shown, notes = placed_block(*looks)
+    assert shown == color
+    assert len(notes) == 1 and notes[0].startswith('Info: Block: ') and 'Body1' in notes[0]
+
+
+def test_a_part_placed_twice_lists_its_painted_face_once():
+    design, leaf = assembly_design()
+    body = leaf.bRepBodies[0]
+    evaluator = NS(getParameterAtPoint=lambda point: (True, point), isParameterOnFace=lambda _: True)
+    body.appearance = shade(*BLUE)
+    body.faces = [NS(appearance=shade(*RED), appearanceSourceType=4, pointOnFace=NS(x=1, y=2, z=3),
+                     evaluator=evaluator)]
+    body.faces += [NS(appearance=body.appearance, appearanceSourceType=1) for _ in range(2)]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert linked_part(model)['bodies'][0]['face_colors'] == [{'color': RED, 'points_mm': [[10, 20, 30]]}]
+
+
+def two_colors(host, leaf):
+    host.rootComponent.allOccurrences = host.rootComponent.occurrences
+    for placed, color in zip(host.rootComponent.occurrences, (RED, BLUE)):
+        placed.appearance = shade(*color)
+    for body in leaf.bRepBodies:
+        body.createForAssemblyContext = lambda occurrence: NS(appearance=None, faces=[])
+
+
+def test_two_colors_of_an_opened_linked_part_are_said(monkeypatch):
+    app, host, leaf, _, _ = openable(monkeypatch)
+    two_colors(host, leaf)
+    part = linked_part(open_and_extract(app, host))
+    assert part['bodies'][0]['color'] == RED
+    assert len([n for n in part['warnings'] if 'different colors' in n]) == 1
+    # Its stored shape carries the look too, for a part that ends up without body rows.
+    assert part['stored']['step_bodies'][0]['color'] == RED
+
+
+def test_a_part_that_cannot_be_read_keeps_the_color_of_its_stored_shape(monkeypatch):
+    record_steps(monkeypatch)
+    design, leaf = assembly_design()
+    leaf.bRepBodies = [stored_body()]
+    leaf.parentDesign = NS(exportManager='manager')
+    overridden_in_assembly(design, leaf)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('broken')
+
+    monkeypatch.setattr(model_module, '_extract_part', fail)
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part = linked_part(model)
+    assert part['bodies'] == []
+    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]
+
+
+@pytest.mark.parametrize('bulb, folder, hidden', [
+    (True, True, False), (False, True, True), (True, False, True)])
+def test_a_sketch_that_fusion_hides_says_so(bulb, folder, hidden):
+    design, leaf = assembly_design()
+    leaf.sketches = [NS(name='Sketch1', isLightBulbOn=bulb)]
+    leaf.isSketchFolderLightBulbOn = folder
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    sketch = linked_part(model)['timeline'][0]
+    assert sketch.get('visible') is (False if hidden else None)
+
+
+def flange_beside_its_sketch(moved=(0, 0), occurrences=1):
+    """What Fusion makes of a base flange made in the component Sheet through the API: the sketch
+    stays there, and the flange and its body stand in the root component."""
+    sketch, flange = _base_flange(bodies=[NS(name='Body1')])
+    design = fakes.fake_design([fakes.timeline_object(sketch, 'Sketch1'),
+                                fakes.timeline_object(flange, 'BaseFlange1')])
+    sheet = NS(name='Sheet', entityToken='sheet', bRepBodies=[], occurrences=[], parentDesign=design)
+    placed = [occurrence(f'Sheet:{n}', sheet, moved[0]) for n in range(1, occurrences + 1)]
+    for one in placed:
+        values = one.transform2.asArray()
+        values[11] = moved[1]
+        one.transform2 = NS(asArray=lambda values=values: values)
+    root = NS(name='Root', entityToken='root', occurrences=placed, allOccurrences=placed,
+              bRepBodies=[fakes.fake_body('Body1', 2.4, 26.8, (2, 1.5, 0.1))], parentDesign=design,
+              activeSheetMetalRule=flange.parentComponent.activeSheetMetalRule)
+    sketch.parentComponent, sketch.name = sheet, 'Sketch1'
+    flange.parentComponent, flange.name = root, 'BaseFlange1'
+    design.rootComponent, design.allComponents = root, [root, sheet]
+    return design
+
+
+def part_named(model, name):
+    return next(part for part in model['assembly']['documents'].values()
+                if part['source']['document'] == name)
+
+
+@pytest.mark.parametrize('moved,origin,offset', [
+    ((0, 0), [0, 0, 0], 0), ((0, 2), [0, 0, 20], 20), ((4, 0), [40, 0, 0], None)])
+def test_a_flange_whose_sketch_stands_in_another_component_is_exported(moved, origin, offset):
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(moved))
+    validate(model)
+    part = part_named(model, 'Root')
+    sketch, face = part['timeline']
+    assert (sketch['kind'], sketch['name'], face['kind'], face['name']) == (
+        'sketch', 'Sketch1', 'sheet_face', 'BaseFlange1')
+    assert face['sketch'] == sketch['id'] and face['body_name'] == 'Body1'
+    assert sketch['plane']['origin'] == pytest.approx(origin)
+    assert sketch['plane'].get('offset_mm') == offset
+    assert [w for w in part['warnings'] if 'no stored shape' not in w] == [
+        'Info: BaseFlange1: its sketch Sketch1 stands in component Sheet; it is exported here with the step']
+    assert [item['kind'] for item in part_named(model, 'Sheet')['timeline']] == ['sketch']
+    assert not any("isn't exported" in warning for warning in model['warnings'])
+
+
+def test_a_flange_sketch_without_a_proven_placement_is_refused_by_name():
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(occurrences=2))
+    assert any('BaseFlange1: base flange profile: it is in another component (Sheet) and component Sheet '
+               'has 2 matching occurrences' in warning for warning in part_named(model, 'Root')['warnings'])
+
+
+def test_each_step_of_a_component_without_bodies_is_named_once():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert [w for w in model['warnings'] if 'Extrude1' in w] == [
+        "Info: Block/Extrude1: ExtrudeFeature isn't exported: Block holds no body at the end of the timeline"]
+    assert not any('Sketch1' in warning for warning in model['warnings'])
+
+
+def test_a_step_whose_body_another_component_received_says_so():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    design.timeline.item(1).entity.bodies = [NS(name='Body1', parentComponent=design.rootComponent)]
+    model = extract_design(fakes.fake_app(), design)
+    assert [w for w in model['warnings'] if 'Extrude1' in w] == [
+        'Block/Extrude1: ExtrudeFeature: it works on a body of another component: Body1; '
+        "Block holds no body, so the step isn't exported"]
+
+
+def test_a_left_out_step_gets_no_note_when_it_is_suppressed_or_named_already():
+    design, leaf = assembly_design()
+    leaf.bRepBodies = []
+    extrude = design.timeline.item(1).entity
+    fold = fakes.obj('FoldFeature', parentComponent=leaf)
+    design.timeline = fakes.Timeline([design.timeline.item(0), fakes.timeline_object(fold, 'Fold1'),
+                                      design.timeline.item(1),
+                                      fakes.timeline_object(extrude, 'Extrude2', True)])
+    model = extract_design(fakes.fake_app(), design)
+    assert [w.split(':')[1].strip() for w in model['warnings'] if "isn't exported" in w] == ['Block/Extrude1']
+
+
+@pytest.mark.parametrize('case', ['no occurrence', 'refused occurrence'])
+def test_each_step_of_a_component_that_is_not_written_is_named(case):
+    design, leaf = assembly_design()
+    root = design.rootComponent
+    if case == 'no occurrence':
+        root.occurrences = [occurrence('Other:1', NS(name='Other', entityToken='other', occurrences=[],
+                                                     bRepBodies=[]))]
+    else:
+        root.occurrences = [occurrence('Block:1', leaf)]
+        root.occurrences[0].transform2 = NS(asArray=lambda: [2] * 16)
+    model = extract_design(fakes.fake_app(), design)
+    assert [w for w in model['warnings'] if "isn't exported" in w] == [
+        f"Block/{name}: {kind} isn't exported: its component Block isn't written to any part"
+        for name, kind in (('Sketch1', 'Sketch'), ('Extrude1', 'ExtrudeFeature'))]

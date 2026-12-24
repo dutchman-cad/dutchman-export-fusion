@@ -1,5 +1,7 @@
 """Writes the model next to the export and runs the module program on it."""
 
+import contextlib
+import gc
 import glob
 import math
 import json
@@ -7,6 +9,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import traceback
 
 PROGRAM = "dutchman-export-fusion"
 SCRIPT_SUFFIX = ".solidcraft.json"
@@ -56,7 +60,7 @@ def installed_solidcraft_clis(environ=None, home=None, root="/"):
     return found + sorted(apps, key=version, reverse=True)
 
 
-OLDEST_SOLIDCRAFT = (0, 61, 0)  # the oldest one that builds everything this exporter writes
+OLDEST_SOLIDCRAFT = (0, 62, 0)  # the oldest one that builds everything this exporter writes
 
 
 def solidcraft_places(environ=None, which=shutil.which, installed=None):
@@ -132,6 +136,57 @@ def ask_version(cli, runner=subprocess.run):
     return "", "SolidCraft did not start (exit code %d). Open SolidCraft once to see why, then export again." % code
 
 
+def _save_hiding(cli, name, script, script_path, path, runner):
+    """Build a design with hidden placements. The build tells the placements' ids; the saved design is
+    then opened to hide them. Its shapes are in it, so that takes seconds where a second build took as
+    long as the first."""
+    folder = os.path.dirname(script_path)
+    visibility = script["occurrence_visibility"]
+    start, end = visibility["fallback_start"], visibility["fallback_end"]
+    commands = script["commands"][:start] + script["commands"][end:]
+
+    def run(part, commands, *options):
+        part = script_path + part
+        with open(part, "w", encoding="utf-8") as target:
+            json.dump({"commands": commands}, target)
+        return _run([cli, "run", part, *options, "--quiet"], runner, folder)
+
+    done = run(".build.json", commands, "--save", path, "--results")
+    if done.returncode != 0 or not os.path.isfile(path):
+        why = (done.stderr or "").strip().splitlines()
+        return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
+    try:
+        results = json.loads(done.stdout)
+        # A command before the hidden steps keeps its place in the list.
+        occurrence = lambda index: results[index if index < start else index - (end - start)]["occurrence"]  # noqa: E731
+        hides = []
+        for hide in visibility["body_hides"]:
+            params = dict(hide["params"])
+            if "placement" in hide:
+                # SolidCraft names the body of a copied placement after the placement's id.
+                params["items"] = ['"%s"@occ[%d]' % (body, occurrence(hide["placement"])) for body in params["items"]]
+            hides.append({"command": hide["command"], "params": params})
+        if visibility["placements"]:
+            hides.append({"command": "browser.visibility", "params": {
+                "paths": [[occurrence(index)] for index in visibility["placements"]], "visible": False}})
+        if not hides:
+            return path, name + " built it."
+        with open(path, "rb") as source:
+            shown = source.read()
+        # Saved under the same name, because SolidCraft names the design after its file.
+        done = run(".visibility.json", hides, "--in", path, "--save", path)
+        why = (done.stderr or "").strip().splitlines()[-1:] if done.returncode else []
+        failed = done.returncode != 0
+        if failed:
+            with open(path, "wb") as target:
+                target.write(shown)
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        failed, why = True, [str(error)]
+    if failed:
+        return path, name + " built it, but parts that are hidden in Fusion are shown: " + (why[0] if why else "it gave no reason")
+    return path, name + " built it."
+
+
 def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
     """Build the script in SolidCraft and save the design. Returns (path or None, a sentence for the person)."""
     found = find_solidcraft(environ, which, installed, runner)
@@ -157,25 +212,8 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
         else:
             supports_paths = False
         if supports_paths:
-            commands = script["commands"]
-            start, end = visibility["fallback_start"], visibility["fallback_end"]
-            build = {"commands": commands[:start] + commands[end:]}
-            build_path = script_path + ".build.json"
-            with open(build_path, "w", encoding="utf-8") as target:
-                json.dump(build, target)
-            done = _run([cli, "run", build_path, "--save", path, "--results", "--quiet"], runner, folder)
-            if done.returncode != 0:
-                raise ValueError((done.stderr or "SolidCraft could not build the parts").strip())
-            results = json.loads(done.stdout)
-            paths = [[results[index]["occurrence"]] for index in visibility["placements"]]
-            hides = visibility["body_hides"] + [{"command": "browser.visibility",
-                                                "params": {"paths": paths, "visible": False}}]
-            hide_path = script_path + ".visibility.json"
-            with open(hide_path, "w", encoding="utf-8") as target:
-                json.dump({"commands": hides}, target)
-            done = _run([cli, "run", hide_path, "--in", path, "--save", path, "--quiet"], runner, folder)
-        else:
-            done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
+            return _save_hiding(cli, name, script, script_path, path, runner)
+        done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         return None, name + " could not apply visibility: %s. Export again after checking SolidCraft." % error
     if done.returncode == 0 and os.path.isfile(path):
@@ -187,7 +225,9 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
 def _run(args, runner, cwd=None):
     """Run a helper. `cwd` is the script's folder for SolidCraft, which reads a
     script's stored-geometry STEP files relative to its working folder."""
-    kwargs = {"capture_output": True, "text": True}
+    # Both programs write UTF-8. Windows would read it in its own code page, which has no letter for
+    # some of the bytes in "Á", "Í", or a closing curly quote.
+    kwargs = {"capture_output": True, "encoding": "utf-8", "errors": "replace"}
     if cwd:
         kwargs["cwd"] = cwd
     if os.name == "nt":
@@ -195,11 +235,25 @@ def _run(args, runner, cwd=None):
     return runner(args, **kwargs)
 
 
+# The program's sentence that nothing was compared starts with this.
+NOT_CHECKED = "The steps weren't checked against Fusion"
+# What `complete` exits with: every body matches, some differ, or nothing could be compared.
+_COMPLETE_RESULTS = {0: True, 1: False, 3: None}
+
+
+def _say(result, stderr):
+    for line in (stderr or "").splitlines():
+        if line.strip() and line.strip() not in result["messages"]:
+            result["messages"].append(line.strip())
+
+
 def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which):
-    """Write model.json, then emit and (when solidcraft-cli is found) validate.
+    """Write model.json, then make the script. With solidcraft-cli, `complete` also compares each
+    part with Fusion and brings the parts that differ, or that SolidCraft stops at, over as their
+    finished shape.
 
     Returns a dict: model_path, script_path, emitted, validated (True, False or
-    None when it did not run), messages (sentences for the person).
+    None when nothing was compared), messages (sentences for the person).
     """
     script_path = os.path.abspath(script_path)
     folder = os.path.dirname(script_path)
@@ -221,63 +275,95 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
             "Run dutchman-export-fusion install-addin from the downloaded folder, then restart the add-in."
         )
         return result
+
+    def reload():
+        with open(model_path, encoding="utf-8") as source:
+            model.update(json.load(source))
+
+    found = find_solidcraft(environ, which, runner=runner)
+    cli, _, problem = found if found else (None, None, None)
+    unchecked = None
+    if not found:
+        unchecked = NOT_CHECKED + ", because solidcraft-cli was not found."
+    elif problem:
+        unchecked = NOT_CHECKED + ". " + problem
+    else:
+        done = _run([program, "complete", model_path, "-o", script_path, "--solidcraft-cli", cli], runner, folder)
+        if done.returncode in _COMPLETE_RESULTS:
+            result["emitted"] = True
+            result["validated"] = _COMPLETE_RESULTS[done.returncode]
+            reload()
+            _say(result, done.stderr)
+            if result["validated"] is False:
+                result["messages"].append("The script built in SolidCraft does not match the Fusion bodies.")
+            return result
+        why = (done.stderr or "").strip().splitlines()
+        unchecked = NOT_CHECKED + ", because the check failed: " + (why[-1] if why else "it gave no reason")
+    # The script of a failed check may be half done: this writes the plain one.
     done = _run([program, "emit", model_path, "-o", script_path], runner)
     if done.returncode != 0:
         result["messages"].append("emit failed: " + (done.stderr or "").strip())
         return result
     result["emitted"] = True
-    with open(model_path, encoding="utf-8") as source:
-        model.update(json.load(source))
-    for line in (done.stderr or "").splitlines():
-        if line.strip():
-            result["messages"].append(line.strip())
-    found = find_solidcraft(environ, which, runner=runner)
-    if not found:
-        result["messages"].append("solidcraft-cli was not found, so the script was not checked.")
-        return result
-    cli, _, problem = found
-    if problem:
-        result["messages"].append("The script was not checked: " + problem)
-        return result
-    checked = _run([program, "validate", model_path, script_path, "--solidcraft-cli", cli], runner, folder)
-    result["validated"] = checked.returncode == 0
-    if checked.returncode != 0:
-        try:
-            compared = json.loads(checked.stdout).get("compared", True)
-        except (TypeError, ValueError):
-            compared = True
-        if not compared:
-            result["validated"] = None
-            result["messages"].append("The model lists no bodies, so there was nothing to compare in SolidCraft.")
-        else:
-            result["messages"].append("The script built in SolidCraft does not match the Fusion bodies; see validate output.")
+    reload()
+    _say(result, "\n".join(line for line in (done.stderr or "").splitlines() if NOT_CHECKED not in line))
+    result["messages"].append(unchecked)
     return result
 
 
-def design_state(design):
-    """Snapshot every body's properties, including non-solid bodies, without saving."""
+def design_bodies(design, keep=lambda component: True):
+    """(part name, body name, mass properties) of every body, including non-solid ones."""
     from .bodies import _properties
     from .common import items
     bodies = []
-    for component in items(design.allComponents):
+    for component in filter(keep, items(design.allComponents)):
         for body in items(component.bRepBodies):
             try:
+                if getattr(body, "isSolid", True) is False:
+                    # Its mass properties didn't show a trim that was undone in a real Fusion. Its area does.
+                    bodies.append((str(getattr(component, "name", "a part")),
+                                   str(getattr(body, "name", "a body")),
+                                   (0.0, float(body.area), (0.0, 0.0, 0.0))))
+                    continue
                 props = _properties(body)
                 center = props.centerOfMass
-                bodies.append((float(props.volume), float(props.area),
-                               (float(center.x), float(center.y), float(center.z))))
+                measured = (float(props.volume), float(props.area),
+                            (float(center.x), float(center.y), float(center.z)))
             except Exception:
                 # A consistently unreadable body cannot supply a mass comparison;
                 # extraction records its named diagnostic in the model.
-                bodies.append((0.0, 0.0, (0.0, 0.0, 0.0)))
-    return (design.timeline.markerPosition, design.timeline.count, bodies)
+                measured = (0.0, 0.0, (0.0, 0.0, 0.0))
+            bodies.append((str(getattr(component, "name", "a part")), str(getattr(body, "name", "a body")),
+                           measured))
+    return bodies
+
+
+def design_state(design):
+    """Snapshot the timeline and every body's properties without saving."""
+    from .common import timeline_of
+    bodies = [measured for _, _, measured in design_bodies(design)]
+    timeline = timeline_of(design)
+    return (timeline.markerPosition, timeline.count, bodies)
+
+
+def changed_bodies(before, after):
+    """What to call the bodies that differ between two results of design_bodies, or None."""
+    changed = [f"body {a[1]} of part {a[0]}" for a, b in zip(before, after)
+               if not _same_bodies([a[2]], [b[2]])]
+    extra = before[len(after):] or after[len(before):]
+    changed += [f"body {row[1]} of part {row[0]} (added or removed)" for row in extra]
+    if not changed:
+        return None
+    more = len(changed) - 1
+    return changed[0] + (f" and {more} more" if more else "")
 
 
 def recompute(design):
     """Roll the timeline one step back and forward, as the export does, so every body is measured
     on recomputed geometry. The marker ends where it was; a design with nothing in its timeline
     before the marker is left alone."""
-    timeline = design.timeline
+    from .common import timeline_of
+    timeline = timeline_of(design)
     marker = timeline.markerPosition
     if marker:
         timeline.markerPosition = marker - 1
@@ -417,7 +503,8 @@ def _modified(app):
 
 def restore_marker(design, marker, count):
     """Put the timeline marker back at `marker`. Returns None, or what to tell the user."""
-    timeline = design.timeline
+    from .common import timeline_of
+    timeline = timeline_of(design)
 
     def at():
         try:
@@ -439,7 +526,52 @@ def restore_marker(design, marker, count):
     now = at()
     where = "Its position can't be read now" if now is None else f"It's now at position {now}"
     return (f"{UNRESTORED_MARKER} {where}; it was at position {marker} of {count}. "
-            "Drag the marker back to where it was, or close the design without saving.")
+            "Drag the marker back to where it was.")
+
+
+RECOMPUTED = "Fusion recomputed"
+
+LINKED_ASKS = "Fusion may ask to save linked designs."
+LINKED_MODIFIED = (LINKED_ASKS + " The export changed nothing in them, it only moved their timelines back and "
+                   "forward. Choose \"Don't save\" for these: {}.")
+LINKED_UNRESTORED = LINKED_ASKS + " The export couldn't leave these as they were: {}. Choose \"Don't save\" for them."
+LINKED_CHECK = LINKED_ASKS + " These already had unsaved changes before the export, so check them yourself: {}."
+LINKED_UNDO = " The export couldn't leave these as they were: {}. Use Undo in Fusion."
+
+LINKED_QUESTION = ("Open linked designs to read their editable steps?\n\n"
+                   "Fusion may recompute the linked designs in memory, and this design with them. Save your own "
+                   "changes first. The message at the end of the export says what to do if Fusion asks to "
+                   "save.\n\n"
+                   "Choose No to export without opening them.")
+
+
+def has_linked(design):
+    """Whether any part of the design comes from another design."""
+    from .common import items
+    root = getattr(design, "rootComponent", None)
+    return any(getattr(occurrence, "isReferencedComponent", False)
+               for occurrence in items(getattr(root, "allOccurrences", None)))
+
+
+def _changed_by_linked(design, named, marker, count, places, poses, was_modified):
+    """The warning when reading the linked designs left the assembly different, else None."""
+    from .common import timeline_of
+    try:
+        what = [changed_bodies(named, design_bodies(design))]
+        timeline = timeline_of(design)
+        if (timeline.markerPosition, timeline.count) != (marker, count):
+            what.append("the timeline")
+        moved = sorted(set(displaced(places) + posed_off(poses)))
+        if moved:
+            what.append("the position of " + ", ".join(moved))
+        what = "; ".join(filter(None, what))
+    except Exception as exc:
+        what = f"it can't be checked: {exc}"
+    if not what:
+        return None
+    advice = ("Close this design without saving." if was_modified is False else
+              "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
+    return f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. {advice}"
 
 
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
@@ -448,6 +580,7 @@ class ExportStopped(Exception):
     """The export left the timeline marker, parts, or joints somewhere it couldn't put back."""
 
     def __init__(self, cause, moved, marker_note=None):
+        self.cause = cause
         self.moved = moved
         self.marker_note = marker_note
         lines = [f"The export stopped: {cause}"]
@@ -462,14 +595,155 @@ UNRESTORED = "The export moved these joints or components and could not put them
 UNRESTORED_MARKER = "The export moved the timeline marker and could not put it back."
 
 
-def extract_preserving_design(app, design, extractor=None):
-    """ROG and the UI share this guard; errors and cancellation also run it."""
+def expand_groups(timeline):
+    """Open the closed groups of the timeline, whose steps Fusion doesn't list. Returns those it
+    opened. One that stays closed is refused by name where the timeline is read."""
+    from .common import items
+    opened = []
+    for group in items(getattr(timeline, "timelineGroups", None)):
+        try:
+            if group.isCollapsed:
+                group.isCollapsed = False
+                opened.append(group)
+        except (AttributeError, RuntimeError):
+            continue
+    return opened
+
+
+def collapse_groups(opened):
+    """Close the groups again. Returns the names of those that stay open."""
+    stuck = []
+    for group in reversed(opened):
+        try:
+            group.isCollapsed = True
+        except (AttributeError, RuntimeError):
+            stuck.append(str(getattr(group, "name", "a group")))
+    return sorted(stuck)
+
+
+def let_go(error=None):
+    """Free every Fusion object that reading a design left behind, while its document is still open.
+
+    Python keeps objects that refer to each other until it next looks for them, and an error keeps
+    all that its functions held. Fusion ends when such an object is freed after its document was
+    closed, so this has to run before anybody can close it.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        traceback.clear_frames(error.__traceback__)  # the lines stay readable, only the values go
+        error = error.__cause__ or error.__context__
+    gc.collect()
+
+
+def _may_have_linked(design):
+    """As `has_linked`. True when that can't be read."""
+    try:
+        return has_linked(design)
+    except Exception:
+        return True
+
+
+def _has_bodies(design):
+    """Whether the export can have a body to store. True when that can't be read."""
+    from .common import items
+    try:
+        return any(items(component.bRepBodies) for component in items(design.allComponents))
+    except Exception:
+        return True
+
+
+def extract_preserving_design(app, design, extractor=None, open_linked=False):
+    """ROG and the UI share this guard; errors and cancellation also run it.
+
+    `open_linked` then opens linked designs for their steps, after the assembly has been read and
+    found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
+    """
+    from . import scratch, stray
+    from .common import timeline_of
+    # A linked design is read by a run of its own inside the export's. That one uses the export's
+    # scratch document and leaves opening, closing, and the notes to it.
+    outer = scratch.current()
+    timeline = timeline_of(design)
+    was_modified = _modified(app)
+    stray.forget()
+    # Where everything stands is noted before anything is touched: opening a group can already undo a
+    # move that was never captured, and then nothing would show that a part had stood elsewhere.
+    stands = joint_poses(design), placements(design)
+    # Positions in the timeline count the steps of open groups only, so the groups are open for the
+    # whole export: every position below means the same.
+    opened = expand_groups(timeline)
+    stuck, elsewhere, failed = [], [], None
+    session = outer or scratch.Session(app)
+    try:
+        with contextlib.nullcontext() if outer else session:
+            if outer is None:
+                # Opened before the first roll of a timeline, and never later. Linked designs can
+                # have bodies to store when the assembly has none.
+                if _may_have_linked(design) or _has_bodies(design):
+                    session.open()
+                session.seal()
+            session.strayed = False
+            model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+            if outer is not None and session.strayed:
+                raise RuntimeError("Fusion couldn't make it the active document again")
+    except Exception as exc:
+        failed = exc
+    except scratch.Lost as lost:
+        if outer is not None:
+            raise  # nothing inside the export may take this for one design's failure
+        failed = ExportStopped(str(lost), [])
+    finally:
+        stuck = collapse_groups(opened)
+        if opened:
+            # Closing a group can undo such a move once more.
+            elsewhere = put_back(*stands)
+        stray.forget()
+        opened = timeline = stands = None
+        let_go(failed or sys.exc_info()[1])
+    notes = [] if outer is not None else session.notes
+    if failed is None and isinstance(model, dict) and notes:
+        model.setdefault("warnings", []).extend(notes)
+    if failed is not None:
+        try:
+            if not elsewhere and not notes:
+                raise failed
+            # No model comes back to hold these names and notes, so the error has to say them.
+            known = isinstance(failed, ExportStopped)
+            said = [*([failed.marker_note] if known and failed.marker_note else []), *notes]
+            raise ExportStopped(failed.cause if known else failed,
+                                sorted({*elsewhere, *(failed.moved if known else ())}),
+                                "\n".join(said) or None) from failed
+        finally:
+            failed = None  # an error that its own function still holds is freed too late (see let_go)
+    if stuck and isinstance(model, dict):
+        model.setdefault("warnings", []).append(
+            f"Info: the export opened these timeline groups and couldn't close them again: {', '.join(stuck)}")
+    if elsewhere and isinstance(model, dict):
+        model.setdefault("warnings", []).append(
+            f"Closing the timeline groups moved these in the open design, and they couldn't be put back: "
+            f"{', '.join(elsewhere)}. Undo in Fusion to bring them back.")
+    return model
+
+
+def put_back(poses, places):
+    """Put joints and occurrences back where they stood. Returns the names of those that stand elsewhere."""
+    # Joints first: they carry their parts along.
+    stuck = restore_joint_poses(poses) + restore_placements(places)
+    # Putting a part back can turn a joint again. This sets only what still differs.
+    return sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
+
+
+def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
+    from . import scratch, stray
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
-    marker, count = design.timeline.markerPosition, design.timeline.count
-    poses, places = joint_poses(design), placements(design)
-    was_modified = _modified(app)
+    later = []
+    from .common import timeline_of
+    timeline = timeline_of(design)
+    marker, count = timeline.markerPosition, timeline.count
+    poses, places = stands
     before = None
     error = None
     try:
@@ -477,18 +751,29 @@ def extract_preserving_design(app, design, extractor=None):
         # thread's area moved 1.6e-6) the first time the timeline rolls after opening, and the
         # export rolls it. Without this the guard called an unchanged design changed.
         recompute(design)
+        stray.note(design, places)  # what the roll left elsewhere than on screen
+        # That roll also undoes a move that was never captured, and puts joints to rest. The
+        # positions are read next, so put back what was on screen first.
+        unmoved = sorted(set(restore_joint_poses(poses) + restore_placements(places)))
         before = (marker,) + design_state(design)[1:]
-        model = extractor(app, design)
+        model = extractor(app, design, later=later) if open_linked else extractor(app, design)
+        if unmoved:
+            model["warnings"].append(f"Fusion moved these back when it recomputed, and they couldn't be "
+                                     f"put back: {', '.join(unmoved)}. Check where they stand.")
     except BaseException as exc:
         error = exc
     finally:
         # A second restoration protects callers even if an extractor fails early.
         # The joints and placements are put back even when the marker can't be.
         marker_note = restore_marker(design, marker, count)
-        # Joints first: they carry their parts along.
-        stuck = restore_joint_poses(poses) + restore_placements(places)
-        # Putting a part back can turn a joint again. This sets only what still differs.
-        stuck = sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
+        stuck = put_back(poses, places)
+    if isinstance(error, scratch.Lost):
+        # No model may come back from this one, as an error model would let the export go on.
+        said = [marker_note] if marker_note else []
+        said += [UNRESTORED + ", ".join(stuck)] if stuck else []
+        if said:
+            error.args = ("\n".join([str(error), *said]),)
+        raise error.with_traceback(error.__traceback__)
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.
         raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, marker_note) from error
@@ -539,9 +824,18 @@ def extract_preserving_design(app, design, extractor=None):
             # The user must learn what stayed moved, not only why the export failed.
             raise ExportStopped(error, stuck) from error
         raise error.with_traceback(error.__traceback__)
+    recomputed = None
+    if later:
+        # Everything of the assembly is in the model by now, and it was found unchanged.
+        named = design_bodies(design)
+        for finish in later:
+            finish(model)
+        recomputed = _changed_by_linked(design, named, marker, count, places, poses, was_modified)
+        if recomputed:
+            model["warnings"].append(recomputed)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
-    elif was_modified is False and _modified(app) and isinstance(model, dict):
+    elif not recomputed and was_modified is False and _modified(app) and isinstance(model, dict):
         model.setdefault("warnings", []).append(MODIFIED)
     return model
 

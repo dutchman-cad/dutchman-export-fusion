@@ -1,0 +1,92 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "surface_extend"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            40,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Extrude1",
+      "kind": "surface_extrude",
+      "suppressed": false,
+      "sketch": "t1",
+      "curves": [
+        "l1"
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 10,
+        "direction": "positive"
+      },
+      "start_offset_mm": 0,
+      "body_name": "Wall"
+    },
+    {
+      "id": "t3",
+      "name": "Extend1",
+      "kind": "surface_extend",
+      "suppressed": false,
+      "body": "Wall",
+      "edges": [
+        [
+          40,
+          0,
+          5
+        ]
+      ],
+      "distance_mm": 5,
+      "neighbours": true
+    }
+  ],
+  "bodies": [],
+  "warnings": []
+}

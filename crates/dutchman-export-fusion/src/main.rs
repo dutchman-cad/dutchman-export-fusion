@@ -1,13 +1,17 @@
 //! The Dutchman cad-exporter module program for Fusion.
 //!
-//! Subcommands: `info`, `install-addin`, `open-docs`, `emit`, `validate`.
+//! Subcommands: `info`, `install-addin`, `open-docs`, `emit`, `validate`, `complete`.
 
 mod edge_bodies;
+mod imports;
 mod install;
+mod surfaces;
 mod validate;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
+use solidcraft_emit::{part_name, Emitted};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -46,6 +50,27 @@ enum Cmd {
         model: PathBuf,
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
+        /// Use the stored shape for these parts instead of their steps. Give document keys,
+        /// as `validate` lists them under "parts" ("part" for a model that is not an
+        /// assembly), or part names that only one part has. Keys always work; a name with a
+        /// comma in it has to be given as its key.
+        #[arg(long, value_name = "PART", value_delimiter = ',')]
+        stored: Vec<String>,
+        /// Compare each part with Fusion in this SolidCraft, as `complete` does, and leave out
+        /// stored surface bodies that it can't read.
+        #[arg(long)]
+        solidcraft_cli: Option<PathBuf>,
+    },
+    /// Emit, validate, and switch wrong parts to their stored shape until every body
+    /// matches or nothing changes. Exits with 1 when bodies still differ, and with 3 when
+    /// nothing could be compared.
+    Complete {
+        model: PathBuf,
+        #[arg(short = 'o', long = "output")]
+        output: PathBuf,
+        /// Path to solidcraft-cli (default: $SOLIDCRAFT_CLI, then PATH).
+        #[arg(long)]
+        solidcraft_cli: Option<PathBuf>,
     },
     /// Build a script in SolidCraft and compare each body with the model.
     Validate {
@@ -81,9 +106,38 @@ fn read_json(path: &Path) -> Result<Value, String> {
 // Sidecars belong to the output, never to a temporary extraction directory.
 // Numeric names avoid treating Fusion feature/body names as filesystem paths.
 
-fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
+fn run_emit(
+    model_path: &Path,
+    output: &Path,
+    stored: &[String],
+    cli: Option<&Path>,
+) -> Result<(), String> {
     let mut model = read_json(model_path)?;
-    let mut emitted = solidcraft_emit::emit(&model)?;
+    let mut forced = BTreeMap::new();
+    for selector in stored {
+        forced.insert(
+            solidcraft_emit::resolve_part(&model, selector)?,
+            "asked for with --stored".to_string(),
+        );
+    }
+    if cli.is_some() {
+        // With a SolidCraft at hand, the parts are compared as `complete` does.
+        let (_, text) = run_complete(model_path, output, cli, forced)?;
+        print!("{text}");
+        return Ok(());
+    }
+    let mut emitted = solidcraft_emit::emit_with(&model, &forced)?;
+    write_script(&mut emitted, output)?;
+    save_notes(model_path, &mut model, &emitted)?;
+    // Not saved in the model: a later check would leave it standing there.
+    if has_steps(&model, &emitted) {
+        eprintln!("warning: {NOT_CHECKED}, because no SolidCraft was given.");
+    }
+    Ok(())
+}
+
+/// Write the script and the files it reads; gives the paths of those files.
+fn write_script(emitted: &mut Emitted, output: &Path) -> Result<Vec<PathBuf>, String> {
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
         edge_bodies::name(commands, &emitted.single_body_parts);
     }
@@ -92,6 +146,7 @@ fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("output filename is not UTF-8")?;
+    let mut written = Vec::new();
     for sidecar in &emitted.sidecars {
         let relative = format!("{stem}.{}", sidecar.path);
         let commands = emitted.script["commands"]
@@ -111,10 +166,23 @@ fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
             std::fs::create_dir_all(directory)
                 .map_err(|e| format!("cannot create sidecar directory: {e}"))?;
         }
-        std::fs::write(destination, &sidecar.text)
+        std::fs::write(&destination, &sidecar.text)
             .map_err(|e| format!("cannot write STEP sidecar {}: {e}", sidecar.path))?;
+        written.push(destination);
     }
-    // Persist emitter diagnostics in the same model the add-in and private report read.
+    write_commands(&emitted.script, output)?;
+    Ok(written)
+}
+
+fn write_commands(script: &Value, output: &Path) -> Result<(), String> {
+    let mut text = serde_json::to_string_pretty(script).map_err(|e| e.to_string())?;
+    text.push('\n');
+    std::fs::write(output, text).map_err(|e| format!("cannot write {}: {e}", output.display()))
+}
+
+/// Persist emitter diagnostics in the same model the add-in and private report read, and
+/// print them.
+fn save_notes(model_path: &Path, model: &mut Value, emitted: &Emitted) -> Result<(), String> {
     let mut notes: Vec<Value> = model["warnings"].as_array().cloned().unwrap_or_default();
     for note in emitted.warnings.iter().chain(&emitted.infos) {
         let value = json!(note);
@@ -138,9 +206,298 @@ fn run_emit(model_path: &Path, output: &Path) -> Result<(), String> {
     for w in emitted.warnings.iter().chain(&emitted.infos) {
         eprintln!("warning: {w}");
     }
-    let mut text = serde_json::to_string_pretty(&emitted.script).map_err(|e| e.to_string())?;
-    text.push('\n');
-    std::fs::write(output, text).map_err(|e| format!("cannot write {}: {e}", output.display()))
+    Ok(())
+}
+
+/// How the sentence starts that says nothing was compared. The add-in looks for it.
+const NOT_CHECKED: &str = "The steps weren't checked against Fusion";
+
+/// What came of comparing the built bodies with Fusion's.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Matches,
+    Differs,
+    NotChecked,
+}
+
+/// Emit and validate, switching wrong parts to their stored shape until every body matches or
+/// nothing is left to switch. `forced` holds the parts to store from the start. One build names
+/// every wrong part, so they are all switched together. Gives the outcome and what each part
+/// came to.
+fn run_complete(
+    model_path: &Path,
+    output: &Path,
+    cli: Option<&Path>,
+    mut forced: BTreeMap<String, String>,
+) -> Result<(Outcome, String), String> {
+    let mut model = read_json(model_path)?;
+    surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
+    let mut written: Vec<PathBuf> = Vec::new();
+    // Every round switches at least one more part, so this ends.
+    let (mut emitted, report) = loop {
+        let mut emitted = solidcraft_emit::emit_with(&model, &forced)?;
+        let files = write_script(&mut emitted, output)?;
+        for old in written {
+            if !files.contains(&old) {
+                // A file of an earlier round that the script no longer reads.
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        written = files;
+        // The script is written, so the export goes on even if it can't be checked.
+        let report = loop {
+            let report = validate::run(model_path, output, cli, &emitted.part_of_component)
+                .unwrap_or_else(|problem| validate::not_run(&problem));
+            // A color of single faces and a cosmetic thread never decide how a part is written.
+            let note = report.json["failed_step"]
+                .as_u64()
+                .and_then(|step| usize::try_from(step).ok())
+                .and_then(|step| {
+                    let problem = last_problem(&report.json);
+                    validate::drop_face_color(&mut emitted.script, step, problem)
+                        .or_else(|| validate::drop_hole_thread(&mut emitted.script, step, problem))
+                });
+            let Some(note) = note else {
+                let untried = report.json["compared"] == json!(false)
+                    && report.json.get("failed_step").is_none();
+                if untried {
+                    if let Some(note) = validate::drop_untried_threads(&mut emitted.script) {
+                        emitted.infos.push(note);
+                        write_commands(&emitted.script, output)?;
+                    }
+                }
+                break report;
+            };
+            emitted.infos.push(note);
+            write_commands(&emitted.script, output)?;
+        };
+        if report.ok {
+            break (emitted, report);
+        }
+        let switch = switchable(&model, &emitted, &forced, &report.json);
+        if switch.is_empty() {
+            break (emitted, report);
+        }
+        let stopped = report.json.get("failed_step").is_some();
+        let mut found = validate::differences(&report.json).parts;
+        for key in switch {
+            let reason = match found.remove(&key) {
+                _ if stopped => format!(
+                    "SolidCraft stopped at one of its steps: {}",
+                    last_problem(&report.json)
+                ),
+                Some(differs) => format!("its steps give another shape: {differs}"),
+                None => format!(
+                    "SolidCraft could not build it from its steps: {}",
+                    last_problem(&report.json)
+                ),
+            };
+            forced.insert(key, reason);
+        }
+    };
+    let outcome = if report.ok {
+        Outcome::Matches
+    } else if report.json["compared"] == json!(false) {
+        Outcome::NotChecked
+    } else {
+        Outcome::Differs
+    };
+    let notes = verdict(&model, &emitted, &report.json, outcome);
+    emitted.warnings.extend(notes);
+    let text = summary(&model, &emitted, &report.json);
+    save_notes(model_path, &mut model, &emitted)?;
+    Ok((outcome, text))
+}
+
+fn last_problem(report: &Value) -> &str {
+    report["problems"]
+        .as_array()
+        .and_then(|problems| problems.last())
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// What the report has to say plainly about the script that is delivered.
+fn verdict(model: &Value, emitted: &Emitted, report: &Value, outcome: Outcome) -> Vec<String> {
+    match outcome {
+        Outcome::Matches => return Vec::new(),
+        Outcome::NotChecked => return vec![format!("{NOT_CHECKED}: {}", last_problem(report))],
+        Outcome::Differs => {}
+    }
+    let found = validate::differences(report);
+    let mut notes = Vec::new();
+    for (key, document) in solidcraft_emit::parts(model) {
+        let Some(differs) = found.parts.get(key) else {
+            continue;
+        };
+        let stored = emitted.stored.iter().any(|part| part.key == key);
+        let why = if !stored && document.get("stored").is_none() {
+            " (it has no finished shape to use instead)"
+        } else {
+            ""
+        };
+        notes.push(format!(
+            "{}: still differs from Fusion{why}: {differs}",
+            part_name(document)
+        ));
+    }
+    if let Some(others) = &found.others {
+        notes.push(format!("The design still differs from Fusion: {others}"));
+    }
+    if notes.is_empty() {
+        notes.push(format!(
+            "The design still differs from Fusion: {}",
+            last_problem(report)
+        ));
+    }
+    notes
+}
+
+/// Whether the script rebuilds any part from steps.
+fn has_steps(model: &Value, emitted: &Emitted) -> bool {
+    solidcraft_emit::parts(model).iter().any(|(key, document)| {
+        !emitted.stored.iter().any(|part| part.key == *key)
+            && document["timeline"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|step| {
+                    step["suppressed"] != json!(true)
+                        && !matches!(
+                            step["kind"].as_str(),
+                            Some(
+                                "base_step"
+                                    | "base_mesh"
+                                    | "base_wire"
+                                    | "empty_base"
+                                    | "unsupported"
+                                    | "sketch"
+                                    | "construction_plane"
+                            )
+                        )
+                })
+    })
+}
+
+/// The wrong parts that have a stored shape not tried yet.
+fn switchable(
+    model: &Value,
+    emitted: &Emitted,
+    forced: &BTreeMap<String, String>,
+    report: &Value,
+) -> Vec<String> {
+    let parts = solidcraft_emit::parts(model);
+    report["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|key| !forced.contains_key(*key))
+        .filter(|key| !emitted.stored.iter().any(|part| part.key == *key))
+        .filter(|key| {
+            parts
+                .iter()
+                .any(|(k, document)| k == key && document.get("stored").is_some())
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Why the export itself kept a part as stored geometry, from what it noted.
+fn extraction_reason(model: &Value, document: &Value) -> String {
+    let notes = |v: &Value| -> Vec<String> {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    let name = part_name(document);
+    let own = notes(document);
+    own.iter()
+        .find(|note| !note.starts_with("Info:"))
+        .cloned()
+        .or_else(|| {
+            notes(model).into_iter().find(|note| {
+                note.starts_with(&format!("{name} ")) || note.starts_with(&format!("{name}:"))
+            })
+        })
+        .or_else(|| {
+            own.iter()
+                .find_map(|note| note.strip_prefix("Info: ").map(str::to_string))
+        })
+        .unwrap_or_else(|| "the export could only read its shape".to_string())
+}
+
+fn summary(model: &Value, emitted: &Emitted, report: &Value) -> String {
+    let parts = solidcraft_emit::parts(model);
+    let mut editable = 0;
+    let mut stored = Vec::new();
+    let mut empty = Vec::new();
+    for (key, document) in &parts {
+        let name = part_name(document);
+        let steps = document["timeline"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        if let Some(part) = emitted.stored.iter().find(|part| part.key == *key) {
+            stored.push(format!("  {key} {name}: {}", part.reason));
+        } else if steps.is_empty() {
+            empty.push(format!("  {key} {name}"));
+        } else if steps.iter().all(|step| {
+            matches!(
+                step["kind"].as_str(),
+                Some("base_step" | "base_mesh" | "base_wire" | "empty_base")
+            )
+        }) {
+            let reason = extraction_reason(model, document);
+            stored.push(format!("  {key} {name}: {reason}"));
+        } else {
+            editable += 1;
+        }
+    }
+    let mut lines = vec![
+        format!("parts: {}", parts.len()),
+        format!("parts with editable steps: {editable}"),
+        format!("parts kept as stored shapes: {}", stored.len()),
+    ];
+    lines.append(&mut stored);
+    if !empty.is_empty() {
+        lines.push(format!("parts without steps: {}", empty.len()));
+        lines.append(&mut empty);
+    }
+    let wrong: Vec<String> = report["bodies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|body| body["ok"] != json!(true))
+        .map(|body| {
+            format!(
+                "  {} (part {})",
+                body["name"].as_str().unwrap_or("?"),
+                body["part"].as_str().unwrap_or("?")
+            )
+        })
+        .collect();
+    if report["compared"] == json!(false) {
+        lines.push("bodies still wrong: not compared".to_string());
+    } else {
+        lines.push(format!("bodies still wrong: {}", wrong.len()));
+        lines.extend(wrong);
+    }
+    if report["ok"] != json!(true) {
+        lines.extend(
+            report["problems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|problem| format!("problem: {problem}")),
+        );
+    }
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 fn open_docs() -> Result<(), String> {
@@ -214,16 +571,36 @@ fn run() -> Result<ExitCode, String> {
             open_docs()?;
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Emit { model, output } => {
-            run_emit(&model, &output)?;
+        Cmd::Emit {
+            model,
+            output,
+            stored,
+            solidcraft_cli,
+        } => {
+            run_emit(&model, &output, &stored, solidcraft_cli.as_deref())?;
             Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Complete {
+            model,
+            output,
+            solidcraft_cli,
+        } => {
+            let (outcome, text) =
+                run_complete(&model, &output, solidcraft_cli.as_deref(), BTreeMap::new())?;
+            print!("{text}");
+            Ok(match outcome {
+                Outcome::Matches => ExitCode::SUCCESS,
+                Outcome::Differs => ExitCode::from(1),
+                Outcome::NotChecked => ExitCode::from(3),
+            })
         }
         Cmd::Validate {
             model,
             script,
             solidcraft_cli,
         } => {
-            let report = validate::run(&model, &script, solidcraft_cli.as_deref())?;
+            let report =
+                validate::run(&model, &script, solidcraft_cli.as_deref(), &BTreeMap::new())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report.json).map_err(|e| e.to_string())?

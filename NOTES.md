@@ -59,3 +59,17 @@ The supplied live probe verifies the end mapping and the M20x2.5 6g midpoint.
 Cosmetic external ISO metric diameters now use ISO 965-1 tolerance calculations
 for grades 4/6/8 and positions e/f/g/h. No shared paths changed in this update.
 Modeled partial geometry remains a named refusal.
+
+## Build time of large assemblies
+
+Shared files to mirror into the Inventor exporter:
+
+- `crates/solidcraft-emit/src/step_file.rs` (new): puts the stored bodies of one part into one STEP file when
+  the files differ only in their shapes and colors.
+- `crates/solidcraft-emit/src/lib.rs`: `share_files` uses it after the bodies are painted, so that each body has a
+  file of its own until then. It keeps one `component.move_bodies` for each source
+  body, and the assembly loop no longer copies all commands and files for each placement.
+- `crates/solidcraft-emit/tests/golden.rs`: a test for the shared file. No golden or model file changed.
+
+SolidCraft 0.70.0 keeps the last 500 files it read. A design made of more files than that reads all of them
+again in every build, so the number of files matters as much as their size.

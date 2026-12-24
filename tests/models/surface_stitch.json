@@ -1,0 +1,150 @@
+{
+  "schema": "dutchman-export.model/1",
+  "source": {
+    "app": "fusion",
+    "app_version": "2.0.0",
+    "document": "surface_stitch"
+  },
+  "units": "mm",
+  "parameters": [],
+  "timeline": [
+    {
+      "id": "t1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            40,
+            0
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t2",
+      "name": "Extrude1",
+      "kind": "surface_extrude",
+      "suppressed": false,
+      "sketch": "t1",
+      "curves": [
+        "l1"
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 10,
+        "direction": "positive"
+      },
+      "start_offset_mm": 0,
+      "body_name": "Body1"
+    },
+    {
+      "id": "t3",
+      "name": "Sketch2",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x_dir": [
+          1,
+          0,
+          0
+        ],
+        "y_dir": [
+          0,
+          1,
+          0
+        ],
+        "standard": "XY",
+        "offset_mm": 0
+      },
+      "lines": [
+        {
+          "id": "l1",
+          "start": [
+            40,
+            0
+          ],
+          "end": [
+            40,
+            40
+          ],
+          "construction": false
+        }
+      ],
+      "arcs": [],
+      "circles": [],
+      "points": [],
+      "constraints": [],
+      "dimensions": []
+    },
+    {
+      "id": "t4",
+      "name": "Extrude2",
+      "kind": "surface_extrude",
+      "suppressed": false,
+      "sketch": "t3",
+      "curves": [
+        "l1"
+      ],
+      "operation": "new",
+      "extent": {
+        "type": "distance",
+        "distance_mm": 10,
+        "direction": "positive"
+      },
+      "start_offset_mm": 0,
+      "body_name": "Body2"
+    },
+    {
+      "id": "t5",
+      "name": "Stitch1",
+      "kind": "surface_stitch",
+      "suppressed": false,
+      "bodies": [
+        "Body1",
+        "Body2"
+      ],
+      "tolerance_mm": 0.1,
+      "body_name": "Body3"
+    }
+  ],
+  "bodies": [],
+  "warnings": []
+}

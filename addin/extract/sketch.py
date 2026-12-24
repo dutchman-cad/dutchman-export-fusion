@@ -3,7 +3,7 @@
 import math
 
 from . import geometry, units
-from .common import items, token, type_name
+from .common import component_key, curve_weights, items, token, type_name
 
 _CONSTRAINT_REFS = (
     "line", "lineOne", "lineTwo", "curve", "curveOne", "curveTwo",
@@ -42,32 +42,108 @@ def _refs(obj, names, ids):
 
 def _resolved_spline(curve, eid):
     """Use Fusion's exact NURBS, never fit sampled points or fit points."""
+    return _exact_spline(curve, eid)[0]
+
+
+def _exact_spline(curve, eid):
+    """(spline, None) for a curve that sketch.spline.control_knots holds exactly, else
+    (None, what stands in the way)."""
+    def no(why):
+        return None, why
+
+    takes = "sketch.spline.control_knots takes"
     g = curve.geometry
     if type_name(g) != "NurbsCurve3D":
         g = getattr(g, "asNurbsCurve", None)
-    if g is None or g.isPeriodic or bool(curve.isConstruction):
-        return None
+    if g is None:
+        return no("Fusion gives no NURBS curve for it")
+    if bool(curve.isConstruction):
+        return no("it is construction geometry")
+    if g.isPeriodic:
+        return no(f"it is periodic, and {takes} only a clamped knot vector")
     points = list(items(g.controlPoints))
     degree, knots = int(g.degree), list(g.knots)
-    if (not 2 <= len(points) <= 500 or not 1 <= degree <= 9
-            or len(knots) != len(points) + degree + 1
+    if not 1 <= degree <= 9:
+        return no(f"its degree is {degree}, and {takes} 1 to 9")
+    if not 2 <= len(points) <= 500:
+        return no(f"it has {len(points)} control points, and {takes} 2 to 500")
+    if (len(knots) != len(points) + degree + 1
             or not all(math.isfinite(k) for k in knots)
             or knots != sorted(knots) or knots[0] == knots[-1]
             or len(set(knots[:degree+1])) != 1
-            or len(set(knots[-degree-1:])) != 1
-            or any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1]))
-            or any(not all(math.isfinite(v) for v in (p.x, p.y, p.z))
-                   or abs(p.z) > 1e-8 for p in points)):
-        return None
+            or len(set(knots[-degree-1:])) != 1):
+        return no(f"its knot vector is not clamped, and {takes} only a clamped one")
+    if any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1])):
+        return no(f"an inner knot repeats more often than the degree, which sketch.spline.control_knots doesn't take")
+    if any(not all(math.isfinite(v) for v in (p.x, p.y, p.z)) or abs(p.z) > 1e-8 for p in points):
+        return no("a control point is off the sketch plane, and a sketch spline is flat")
+    if type_name(curve) == "SketchFixedSpline" and not _ends_match(curve, points):
+        return no("its ends are not the ends of the NURBS curve that Fusion gives, so it is a part of "
+                  "that curve, and where it is cut isn't stated")
     result = dict(id=eid, points=[units.point2_mm(p) for p in points],
                   degree=degree, knots=knots)
     if g.isRational:
-        weights = list(g.weights)
-        if (degree != 2 or len(weights) != len(points)
-                or any(not math.isfinite(w) or w <= 0 for w in weights)):
-            return None
-        result["weights"] = weights
-    return result
+        weights = curve_weights(g)
+        if len(weights) != len(points) or any(not math.isfinite(w) or w <= 0 for w in weights):
+            return no("Fusion doesn't give one positive weight for each control point")
+        if degree == 2:
+            result["weights"] = weights
+        elif any(w != weights[0] for w in weights):
+            # Equal weights say the same curve as none.
+            return no(f"its weights differ at degree {degree}, and {takes} unequal weights only at degree 2")
+    return result, None
+
+
+def _ends_match(curve, points):
+    """Whether the sketch curve's end points are the ends of the NURBS curve. A clamped one ends
+    on its first and last control points. A curve without end points has nothing to compare."""
+    ends = [getattr(getattr(curve, name, None), "geometry", None)
+            for name in ("startSketchPoint", "endSketchPoint")]
+    if any(end is None for end in ends):
+        return True
+
+    def near(end, point):
+        return math.hypot(end.x - point.x, end.y - point.y) <= 1e-6  # cm
+
+    (a, b), first, last = ends, points[0], points[-1]
+    return near(a, first) and near(b, last) or near(a, last) and near(b, first)
+
+
+def _switched_off(entity, name):
+    try:
+        return getattr(entity, name, True) is False
+    except Exception:
+        return False
+
+
+def hidden_sketches(component):
+    """The names of the sketches that Fusion hides in `component`, by their own light bulb or that
+    of the Sketches folder. None when the component's sketches can't be read."""
+    try:
+        sketches = items(component.sketches)
+        every = _switched_off(component, "isSketchFolderLightBulbOn")
+        return {str(s.name) for s in sketches if every or _switched_off(s, "isLightBulbOn")}
+    except Exception:
+        return None
+
+
+def mark_hidden_sketches(timeline, owners, components):
+    """State "visible": false on the sketch items that Fusion hides. Call it with the timeline
+    marker where the user left it: rolled back before the feature that uses a sketch, Fusion shows
+    the sketch again. `owners` maps a timeline id to the sketch's component; `components` are the
+    design's, for a sketch that doesn't name its own."""
+    read = {}
+    for entry in timeline:
+        if entry.get("kind") != "sketch":
+            continue
+        owner = owners.get(entry.get("id")) or (components[0] if len(components) == 1 else None)
+        if owner is None:
+            continue
+        key = component_key(owner)
+        if key not in read:
+            read[key] = hidden_sketches(owner)
+        if read[key] and entry["name"] in read[key]:
+            entry["visible"] = False
 
 
 def extract_sketch(sketch, tid, name, suppressed, ctx):
@@ -75,7 +151,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
     # Sketch coordinates in this exporter are two dimensional. Never discard Z.
     if bool(getattr(sketch, "is3D", False)):
         from .features import Unsupported
-        raise Unsupported("3D sketch path/geometry has no exact SolidCraft 0.61 sketch mapping")
+        raise Unsupported("a 3D sketch: SolidCraft's sketches are flat")
     ids = {}
     flat = 1e-7  # cm
 
@@ -129,14 +205,18 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
 
     splines = []
     for collection in ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
-                       "sketchControlPointSplines", "sketchConicCurves"):
+                       "sketchControlPointSplines", "sketchConicCurves", "sketchFixedSplines"):
         for curve in items(getattr(sketch.sketchCurves, collection, None)):
             eid = f"s{len(splines)+1}"
-            spline = _resolved_spline(curve, eid)
-            if spline is not None:
-                splines.append(spline)
-                ids[token(curve)] = eid
-                occupied.extend(spline["points"])
+            spline, why = _exact_spline(curve, eid)
+            if spline is None:
+                ctx.curve_refusals[token(curve)] = why
+                continue
+            splines.append(spline)
+            ids[token(curve)] = eid
+            # A fixed spline's inner control points are no sketch points, so one there is free.
+            points_of = spline["points"]
+            occupied.extend([points_of[0], points_of[-1]] if collection == "sketchFixedSplines" else points_of)
 
     candidates = []
     origin_pt = getattr(sketch, "originPoint", None)
@@ -167,6 +247,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
 
     ctx.entity_ids.update(ids)
     ctx.sketch_ids[token(sketch)] = tid
+    ctx.sketch_owners[tid] = getattr(sketch, "parentComponent", None)
     return {
         "id": tid, "name": name, "kind": "sketch", "suppressed": suppressed,
         "plane": _plane(sketch),

@@ -47,6 +47,64 @@
       },
       "additionalProperties": true
     },
+    "stored": {
+      "description": "The part's final bodies as a base_step item. The converter uses it in place of the timeline when a step is refused or leaves a body missing or incomplete, or when asked to.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "suppressed",
+        "step_bodies"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "base_step"
+        },
+        "suppressed": {
+          "type": "boolean"
+        },
+        "step_bodies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "step_text"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "step_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "color": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "The color of a stored shape of a part without body rows."
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          }
+        }
+      }
+    },
     "require_complete_timeline": {
       "type": "boolean",
       "description": "When true, any active timeline translation failure refuses emission instead of producing a partial model. Suppressed items may still be skipped. Inventor exports set this flag."
@@ -70,6 +128,13 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/body"
+      }
+    },
+    "surface_bodies": {
+      "description": "The part's final surface bodies, apart from the solid ones in bodies. A model that has this list names every surface body of the part; a model without it says nothing about them.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/surfaceBody"
       }
     },
     "warnings": {
@@ -264,6 +329,40 @@
         }
       }
     },
+    "surfaceBody": {
+      "type": "object",
+      "required": [
+        "name",
+        "visible",
+        "area_mm2"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "area_mm2": {
+          "type": "number"
+        },
+        "bounds_mm": {
+          "type": "array",
+          "description": "The box around the body in its part's own space, as [min, max].",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
     "body": {
       "type": "object",
       "required": [
@@ -272,6 +371,57 @@
       "properties": {
         "name": {
           "type": "string"
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "How see-through the application shows the body. Left out when it is opaque."
+        },
+        "color": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "The sRGB color the application shows the body with. Left out when it can't be told."
+        },
+        "face_colors": {
+          "type": "array",
+          "description": "The faces that look other than the body, one entry for each look. Left out when there are none.",
+          "items": {
+            "type": "object",
+            "required": ["color", "points_mm"],
+            "additionalProperties": false,
+            "properties": {
+              "color": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Left out when the faces are opaque."
+              },
+              "points_mm": {
+                "type": "array",
+                "minItems": 1,
+                "description": "A point on each face, in the body's own space.",
+                "items": {
+                  "type": "array",
+                  "items": {"type": "number"},
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              }
+            }
+          }
         },
         "volume_mm3": {
           "type": "number"
@@ -321,6 +471,39 @@
         }
       ]
     },
+    "split": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "split"
+        },
+        "tool": {
+          "type": "object",
+          "description": "A face of a body as the splitting tool, instead of a plane.",
+          "required": ["body", "point"],
+          "additionalProperties": false,
+          "properties": {
+            "body": {"type": "string", "minLength": 1},
+            "point": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+          }
+        },
+        "tool_sheet": {
+          "description": "What of the tool's body cuts: the face extended, the face as it is, or every face of a surface body.",
+          "enum": ["extended", "faces", "body"]
+        },
+        "keep_name_at": {
+          "type": "array",
+          "description": "A point of the piece that keeps the body's name, and of no other piece.",
+          "items": {"type": "number"},
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "dependencies": {
+        "tool": ["tool_sheet", "keep_name_at"],
+        "tool_sheet": ["tool"]
+      }
+    },
     "timelineItem": {
       "type": "object",
       "required": [
@@ -366,18 +549,28 @@
             "sheet_hem",
             "combine",
             "offset_faces",
+            "move_face",
             "delete_faces",
             "thicken",
             "coil_native",
             "thread",
             "emboss",
             "draft",
+            "scale",
+            "boundary_fill",
+            "surface_extrude",
+            "surface_revolve",
+            "surface_patch",
+            "surface_stitch",
+            "surface_trim",
+            "surface_extend",
             "loft",
             "rib",
             "web",
             "sheet_unfold",
             "sheet_refold",
-            "base_mesh"
+            "base_mesh",
+            "rename_body"
           ]
         },
         "suppressed": {
@@ -429,11 +622,26 @@
                   "step_text": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "color": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "The color of a stored shape of a part without body rows."
+                  },
+                  "opacity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
                   }
                 }
               }
             }
           }
+        },
+        {
+          "$ref": "#/$defs/split"
         },
         {
           "$ref": "#/$defs/sweep"
@@ -473,7 +681,6 @@
             "kind": {
               "enum": [
                 "mirror",
-                "split",
                 "split_face",
                 "move",
                 "remove",
@@ -482,6 +689,26 @@
                 "rectangular_pattern",
                 "circular_pattern"
               ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "body",
+            "body_name"
+          ],
+          "properties": {
+            "kind": {
+              "const": "rename_body"
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body_name": {
+              "type": "string",
+              "minLength": 1
             }
           }
         },
@@ -504,6 +731,9 @@
           "$ref": "#/$defs/offset_faces"
         },
         {
+          "$ref": "#/$defs/move_face"
+        },
+        {
           "$ref": "#/$defs/thicken"
         },
         {
@@ -517,6 +747,30 @@
         },
         {
           "$ref": "#/$defs/draft"
+        },
+        {
+          "$ref": "#/$defs/scale"
+        },
+        {
+          "$ref": "#/$defs/boundary_fill"
+        },
+        {
+          "$ref": "#/$defs/surface_extrude"
+        },
+        {
+          "$ref": "#/$defs/surface_revolve"
+        },
+        {
+          "$ref": "#/$defs/surface_patch"
+        },
+        {
+          "$ref": "#/$defs/surface_stitch"
+        },
+        {
+          "$ref": "#/$defs/surface_trim"
+        },
+        {
+          "$ref": "#/$defs/surface_extend"
         },
         {
           "$ref": "#/$defs/loft"
@@ -821,6 +1075,10 @@
         "point": {
           "$ref": "#/$defs/point2",
           "description": "Interior point for an exact region pick, checked against the trimmed boundary."
+        },
+        "pick_point": {
+          "$ref": "#/$defs/point2",
+          "description": "Point inside the material of a region whose outer curves another region of the sketch has too. It is picked by this point instead of its loops."
         },
         "loops": {
           "type": "array",
@@ -1655,7 +1913,7 @@
           "items": {
             "type": "number"
           },
-          "description": "Row-major 3x4 parent-local rigid placement; translation in mm."
+          "description": "Row-major 3x4 parent-local placement with orthonormal axes; translation in mm. A negative determinant places the mirror image."
         },
         "children": {
           "type": "array",
@@ -1748,6 +2006,41 @@
           "items": {
             "$ref": "#/$defs/point3"
           }
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "move_face": {
+      "type": "object",
+      "required": [
+        "kind",
+        "face"
+      ],
+      "properties": {
+        "kind": {
+          "const": "move_face"
+        },
+        "face": {
+          "$ref": "#/$defs/point3"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "translate": {
+          "$ref": "#/$defs/point3"
+        },
+        "axis": {
+          "$ref": "#/$defs/point3"
+        },
+        "origin": {
+          "$ref": "#/$defs/point3"
+        },
+        "angle_deg": {
+          "type": "number"
         }
       }
     },
@@ -1834,6 +2127,374 @@
             "pull",
             "angle"
           ]
+        }
+      }
+    },
+    "scale": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "scale"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Evaluated solid.scale parameters: factor or factors, about origin in mm.",
+          "required": [
+            "bodies",
+            "origin"
+          ]
+        }
+      }
+    },
+    "boundary_fill": {
+      "type": "object",
+      "required": [
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "const": "boundary_fill"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Tool bodies by name, axis planes with offsets in mm, and a point inside each cell.",
+          "required": [
+            "tools",
+            "planes",
+            "cells",
+            "remove_tools"
+          ]
+        }
+      }
+    },
+    "surface_extrude": {
+      "type": "object",
+      "description": "Sketch curves extruded as a surface, without caps.",
+      "required": [
+        "sketch",
+        "curves",
+        "extent"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_extrude"
+        },
+        "sketch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        },
+        "start_offset_mm": {
+          "type": "number"
+        },
+        "extent": {
+          "type": "object",
+          "required": [
+            "type",
+            "distance_mm"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "distance",
+                "two_sides"
+              ]
+            },
+            "distance_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "distance2_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "direction": {
+              "enum": [
+                "positive",
+                "negative",
+                "symmetric"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "surface_revolve": {
+      "type": "object",
+      "description": "Sketch curves turned about a line of the same sketch as a surface.",
+      "required": [
+        "sketch",
+        "curves",
+        "axis",
+        "angle_deg"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_revolve"
+        },
+        "sketch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        },
+        "axis": {
+          "type": "object",
+          "required": [
+            "type",
+            "entity"
+          ],
+          "properties": {
+            "type": {
+              "const": "sketch_line"
+            },
+            "entity": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "angle_deg": {
+          "type": "number"
+        },
+        "angle2_deg": {
+          "type": "number"
+        },
+        "symmetric": {
+          "type": "boolean",
+          "description": "The angle is the whole turn, half on each side."
+        }
+      }
+    },
+    "surface_patch": {
+      "type": "object",
+      "description": "A flat face on one closed loop: curves of a sketch, or points on the edges of a body.",
+      "required": [],
+      "properties": {
+        "kind": {
+          "const": "surface_patch"
+        },
+        "sketch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "sketch",
+            "curves"
+          ]
+        },
+        {
+          "required": [
+            "body",
+            "edges"
+          ]
+        }
+      ]
+    },
+    "surface_stitch": {
+      "type": "object",
+      "description": "Surface bodies sewn into the first one; a solid when they close.",
+      "required": [
+        "bodies",
+        "tolerance_mm"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_stitch"
+        },
+        "bodies": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "tolerance_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "body_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "description": "The name of the body the step leaves."
+        }
+      }
+    },
+    "surface_trim": {
+      "type": "object",
+      "description": "A surface body cut by a plane or by sketch curves along the sketch's normal.",
+      "required": [
+        "body",
+        "keep"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_trim"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keep": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "One point keeps its whole side; several keep the pieces they are on."
+        },
+        "plane": {
+          "type": "object",
+          "required": [
+            "origin",
+            "normal"
+          ],
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/point3"
+            },
+            "normal": {
+              "$ref": "#/$defs/point3"
+            }
+          }
+        },
+        "curves": {
+          "type": "object",
+          "required": [
+            "sketch",
+            "curves"
+          ],
+          "properties": {
+            "sketch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "curves": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "plane"
+          ]
+        },
+        {
+          "required": [
+            "curves"
+          ]
+        }
+      ]
+    },
+    "surface_extend": {
+      "type": "object",
+      "description": "Boundary edges pushed out along the surface they are on.",
+      "required": [
+        "body",
+        "edges",
+        "distance_mm",
+        "neighbours"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_extend"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edges": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "distance_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "neighbours": {
+          "type": "boolean",
+          "description": "Whether the edges beside an extended edge go on in their own direction."
         }
       }
     },

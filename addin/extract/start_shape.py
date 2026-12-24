@@ -1,0 +1,680 @@
+"""Stores the shape of a body that a step works on when no exported step of the part makes it.
+
+A part is written with the steps of its own component. Its bodies can come from somewhere else: a
+feature of another component, or a component made from, mirrored from, or copied with its bodies.
+SolidCraft then has no body to work on. The body is written as it is just before the first step
+that uses it, never as it is at the end: the step would then be applied twice.
+
+A step that can't be exported cuts the part's timeline in the same way: all bodies are stored as
+they are just after it, and only the steps after it are exported, on top of those.
+"""
+
+from types import SimpleNamespace
+
+from . import features, places, stray
+from .common import component_key, items, native, token, type_name
+from .joints import occurrence_path
+from .surfaces import ON_BODIES
+
+# Returned for a step that only moves or removes bodies of other components.
+SKIP = object()
+
+# The steps that another component's part can get: each selects its own edges, or cuts its own bodies.
+_SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
+_SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it changes
+_SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
+_SHARED_CUTS = {"ExtrudeFeature", "RevolveFeature", "SweepFeature", "HoleFeature"}
+
+# Rows that neither use nor make a solid.
+_NO_BODY = {"sketch", "construction_plane", "empty_base", "base_wire", "base_mesh", "unsupported"}
+# Rows that use bodies and never make one. The emitter skips them by name when a body is unknown.
+_ONLY_USE = {"move", "remove"}
+
+# Where each kind of row keeps its selections. The first list that isn't empty counts, as it does
+# for the readers in features.py.
+_FACES = ("inputFaces", "inputEntities", "entities", "faces", "inputCylindricalFaces", "threadedFaces")
+_PICKS = {
+    "fillet": ("edgeSets",), "chamfer": ("edgeSets",), "shell": ("inputEntities",),
+    "offset_faces": _FACES, "move_face": _FACES, "delete_faces": ("deletedFaces", "faces", "inputFaces", "inputEntities"),
+    "draft": ("inputFaces",), "scale": ("inputEntities",), "split_face": ("facesToSplit",), "emboss": ("inputFaces",), "sheet_hem": ("edges",),
+    "mirror": ("inputEntities",), "rectangular_pattern": ("inputEntities",),
+    "circular_pattern": ("inputEntities",), "move": ("inputEntities",),
+    "remove": ("bodies", "entity"), "split": ("splitBodies", "splitBody", "bodies"), "hole": ("participantBodies",),
+}
+
+
+def _operation(entry):
+    return entry.get("operation") or entry.get("parameters", {}).get("operation")
+
+
+def _makes_only(entry):
+    """Whether the row makes its own body and touches no other."""
+    return (entry["kind"] in ("base_step", "sheet_face", "sheet_contour")
+            or (entry["kind"] == "surface_patch" and not entry.get("body"))
+            or bool(entry.get("parameters", {}).get("components"))
+            or (entry["kind"] != "thicken" and _operation(entry) in ("new", "new_component")))
+
+
+def _read(feature, key):
+    """The selections under `key`; None when Fusion doesn't offer them here."""
+    try:
+        return items(getattr(feature, key, None))
+    except RuntimeError:
+        return None
+
+
+def _bodies_of(pick):
+    """The bodies a selection belongs to, or None when it doesn't say."""
+    kind = type_name(pick)
+    if kind == "BRepBody":
+        return [pick]
+    if kind == "Occurrence":
+        return _read(pick, "bRepBodies") or None
+    if kind.endswith("EdgeSet"):
+        found = []
+        for edge in _read(pick, "edges") or _read(pick, "entities") or [None]:
+            # A fillet can also round a whole feature, which is on the bodies of its faces.
+            faces = _read(edge, "faces") if type_name(edge).endswith("Feature") else None
+            for pick in faces or [edge]:
+                below = _bodies_of(pick)
+                if below is None:
+                    return None
+                found += below
+        return found
+    try:
+        body = native(getattr(pick, "body", None))
+    except RuntimeError:
+        body = None
+    return None if body is None else [body]
+
+
+def used_bodies(feature, entry):
+    """The bodies a step works on, read just before it, or None when it doesn't say which."""
+    if _makes_only(entry):
+        return []
+    kind = entry["kind"]
+    if type_name(feature) == "PressPullFeature":
+        feature = native(feature.resolvedFeature)
+    if type_name(feature) == "CopyPasteBody":
+        return items(feature.sourceBody)
+    if kind == "combine":
+        return items(feature.targetBody) + items(feature.toolBodies)
+    elif kind in ON_BODIES:
+        names = _named_inputs(entry)
+        return [body for body in items(feature.parentComponent.bRepBodies) if _name(body) in names]
+    elif kind == "thicken":
+        picks = items(feature.inputFaces)
+        if _operation(entry) != "new":
+            picks = picks + (_read(feature, "participantBodies") or [])
+    elif kind in _PICKS:
+        picks = next((found for found in (_read(feature, key) for key in _PICKS[kind]) if found), None)
+        rule = getattr(feature, "ruleFilletSettings", None) if kind == "fillet" and not picks else None
+        if rule is not None:
+            sides = _read(rule, "facesOrFeatures") or (_read(rule, "facesOrFeaturesOne") or []) + (
+                _read(rule, "facesOrFeaturesTwo") or [])
+            picks = [SimpleNamespace(objectType="FilletEdgeSet", edges=sides)] if sides else None
+        if kind in ("split", "hole"):
+            return picks  # these are the bodies themselves
+    elif _operation(entry) is not None:
+        picks = _read(feature, "participantBodies")
+        if picks == [] and (_operation(entry) == "join" or not hasattr(feature, "participantBodies")):
+            return []  # joined to nothing it makes its own body; without the list nothing is known
+        return picks or None
+    else:
+        return None
+    if not picks:
+        return None
+    found = []
+    for pick in picks:
+        below = _bodies_of(pick)
+        if below is None:
+            return None
+        found += below
+    return found
+
+
+def _needs_body(entry):
+    """Whether a step can't do anything without a body, told from its row alone."""
+    if _makes_only(entry) or entry["kind"] in _ONLY_USE:
+        return False
+    return (_operation(entry) in ("cut", "intersect") or entry["kind"] in _PICKS
+            or entry["kind"] in ("combine", "sheet_flange", *ON_BODIES))
+
+
+def _changes_body(entry):
+    """Whether a row is a real step on a body, not a finished shape or something without a shape."""
+    return not (entry.get("suppressed") or entry["kind"] in _NO_BODY or entry["kind"] == "base_step"
+                or entry.get("parameters", {}).get("components"))
+
+
+def _named_sketches(value):
+    """The ids of the sketches that a row, or a part of one, works with."""
+    if isinstance(value, dict):
+        own = {value[key] for key in ("sketch", "path_sketch") if isinstance(value.get(key), str)}
+        return own.union(*map(_named_sketches, value.values()))
+    return set().union(*map(_named_sketches, value)) if isinstance(value, list) else set()
+
+
+def _sketch_ids(entry):
+    """The ids under which a row offers sketches to later rows."""
+    if entry.get("suppressed"):
+        return set()
+    if entry["kind"] == "base_wire":
+        return {sketch["id"] for sketch in entry["sketches"]}
+    return {entry["id"]} if entry["kind"] == "sketch" else set()
+
+
+def _named_inputs(entry):
+    """The names of the bodies a row states that it works on."""
+    names = []
+    for owner in (entry, entry.get("parameters", {})):
+        names += owner.get("bodies") or []
+        names += [owner.get("body"), owner.get("target")]
+        names += owner.get("tools") or []
+        if _operation(entry) != "new":
+            names += owner.get("targets") or []
+    faces = entry.get("source_faces") or []
+    copies = {face["body_name"] for face in faces}  # thicken makes these itself
+    names += [face["body"] for face in faces]
+    names += [name for name in entry.get("surface_bodies") or [] if name not in copies]
+    if "_split" in entry:  # a split that states its tool, or that splits several bodies
+        names += [body[0] for body in entry["_split"]["bodies"]] + [entry["_split"]["tool"]]
+    if entry.get("kind") == "split":
+        names.append((entry.get("tool") or {}).get("body"))
+    return [name for name in dict.fromkeys(names) if name]
+
+
+def _sheet_edge_bodies(feature):
+    """The names of the bodies whose edges a flange or hem stands on; None for one that isn't said."""
+    try:
+        definitions = items(getattr(getattr(feature, "definition", None), "edgeDefinitions", None))
+        edges = [getattr(each, "edge", None) for each in definitions] or items(getattr(feature, "edges", None))
+        return {getattr(getattr(edge, "body", None), "name", None) for edge in edges} or {None}
+    except (AttributeError, RuntimeError):
+        return {None}
+
+
+def _count(number, what="step"):
+    return f"{number} {what}{'' if number == 1 else 's'}"
+
+
+def _features(rows):
+    """How many timeline features the rows come from; one feature can take several rows."""
+    return len({row["id"].split("_")[0] for row in rows if not row.get("suppressed")})
+
+
+def _name(body):
+    return str(getattr(body, "name", "") or "")
+
+
+def _same(a, b):
+    return a is b or token(a) == token(b) or a == b
+
+
+def _named_by(entry):
+    """The names of the bodies a row states that it makes."""
+    names = {entry.get("body_name")}
+    for key in ("step_bodies", "result_bodies"):
+        names.update(row["name"] for row in entry.get(key, []))
+    return names - {None, ""}
+
+
+class StartShapes:
+    """Follows the bodies of one part along its timeline."""
+
+    def __init__(self, design, ctx, timeline, roll, read_only):
+        components = items(getattr(design, "allComponents", None))
+        self.component = components[0] if len(components) == 1 else None
+        # The component the steps stand in, when the design moved its bodies into this one. Until
+        # the move they are its bodies in Fusion, and this part's own all the same.
+        self.above = getattr(design, "above", None)
+        self.ctx, self.timeline, self.roll, self.read_only = ctx, timeline, roll, read_only
+        self.given = getattr(design, "given", {})  # steps that another component's part gets
+        self.shared = getattr(design, "shared", {})  # steps that change bodies of several components
+        self.key = None if self.component is None or not self.shared else component_key(
+            self.component if self.above is None else self.above)
+        self.moved = False
+        self.rows = []       # the exported rows that can use or make a body, in order
+        self.made = set()    # names shown to come from one of those rows
+        self.stored = set()  # names whose starting shape is written
+        self.notes = []
+        self.cut = None      # the last step that can't be exported, when the part is cut behind it
+
+    def standing(self, share):
+        """What a note about a step of another component adds."""
+        if share is None or self.key == share.owner or share.where in ("", "unnamed"):
+            return ""
+        return f" (the step stands in component {share.where})"
+
+    def borrowed(self, share, entity, ftype):
+        """What a step of another component is read against when the two components don't stand at
+        the same place: this part's component, and the occurrence the step reaches it through. None
+        when the step isn't such a one. Only an extrude that changes no other component's body can
+        be moved over; its sketch and targets are then stated in this part's own frame."""
+        if (share is None or ftype != "ExtrudeFeature" or self.read_only or self.component is None
+                or self.above is not None or self.key == share.owner or self.key in share.same_space
+                or share.unsure or set(share.changed) != {self.key}):
+            return None
+        mine = ", ".join(sorted(share.changed[self.key]))
+        lead = f"it stands in component {share.where} and changes {mine} of this part"
+        if share.gained:
+            raise features.Unsupported(f"{lead}, and it also makes a body in component "
+                                       f"{', '.join(sorted(share.gained))}")
+        if share.blind:
+            raise features.Unsupported(f"{lead}, and the bodies of component {', '.join(sorted(share.blind))} "
+                                       "can't be read, so it isn't known that it changes no other")
+        return SimpleNamespace(parentComponent=self.component, home_at=self._reached(entity, lead))
+
+    def _reached(self, entity, lead):
+        """The occurrence of this part's component that the step works through, when the component is
+        placed several times, else None."""
+        key = component_key(self.component)
+        try:
+            root = self.component.parentDesign.rootComponent
+            if key == component_key(root):
+                return None
+            placed = places.placed(root, self.component)
+            if len(placed) == 1:
+                return None
+            contexts = {}
+            for body in items(getattr(entity, "participantBodies", None)):
+                if component_key(body.parentComponent) != key:
+                    continue
+                context = getattr(body, "assemblyContext", None)
+                contexts[None if context is None else occurrence_path(context)] = context
+        except (AttributeError, RuntimeError, ValueError):
+            raise features.Unsupported(f"{lead}, and the occurrences of this component can't be read") from None
+        if len(contexts) != 1 or None in contexts:
+            where = (f"reaches it through {len(contexts)} of its occurrences" if len(contexts) > 1
+                     else "Fusion doesn't say through which occurrence the step reaches it")
+            raise features.Unsupported(f"{lead}; the component is placed {len(placed)} times and "
+                                       + ("the step " if len(contexts) > 1 else "") + where)
+        return next(iter(contexts.values()))
+
+    def check_shared(self, share, tobj, ftype, moved=False):
+        """Refuse a step that changes several parts' bodies when this part's share of it can't be
+        taken out. Returns this part's key, for readers that pick this part's selections."""
+        self.share_names = share.changed.get(self.key, set())
+        mine = ", ".join(sorted(self.share_names))
+        lead = f"it stands in component {share.where} and also changes {mine} of this part"
+        if share.unsure and mine:
+            raise features.Unsupported(f"{lead}, and Fusion didn't show the bodies around each step, "
+                                       "so it isn't known which step did it")
+        if self.key != share.owner and self.given.get(id(tobj)) != self.key:
+            alone = ftype in _SHARED_FACES and set(share.changed) == {self.key}
+            if ftype in _SHARED_FACES and not alone:
+                raise features.Unsupported(f"{lead}; one face offset that changes bodies of several "
+                                           "components can't be split between their parts")
+            if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_CUTS:
+                raise features.Unsupported(f"{lead}, and this kind of step can't be split")
+            if ftype in _SHARED_CUTS and self.key in share.strayed and not moved:
+                raise features.Unsupported(f"{lead}, and this component or the one it stands in was "
+                                           f"{stray.WHY}")
+            if ftype in _SHARED_CUTS and self.key not in share.same_space and not moved:
+                others = sorted(name for key, name in share.names.items() if key != self.key)
+                also = f"; it changes bodies of {', '.join(others)} too" if others and mine else ""
+                raise features.Unsupported(f"{lead}, and the two components don't stand at the same "
+                                           f"place, so its sketch can't be carried over{also}")
+        return self.key if ftype in _SHARED_EDGES else None
+
+    def changed_bodies(self):
+        """The part's bodies, at the timeline's position, that the shared step `share` changes."""
+        return [body for body in self._present() or [] if _name(body) in self.share_names]
+
+    def takes_cut(self, entry):
+        """Whether the step cuts each body on its own, so a part takes the cut on its changed ones."""
+        return entry["kind"] == "hole" or (_operation(entry) in ("cut", "intersect")
+                                           and entry["kind"] not in ("combine", "thicken"))
+
+    def cut_after(self, tobj, tid, name, reason, row):
+        """Begin again behind a step that can't be exported. Its rows end before index `row`."""
+        self.cut = SimpleNamespace(tobj=tobj, tid=tid, name=name, reason=reason, row=row,
+                                   names=None, start=None, why=None)
+        self.rows, self.made, self.stored, self.notes = [], set(), set(), []
+
+    def _bodies_at_cut(self):
+        if self.component is None:
+            raise features.Unsupported("the design has more than one component")
+        if not self.roll(self.cut.tobj, False):
+            raise features.Unsupported("Fusion couldn't roll its timeline to just after it")
+        present = self._present()
+        if present is None:
+            raise features.Unsupported("Fusion couldn't show the bodies just after it")
+        names = [_name(body) for body in present]
+        if "" in names or len(set(names)) != len(names):
+            raise features.Unsupported("the bodies just after it can't be told apart by name")
+        return present, names
+
+    def read_cut(self):
+        """Read which bodies stand behind the cut, once a later item of the timeline is reached."""
+        if self.cut is None or self.cut.names is not None or self.cut.why:
+            return
+        try:
+            self.cut.names = self._bodies_at_cut()[1]
+            self.stored = set(self.cut.names)
+        except Exception as exc:
+            self.cut.why = str(exc) or type(exc).__name__
+
+    def active(self):
+        """Whether later steps go on top of the shapes behind the cut."""
+        return self.cut is not None and self.cut.names is not None and not self.cut.why
+
+    def named_bodies(self, timeline):
+        """The body names known to SolidCraft after these rows."""
+        if not self.active():
+            return features.named_bodies(timeline)
+        stored = {"kind": "base_step", "step_bodies": [{"name": name} for name in self.cut.names]}
+        return features.named_bodies([stored] + timeline[self.cut.row:])
+
+    def check_references(self, feature, entry, timeline):
+        """Refuse a step behind the cut that repeats or stands on something the cut took away."""
+        if not self.active() or entry.get("suppressed"):
+            return
+        later = [row for row in timeline[self.cut.row:] if not row.get("suppressed")]
+        steps = {row["name"] for row in later if row["kind"] not in _NO_BODY}
+        repeated = [*(entry.get("features") or []), *(entry.get("parameters", {}).get("features") or [])]
+        gone = [name for name in dict.fromkeys(repeated) if name not in steps]
+        if gone:
+            raise features.Unsupported(f"it repeats {', '.join(gone)}, which is part of the shape stored "
+                                       f"after {self.cut.name}, not a step of its own")
+        known = set().union(*map(_sketch_ids, timeline))
+        if _named_sketches(entry) - known:
+            raise features.Unsupported("a sketch it uses couldn't be exported")
+        if entry["kind"] in ("sheet_flange", "sheet_hem", "sheet_unfold", "sheet_refold"):
+            sheets = {row.get("body_name") for row in later if row["kind"] in ("sheet_face", "sheet_contour")}
+            if not _sheet_edge_bodies(feature) <= sheets - {None}:
+                raise features.Unsupported("it isn't certain that it stands on sheet metal made after "
+                                           f"{self.cut.name}, and a stored shape has no sheet metal rule")
+
+    def check_bodies(self, entry, start, timeline):
+        """Refuse a step behind the cut that names a body SolidCraft doesn't have by that name."""
+        if not self.active() or entry.get("suppressed"):
+            return
+        known = self.named_bodies(timeline + ([start] if start else []))
+        unknown = [name for name in _named_inputs(entry) if name not in known]
+        if unknown:
+            raise features.Unsupported(f"it works on {', '.join(unknown)}, and neither the shape stored after "
+                                       f"{self.cut.name} nor a step after that has a body of that name")
+
+    def check_named(self, entry, start, timeline):
+        """Refuse a step on a body that no exported step named: SolidCraft couldn't find it."""
+        known = self.named_bodies(timeline + ([start] if start else []))
+        unknown = [name for name in _named_inputs(entry) if name not in known]
+        if unknown:
+            raise features.Unsupported(f"no exported step names the body it works on: {', '.join(unknown)}")
+
+    def store_cut(self, timeline):
+        """Store the shapes behind the cut, when a step that works on them or makes a body is left."""
+        if not self.cut or not any(map(_changes_body, timeline[self.cut.row:])):
+            self.cut = None
+            return
+        if not self.active():
+            return
+        try:
+            present, names = self._bodies_at_cut()
+            if names != self.cut.names:
+                raise features.Unsupported("Fusion showed other bodies just after it the second time")
+            if present:
+                self.cut.start = self._store(present, self.cut.tid + "_start", self.cut.name + " start")
+        except Exception as exc:
+            self.cut.why = str(exc) or type(exc).__name__
+
+    def after_cut(self, timeline):
+        """The rows of the part from the cut on, with the earlier sketches they use, or None when
+        the part has to stay its finished shape."""
+        if self.cut is None:
+            return None
+        owner = getattr(self.component, "name", "Component")
+        if self.cut.why:
+            self.ctx.warn(f"Info: {owner}/{self.cut.name}: the steps after it couldn't be kept: {self.cut.why}")
+            return None
+        before, later = timeline[:self.cut.row], timeline[self.cut.row:]
+        used = _named_sketches(later)
+        kept = [row for row in before if _sketch_ids(row) & used]
+        start = [self.cut.start] if self.cut.start else []
+        ids = {row["id"] for row in kept}
+        gone = _features([row for row in before if row["id"] not in ids])
+        outcome = (("is" if gone == 1 else "are") + " kept as stored geometry" if start
+                   else ("leaves" if gone == 1 else "leave") + " no body and " + ("is" if gone == 1 else "are")
+                   + " left out")
+        after = _features(later)
+        self.ctx.warn(f"{owner}/{self.cut.name}: {self.cut.reason}; {_count(gone)} up to and including this one "
+                      f"{outcome}, and the {_count(after)} after it {'stays' if after == 1 else 'stay'} editable")
+        return kept + start + later
+
+    def _present(self):
+        """The component's bodies at the timeline's current position, or None."""
+        try:
+            found = items(self.component.bRepBodies)
+            return found if self.above is None else found + items(self.above.bRepBodies)
+        except (AttributeError, RuntimeError):
+            return None
+
+    def _names(self):
+        present = self._present()
+        return None if present is None else {_name(body) for body in present}
+
+    def _names_at(self, tobj, before):
+        self.rolled = True
+        names = self._names() if self.roll(tobj, before) else None
+        if names is None:
+            raise features.Unsupported(
+                f"Fusion couldn't show the bodies just {'before' if before else 'after'} "
+                f"{tobj.name}, so it isn't known which step makes the body this one works on")
+        return names
+
+    def _elsewhere(self, body):
+        try:
+            owner = getattr(body, "parentComponent", None)
+        except RuntimeError:
+            return False
+        if owner is None or owner is self.component or owner is self.above:
+            return False
+        own = [self.component] if self.above is None else [self.component, self.above]
+        return component_key(owner) not in [component_key(component) for component in own]
+
+    def _made_by(self, row, later, name):
+        """Whether `row` makes the body. It isn't there before `row`, and it is before `later`."""
+        first, second = (getattr(tobj, "index", None) for tobj in (row.tobj, later))
+        if first is not None and second is not None and second == first + 1:
+            return True  # nothing stands between the two
+        if name in {_name(body) for body in _read(row.entity, "bodies") or []}:
+            return True
+        return name in self._names_at(row.tobj, False)
+
+    def _unmade(self, name, tobj):
+        """Whether no earlier row makes the body that has this name just before `tobj`."""
+        if name in self.made or name in self.stored:
+            return False
+        if any(name in _named_by(row.entry) for row in self.rows):
+            if self.rows[0].names and name in self.rows[0].names:
+                raise features.Unsupported(
+                    f"two bodies of this part have the name {name}, and only one of them is made by "
+                    "a step of this part")
+            self.made.add(name)
+            return False
+        later = tobj
+        for row in reversed(self.rows):
+            if row.names is None:
+                row.names = self._names_at(row.tobj, True)
+            if name in row.names:
+                later = row.tobj
+            elif self._made_by(row, later, name):
+                self.made.add(name)
+                return False
+            else:
+                return True
+        return True
+
+    def _source(self, body):
+        """Which feature outside this part's own steps makes the body, for the note."""
+        whole = getattr(self.timeline, "timeline", self.timeline)
+        try:
+            for index in range(whole.count):
+                tobj = whole.item(index)
+                try:
+                    if getattr(tobj, "isGroup", False):
+                        continue
+                    entity = native(tobj.entity)
+                    if not any(_same(body, other) for other in items(getattr(entity, "bodies", None))):
+                        continue
+                    owner = getattr(entity, "parentComponent", None)
+                    if owner is None:
+                        return f"{tobj.name} makes it, a step without a component of its own"
+                    if component_key(owner) != component_key(self.component):
+                        return f"{tobj.name} in {getattr(owner, 'name', 'another component')} makes it"
+                except (AttributeError, RuntimeError):
+                    continue
+        except (AttributeError, RuntimeError):
+            pass
+        return "it was moved, copied, mirrored, or inserted into this part"
+
+    def _store(self, bodies, tid, name):
+        """The shapes at the current position, as the row a base feature gets."""
+        for body in bodies:
+            if getattr(body, "isSolid", True) is False:
+                raise features.Unsupported(f"{_name(body)} is a surface, not a solid")
+        entry = features.extract_base(SimpleNamespace(bodies=bodies, parentComponent=self.component),
+                                      tid, name, False, self.ctx)
+        if entry["kind"] != "base_step":
+            raise features.Unsupported("it has no solid")
+        for body in entry["step_bodies"]:
+            if body["step_text"].count("MANIFOLD_SOLID_BREP(") != 1:
+                raise features.Unsupported(f"the STEP file of {body['name']} doesn't hold exactly one solid")
+        return entry
+
+    def prepare(self, tobj, entity, tid, name, entry, read_after, changed=None):
+        """Called for each row that was read, before it is added to the part's timeline. `changed`
+        names the bodies it works on when they are known from what the step did.
+
+        Returns the row to put before it, None when it needs none, or SKIP. Raises Unsupported when
+        the part can't be rebuilt from its steps.
+        """
+        self.moved = False  # whether the marker left the place where the row was read
+        kind = entry["kind"]
+        if self.component is None or kind in _NO_BODY or entry.get("suppressed"):
+            return None
+        makers = [row for row in self.rows if row.entry["kind"] not in _ONLY_USE]
+        row = SimpleNamespace(tobj=tobj, entity=entity, entry=entry, names=None)
+        if self.read_only:
+            if not makers and _needs_body(entry):
+                raise features.Unsupported(
+                    "no earlier step of this part makes the body it works on, and a linked design's "
+                    "timeline is never rolled back to read it")
+            self.rows.append(row)
+            return None
+        if read_after and _makes_only(entry):
+            self.rows.append(row)  # its own body is already there; nothing to look for
+            return None
+        self.moved = read_after
+        if read_after and not self.roll(tobj, True):
+            raise features.Unsupported("Fusion couldn't roll its timeline to just before this feature, "
+                                       "so the bodies it works on can't be read")
+        self.rolled = False
+        present = self._present()
+        row.names = None if present is None else {_name(body) for body in present}
+        used = ([body for body in present or [] if _name(body) in changed] if changed
+                else used_bodies(entity, entry))
+        elsewhere = [body for body in used or [] if self._elsewhere(body)]
+        share = self.shared.get(id(tobj))
+        theirs = share is not None and all(component_key(body.parentComponent) in share.changed
+                                           for body in elsewhere)
+        if elsewhere:
+            used = [body for body in used if not any(body is other for other in elsewhere)]
+            names = ", ".join(sorted({_name(body) for body in elsewhere}))
+            if not used and kind in _ONLY_USE:
+                return SKIP
+            home = self.given.get(id(tobj))
+            if not used and home is not None and all(component_key(body.parentComponent) == home for body in elsewhere):
+                self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
+                                  "the step is exported with that part")
+                return SKIP
+            if not used and theirs and self.key not in share.changed:
+                self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
+                                  "the step is exported with that part")
+                return SKIP
+            edges = theirs and kind in ("fillet", "chamfer")
+            cuts = self.takes_cut(entry)
+            if not used or not (edges or cuts):
+                if kind == "offset_faces":
+                    owners = ", ".join(sorted({str(getattr(body.parentComponent, "name", "unnamed"))
+                                               for body in elsewhere}))
+                    why = ("one face offset that changes bodies of several components can't be split "
+                           "between their parts" if share is not None and len(share.changed) > 1 else
+                           "Fusion showed no body of that component change at this step, so it isn't known "
+                           "that the step can be given to that part")
+                    raise features.Unsupported(f"it works on a body of another component: {names}; it offsets "
+                                               f"faces of component {owners}, and {why}")
+                raise features.Unsupported("it works on a body of another component: " + names)
+            # It works on each body on its own, so this part's bodies are the same without the others.
+            if "targets" in entry:
+                entry["targets"] = [_name(body) for body in used]
+            self.notes.append(f"Info: {name}: it also {'changes' if edges else 'cuts'} bodies of another "
+                              f"component ({names}); only the {'edges' if edges else 'cut'} in this part "
+                              f"{'are' if edges else 'is'} exported")
+        elif id(tobj) in self.given and self.ctx.body_copies:
+            raise features.Unsupported("after a copied body, the model can't state which body a face offset "
+                                       "of another component picks")
+        if share is not None:
+            unnamed = share.changed.get(self.key, set()) - {_name(body) for body in used or []}
+            if unnamed:
+                raise features.Unsupported(
+                    f"it changes {', '.join(sorted(unnamed))} of this part without selecting anything "
+                    "there, so it can't be split between the parts")
+        if used is None:
+            # Every body that is there belongs to the part, so storing one more is harmless. After
+            # a step that makes bodies, it isn't known whether this one uses any other.
+            chosen = [] if makers else [
+                _name(body) for body in present or [] if getattr(body, "isSolid", True)]
+        else:
+            chosen = []
+            for body in used:
+                owned = getattr(body, "parentComponent", None) is not None
+                if any(_same(body, other) for other in present or []) or (
+                        owned and _name(body) in (row.names or ())):
+                    chosen.append(_name(body))
+                elif owned and not makers:
+                    raise features.Unsupported(
+                        f"no earlier step of this part makes {_name(body)}, and it can't be found "
+                        "among the bodies just before this step")
+        wanted = [body for body in dict.fromkeys(chosen) if self._unmade(body, tobj)]
+        if self.rolled:
+            if not self.roll(tobj, True):
+                raise features.Unsupported("Fusion couldn't roll its timeline back to just before this feature")
+            present = self._present() or []
+        self.rows.append(row)
+        if not wanted:
+            return None
+        bodies = [body for body in present if _name(body) in wanted]
+        if sorted(_name(body) for body in bodies) != sorted(wanted):
+            raise features.Unsupported("the bodies just before this step can't be told apart by name: "
+                                       + ", ".join(sorted(wanted)))
+        notes = [f"Info: {name}: no earlier step of this part makes {_name(body)}; its shape just "
+                 f"before this step is stored ({self._source(body)})" for body in bodies]
+        try:
+            start = self._store(bodies, tid + "_start", name + " start")
+        except Exception as exc:
+            raise features.Unsupported(
+                f"no earlier step of this part makes {', '.join(wanted)}, and the shape just before "
+                f"this step couldn't be read: {exc}") from exc
+        self.stored.update(wanted)
+        self.notes += notes
+        return start
+
+    def leftovers(self):
+        """In a part that starts from stored shapes: its other bodies that no step makes or uses,
+        as they are at the end. Without them the part would come out without those bodies."""
+        if not (self.stored or self.cut) or not self.rows or not self.rows[0].names:
+            return []
+        named = set().union(self.stored, *(_named_by(row.entry) for row in self.rows))
+        found = []
+        for body in self._present() or []:
+            if _name(body) not in self.rows[0].names or _name(body) in named:
+                continue
+            try:
+                found.append(self._store([body], f"rest{len(found) + 1}", _name(body)))
+                self.notes.append(f"Info: {_name(body)}: no step of this part makes or uses it; "
+                                  "its finished shape is stored")
+            except Exception as exc:
+                self.notes.append(f"{_name(body)}: no step of this part makes or uses it: {exc}; left native")
+        return found

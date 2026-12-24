@@ -4,10 +4,67 @@ Linked components from other designs export with their own features. Nested link
 are included, and repeated placements share one component document. Each linked
 design's timeline is read once, with features assigned to their owning components.
 
-Only the host timeline is rolled back during extraction. External features are read
-at the end of their own timeline; the exporter never changes an external marker.
-When an external timeline is unavailable the export keeps its bodies. A message
-names the component: open that design once and export again.
+From inside the assembly, only the host timeline is rolled back. External features are read
+at the end of their own timeline, and the external marker isn't changed.
+
+## Opening a linked design
+
+Some features can't be read that way: a linked design's timeline can't be rolled there. The
+add-in asks whether to open linked designs for them, and nothing is opened unless you choose
+Yes. Then, when a linked part would keep only its finished shape, or be left empty, the export
+opens the linked design in Fusion and reads the part's steps in it, as in any other design.
+
+Fusion may recompute a linked design in memory while its timeline is rolled, and the assembly
+with it. Save your own changes first.
+
+Fusion may ask to save linked designs after such an export. The export changes nothing in them:
+it only moves their timelines back and forward. The message at the end names the designs:
+
+- **No unsaved changes before the export:** choose "Don't save" for the designs it names.
+- **Unsaved changes before the export:** check those designs yourself. Saving or discarding
+  also decides about your own changes.
+- **Not left as it was:** the message says so, and for a design with your own changes it says to
+  use Undo in Fusion.
+
+- **Assembly first:** everything of the assembly is read and checked before any linked design
+  is opened. If the assembly differs afterwards, the export is kept, and a warning names the
+  first body that differs.
+- **Recomputed designs:** when a linked design's own bodies change while it is read, its parts
+  keep their finished shape, and a warning names the design.
+
+- **Once:** each linked design is opened once, however many of its parts need it. A design
+  you already have open is used as it is and stays open, and so does one Fusion had already
+  loaded for the assembly. A design the export opened is closed without saving, and the
+  assembly becomes the active document again.
+- **Same version:** the export opens the version the assembly uses, also when a newer one
+  exists. The part is matched by its component id, and its bodies must have the same count,
+  volume, area, and center of mass as in the assembly.
+- **Not opened:** nothing is opened for a design without a timeline (direct modeling).
+
+When that isn't possible (no access, offline, another version, or other bodies) the part keeps
+its finished shape, and the message says why. A step of the opened design that isn't supported
+keeps the part as stored geometry too, and the part's warnings name the step.
+
+Other pages name features that are refused "in a linked design". That applies to a part that is
+read from inside the assembly, not to one whose design is opened.
+
+## Mirrored placements
+
+An occurrence can show the mirror image of its component. SolidCraft moves parts without
+reflecting them, so the converter writes a second component, named with `(mirrored)`, and
+places that one with the rigid part of the transform. All mirrored placements of one
+component share it. Two reflections down a subassembly cancel, and the part is then
+placed as it is.
+
+The mirrored component has the steps of the part, followed by a mirror of all its bodies
+in its own YZ plane, the removal of the originals, and renames back to their names.
+The steps are kept only when they name every body of the part and nothing was skipped.
+Otherwise the stored shape is mirrored, with a warning. A part with a mesh body, or with
+neither usable steps nor a stored shape, is left out of its mirrored placements by name.
+
+Sketches in the mirrored component aren't mirrored. An edit to one of its steps changes
+the shape that is then mirrored, and doesn't change the component that isn't mirrored.
+Joints on a mirrored placement are skipped.
 
 ## Joints inside a component
 
@@ -37,7 +94,7 @@ twice and its hinge is turned, only the parts of one placement move.
 - **Whole turns:** without such an entry, the parts show an angle only up to whole turns. The
   one inside the joint's limits is used.
 - **As-built joints:** only the parts are used. Fusion's list repeats the first placement in
-  place of the second. An as-built joint is exported where it is at rest.
+  place of the second. An as-built joint's limits are counted from where its parts stand.
 
 If the chains name no placement of the component, the joint is read as already being in
 the component's space, but only when its origins lie on the named parts that way and not
@@ -73,8 +130,8 @@ A joint in a component is skipped with a note that says which of these applies:
   no whole turn, or more than one, fits the limits.
 - **Fusion doesn't list where the part stands**: the list of all occurrences has no single
   matrix for a part.
-- **as-built joint with nonzero motion**: it is away from rest in this placement. Placements
-  where it is at rest are still exported.
+- **as-built joint with nonzero motion**: its axis direction is unstated, or its motion type
+  cannot be rebased exactly. Placements where it is at rest are still exported.
 - **its frames come from joint origins only**: nothing confirms which space they are in.
   This applies only when the placement the joint was read through moves the component.
 
@@ -96,3 +153,42 @@ with the frame of the second occurrence. Solving the joint then moves nothing.
 
 Any other joint with axes that aren't parallel, or a rigid one with its origins apart, is
 skipped with "joint axes are not parallel where the parts stand".
+
+## Limits and rest values
+
+A joint limit in the model has both a minimum and a maximum, or it isn't there. When Fusion
+sets only one of them, the joint is exported without that limit, and a warning names the
+side that was left out, with its value. The joint's other limits stay. A rest value has no
+counterpart either: the limits are exported, and a warning names the rest value.
+
+## As-built joints away from zero
+
+The zero of an as-built joint in SolidCraft is where the parts stand. Fusion's stored
+placement is the position at the joint's current value, so both limits move by that value:
+
+```
+minimum = Fusion's minimum - current value
+maximum = Fusion's maximum - current value
+```
+
+A hinge with limits of -30 and 90 degrees that stands at 20 degrees gets -50 and 70. A
+slider with limits of -7 and 19 mm that stands at -4 mm gets -3 and 23. The axis and its
+direction stay the same, so no sign changes.
+
+This covers revolute, slider, and cylindrical joints. Such a joint is skipped when Fusion
+doesn't state its axis direction, or when the parts stand outside its limits. As-built
+pin-slot and planar joints away from zero are skipped, because the direction of their slide
+after a turn isn't confirmed. Every ball joint away from rest is skipped.
+
+## Sliders along a custom direction
+
+The custom direction becomes the axis of the joint. It has to be in the top design's space,
+like the rest of the joint, so it is used only when one of these holds for each side:
+
+- the part isn't turned relative to that direction, so its own space gives the same one, or
+- the slider stands away from zero, and the parts stand where that direction puts them and
+  not where the part's own space would.
+
+Otherwise the joint is skipped. An as-built joint has no such position to compare, so only
+the first one can apply. A flip, an offset, or an angle is refused. The same is true of a
+slider along X or Y. A slider along a custom direction inside a component is always skipped.

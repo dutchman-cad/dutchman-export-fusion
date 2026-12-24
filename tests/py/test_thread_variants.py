@@ -1,17 +1,19 @@
 """Fusion source cylinder selections and lossless thread specifications."""
+import math
 import sys
 from types import ModuleType, SimpleNamespace as NS
 import pytest
 import fakes
 from test_extract import validate
 from extract.common import Context
-from extract.features import extract_thread, _partial_thread, Unsupported
+from extract.features import extract_thread, settle_thread, _partial_thread, Unsupported
 from extract.model import MODEL_SCHEMA
 
 
-def face(name='Shaft'):
-    return NS(geometry=NS(objectType='adsk::core::Cylinder', radius=1), isParamReversed=False,
-              body=NS(name=name), pointOnFace=NS(x=1, y=0, z=.1))
+def face(name='Shaft', radius=1, x=0, inside=False, axis=1):
+    return NS(geometry=NS(objectType='adsk::core::Cylinder', radius=radius, origin=fakes.pt(x, 0, 0),
+                          axis=fakes.pt(0, 0, axis)),
+              isParamReversed=inside, body=NS(name=name), pointOnFace=fakes.pt(x + 1, 0, .1))
 
 
 def thread(**kw):
@@ -54,7 +56,6 @@ def test_source_faces_take_precedence():
     ({'isModeled': 1}, 'unknown isModeled'),
     ({'isFullLength': False, 'threadLength': fakes.param(.5),
       'threadOffset': fakes.param(.1)}, 'partial length start end is unavailable'),
-    ({'threadInfo': NS(threadType='Unsupported profile')}, 'standard Unsupported profile'),
 ])
 def test_named_refusals(changes, reason):
     with pytest.raises(Unsupported, match='ThreadFeature Thread1: ' + reason):
@@ -101,7 +102,6 @@ def test_partial_length_starts_at_the_named_end(thread_enum, location, axis, sta
     feature = partial(threadLocation=location, inputCylindricalFaces=[shaft(axis=axis)])
     p = _partial_thread(feature, 'Thread1', feature.inputCylindricalFaces)
     assert (p['extent'], p['length'], p['offset'], p['from']) == ('length', 15, 5, [10, 0, start])
-    assert extract(feature)['distance_mm'] == pytest.approx(-.10475)
 
 
 def test_partial_length_ignores_other_edges_and_accepts_split_rims(thread_enum):
@@ -118,7 +118,9 @@ def test_partial_length_end_is_verified(thread_enum):
 
 
 def test_partial_length_passes_model_schema(thread_enum):
-    item = extract(partial())
+    after = shaft()
+    after.geometry.radius = .989525
+    item, = settle_thread(NS(faces=[after]), extract(partial()))
     validate(dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version='test', document='thread'),
                   units='mm', parameters=[], timeline=[item], bodies=[], warnings=[]))
 
@@ -144,36 +146,9 @@ def test_partial_length_without_fusion_enum_is_refused(monkeypatch):
         extract(partial())
 
 
-@pytest.mark.parametrize('full', [True, False])
-def test_cosmetic_class_diameter_and_volume(thread_enum, full):
-    import math
-    item = extract(partial(isFullLength=full))
-    assert item['kind'] == 'offset_faces'
-    radius = 10 + item['distance_mm']
-    assert radius == pytest.approx(9.8953, abs=.00005)
-    assert math.pi * radius ** 2 * 40 == pytest.approx(12304.4840, abs=.0001)
-    assert item['faces'] == [[10, 0, 20]]
-
-
-@pytest.mark.parametrize('designation,cls', [('M20', '6g'), ('M20x?', '6g'), ('M20x0', '6g'),
-    ('M20x2.5', '6H'), ('M20x2.5', '5g'), ('M20x2.5', '6a')])
-def test_cosmetic_unknown_table_row_refused(designation, cls):
-    info = NS(threadType='ISO Metric profile', threadDesignation=designation,
-              threadClass=cls, isRightHanded=True)
-    with pytest.raises(Unsupported, match='ThreadFeature Thread1: cosmetic thread designation/class'):
-        extract(thread(threadInfo=info))
-
-
 def test_modeled_partial_shape_refused(thread_enum):
     with pytest.raises(Unsupported, match='ThreadFeature Thread1: modeled partial thread shape is unverified'):
         extract(partial(isModeled=True))
-
-
-def test_cosmetic_internal_face_refused():
-    cylinder = shaft()
-    cylinder.isParamReversed = True
-    with pytest.raises(Unsupported, match='verified external cylinder'):
-        extract(thread(inputCylindricalFaces=[cylinder]))
 
 
 def test_full_cosmetic_never_reads_partial_properties():
@@ -192,56 +167,83 @@ def test_full_cosmetic_never_reads_partial_properties():
     assert extract(FullThread())['kind'] == 'offset_faces'
 
 
-# Published ISO 965-1 external major-diameter grade-6 tolerances and g deviations
-# in micrometres. These are independent table expectations, not formula output.
-@pytest.mark.parametrize('pitch,td,es', [
-    (.5, 106, -20), (.7, 140, -22), (.8, 150, -24), (1, 180, -26),
-    (1.25, 212, -28), (1.5, 236, -32), (1.75, 265, -34),
-    (2, 280, -38), (2.5, 335, -42), (3, 375, -48),
+def settled(before, after, **kw):
+    item = extract(thread(inputCylindricalFaces=before, **kw))
+    return settle_thread(NS(faces=after), item)
+
+
+# Radii measured in Fusion for cylinders of the nominal diameter, 40 mm long.
+@pytest.mark.parametrize('nominal,radius,volume', [
+    (6, 2.942000, 1087.6651), (10, 4.925000, 3048.0517), (12, 5.916750, 4399.2263), (20, 9.895250, 12304.4840)])
+def test_a_shaft_takes_the_size_fusion_gives_it(nominal, radius, volume):
+    row, = settled([face(radius=nominal / 20)], [face(radius=radius / 10)])
+    size = nominal / 2 + row['distance_mm']
+    assert size == pytest.approx(radius, abs=5e-7)
+    assert math.pi * size ** 2 * 40 == pytest.approx(volume, abs=1e-3)
+    assert (row['id'], row['name'], row['faces']) == ('t', 'Thread1', [[10, 0, 1]]) and '_thread' not in row
+
+
+def test_a_hole_that_gets_wider_moves_into_the_material():
+    # The wall of a hole faces its axis, so a wider hole is a move against the face's outward side.
+    row, = settled([face(radius=.24, inside=True)], [face(radius=.2517, inside=True)],
+                   threadInfo=NS(threadType='ANSI Unified Screw Threads', threadDesignation='1/4-20 UNC',
+                                 threadClass='2B', isRightHanded=True))
+    assert row['distance_mm'] == pytest.approx(-.117)
+
+
+def test_holes_of_different_sizes_take_one_step_each():
+    before = [face(radius=.25, inside=True), face(radius=.25, x=3, inside=True), face(radius=.24, x=6, inside=True)]
+    after = [face(radius=.2459, x=x, inside=True) for x in (0, 3, 6)]
+    one, two = settled(before, after)
+    assert one['distance_mm'] == pytest.approx(.041) and one['faces'] == [[10, 0, 1], [40, 0, 1]]
+    assert two['distance_mm'] == pytest.approx(-.059) and two['faces'] == [[70, 0, 1]]
+    assert (two['id'], two['name']) == ('t_2', 'Thread1 (2)')
+
+
+def test_a_cylinder_that_has_the_size_already_needs_no_step():
+    assert settled([face(radius=.2459, inside=True)], [face(radius=.2459, inside=True)]) == []
+
+
+@pytest.mark.parametrize('after,reason', [
+    ([], "doesn't give the cylinders it resized"),
+    ([face(x=1)], 'not on the axis'),
+    ([face(inside=True)], 'not on the axis'),
+    ([NS(geometry=NS(objectType='adsk::core::Cone'))], "doesn't give the cylinders it resized"),
 ])
-def test_iso_major_diameter_table(pitch, td, es):
-    from extract.thread_table import external_tolerances, major_diameter
-    assert external_tolerances(pitch, 6, 'g') == (es, td)
-    assert major_diameter('ISO Metric profile', f'M20x{pitch}', '6g') == pytest.approx(
-        20 + (es - td / 2) / 1000)
+def test_a_cylinder_that_does_not_match_is_refused(after, reason):
+    with pytest.raises(Unsupported, match=reason):
+        settled([face()], after)
 
 
-@pytest.mark.parametrize('grade,td', [(4, 212), (6, 335), (8, 530)])
-@pytest.mark.parametrize('position,es', [('e', -80), ('f', -56), ('g', -42), ('h', 0)])
-def test_external_grades_and_positions(grade, td, position, es):
-    from extract.thread_table import external_tolerances
-    assert external_tolerances(2.5, grade, position) == (es, td)
+def test_a_flipped_axis_is_the_same_axis():
+    assert len(settled([face()], [face(radius=.98, axis=-1)])) == 1
 
 
-def test_measured_m20_and_other_nominal_diameter():
-    from extract.thread_table import major_diameter
-    assert major_diameter('ISO Metric profile', 'M20x2.5', '6g') == pytest.approx(19.7905)
-    assert major_diameter('ISO Metric profile', 'M21x2.5', '6g') == pytest.approx(20.7905)
+def test_a_thread_in_a_linked_design_is_refused():
+    ctx = Context()
+    ctx.read_only = True
+    with pytest.raises(Unsupported, match='linked design can only be read at its end'):
+        extract_thread(thread(), 't', 'Thread1', False, ctx)
 
 
-@pytest.mark.parametrize('nominal,designation,cls,radius,volume', [
-    (6, 'M6x1', '6g', 2.942000, 1087.6651),
-    (10, 'M10x1.5', '6g', 4.925000, 3048.0517),
-    (12, 'M12x1.75', '4g6g', 5.916750, 4399.2263),
-    (20, 'M20x2.5', '6g', 9.895250, 12304.4840),
-])
-def test_live_fusion_full_cosmetic_probes(nominal, designation, cls, radius, volume):
-    import math
-    cylinder = face()
-    cylinder.geometry.radius = nominal / 20  # Fusion uses cm.
-    info = NS(threadType='ISO Metric profile', threadDesignation=designation,
-              threadClass=cls, isRightHanded=True)
-    item = extract(thread(threadInfo=info, inputCylindricalFaces=[cylinder]))
-    assert item['kind'] == 'offset_faces'
-    actual_radius = nominal / 2 + item['distance_mm']
-    assert actual_radius == pytest.approx(radius, abs=.0000005)
-    assert math.pi * actual_radius ** 2 * 40 == pytest.approx(volume, abs=.0001)
+def test_the_timeline_reads_the_size_just_after_the_thread():
+    from extract import extract_design
+    from test_extract import box_design
+    design, _ = box_design()
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
 
-
-def test_two_part_class_uses_major_diameter_second():
-    from extract.thread_table import major_diameter
-    assert major_diameter('ISO Metric profile', 'M12x1.75', '4g6g') == pytest.approx(11.8335)
-    assert major_diameter('ISO Metric profile', 'M12x1.75', '4g6g') == major_diameter(
-        'ISO Metric profile', 'M12x1.75', '6g')
-    assert major_diameter('ISO Metric profile', 'M12x1.75', '6g4g') == major_diameter(
-        'ISO Metric profile', 'M12x1.75', '4g')
+    def before(place):
+        if design.timeline.markerPosition >= place:
+            raise RuntimeError("3 : Didn't roll editing feature back.")
+        return [face('Body1')]
+    feature = type('Thread', (), {
+        'objectType': 'adsk::fusion::ThreadFeature', 'isModeled': False, 'isFullLength': True,
+        'threadInfo': thread().threadInfo,
+        # As in Fusion: the input reads only before the step, and the faces it made only after it.
+        'inputCylindricalFaces': property(lambda self: before(3)),
+        'faces': property(lambda self: [face('Body1', radius=.98)] if design.timeline.markerPosition >= 3 else [])})()
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(feature, 'Thread1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['timeline'][-1]['kind'] == 'offset_faces'
+    assert model['timeline'][-1]['distance_mm'] == pytest.approx(-.2)

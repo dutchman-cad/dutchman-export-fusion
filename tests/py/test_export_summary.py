@@ -42,6 +42,7 @@ def test_several_unreadable_features_across_components():
     from types import SimpleNamespace as NS
     for component in (leaf, second):
         entries.append(NS(name='Unreadable feature', isGroup=False, isSuppressed=False,
+                          rollTo=lambda before: True,
                           entity=NS(objectType='UnknownFeature', parentComponent=component)))
     from extract.assembly import ComponentTimeline
     design.timeline = ComponentTimeline(design.timeline, entries)

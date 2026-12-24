@@ -6,6 +6,59 @@ def type_name(obj):
     return str(getattr(obj, "objectType", "")).split("::")[-1]
 
 
+DIRECT = "the design has no timeline in Fusion (direct modeling), so its shapes are exported without steps"
+
+
+class NoTimeline:
+    """Stands in for the timeline of a design made with direct modeling, which has none."""
+    count = 0
+    markerPosition = 0
+
+    def item(self, index):
+        raise IndexError(index)
+
+    def moveToEnd(self):
+        return True
+
+
+def is_direct(design):
+    """Whether Fusion keeps no history for this design; asking it for a timeline is an error then."""
+    try:
+        return int(design.designType) == 0  # DirectDesignType
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def timeline_of(design):
+    return NoTimeline() if is_direct(design) else design.timeline
+
+
+def collapsed(entry):
+    """Whether a timeline item is a closed group. Fusion lists its steps nowhere else then."""
+    return bool(getattr(entry, "isGroup", False)) and bool(getattr(entry, "isCollapsed", False))
+
+
+def timeline_entries(timeline):
+    """Every item of a timeline that is only read, with the steps of closed groups in their place."""
+    found = []
+
+    def add(entry):
+        found.append(entry)
+        if collapsed(entry):
+            for index in range(entry.count):
+                add(entry.item(index))
+    for index in range(timeline.count):
+        add(timeline.item(index))
+    return found
+
+
+def refuse_collapsed(entry):
+    """Stop where a closed group would lose its steps: Fusion can't roll to a step inside one."""
+    if collapsed(entry):
+        raise ValueError(f"the timeline group {entry.name} is collapsed, so its steps can't be read. "
+                         "Expand it in Fusion's timeline and export again")
+
+
 def token(obj):
     """A stable key for an entity: its entityToken, else its identity."""
     t = getattr(obj, "entityToken", None)
@@ -105,16 +158,49 @@ class Context:
 
     def __init__(self):
         self.design = None
+        # The open design that shows a linked part, for the shapes the linked design can't export itself.
+        self.host_design = None
         self.warnings = []
         self.step_directory = None
+        # A list where one body without a shape is noted and left out, instead of all of its
+        # component's: (name, why). None when that isn't wanted.
+        self.left_out = None
         # sketch entityToken -> timeline id, and entity token -> id within its sketch
         self.sketch_ids = {}
         self.sketch_entries = {}
+        # timeline id -> the component that holds the sketch, to read whether Fusion hides it
+        self.sketch_owners = {}
+        # timeline id of a sketch row added for a step that uses it -> the 3x4 placement in mm it
+        # was moved by into that step's component, or None
+        self.copied_sketches = {}
+        # the same id -> where to read the sketch's place again, for a later step that uses the row
+        self.copied_sources = {}
+        # the ids whose place the step being read has checked itself
+        self.checked_sketches = set()
         self.entity_ids = {}
+        # Entity token of a sketch curve that isn't exported -> why not.
+        self.curve_refusals = {}
         # Base-feature BRepEdge token -> (generated sketch id, curve id).
         self.base_edge_refs = {}
         # Exported base flange entries, in timeline order.
         self.sheet_bases = []
+        # The key of the part being read, for a step that changes several parts' bodies, else None.
+        self.own_part = None
+        # The bodies of this part that such a step changes, else None.
+        self.cut_bodies = None
+        # Fusion feature name -> the names of the steps it was split into, or None when a
+        # pattern can't name them.
+        self.split_steps = {}
+        # Set once a copied body stands in the place of its source: "same component" or "other component".
+        self.body_copies = None
+        # Bodies the exported steps so far have named.
+        self.named_bodies = set()
+        # Names of symmetric patterns exported as two one-sided ones.
+        self.split_patterns = set()
+        # Mirrors of both bodies and features, which are written as two mirrors: the name of
+        # each body they made -> the mirror's name, and the names of the mirrors.
+        self.mirrored_bodies = {}
+        self.split_mirrors = set()
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):
@@ -131,3 +217,10 @@ class Context:
 
     def warn(self, text):
         self.warnings.append(text)
+
+
+def curve_weights(curve):
+    """A rational curve's weights. Fusion gives them only through `getData`: whether it worked,
+    then the control points, degree, knots, whether it is rational, weights, and whether periodic."""
+    data = curve.getData()
+    return list(data[5]) if data and data[0] else []

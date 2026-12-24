@@ -21,6 +21,16 @@ an Info note. Reads of resulting body names, through-all ends, sheet rules,
 flange widths, and split bodies also require a successful roll just after the
 feature.
 
+Inputs are read just before a feature: Fusion gives an extrude's participants only there, and
+afterwards it refuses a chamfer's edges and a profile that is a model face, because the feature
+has used them up. Results are read just after it. Fusion's objects go stale when the timeline
+moves, so the feature is fetched again after each roll, and values that are needed on the other
+side, such as the profile's plane, are kept as plain numbers.
+
+A feature costs one roll, or two when it also needs a result: the name of a new body, a
+through-all end, a sheet rule, a flange width, or split bodies. All results share the second roll.
+An extrude or a revolve that joins, cuts, or intersects makes no body to name, so it costs one.
+
 The marker is reset after a refused roll and once at the end of extraction,
 rather than after each successful feature read. The guard retries restoration,
 then tries moving to the end when that was the original position. It always
@@ -51,12 +61,65 @@ Why the add-in leaves the mark in place:
 - Both extraction and the guard restore the marker in `finally`. The guard also
   restores joint poses and occurrence transforms only when they differ. These
   writes are needed to put the design back after timeline evaluation.
-- Extraction creates no temporary design objects to delete. The isolated base
-  feature fallback writes a temporary STEP file through the export manager;
-  its options and file are not inserted into the design.
+- A stored shape goes through a temporary STEP file. When the body shares its
+  component with other bodies or with components inside it, extraction copies it
+  into a temporary component and deletes that again right after. A failed or
+  canceled export deletes it too.
 
 Fusion offers add-ins no supported way to clear its modified mark, and saving
 for you would store your design without asking, so the add-in leaves the mark
 as it is. If the design had no unsaved edits before the export, the export
 message says so, and closing without saving loses nothing. If you had unsaved
 edits, they are kept, and Fusion's save prompt is about them.
+
+## A step on a body that no step of the part makes
+
+A part is written with the steps of its own component. A body can come from
+somewhere else: a feature of another component, a timeline step that belongs to
+no component, or a component made from, mirrored from, or copied with its
+bodies. When a step uses such a body, its shape just before that step is stored
+first (a `base_step` row), and the export list names the body. Later steps on the
+same body use that one stored shape.
+
+The part is kept as its finished shape, with the reason, when:
+
+- Fusion can't roll to that position or can't write the shape there.
+- The body is a surface, or its STEP file doesn't hold exactly one solid.
+- Two bodies have the same name, and only one of them comes from a step of the part.
+- The step works on a body of another component. A move or removal of only such
+  bodies is skipped instead, and a cut keeps the bodies of this part. A step of
+  another component that changes this part's bodies is exported here. That
+  includes an extrude from a component that stands elsewhere, when it changes no
+  other component's bodies: its sketch and target are moved into the part's own
+  frame by the placements at that step. When one of the two components was moved,
+  or a joint turned, without a captured position, the placements at that step
+  aren't known, and the step is refused. A part placed several times is exported
+  once, and Fusion has to say through which placement the extrude reaches it.
+
+A linked design's timeline is never rolled, so there the part is refused.
+
+## A step that can't be exported
+
+The last step of a part that can't be exported, and isn't suppressed, cuts the
+part's timeline. All bodies of the part are stored as they are just after that
+step (one `base_step` row). The rows before the cut are dropped, except the
+sketches that a later step uses, and the rows after it are kept. One warning
+names the step, its reason, and the number of steps on both sides.
+
+A step after the cut is refused too, and the cut then moves behind it, when it:
+
+- Repeats a feature from before the cut.
+- Uses a sketch that couldn't be exported.
+- Works on a body whose name neither the stored shape nor a later step gives.
+- Is a flange or hem on sheet metal that isn't certain to be made after the cut.
+
+The part stays one finished shape, as before, when no step after the cut makes
+or changes a body. It also does, with a note that says why, when:
+
+- Fusion can't roll to just after the step, or can't write a body there.
+- One of the bodies there is a surface, or doesn't hold exactly one solid.
+- Two of the bodies there have the same name.
+
+The finished shape is kept in the model beside the steps. The `validate` and
+`complete` commands still use it. Linked designs that are only read in place are never rolled, so
+nothing changes for them.

@@ -1,18 +1,151 @@
-"""Reads each solid body's mass properties from Fusion's physicalProperties."""
+"""Reads each solid body's mass properties from Fusion's physicalProperties, and each surface body's
+area."""
+
+import math
+from types import SimpleNamespace
 
 from . import units
-from .common import items
+from .appearance import MAX_FACE_COLORS, body_look, colored_faces, face_looks
+from .common import component_key, items
 
 
 def _properties(body):
-    """Mass properties at the highest accuracy Fusion offers, else its default."""
+    """Mass properties at the highest accuracy Fusion offers, else its default.
+
+    For some solid bodies Fusion states the area at the highest accuracy, and a volume of zero.
+    Zero isn't a measurement: the volume and the center then come from the next accuracy that
+    gives a volume, and the area stays the most accurate one."""
     try:
         import adsk.fusion  # type: ignore
 
-        accuracy = adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy
-        return body.getPhysicalProperties(accuracy)
+        levels = adsk.fusion.CalculationAccuracy
+        best = body.getPhysicalProperties(levels.VeryHighCalculationAccuracy)
     except Exception:
         return body.physicalProperties
+    if not getattr(body, "isSolid", False) or best.volume > 0:
+        return best
+    for name in ("HighCalculationAccuracy", "MediumCalculationAccuracy", "LowCalculationAccuracy"):
+        try:
+            props = body.getPhysicalProperties(getattr(levels, name))
+            if props.volume > 0:
+                return SimpleNamespace(volume=props.volume, area=best.area, centerOfMass=props.centerOfMass)
+        except Exception:
+            continue
+    return best
+
+
+def _bounds(body):
+    """The body's box in its component's own space, or None when Fusion doesn't give one."""
+    try:
+        box = body.boundingBox
+        return [units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)]
+    except Exception:
+        return None
+
+
+def _mesh_center(body, tolerance):
+    """(volume, center) of the body's triangle mesh in cm, in the same space as its mass properties."""
+    calculator = body.meshManager.createMeshCalculator()
+    calculator.surfaceTolerance = tolerance
+    mesh = calculator.calculate()
+    flat, corners = list(mesh.nodeCoordinatesAsDouble), list(mesh.nodeIndices)
+    base = flat[:3]  # near the body, so that a body far from the origin loses no digits
+    nodes = [[flat[i + k] - base[k] for k in range(3)] for i in range(0, len(flat), 3)]
+    volume, moment = 0.0, [0.0, 0.0, 0.0]
+    for i in range(0, len(corners), 3):
+        a, b, c = (nodes[n] for n in corners[i:i + 3])
+        part = (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+        volume += part
+        for k in range(3):
+            moment[k] += part * (a[k] + b[k] + c[k]) / 4.0
+    return abs(volume), [base[k] + moment[k] / volume for k in range(3)]
+
+
+def _center(body, props):
+    """(center of mass in cm, what to say about it or None).
+
+    For some solids Fusion states the component's origin at every accuracy, wherever they are, while
+    volume and area are right. A center outside the body's box is wrong for certain. One at the origin
+    is compared with a coarse mesh, which tells such a solid from one that really lies around it."""
+    stated = [float(props.centerOfMass.x), float(props.centerOfMass.y), float(props.centerOfMass.z)]
+    try:
+        low, high = ([float(p.x), float(p.y), float(p.z)] for p in (body.boundingBox.minPoint, body.boundingBox.maxPoint))
+    except Exception:  # without its box, nothing speaks against the center
+        return stated, None
+    size = math.dist(low, high)
+    outside = any(v < a - 1e-3 * size or v > b + 1e-3 * size for v, a, b in zip(stated, low, high))
+    if not outside and max(abs(v) for v in stated) > 1e-6:
+        return stated, None
+    try:
+        if not outside and math.dist(_mesh_center(body, 1e-3 * size)[1], stated) <= 1e-2 * size:
+            return stated, None
+        volume, center = _mesh_center(body, 1e-5 * size)
+        # A mesh of another size than the body proves nothing.
+        if abs(volume - props.volume) <= 1e-3 * props.volume:
+            return center, "Fusion states a center of mass where it can't be; it was measured on a mesh of the body instead"
+    except Exception:  # Fusion makes no mesh of it
+        pass
+    return stated, "the center of mass that Fusion states couldn't be confirmed with a mesh of the body, and may be wrong"
+
+
+def uneven_note(component_name, bodies):
+    return (f"Info: {component_name}: the placed copies of {', '.join(bodies)} show different "
+            "colors. A part has one color, so the most frequent one is used.")
+
+
+def _face_colors(body, component, color, opacity, opacities, colors, placements):
+    """The `face_colors` of a body row, and what to say about the colors that are lost."""
+    name = getattr(body, "name", "body")
+    try:
+        entries, lost, over, unsaid = face_looks(body, component, color, opacity, opacities, colors, placements)
+    except Exception as exc:
+        return [], [f"Info: {name}: the colors of single faces are not exported: {exc}"]
+    notes = [f"Info: {name}: the colors of {count} {'face' if count == 1 else 'faces'} with an appearance "
+             f"of their own are not exported: {reason}" for reason, count in lost.items()]
+    if over:
+        notes.append(f"Info: {name}: only {MAX_FACE_COLORS:,} faces get a color of their own; "
+                     f"{over:,} more get the body's color")
+    if unsaid and colored_faces(body):
+        notes.append(f"Info: {name}: some of its faces have an appearance of their own; "
+                     "a body rebuilt from its steps gets one color")
+    return entries, notes
+
+
+def placed_looks(component, placements):
+    """Each solid body's (opacity, color, face colors) as the exported assembly shows it, by name,
+    and the names of the bodies whose placed copies show different colors."""
+    looks, uneven, opacities, colors = {}, [], {}, {}
+    for body in items(getattr(component, "bRepBodies", None)):
+        try:
+            if getattr(body, "isSolid", True):
+                opacity, color, differs = body_look(body, component, opacities, colors, placements)
+                faces, _ = _face_colors(body, component, color, opacity, opacities, colors, placements)
+                looks[str(body.name)] = opacity, color, faces
+                if differs:
+                    uneven.append(str(body.name))
+        except Exception:
+            continue  # what was read from its own design stays
+    return looks, uneven
+
+
+def apply_looks(rows, looks):
+    """Give body rows, or the bodies of a stored shape, the looks that the assembly shows."""
+    for row in rows:
+        if row.get("kind") == "mesh" or row.get("name") not in looks:
+            continue
+        opacity, color, faces = looks[row["name"]]
+        # Which faces differ depends on the body's look. A stored shape's faces aren't listed.
+        before = row.get("opacity", 1), tuple(row.get("color") or ())
+        if "step_text" not in row and before != (opacity, tuple(color or before[1])):
+            row.pop("face_colors", None)
+            if faces:
+                row["face_colors"] = faces
+        row.pop("opacity", None)
+        if opacity < 1:
+            row["opacity"] = opacity
+        if color:
+            row["color"] = list(color)
 
 
 def extract_bodies(design, ctx):
@@ -20,20 +153,67 @@ def extract_bodies(design, ctx):
     if len(components) > 1:
         ctx.warn("the design has more than one component; body properties are in each component's own space")
     out = []
+    opacities, colors = {}, {}
+    # A part of an assembly states where the assembly places it, by component key.
+    placements = getattr(design, "placements", None)
     for comp in components:
+        here = placements.get(component_key(comp)) if placements else None
+        uneven = []
         for body in items(comp.bRepBodies):
             if not getattr(body, "isSolid", True):
                 continue
             try:
                 props = _properties(body)
-                out.append({
+                center, doubt = _center(body, props)
+                row = {
                     "name": str(body.name),
                     # A hidden body is still part of the design: it is written, then hidden.
                     "visible": bool(getattr(body, "isLightBulbOn", True)),
                     "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
                     "area_mm2": float(props.area) * units.CM2_TO_MM2,
-                    "center_of_mass_mm": units.point3_mm(props.centerOfMass),
-                })
+                    "center_of_mass_mm": [units.cm_to_mm(v) for v in center],
+                }
+                opacity, color, differs = body_look(body, comp, opacities, colors, here)
+                if opacity < 1:
+                    row["opacity"] = opacity
+                if color:
+                    row["color"] = list(color)
+                if differs:
+                    uneven.append(row["name"])
+                bounds = _bounds(body)
+                if bounds:
+                    row["bounds_mm"] = bounds
+                faces, notes = _face_colors(body, comp, color, opacity, opacities, colors, here)
+                if faces:
+                    row["face_colors"] = faces
+                out.append(row)
+                if doubt:
+                    ctx.warn(f"Info: {getattr(comp, 'name', 'part')}/{row['name']}: {doubt}")
+                for note in notes:
+                    ctx.warn(note)
             except Exception as exc:
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
+        if uneven:
+            ctx.warn(uneven_note(comp.name, uneven))
+    return out
+
+
+def extract_surface_bodies(design, ctx):
+    """Each surface body, listed apart from the solids: it has no volume and no center. A body
+    without faces is loose curves, which come over as sketch curves."""
+    out = []
+    for comp in items(design.allComponents):
+        for body in items(comp.bRepBodies):
+            if getattr(body, "isSolid", True) or not items(getattr(body, "faces", None)):
+                continue
+            try:
+                row = {"name": str(body.name), "visible": bool(getattr(body, "isLightBulbOn", True)),
+                       "area_mm2": float(body.area) * units.CM2_TO_MM2}
+            except Exception as exc:
+                ctx.warn(f"Info: {getattr(comp, 'name', 'Component')}/{getattr(body, 'name', 'body')}: surface body not measured: {exc}")
+                continue
+            bounds = _bounds(body)
+            if bounds:
+                row["bounds_mm"] = bounds
+            out.append(row)
     return out
