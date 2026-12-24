@@ -6006,6 +6006,18 @@ def test_a_linked_design_uses_the_scratch_document_of_the_export(tmp_path, monke
     assert model['warnings'] == [] and app.activeDocument is users
 
 
+def test_an_occurrence_that_cannot_be_read_counts_as_a_linked_part(tmp_path, monkeypatch):
+    from extract import runner
+    app, users, seen, export = _linked_run(monkeypatch, tmp_path, lambda *_: dict(warnings=[]), design_has_bodies=False)
+
+    def unreadable(_):
+        raise RuntimeError('no')
+
+    monkeypatch.setattr(runner, 'has_linked', unreadable)
+    export()
+    assert len(seen['closed']) == 1 and app.activeDocument is users
+
+
 def test_a_failure_in_a_linked_design_leaves_the_scratch_document_usable(tmp_path, monkeypatch):
     def inner(run, app, linked):
         raise ValueError('unreadable')

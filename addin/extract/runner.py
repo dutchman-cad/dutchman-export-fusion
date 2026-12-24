@@ -630,6 +630,14 @@ def let_go(error=None):
     gc.collect()
 
 
+def _may_have_linked(design):
+    """As `has_linked`. True when that can't be read."""
+    try:
+        return has_linked(design)
+    except Exception:
+        return True
+
+
 def _has_bodies(design):
     """Whether the export can have a body to store. True when that can't be read."""
     from .common import items
@@ -666,7 +674,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
             if outer is None:
                 # Opened before the first roll of a timeline, and never later. Linked designs can
                 # have bodies to store when the assembly has none.
-                if has_linked(design) or _has_bodies(design):
+                if _may_have_linked(design) or _has_bodies(design):
                     session.open()
                 session.seal()
             session.strayed = False
