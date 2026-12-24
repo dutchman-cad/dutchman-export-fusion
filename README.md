@@ -192,8 +192,9 @@ Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
 arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
 control-point splines, fixed splines, ellipses, elliptical arcs, and conics export through exact
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, knot vectors that aren't
-clamped, unequal weights above degree 2, a fixed spline that is only part of its NURBS curve,
-and construction splines receive named profile refusals that say what is missing.
+clamped, unequal weights above degree 2, and a fixed spline that is only part of its NURBS curve
+receive named profile refusals that say what is missing. Constraints and dimensions come over where
+SolidCraft can hold them without moving a curve.
 See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, and validation limits.
 
 An extrude of sketch text exports the outlines Fusion made for its letters, with their holes, in a

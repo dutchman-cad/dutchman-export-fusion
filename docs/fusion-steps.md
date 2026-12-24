@@ -154,13 +154,23 @@ one, it stays visible, and a note names it.
 
 - **What comes over:** lines, arcs, circles, points, and construction geometry, on the sketch's
   plane. A sketch doesn't follow the face it was drawn on.
-- **Constraints and dimensions:** they don't come over. The curves arrive where Fusion has them,
-  and nothing holds them.
-- **Parameters:** they come over with their formulas. The steps use plain numbers, so changing a
-  parameter doesn't change the shape.
-- **Splines, ellipses, and conics:** they come over as exact splines. One that SolidCraft can't
-  hold, such as a closed (periodic) spline, is left out of the sketch, and a step that uses it stays
-  finished shape.
+- **Constraints:** those that SolidCraft has with the same meaning come over. One that the others
+  already give, that would move a curve, or that has no match is left out, and a note names or counts
+  it. The curves always arrive where Fusion has them.
+- **Dimensions:** lengths, angles, radii, and diameters come over. A dimension keeps its parameter's
+  name if you gave it one, and its formula if that uses only parameters that come over. Otherwise it
+  has the number. A driven dimension stays driven.
+- **Projected, included, and intersected curves:** they are fixed at their place, with a note. They
+  don't follow the edge or curve they came from.
+- **Offsets and patterns:** an offset comes over as parallel lines and shared centers with its
+  distance. The copies of a pattern keep their size, but not their spacing.
+- **Parameters:** they come over with their formulas. Changing one changes the sketches whose
+  dimensions use it. The other steps use plain numbers.
+- **Splines, ellipses, and conics:** a whole ellipse and a conic come over as such, and every other
+  one as an exact spline with control points. A spline keeps its fit points only when SolidCraft draws
+  the same curve through them. One that SolidCraft can't hold, such as a closed (periodic) spline, is
+  left out of the sketch, and a step that uses it stays finished shape.
+- **Center lines:** they stay center lines, unless one may bound a region.
 - **Picking regions:** a region is named by the curves around it. When another region has the same
   curves, or a line runs along one of them, it's picked by a point inside it.
 - **Text:** an extrude or emboss of text gets the outlines of the letters. You can't edit it as
