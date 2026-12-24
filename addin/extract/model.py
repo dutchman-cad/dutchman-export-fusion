@@ -407,8 +407,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     face_moves.inner_points(entry, features.items(state[0].bRepBodies))
                 if "_lost_profile" in entry:
                     changed = unread.settle_extrude(finished("the faces it left"), entry, lost)
+                    if changed is unread.NOTHING:
+                        ctx.warn(f"Info: {name}: {lost}, and Fusion couldn't make it without that, so it changes "
+                                 "no body; skipped")
+                        n -= 1
+                        continue
+                    shows = entry.pop("_shows", None)
                     ctx.warn(f"Info: {name}: {lost}; its sketch is taken from the faces it left, which agree "
-                             "with the volume and the center of its body")
+                             "with the volume and the center of its body"
+                             + (f". Only {shows:g} mm of its length show, so it starts at the face of the body "
+                                "there" if shows else ""))
                     if not _roll(tl, tobj, True, marker):
                         raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
                                                    "this feature")

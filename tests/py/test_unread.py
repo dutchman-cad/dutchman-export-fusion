@@ -131,6 +131,51 @@ def test_a_join_that_left_a_body_of_its_own_makes_a_new_one():
     assert (step["operation"], step["targets"], step["body_name"]) == ("new", [], "Body2")
 
 
+def plate_with_top(z=1.0):
+    body = joined(PLATE, 1e-12, (2, 1.5, .5))
+    body.faces = [flat(0, 4, 0, 3, z)]
+    return body
+
+
+@pytest.mark.parametrize("operation,face,stated,volume,center,start", [
+    (0, POST[0], 3.0, 4.0, (1.5, 1.5, 2), 10),  # the post starts at the bottom of the plate
+    (1, POCKET[0], 2.5, 1.0, (1.5, 1.5, .75), 10),  # the pocket is cut from 20 mm above the plate
+])
+def test_only_the_part_of_a_lost_extrude_that_shows_is_exported(operation, face, stated, volume, center, start):
+    plate = plate_with_top()
+    after = [joined(plate, volume, center, -1 if operation else 1)]
+    step = extrude(operation, face, stated)
+    model = extract_design(fakes.fake_app(), design_with(step, [plate], after))
+    sketch, row = model["timeline"][-2:]
+    assert (row["kind"], row["targets"]) == ("extrude", ["Body1"])
+    assert row["extent"]["distance_mm"] == pytest.approx(5 if operation else 20)
+    assert sketch["plane"]["origin"][2] == pytest.approx(start)
+    assert "so it starts at the face of the body there" in model["warnings"][0]
+    validate(model)
+
+
+@pytest.mark.parametrize("top,center", [(1.2, (1.5, 1.5, 2)), (1.0, (1.5, 1.5, 1.9))])
+def test_a_part_that_shows_has_to_fit_a_face_and_the_center(top, center):
+    plate = plate_with_top(top)
+    model = extract_design(fakes.fake_app(), design_with(extrude(0, POST[0], 3.0), [plate], [joined(plate, 4.0, center)]))
+    assert not any(row["name"] == "Lost1" and row["kind"] == "extrude" for row in model["timeline"])
+    assert any("make 6000 mm3, and the volume of Body1 changed by 4000 mm3" in w for w in model["warnings"])
+
+
+def test_a_lost_step_that_fusion_could_not_make_is_skipped():
+    def made(**faces):
+        step = obj("ExtrudeFeature", operation=1, profile=None, hasTwoExtents=False, taperAngleOne=fakes.param(0.0),
+                   extentOne=obj("DistanceExtentDefinition", distance=fakes.param(-.5)),
+                   **{"startFaces": [], "endFaces": [], "sideFaces": [], **faces})
+        return extract_design(fakes.fake_app(), design_with(Refusing(step, "profile"), [PLATE], [PLATE]))
+    model = made()
+    assert [row["kind"] for row in model["timeline"]] == ["sketch", "extrude"]
+    assert model["warnings"] == [f"Info: Lost1: Fusion doesn't give its profile ({REFUSED}), and Fusion couldn't make "
+                                 "it without that, so it changes no body; skipped"]
+    # A face of its own says that it did something.
+    assert any("Lost1: ExtrudeFeature skipped" in w for w in made(sideFaces=[POCKET[0]])["warnings"])
+
+
 def test_a_refused_step_names_the_property_and_what_fusion_says():
     model = lost_step(2, health=dict(healthState=1, errorOrWarningMessage="Face 1 missing"))
     note = next(w for w in model["warnings"] if w.startswith("Lost1:"))
