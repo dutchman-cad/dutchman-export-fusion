@@ -1,6 +1,6 @@
-# Lofts with a tangent end
+# Lofts with a tangent or direction end
 
-A tangent end is exported only when the finished loft in Fusion proves it. Nothing about Fusion's tangency
+Such an end is exported only when the finished loft in Fusion proves it. Nothing about Fusion's tangency
 weight is assumed.
 
 ## The two definitions
@@ -22,7 +22,7 @@ between the two weights.
 
 ## What is compared
 
-1. The add-in reads both outlines and the faces beside each tangent section, just before the step.
+1. The add-in reads both outlines just before the step. A tangent section's neighboring faces have to be square to it.
 2. It works out the walls that SolidCraft would make with `g1`.
 3. After the step, points all over those walls have to lie on the faces that Fusion made.
 4. If they don't, it reads the lengths off an edge of Fusion's loft, states them as `leave`, and repeats the
@@ -37,6 +37,7 @@ what the check of the rebuilt body accepts. That check is unchanged.
 ## What is exported
 
 - A tangent start, a tangent end, or both. The other end may be free.
+- A direction end that leaves square to its section. The faces beside it don't matter.
 - Two sections in parallel planes, each with one outline.
 - The same outline moved without turning it, with lines, arcs, or a circle.
 - Outlines with straight sides and as many corners, when it's certain which corners SolidCraft joins.
@@ -46,14 +47,15 @@ what the check of the rebuilt body accepts. That check is unchanged.
 
 | Case | Why |
 | --- | --- |
-| The faces beside the section lean | SolidCraft's command leaves a section square to its plane only |
-| The section is a sketch profile, edges, or several faces | The faces it is tangent to can't be read |
+| The faces beside a tangent section lean | SolidCraft's command leaves a section square to its plane only |
+| A tangent section is a sketch profile, edges, or several faces | The faces it is tangent to can't be read |
 | Arcs or circles that change size | SolidCraft gives each part of the outline a length of its own |
 | Different numbers of sides, or very different outlines | It isn't proven which corners SolidCraft joins |
 | More than two sections, or planes that aren't parallel | The walls can't be worked out with certainty |
 | A center line, three or more rails, or connectors | SolidCraft takes no `g1` end with them |
 | Two rails | SolidCraft takes them, but it isn't proven that it follows them as Fusion does |
-| Direction, smooth, and point ends | They keep their own reason |
+| A direction end at another angle | The comparison refuses it, because only square ends are worked out |
+| Smooth and point ends | They keep their own reason |
 
 ## What SolidCraft lacks
 

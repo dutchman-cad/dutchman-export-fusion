@@ -1,6 +1,6 @@
-"""A loft with a tangent end, proven from the walls that Fusion made.
+"""A loft with a tangent or direction end, proven from the walls that Fusion made.
 
-Fusion states a tangent end with a tangency weight, and nowhere says what length that weight is
+Fusion states such an end with a weight, and nowhere says what length that weight is
 measured in. SolidCraft's end is known exactly. With P a corner of the first section, Q the corner
 of the second one that it pairs with, and n the normal of the section, the wall runs along
 S(t) = P + t D0 + ... to Q for t from 0 to 1, and
@@ -13,7 +13,8 @@ S(t) = P + t D0 + ... to Q for t from 0 to 1, and
 
 So Fusion's weight is never translated. The wall that SolidCraft would make is worked out, and the
 step is exported only when points all over it lie on the faces of Fusion's loft. The strength for
-`leave` is read off an edge of that loft, and then has to pass the same comparison.
+`leave` is read off an edge of that loft, and then has to pass the same comparison. The two kinds of
+end need no telling apart for that. In the code, `tangent` says which ends aren't free.
 """
 
 import math
@@ -134,8 +135,8 @@ def settle(feature, entry):
 def _mismatch(check, gap, fits, square):
     """Why neither end condition is the one of Fusion's loft, with what was measured."""
     size = f"{gap:.3g} mm" if math.isfinite(gap) else "more than can be measured"
-    text = (f"SolidCraft's tangent loft is off from Fusion's by {size}, and only {check['reach']:.2g} mm is "
-            "accepted. Its loft command has no weight for a tangent end")
+    text = (f"with this end square to its section, SolidCraft's loft is off from Fusion's by {size}, and only "
+            f"{check['reach']:.2g} mm is accepted. Its loft command has no weight for a square end")
     # An edge shows the weight only when the wall is of the kind that the fit assumes.
     good = next((slopes for slopes in fits if _edge_gap(check, slopes) <= check["reach"]), None)
     if good:

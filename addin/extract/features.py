@@ -6717,8 +6717,8 @@ def _loft_section(feature, picked, tid, ctx, suppressed):
     return {'sketch': sketch['id'], 'profiles': refs}, sketch
 
 
-def _check_tangent_loft(sections, tangent, options, suppressed, ctx, what):
-    """Refuse what can't stand beside a tangent end, before the sections are read."""
+def _check_shaped_loft(sections, shaped, options, suppressed, ctx, what):
+    """Refuse what can't stand beside a tangent or direction end, before the sections are read."""
     if suppressed or getattr(ctx, 'read_only', False):
         raise Unsupported(what + 'it can only be exported when the walls of the finished loft prove its weight, '
                           + ('and the step is suppressed' if suppressed
@@ -6734,10 +6734,11 @@ def _check_tangent_loft(sections, tangent, options, suppressed, ctx, what):
         raise Unsupported(what + "SolidCraft's loft takes no end condition with three or more guide rails, and "
                                  "with two it isn't proven that it follows them as Fusion does")
     if 'connectors' in options:
-        raise Unsupported(what + "SolidCraft's loft takes no tangent end together with connectors")
+        raise Unsupported(what + "SolidCraft's loft takes no such end together with connectors")
     from . import loft_ends
-    for index in tangent:
-        loft_ends.check_end([native(raw) for raw in _raw(_required(sections[index], 'entity'))], what)
+    for index in shaped:
+        if type_name(sections[index].endCondition) == 'LoftTangentEndCondition':
+            loft_ends.check_end([native(raw) for raw in _raw(_required(sections[index], 'entity'))], what)
 
 
 def extract_loft(feature, tid, name, suppressed, ctx):
@@ -6780,7 +6781,7 @@ def extract_loft(feature, tid, name, suppressed, ctx):
         connector_sketches.append(sids)
     if connectors:
         options['connectors'] = connectors
-    sections, tangent, sketches = [], [], []
+    sections, shaped, sketches = [], [], []  # `shaped` are the ends that the finished loft has to prove
     ends = items(feature.loftSections)
     what = ''
     for index, section in enumerate(ends):
@@ -6794,17 +6795,17 @@ def extract_loft(feature, tid, name, suppressed, ctx):
                                   'LoftSection.endCondition is not exposed; '
                                   'cannot establish a free end')
             # SolidCraft's end continuity is relative to an extrusion normal to the
-            # section plane. A tangent end can be that, which the finished loft has to prove.
-            # A smooth or direction condition doesn't state its direction and weight.
-            if condition == 'LoftTangentEndCondition':
+            # section plane. A tangent or direction end can be that, which the finished loft has
+            # to prove. A smooth one also asks for a curvature, which isn't worked out.
+            if condition in ('LoftTangentEndCondition', 'LoftDirectionEndCondition'):
                 what = what or f'LoftFeature {location} condition {condition}: '
-                tangent.append(index)
+                shaped.append(index)
             elif condition != 'LoftFreeEndCondition':
                 raise Unsupported(f'LoftFeature {location} condition {condition}: '
-                                  'only a free or a tangent end is supported; SolidCraft needs the '
+                                  'only a free, tangent, or direction end is supported; SolidCraft needs the '
                                   'evaluated direction and weight of any other')
-    if tangent:
-        _check_tangent_loft(ends, tangent, options, suppressed, ctx, what)
+    if shaped:
+        _check_shaped_loft(ends, shaped, options, suppressed, ctx, what)
     for index, section in enumerate(ends):
         row, sketch = _loft_section(feature, _required(section, 'entity'), f'{tid}_section_{index + 1}', ctx, suppressed)
         sections.append(row)
@@ -6819,15 +6820,15 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     if not hasattr(feature, 'isSolid') or not feature.isSolid:
         raise Unsupported('LoftFeature surface loft')
     made = [sketch for sketch in sketches if sketch]
-    if tangent:
+    if shaped:
         from . import loft_ends
         rows = [sketch or ctx.sketch_entries.get(section['sketch']) for sketch, section in zip(sketches, sections)]
         if not all(rows):
             raise Unsupported(what + "the sketch of a section isn't a step of its own, so its outline can't be compared")
         options['_loft'] = loft_ends.prepare(
-            rows, sections, [index in tangent for index in range(2)],
+            rows, sections, [index in shaped for index in range(2)],
             [(place, loft_ends.stated_weight(ends[index])) for index, place in enumerate(('start', 'end'))
-             if index in tangent], what)
+             if index in shaped], what)
     if made:
         ctx.warn('Loft section captured from a model face')
         options['_path_sketches'] = made

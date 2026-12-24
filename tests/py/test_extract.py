@@ -1958,6 +1958,22 @@ def test_a_weight_that_solidcraft_cannot_state_is_refused_with_the_measured_one(
     assert 'the start with the tangency weight 1' in str(why.value)
 
 
+def test_a_direction_end_is_exported_when_it_leaves_square_to_its_section(monkeypatch):
+    # Nothing has to be tangent to the faces beside it, so they may lean.
+    up = math.hypot(1, 3) / 3
+    ends = [obj('LoftDirectionEndCondition') for _ in range(2)]
+    feature = _tangent_loft(monkeypatch, ((0, up), (0, up)), shift=1.0, lean=.1)
+    for section, end in zip(feature.loftSections, ends):
+        section.endCondition = end
+    assert _settled_loft(feature)['continuity'] == ['g1', 'g1']
+    # An end that leans sideways isn't that wall.
+    feature = _tangent_loft(monkeypatch, ((.3, up), (0, up)), shift=1.0)
+    for section, end in zip(feature.loftSections, ends):
+        section.endCondition = end
+    with pytest.raises(features.Unsupported, match='LoftFeature start condition LoftDirectionEndCondition: '):
+        _settled_loft(feature)
+
+
 @pytest.mark.parametrize('change, reason', [
     (dict(lean=.1), 'leans by'),
     (dict(centerLineOrRails='center'), 'together with a center line'),
