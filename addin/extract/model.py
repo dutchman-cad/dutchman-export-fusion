@@ -855,7 +855,7 @@ def _extract_design(app, design, open_linked, later):
                   if items(getattr(c, "bRepBodies", None))]
         if len(owners) == 1:
             note_stored_cost(part["warnings"], [attach_stored(part, owners[0])])
-        return part
+        return design_data.attach(part, design)
     from .assembly import extract_assembly
     pending = [] if later is None and open_linked else later
     model = extract_assembly(app, design, pending)

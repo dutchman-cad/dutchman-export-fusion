@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The commands that only carry design data, each with what to call it. Leaving one out changes
 /// no shape.
-const COMMANDS: [(&str, &str); 9] = [
+const COMMANDS: [(&str, &str); 11] = [
     (
         "component.metadata.set",
         "the part number and the description of",
@@ -21,10 +21,12 @@ const COMMANDS: [(&str, &str); 9] = [
     ("construct.axis.two_points", "the construction axis"),
     ("construct.plane.offset", "the construction plane"),
     ("construct.point.vertex", "the construction point"),
+    ("document.units", "the units of the design"),
     ("material.assign", "the assignment of the material"),
     ("material.create", "the material"),
     ("parameters.move", "the place in the list of the parameter"),
     ("timeline.group", "the timeline group"),
+    ("view.save", "the named view"),
 ];
 
 fn label(command: &Value) -> Option<&'static str> {
@@ -529,12 +531,94 @@ pub(crate) fn component_properties(source: &Value, component: &str) -> Option<Va
     Some(cmd("component.metadata.set", Value::Object(params)))
 }
 
+/// A camera as SolidCraft states it: the direction from the target to the eye as a turn about Z
+/// and a height above the XY plane, and the turn of the picture about that direction.
+fn camera(view: &Value) -> Option<Value> {
+    type Vector = [f64; 3];
+    let read = |key: &str| -> Option<Vector> {
+        let found: Vec<f64> = arr_of(view, key).iter().filter_map(Value::as_f64).collect();
+        let found: Vector = found.try_into().ok()?;
+        found.iter().all(|v| v.abs() < 1e9).then_some(found)
+    };
+    let dot = |a: Vector, b: Vector| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let (eye, target, up) = (read("eye_mm")?, read("target_mm")?, read("up")?);
+    let away: Vector = [eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]];
+    let distance = dot(away, away).sqrt();
+    if distance < 1e-6 {
+        return None;
+    }
+    let back = away.map(|v| v / distance);
+    let flat = back[0].hypot(back[1]);
+    let pitch = back[2].atan2(flat);
+    let yaw = if flat > 1e-9 {
+        (-back[0]).atan2(-back[1])
+    } else {
+        // Straight from above or below, any turn about Z looks the same way: take the one with the
+        // picture upright.
+        (back[2].signum() * up[0]).atan2(back[2].signum() * up[1])
+    };
+    let right: Vector = [yaw.cos(), -yaw.sin(), 0.0];
+    let upright: Vector = [
+        back[1] * right[2] - back[2] * right[1],
+        back[2] * right[0] - back[0] * right[2],
+        back[0] * right[1] - back[1] * right[0],
+    ];
+    let (across, along) = (dot(up, right), dot(up, upright));
+    let roll = if across.hypot(along) > 1e-9 {
+        (-across).atan2(along)
+    } else {
+        0.0
+    };
+    let fov = num_of(view, "fov_deg").map_or(0.0, f64::to_radians);
+    Some(json!({"target": target, "yaw": yaw, "pitch": pitch, "distance": distance, "fov": fov,
+        "roll": roll, "up": "z", "frame": null}))
+}
+
+fn save_views(views: &[Value], commands: &mut Vec<Value>, infos: &mut Vec<String>) {
+    // SolidCraft reads these as its own views first.
+    const STANDARD: [&str; 9] = [
+        "front",
+        "back",
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "iso",
+        "isometric",
+        "home",
+    ];
+    let mut taken = HashSet::new();
+    for view in views {
+        let Some(base) = str_of(view, "name").filter(|name| !name.trim().is_empty()) else {
+            continue;
+        };
+        let Some(camera) = camera(view) else {
+            infos.push(format!(
+                "the named view {base} is left out, because its camera states no direction"
+            ));
+            continue;
+        };
+        let mut name = base.trim().to_string();
+        let mut number = 1;
+        while STANDARD.contains(&name.to_lowercase().as_str()) || !taken.insert(name.clone()) {
+            number += 1;
+            name = format!("{} {number}", base.trim());
+        }
+        commands.push(cmd("view.save", json!({"name": name, "camera": camera})));
+    }
+}
+
 /// Close a script with what the whole design has. It comes last, so no place of an earlier command
 /// changes.
-pub(crate) fn finish(model: &Value, commands: &mut Vec<Value>) {
+pub(crate) fn finish(model: &Value, commands: &mut Vec<Value>, infos: &mut Vec<String>) {
     if let Some(values) = properties(model) {
         commands.push(cmd("document.metadata.set", json!({ "values": values })));
     }
+    let design = &model["design_data"];
+    if let Some(units) = str_of(design, "units") {
+        commands.push(cmd("document.units", json!({ "units": units })));
+    }
+    save_views(arr_of(design, "views"), commands, infos);
 }
 
 #[cfg(test)]
@@ -818,6 +902,55 @@ mod tests {
             params(&block, "timeline.group"),
             [json!({"name": "Base", "features": ["Sketch0", "Pin", "Extrude0"]})]
         );
+    }
+
+    /// The right, up, and back directions that SolidCraft works out of a camera.
+    fn basis(camera: &Value) -> [[f64; 3]; 3] {
+        let of = |key: &str| camera[key].as_f64().unwrap();
+        let ((sy, cy), (sp, cp)) = (of("yaw").sin_cos(), of("pitch").sin_cos());
+        let back = [-sy * cp, -cy * cp, sp];
+        let right = [cy, -sy, 0.0];
+        let up = [
+            back[1] * right[2] - back[2] * right[1],
+            back[2] * right[0] - back[0] * right[2],
+            back[0] * right[1] - back[1] * right[0],
+        ];
+        let (s, c) = of("roll").sin_cos();
+        let turned = |a: [f64; 3], b: [f64; 3], sign: f64| {
+            [0, 1, 2].map(|k: usize| a[k] * c + sign * b[k] * s)
+        };
+        [turned(right, up, 1.0), turned(up, right, -1.0), back]
+    }
+
+    #[test]
+    fn named_views_look_the_same_way() {
+        // The way to the eye, the way up in the picture, and the way to its right.
+        for (away, up, right) in [
+            ([0, -1, 0], [0, 0, 1], [1, 0, 0]),
+            ([1, 0, 0], [0, 0, 1], [0, 1, 0]),
+            ([0, 0, 1], [0, 1, 0], [1, 0, 0]),
+            ([0, 0, 1], [1, 0, 0], [0, -1, 0]),
+            ([0, 0, -1], [0, 1, 0], [-1, 0, 0]),
+            ([0, 1, 0], [1, 0, 0], [0, 0, 1]),
+        ] {
+            let eye = [0, 1, 2].map(|k: usize| away[k] * 50 + 7);
+            let mut block = part(json!([{"name": "A"}]));
+            block["design_data"] = json!({"units": "in", "views": [
+                {"name": "Front", "eye_mm": eye, "target_mm": [7, 7, 7], "up": up, "fov_deg": 90}]});
+            let saved = params(&block, "view.save");
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0]["name"], "Front 2");
+            let camera = &saved[0]["camera"];
+            assert_eq!(camera["distance"], 50.0);
+            assert_eq!(camera["target"], json!([7.0, 7.0, 7.0]));
+            assert!((camera["fov"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+            for (found, wanted) in basis(camera).iter().zip([right, up, away]) {
+                for (found, wanted) in found.iter().zip(wanted) {
+                    assert!((found - f64::from(wanted)).abs() < 1e-9, "{away:?} {camera}");
+                }
+            }
+            assert_eq!(params(&block, "document.units"), [json!({"units": "in"})]);
+        }
     }
 
     #[test]

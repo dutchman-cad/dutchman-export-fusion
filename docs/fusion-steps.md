@@ -166,6 +166,12 @@ out:
 - a suppressed item
 - the axes and points of a component without a body and without a step
 
+## Units and named views
+
+The design opens in SolidCraft with the length unit it has in Fusion. The named views you saved come
+over with their name, direction, and perspective. How far a parallel view is zoomed in can differ.
+A view with the name of one of SolidCraft's own, such as `Front`, gets a number.
+
 ## Timeline groups
 
 A timeline group comes over with its name and its steps, and so do the names you gave the steps. In

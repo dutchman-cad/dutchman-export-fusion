@@ -3878,7 +3878,7 @@ pub fn emit(model: &Value) -> Result<Emitted, String> {
 pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emitted, String> {
     let mut emitted = emit_design(model, forced)?;
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
-        design_data::finish(model, commands);
+        design_data::finish(model, commands, &mut emitted.infos);
     }
     Ok(emitted)
 }

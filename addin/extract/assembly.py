@@ -1132,6 +1132,7 @@ def extract_assembly(app, design, later=None):
                  document=str(app.activeDocument.name)), units='mm', parameters=[], timeline=[],
                  bodies=[], warnings=notes + warnings, assembly=dict(documents=documents,
                      occurrences=occurrences, refusals=refusals, **(dict(joints=joints) if joints else {})))
+    design_data.attach(model, design)
 
     # Opening another document comes after everything that is read from the assembly.
     def reader(source):

@@ -342,3 +342,81 @@ class GroupTags:
                 for row in rows[self.done[index]:]:
                     row["group"] = dict(self.group)
             self.done[index] = len(rows)
+
+
+# --- What the whole design has ----------------------------------------------------------------
+
+DESIGN_UNITS = ("mm", "cm", "m", "in", "ft")
+
+
+def design_units(design, warn):
+    """The length unit the design shows, or None."""
+    manager = read(design, "unitsManager", "the design's units", warn) or read(design, "fusionUnitsManager")
+    unit = str(read(manager, "defaultLengthUnits", "the design's units", warn) or "").strip().lower()
+    if unit and unit not in DESIGN_UNITS:
+        warn(f"Info: the design's unit {unit}: SolidCraft has no such design unit; left out")
+        return None
+    return unit or None
+
+
+def _camera(camera):
+    """A camera as {eye_mm, target_mm, up, fov_deg}. Without fov_deg the view is a parallel one."""
+    row = {"eye_mm": units.point3_mm(camera.eye), "target_mm": units.point3_mm(camera.target),
+           "up": units.vector3(camera.upVector)}
+    if not all(map(_finite, row.values())) or math.dist(row["eye_mm"], row["target_mm"]) < 1e-6:
+        raise ValueError("its eye and its target don't state a direction")
+    if int(camera.cameraType) != 0:  # OrthographicCameraType
+        angle = units.rad_to_deg(camera.perspectiveAngle)
+        if not 0 < angle < 180:
+            raise ValueError("its perspective angle isn't one that a view can have")
+        row["fov_deg"] = angle
+    return row
+
+
+def named_views(design, warn):
+    """The named views that a person saved. Every design has the built-in ones."""
+    try:
+        found = items(read(design, "namedViews", "the named views", warn))
+    except Exception as exc:
+        warn(f"Info: the named views: Fusion couldn't list them: {exc}; left out")
+        return []
+    rows, parallel = [], []
+    for view in found:
+        name = text(str(read(view, "name") or ""))[:100].strip()
+        built_in = read(view, "isBuiltIn")
+        if built_in is True or not name or built_in is None and name.lower() in ("home", "top", "front", "right"):
+            continue
+        try:
+            row = {"name": name, **_camera(view.camera)}
+        except Exception as exc:
+            warn(f"Info: the named view {name} could not be read: {exc}; left out")
+            continue
+        if "fov_deg" not in row:
+            parallel.append(name)
+        rows.append(row)
+    if parallel:
+        warn("Info: these named views look the same way in SolidCraft, but how far they are zoomed in can differ: "
+             + listed(parallel))
+    return rows
+
+
+def attach(model, design):
+    """Add what the whole design has to its model. Call it when everything else is read, with the
+    timeline marker where the user left it."""
+    warn = model["warnings"].append
+    found = {}
+    for key, reader in (("units", design_units), ("views", named_views)):
+        try:
+            value = reader(design, warn)
+        except Exception as exc:
+            warn(f"Info: the design's {key} could not be read: {exc}; left out")
+            continue
+        if value:
+            found[key] = value
+    if found:
+        model["design_data"] = found
+    if "assembly" in model:
+        own = part_properties(design, warn)
+        if own:
+            model["properties"] = own
+    return model

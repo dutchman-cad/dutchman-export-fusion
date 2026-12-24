@@ -160,6 +160,38 @@
         "description": {"type": "string", "minLength": 1}
       }
     },
+    "design_data": {
+      "description": "What the whole design has besides its shape.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "units": {
+          "enum": ["mm", "cm", "m", "in", "ft"],
+          "description": "The length unit the design shows. The model itself is in millimeters."
+        },
+        "views": {
+          "type": "array",
+          "description": "The named views that a person saved.",
+          "items": {
+            "type": "object",
+            "required": ["name", "eye_mm", "target_mm", "up"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "eye_mm": {"$ref": "#/$defs/point3"},
+              "target_mm": {"$ref": "#/$defs/point3"},
+              "up": {"$ref": "#/$defs/point3"},
+              "fov_deg": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 180,
+                "description": "The angle between the top and the bottom of the picture. Left out for a parallel view."
+              }
+            }
+          }
+        }
+      }
+    },
     "assembly": {
       "type": "object",
       "required": [

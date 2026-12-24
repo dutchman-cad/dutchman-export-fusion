@@ -220,3 +220,47 @@ def test_a_group_whose_steps_are_not_certain_is_named():
     model = exported(design)
     assert groups(model["timeline"]) == [("Sketch1", None), ("Extrude1", None)]
     assert model["warnings"] == ["Info: these timeline groups aren't exported, because their steps can't be told: Group1"]
+
+
+def camera(kind=1, eye=(0, -10, 0), **more):
+    return NS(**{**dict(eye=fakes.pt(*eye), target=fakes.pt(0, 0, 0), upVector=fakes.pt(0, 0, 1), cameraType=kind,
+                        perspectiveAngle=.5), **more})
+
+
+def test_units_and_named_views():
+    design, _ = box_design()
+    design.unitsManager = NS(defaultLengthUnits="in")
+    design.namedViews = [NS(name="Top", isBuiltIn=True, camera=None),
+                         NS(name="Close", isBuiltIn=False, camera=camera()),
+                         NS(name="Flat", isBuiltIn=False, camera=camera(0))]
+    model = exported(design)
+    found = model["design_data"]
+    assert found["units"] == "in"
+    assert found["views"] == [
+        {"name": "Close", "eye_mm": [0, -100, 0], "target_mm": [0, 0, 0], "up": [0, 0, 1],
+         "fov_deg": pytest.approx(28.6478897565)},
+        {"name": "Flat", "eye_mm": [0, -100, 0], "target_mm": [0, 0, 0], "up": [0, 0, 1]}]
+    assert model["warnings"] == ["Info: these named views look the same way in SolidCraft, but how far they are zoomed "
+                                 "in can differ: Flat"]
+
+
+def test_what_fusion_refuses_leaves_the_rest_alone():
+    design, _ = box_design()
+    design.unitsManager = Refusing(refused=("defaultLengthUnits",))
+    design.namedViews = [NS(name="Bad", isBuiltIn=False, camera=camera(eye=(0, 0, 0))),
+                         NS(name="Good", isBuiltIn=False, camera=camera())]
+    model = exported(design)
+    assert [view["name"] for view in model["design_data"]["views"]] == ["Good"]
+    assert model["warnings"] == [
+        "Info: the design's units: Fusion couldn't give it: 3 : no defaultLengthUnits; left out",
+        "Info: the named view Bad could not be read: its eye and its target don't state a direction; left out"]
+
+
+def test_an_assembly_has_the_data_of_the_whole_design():
+    design, _ = assembly_design()
+    design.unitsManager = NS(defaultLengthUnits="cm")
+    design.rootComponent.description = "Two blocks"
+    model = exported(design)
+    assert model["design_data"] == {"units": "cm"}
+    assert model["properties"] == {"description": "Two blocks"}
+    assert "properties" not in next(iter(model["assembly"]["documents"].values()))
