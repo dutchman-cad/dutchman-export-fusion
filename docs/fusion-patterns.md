@@ -110,8 +110,30 @@ for each symmetric direction.
 These are refused by name:
 
 - an even count whose instances don't show this
-- suppressed elements of a rectangular pattern
 - a feature that repeats a symmetric pattern
+
+## Suppressed elements
+
+Suppressed elements of a rectangular pattern become SolidCraft's `skip`, a list of numbers. The
+original is 1. The numbers then run through all instances of direction two before direction one takes a step.
+In a grid of 3 by 4, the instance after one step of direction one and two steps of direction two is number
+1 + 1 × 4 + 2 = 7. A pattern without a second direction is numbered along the first.
+A direction with `alignment` set to `center` is numbered one step ahead, one behind, two ahead, and so on.
+
+We haven't confirmed the order in which Fusion lists its elements, so neither its order nor its ids become
+numbers. The copies to skip are the places without the seed's faces just after the pattern, in the faces of the
+elements or in the new faces of the part. There must be as many as Fusion says are suppressed. Where the elements
+state their positions, those have to be the same places.
+
+Each half of a direction that is symmetric on its own skips its own copies, and a half without any copy left isn't written.
+When the pattern repeats bodies, a skipped copy has an empty name in `body_names`.
+
+These are refused by name:
+
+- copies that Fusion gives no faces for, also in a linked design, whose timeline isn't rolled
+- faces that aren't where the distance and direction put all but the suppressed copies
+- a second direction of no length, because more than one element then stands in each place
+- a pattern whose copies are all suppressed
 
 ## Patterns of faces
 

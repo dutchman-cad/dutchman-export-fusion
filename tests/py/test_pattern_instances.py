@@ -891,3 +891,117 @@ def test_a_grid_that_is_symmetric_both_ways_is_one_centered_pattern():
     assert (params['alignment'], params['alignment2']) == ('center', 'center')
     assert (params['count1'], params['spacing1'], params['count2'], params['spacing2']) == (3, 30, 4, 20)
     assert (params['reversed'], params['reversed2']) == (False, False)
+
+
+def row_seed(x=0, y=0):
+    return fakes.face('Plane', 1, (x, y, 0))
+
+
+def skipped_rows(made, seed=None, **changes):
+    """The rows of a pattern of a boss at the origin. `made` holds where the part has a new face after it."""
+    seed = seed or row_seed()
+    component = PartFaces([seed], [row_seed(*at) for at in made])
+    values = dict(inputEntities=[obj('ExtrudeFeature', name='Seed', faces=[seed])], patternDistanceType=1,
+                  suppressedElementsIds=[], patternElements=[], parentComponent=component)
+    step = Step(obj('RectangularPatternFeature', **{**values, **changes}), 'Copies')
+    design = fakes.fake_design([step])
+    step.timeline = component.timeline = design.timeline
+    rows = extract_timeline(design, Context())
+    jsonschema = pytest.importorskip('jsonschema')
+    for row in rows:
+        jsonschema.validate(row, {'$ref': '#/$defs/timelineItem', '$defs': SCHEMA['$defs']})
+    return rows
+
+
+GRID = dict(quantityOne=fakes.param(3), distanceOne=fakes.param(3), directionOneEntity=X_EDGE,
+            quantityTwo=fakes.param(4), distanceTwo=fakes.param(2), directionTwoEntity=edge((0, 0, 0), (0, 5, 0)))
+# The first number is the step along direction one. Numbered column by column, these would be 8 and 3.
+GONE = [(1, 2), (2, 0)]
+
+
+@pytest.mark.parametrize('mode, one, two', [(1, 3, 2), (0, 6, 6)], ids=['spacing', 'extent'])
+@pytest.mark.parametrize('listed', [False, True], ids=['faces of the part', 'elements'])
+def test_suppressed_elements_of_a_grid_are_numbered_as_solidcraft_does(mode, one, two, listed):
+    every = [(i, j) for j in range(4) for i in range(3)]  # not in SolidCraft's order
+    made = [(3 * i, 2 * j) for i, j in every if (i, j) not in GONE and (i, j) != (0, 0)]
+    changes = dict(GRID, patternDistanceType=mode, distanceOne=fakes.param(one), distanceTwo=fakes.param(two),
+                   suppressedElementsIds=['a', 'b'])
+    if listed:
+        changes['patternElements'] = [
+            NS(isSuppressed=at in GONE, transform=fakes.shift(3 * at[0], 2 * at[1]),
+               faces=[] if at in GONE else [row_seed(3 * at[0], 2 * at[1])]) for at in every]
+    row, = skipped_rows(made, **changes)
+    assert row['kind'] == 'rectangular_pattern', row
+    params = row['parameters']
+    assert (params['count1'], params['count2'], params['skip']) == (3, 4, [7, 9])
+    # The same places, worked out from SolidCraft's rule: the original is 1, and direction two runs first.
+    left = [(i, j) for number, (i, j) in enumerate(((i, j) for i in range(3) for j in range(4)), 1)
+            if number not in params['skip']]
+    assert sorted((3 * i, 2 * j) for i, j in left) == sorted([(0, 0), *made])
+
+
+def test_the_skipped_copies_of_an_edge_pattern_follow_the_way_it_runs():
+    row, = skipped_rows([(-2, 0), (-6, 0)], directionOneEntity=X_EDGE, quantityOne=fakes.param(4),
+                        distanceOne=fakes.param(2), suppressedElementsIds=[1])
+    assert (row['parameters']['dir1'], row['parameters']['skip']) == ([-1, 0, 0], [3])
+
+
+def test_each_half_of_a_symmetric_pattern_skips_its_own_copies():
+    rows = skipped_rows([(2, 0), (4, 0), (-2, 0)], directionOneEntity=X_EDGE, quantityOne=fakes.param(5),
+                        distanceOne=fakes.param(2), isSymmetricInDirectionOne=True, suppressedElementsIds=[1])
+    placed = [(row['parameters']['dir1'], row['parameters'].get('skip')) for row in rows]
+    assert sorted(placed) == [([-1, 0, 0], [3]), ([1, 0, 0], None)]
+
+
+@pytest.mark.parametrize('way', [1, -1])
+def test_a_half_without_any_copy_left_is_not_written(way):
+    row, = skipped_rows([(2 * way, 0)], directionOneEntity=X_EDGE, quantityOne=fakes.param(3),
+                        distanceOne=fakes.param(2), isSymmetricInDirectionOne=True, suppressedElementsIds=[1])
+    params = row['parameters']
+    assert (params['dir1'], params['count1'], params['name']) == ([way, 0, 0], 2, 'Copies')
+    assert 'skip' not in params
+
+
+def test_the_skipped_copies_of_a_centered_grid_are_numbered_from_the_middle():
+    every = [(i, j) for i in (0, 1, -1) for j in (0, 1, -1, 2)]  # SolidCraft's order when centered
+    gone = [(1, -1), (-1, 0)]
+    row, = skipped_rows([(3 * i, 2 * j) for i, j in every if (i, j) not in gone and (i, j) != (0, 0)],
+                        **dict(GRID, isSymmetricInDirectionOne=True, isSymmetricInDirectionTwo=True,
+                               suppressedElementsIds=['a', 'b']))
+    params = row['parameters']
+    assert (params['alignment'], params['alignment2']) == ('center', 'center')
+    assert params['skip'] == [every.index(at) + 1 for at in gone] == [7, 9]
+
+
+@pytest.mark.parametrize('made, changes, reason', [
+    ([], {}, "doesn't give the faces that show"),
+    ([(2, 0), (4, 0), (6, 0)], {}, "aren't where"),                      # none is missing
+    ([(2, 0)], {}, "aren't where"),                                      # two are missing
+    ([(2, 0), (5, 0)], {}, "aren't where"),                              # one stands elsewhere
+    ([(2, 0), (6, 0)], {'patternElements': [NS(isSuppressed=True, faces=[])] * 2}, 'lists 1 and its elements show 2'),
+    ([(2, 0), (6, 0)], {'patternElements': [NS(isSuppressed=False, transform=fakes.shift(x), faces=[row_seed(x)])
+                                            for x in (0, 2, 6)][:2]
+                        + [NS(isSuppressed=True, transform=fakes.shift(4), faces=[])]}, "don't agree"),
+])
+def test_suppressed_elements_that_the_faces_do_not_show_are_refused(made, changes, reason):
+    row, = skipped_rows(made, **{**dict(directionOneEntity=X_EDGE, quantityOne=fakes.param(4),
+                                        distanceOne=fakes.param(2), suppressedElementsIds=[1]), **changes})
+    assert row['kind'] == 'unsupported' and reason in row['reason'], row
+    assert 'suppressed elements' in row['reason']
+
+
+def test_a_row_of_bodies_names_its_copies_around_the_skipped_one():
+    def there(name, x):
+        one = body(name, (x, 0, 0))
+        one.faces = [row_seed(x)]
+        return one
+    feature = dict(patternDistanceType=1, quantityOne=fakes.param(4), distanceOne=fakes.param(2),
+                   directionOneEntity=X_EDGE, patternElements=[])
+    source = there('Body1', 0)
+    component = Grows([source], [there('Body5', 6), there('Body3', 2)])
+    step = Step(obj('RectangularPatternFeature', inputEntities=[source], suppressedElementsIds=[2],
+                    parentComponent=component, **feature), 'Copies')
+    design = fakes.fake_design([step])
+    step.timeline = component.timeline = design.timeline
+    row, = extract_timeline(design, Context())
+    assert (row['parameters']['skip'], row['parameters']['body_names']) == ([3], ['Body3', '', 'Body5'])

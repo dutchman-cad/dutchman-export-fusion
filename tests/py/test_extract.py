@@ -4430,11 +4430,11 @@ def test_copy_of_a_body_no_step_names_is_refused():
     assert any("no exported step names its source body Body1" in w for w in model["warnings"])
 
 
-def test_cut_paste_body_is_refused_by_name():
+def test_cut_paste_body_without_readable_faces_is_refused_by_name():
     design, _ = box_design([fakes.timeline_object(obj("CutPasteBody"), "CutPasteBody1")])
     entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
     assert entry["kind"] == "unsupported"
-    assert entry["reason"] == "CutPasteBody CutPasteBody1: a cut and pasted body is not supported yet"
+    assert entry["reason"] == "CutPasteBody CutPasteBody1: the faces of Body1 can't be read"
 
 
 def test_copied_body_history_does_not_also_store_the_finished_shape(monkeypatch):

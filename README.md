@@ -219,10 +219,10 @@ distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), an
 named features or bodies. Patterns along straight edges and around round edges run the way
 Fusion's own instances do, and a symmetric direction becomes two patterns. When the direction or
 axis can't be read, the instances must prove it. Circular patterns are proven by the faces of their copies. This
-covers symmetric patterns. It covers suppressed copies too. A rectangular pattern can be symmetric in both
-directions. Patterns on a path follow lines, arcs, circles, ellipses, and splines by their true length
-([how](docs/fusion-patterns.md)). Rectangular patterns with suppressed elements are refused by name, and so
-are instances whose positions can't be matched. A pattern of faces repeats the features that made exactly
+covers symmetric patterns. It covers suppressed copies too, as it does for rectangular patterns and patterns
+on a path. A rectangular pattern can be symmetric in both directions. Patterns on a path follow lines, arcs,
+circles, ellipses, and splines by their true length ([how](docs/fusion-patterns.md)). Instances whose positions
+can't be matched are refused by name. A pattern of faces repeats the features that made exactly
 those faces, and is refused when no features did; occurrences and mixed seed kinds retain named
 refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape

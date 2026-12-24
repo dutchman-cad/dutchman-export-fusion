@@ -536,6 +536,7 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
     };
     match command["command"].as_str().unwrap_or("") {
         "solid.split_body" => Makes::Copies(Some(1)),
+        "solid.move" if sources > 0 && is_true("copy") => Makes::Copies(Some(sources)),
         "solid.mirror" if sources > 0 && !is_true("combine") => Makes::Copies(Some(sources)),
         "solid.pattern.rectangular" | "solid.pattern.circular" | "solid.pattern.path"
             if sources > 0 && !is_true("join") =>
@@ -706,6 +707,33 @@ impl BodyNames {
             .extend(str_of(params, "name").map(str::to_string));
         Ok(())
     }
+}
+
+/// A move that copies leaves its bodies where they are and makes one more of each. Its copies need
+/// a name each, in the order of `bodies`.
+fn copy_names(
+    item: &Value,
+    name: &str,
+    count: usize,
+    params: &mut Map<String, Value>,
+) -> Result<(), String> {
+    match item.get("copy") {
+        None | Some(Value::Bool(false)) => return Ok(()),
+        Some(Value::Bool(true)) => {}
+        Some(_) => return Err(format!("{name}: copy must be true or false")),
+    }
+    let names = arr_of(item, "body_names");
+    let stated = names
+        .iter()
+        .all(|name| name.as_str().map_or(false, |name| !name.is_empty()));
+    if names.len() != count || !stated {
+        return Err(format!(
+            "{name}: a move that copies has to name each of its {count} copies"
+        ));
+    }
+    params.insert("copy".into(), json!(true));
+    params.insert("body_names".into(), json!(names));
+    Ok(())
 }
 
 fn cmd(id: &str, params: Value) -> Value {
@@ -2520,11 +2548,13 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
         }
     }
     for command in commands {
+        // The name of a skipped copy is empty, and stays empty.
         let listed = command["params"]["body_names"].as_array();
         for name in ["name", "body_name"]
             .iter()
             .filter_map(|key| command["params"][*key].as_str())
             .chain(listed.into_iter().flatten().filter_map(Value::as_str))
+            .filter(|name| !name.is_empty())
         {
             let qualified = parameters
                 .get(name)
@@ -4046,17 +4076,22 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         }
                     }
                     for source in arr_of(item, "source_faces") {
-                        let point = need_val(source, "point", "thicken source face")?;
-                        if point.as_array().map_or(true, |p| {
-                            p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
-                        }) {
+                        // The copy is one sheet of all these faces.
+                        let mut points = vec![need_val(source, "point", "thicken source face")?];
+                        points.extend(arr_of(source, "other_points"));
+                        if !points.iter().all(|point| is_triple(point)) {
                             return Err(format!("thicken {name}: source face point required"));
+                        }
+                        // Thickened to one side from here, it covers both sides of the faces.
+                        let distance = source.get("distance_mm").cloned().unwrap_or(json!(0));
+                        if !distance.is_number() {
+                            return Err(format!("thicken {name}: source face distance required"));
                         }
                         commands.push(cmd(
                             "surface.offset",
                             json!({
                                 "body": need_str(source, "body", "thicken source face")?,
-                                "faces": [point], "distance": 0, "chain": false,
+                                "faces": points, "distance": distance, "chain": false,
                                 "body_name": need_str(source, "body_name", "thicken source face")?
                             }),
                         ));
@@ -4510,6 +4545,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if kind == "move" {
                         params.insert("matrix".into(), need_val(item, "matrix", name)?.clone());
                         params.insert("name".into(), json!(name));
+                        copy_names(item, name, bodies.len(), &mut params)?;
                     }
                     commands.push(cmd(
                         if kind == "move" {
@@ -6397,6 +6433,66 @@ mod body_name_tests {
         assert!(!script.contains("solid.remove"), "{script}");
         let warnings = emitted.warnings.join("\n");
         assert!(warnings.contains("\"Body2\" was not named"), "{warnings}");
+    }
+
+    #[test]
+    fn a_move_that_copies_states_the_names_of_its_copies() {
+        let mut copying = move_of("Block");
+        copying["copy"] = json!(true);
+        // Without a name for each copy, a later step could work on another body.
+        refused_both_ways(
+            &[block("e", Some("Block")), copying.clone()],
+            "has to name each of its 1 copies",
+        );
+        copying["body_names"] = json!(["Lid"]);
+        let steps = [
+            block("e", Some("Block")),
+            copying,
+            cut_with("Lid", "Block"),
+            move_of("Lid"),
+        ];
+        let [alone, inside] = both_ways(&steps, "solid.move");
+        assert_eq!(alone[0]["copy"], json!(true));
+        assert_eq!(alone[0]["body_names"], json!(["Lid"]));
+        assert_eq!(inside[0]["bodies"], json!(["Block (Part)"]));
+        assert_eq!(inside[0]["body_names"], json!(["Lid (Part)"]));
+        assert!(alone[1].get("copy").is_none());
+        assert_eq!(inside[1]["bodies"], json!(["Lid (Part)"]));
+    }
+
+    #[test]
+    fn a_skipped_copy_keeps_its_empty_name_in_a_component() {
+        let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
+            "name": "Row", "bodies": ["Block"], "dir1": [1, 0, 0], "count1": 4,
+            "distance1": "count_spacing", "spacing1": 100, "join": false, "skip": [3],
+            "body_names": ["Near", "", "Far"]}});
+        let steps = [block("e", Some("Block")), row, move_of("Far")];
+        let [alone, inside] = both_ways(&steps, "solid.pattern.rectangular");
+        assert_eq!(alone[0]["skip"], json!([3]));
+        assert_eq!(alone[0]["body_names"], json!(["Near", "", "Far"]));
+        assert_eq!(
+            inside[0]["body_names"],
+            json!(["Near (Part)", "", "Far (Part)"])
+        );
+    }
+
+    #[test]
+    fn a_thicken_to_two_sides_starts_from_a_copy_below_its_faces() {
+        let thicken = json!({"name": "Thicken", "kind": "thicken", "surface_bodies": ["sheet"],
+            "source_faces": [{"body": "Block", "point": [5.0, 5.0, 10.0],
+                "other_points": [[25.0, 5.0, 10.0]], "distance_mm": -1.0, "body_name": "sheet"}],
+            "remove_source_faces": true, "thickness_mm": 4.0, "symmetric": false,
+            "operation": "new", "targets": [], "body_name": "Plate"});
+        let steps = [block("e", Some("Block")), thicken, move_of("Plate")];
+        let [alone, _] = both_ways(&steps, "surface.offset");
+        assert_eq!(
+            alone[0]["faces"],
+            json!([[5.0, 5.0, 10.0], [25.0, 5.0, 10.0]])
+        );
+        assert_eq!(alone[0]["distance"], json!(-1.0));
+        assert_eq!(alone[0]["chain"], json!(false));
+        let [alone, _] = both_ways(&steps, "surface.thicken");
+        assert_eq!(alone[0]["thickness"], json!(4.0));
     }
 
     #[test]

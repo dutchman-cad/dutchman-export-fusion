@@ -3488,9 +3488,11 @@ def _has_occurrences(feature):
 
 
 def extract_move(feature, tid, name, suppressed, ctx):
-    if bool(getattr(feature, "isCopy", False)):
-        raise Unsupported("Move/Copy with Create Copy on: not supported yet")
+    copies = bool(getattr(feature, "isCopy", False))
     entities = items(getattr(feature, "inputEntities", None))
+    if copies and any(type_name(e) != "BRepBody" for e in entities):
+        raise Unsupported("Move/Copy with Create Copy on: only bodies can be copied, and it copies "
+                          + ", ".join(sorted({type_name(e) or "something unknown" for e in entities})))
     if entities and all(type_name(e) == "BRepFace" for e in entities):
         return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
@@ -3542,6 +3544,10 @@ def extract_move(feature, tid, name, suppressed, ctx):
         row[3] = units.cm_to_mm(row[3])
     entry = {"id": tid, "name": name, "kind": "move", "suppressed": suppressed,
              "bodies": [str(e.name) for e in entities], "matrix": matrix}
+    if copies:
+        from . import placed_copies
+        # Where the faces of the copies are also proves a move whose definition is lost.
+        return {**entry, "copy": True} if suppressed else placed_copies.note_copy(feature, entry, ctx)
     if lost:
         from .unread import body_faces
         entry["_lost_move"] = lost, body_faces(entities, lost)
@@ -4997,13 +5003,16 @@ def settle_pattern(feature, entry, check):
         return check['settle'](feature, entry, check)
     if check.get('turns'):
         return _settle_turns(feature, entry, check)
+    if check.get('skips'):
+        from . import pattern_skips
+        return pattern_skips.settle(feature, entry, check)
     try:
         elements = items(getattr(feature, 'patternElements', None))
         hidden = any(getattr(e, 'isSuppressed', False) is True for e in elements)
     except (AttributeError, RuntimeError, TypeError):
         elements, hidden = [], False
     if hidden:
-        raise Unsupported('pattern suppressed elements')
+        raise Unsupported("pattern suppressed elements: its elements show some, and the pattern doesn't list them")
     fits, placed, candidates = None, [], check.get('candidates', [])
     try:
         placed = [[[float(e.transform.getCell(r, c)) for c in range(4)] for r in range(3)] for e in elements]
@@ -5048,7 +5057,8 @@ _PATTERN_SPACING = 1
 
 
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
-    params = _pattern_selection(feature, ctx, seeds=seeds)
+    from . import pattern_skips
+    params = _pattern_selection(feature, ctx, seeds=seeds, allow_suppressed=True)
     params['name'] = name
     # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
@@ -5112,12 +5122,14 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
             params, candidates, '; '.join(unread),
             "the pattern's instances don't show it, because they aren't moved in straight, even rows by its distance")
         entry['_pattern']['repeats'] = repeats
+        entry['_pattern'] = pattern_skips.note(feature, entry['_pattern'], _suppressed_count(feature), ctx)
         return entry
     check = _pattern_check(feature, params, candidates(), stated, symmetric=symmetric, of_faces=bool(seeds))
     check['repeats'] = repeats
     if repeats > 1:
         check['misfit'] = ("the pattern's instances don't show that direction Two, of distance zero, adds "
                            "nothing to direction One")
+    check = pattern_skips.note(feature, check, _suppressed_count(feature), ctx)
     return {**entry, 'parameters': check['candidates'][0][0][0], '_pattern': check}
 
 
@@ -5275,7 +5287,7 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     extent = abs(distance) * (count - 1) if mode == _PATTERN_SPACING else abs(distance)
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
-    params = _pattern_selection(feature, ctx)
+    params = _pattern_selection(feature, ctx, allow_suppressed=True)
     params['name'] = name
     # Fusion states where the pattern starts, whether it is flipped, and whether instances turn
     # with the path. On a straight line none of that needs interpreting: only instances that are
@@ -5311,6 +5323,10 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
     thickness = param_value(getattr(feature, "thickness", None))
     if thickness is None or not math.isfinite(thickness) or thickness == 0:
         raise Unsupported("ThickenFeature thickness: a finite nonzero evaluated value is required")
+    from . import thickening
+    entry = thickening.read(feature, tid, name, suppressed, ctx, thickness)
+    if entry:
+        return entry
     # Copy a single selected face exactly; never promote it to its whole body.
     inputs = items(getattr(feature, "inputFaces", None))
     bodies = []
@@ -5334,11 +5350,6 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
         raise Unsupported("ThickenFeature inputFaces: no exported surface bodies for surface.thicken")
     if getattr(feature, "isSymmetric", None) is None:
         raise Unsupported("ThickenFeature isSymmetric: evaluated side mode unavailable")
-    second = param_value(getattr(feature, "thicknessTwo", None), 0.0)
-    if second != 0:
-        raise Unsupported("Thicken with a different thickness on each side: not supported yet")
-    if getattr(feature, "isChainSelection", False):
-        raise Unsupported("Thicken with Chain Selection on: not supported yet")
     if int(feature.operation) == 4:
         raise Unsupported("ThickenFeature new component placement")
     if int(getattr(feature, "thickenType", 0) or 0) != 0 and any(
@@ -5502,13 +5513,9 @@ def _copy_one(feature, source, copied, tid, name, suppressed, ctx):
                            "name": name, "body_name": target}}
 
 
-def refuse_cut_paste_body(feature, tid, name, suppressed, ctx):
-    raise Unsupported("a cut and pasted body is not supported yet")
-
-
 # Steps that make new geometry, or state every body they work on by name.
 _BODIES_STATED = {"sketch", "construction_plane", "base_step", "base_wire", "empty_base", "sheet_face",
-                  "sheet_contour", "combine", "move", "remove", "split"}
+                  "sheet_contour", "combine", "move", "remove", "split", "rename_body"}
 # Steps whose join, cut, or intersect can name its bodies in the model.
 _TAKES_TARGETS = {"extrude", "sweep", "loft", "thicken"}
 _TAKES_NONE = {"revolve", "coil", "coil_native"}
@@ -5932,8 +5939,9 @@ def _offset_normal(face, point):
     return _xyz(normal)
 
 
-def _tangent_faces(picked):
-    """The faces joined to `picked` through tangent edges, directly or through one another."""
+def _tangent_faces(picked, cosine=1 - 1e-6):
+    """The faces joined to `picked` through tangent edges, directly or through one another. `cosine` is
+    that of the largest angle between two faces that still counts as tangent."""
     seen, queue = list(picked), list(picked)
     try:
         while queue:
@@ -5943,7 +5951,7 @@ def _tangent_faces(picked):
                     if any(_same_entity(other, known) for known in seen):
                         continue
                     here, there = (_offset_normal(f, edge.pointOnEdge) for f in (face, other))
-                    if geometry.dot(here, there) > 1 - 1e-6:
+                    if geometry.dot(here, there) > cosine:
                         seen.append(other)
                         queue.append(other)
     except (AttributeError, RuntimeError):

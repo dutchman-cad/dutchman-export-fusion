@@ -777,7 +777,6 @@
               "enum": [
                 "mirror",
                 "split_face",
-                "move",
                 "remove",
                 "empty_base",
                 "shell",
@@ -818,6 +817,9 @@
         },
         {
           "$ref": "#/$defs/sheet_hem"
+        },
+        {
+          "$ref": "#/$defs/move"
         },
         {
           "$ref": "#/$defs/combine"
@@ -2805,6 +2807,44 @@
         }
       }
     },
+    "move": {
+      "type": "object",
+      "required": [
+        "bodies",
+        "matrix"
+      ],
+      "properties": {
+        "kind": {
+          "const": "move"
+        },
+        "bodies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "matrix": {
+          "type": "array",
+          "description": "The rows of a rigid matrix, with the translation in mm in the last column."
+        },
+        "copy": {
+          "type": "boolean",
+          "description": "The bodies stay where they are, and one more of each is made where the matrix puts it."
+        },
+        "body_names": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "With copy: the name of each copy, in the order of bodies."
+        }
+      }
+    },
     "thicken": {
       "type": "object",
       "required": [
@@ -2873,6 +2913,18 @@
               },
               "point": {
                 "$ref": "#/$defs/point3"
+              },
+              "other_points": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/point3"
+                },
+                "description": "A point on each further face of the same body. They are copied as one sheet with the first."
+              },
+              "distance_mm": {
+                "type": "number",
+                "description": "How far along the faces' normals the copy stands. 0 when left out."
               }
             }
           }
