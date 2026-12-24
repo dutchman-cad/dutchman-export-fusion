@@ -1646,6 +1646,30 @@ fn loft_guides_resolve_timeline_sketch_ids() {
 }
 
 #[test]
+fn loft_ends_reach_the_command() {
+    for (key, value) in [
+        ("continuity", json!(["g1", "g0"])),
+        ("leave", json!([{"angle": -5.5, "strength": 0.8}, null])),
+    ] {
+        let mut model = read(repo_root().join("tests/models/loft.json"));
+        let loft = model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        loft[key] = value.clone();
+        let result = emit(&model).unwrap();
+        let command = result.script["commands"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(command["command"], "solid.loft");
+        assert_eq!(command["params"][key], value);
+    }
+}
+
+#[test]
 fn variable_and_setback_fillet_goldens() {
     check("fillet_variable");
     check("fillet_setback");

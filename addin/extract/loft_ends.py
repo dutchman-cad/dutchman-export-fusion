@@ -290,7 +290,7 @@ def _edge_gap(check, slopes):
     """How far in mm the edge that the slopes came from is from the row that they describe, at most."""
     p, q = check["corners"][check["edge"]["corner"]]
     first, last = _sloped_ends({**check, "corners": [(p, q)]}, slopes)
-    row = [_row(p, q, check["height"], first[0], last[0], i / 200) for i in range(201)]
+    row = [_row(p, q, check["height"], first[0], last[0], i / 2000) for i in range(2001)]
     points = [[p[0] + side * (q[0] - p[0]), p[1] + side * (q[1] - p[1]), rise * check["height"]]
               for side, rise in check["edge"]["marks"]]
 

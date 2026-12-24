@@ -1842,6 +1842,171 @@ def test_loft_passes_through_a_middle_section_without_a_condition():
         assert len(extract_loft(feature, 'loft', 'Loft', False, Context())['sections']) == 3
 
 
+def _tangent_loft(monkeypatch, slopes, tangent=(True, True), shift=0.0, grow=0.0, lean=0.0, **change):
+    """A loft from a flat 4 x 2 cm face to one 3 cm above it, which is moved by `shift` and is larger
+    by `grow` on every side. A corner goes sideways and up as the cubics with these slopes at both
+    ends say: ((sideways, up), (sideways, up)), each a part of the whole way."""
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+
+    def way(axis, t):
+        first, last = slopes[0][axis] / 3, 1 - slopes[1][axis] / 3
+        return 3 * first * t * (1 - t) ** 2 + 3 * last * t ** 2 * (1 - t) + t ** 3
+
+    def section(t):
+        return shift * way(0, t), 2 + grow * way(0, t), 1 + grow * way(0, t), 3 * way(1, t)
+
+    def nearest(point):
+        low, high = 0.0, 1.0
+        for _ in range(60):
+            middle = (low + high) / 2
+            low, high = (middle, high) if 3 * way(1, middle) < point.z else (low, middle)
+        x, a, b, z = section(low)
+        dx, dy = min(max(point.x - x, -a), a), min(max(point.y, -b), b)
+        if a - abs(dx) < b - abs(dy):
+            dx = math.copysign(a, dx)
+        else:
+            dy = math.copysign(b, dy)
+        return True, pt(x + dx, dy, z)
+
+    def corner(i, t):
+        x, a, b, z = section(t)
+        return pt(x + a * (1, 1, -1, -1)[i], b * (-1, 1, 1, -1)[i], z)
+
+    def edge(at, faces=()):
+        return NS(geometry=NS(objectType='adsk::core::Line3D', startPoint=at(0), endPoint=at(1)), faces=list(faces),
+                  evaluator=NS(getParameterExtents=lambda: (True, 0.0, 1.0),
+                               getPointAtParameter=lambda t: (True, at(t))))
+
+    def flat(t):
+        face = obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 3 * t), normal=pt(0, 0, 1)))
+        edges = []
+        for i in range(4):
+            a, b = corner(i, t), corner((i + 1) % 4, t)
+            out = pt(*[(1, 0), (0, 1), (-1, 0), (0, -1)][i], lean)
+            beside = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda _, out=out: (True, out)))
+            edges.append(edge(lambda s, a=a, b=b: pt(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z), [face, beside]))
+        face.loops = [NS(isOuter=True, edges=edges)]
+        return face
+    wall = obj('BRepFace', edges=[edge(lambda t, i=i: corner(i, t)) for i in range(4)],
+               evaluator=NS(getParameterAtPoint=nearest, isParameterOnFace=lambda _: True,
+                            getPointAtParameter=lambda point: (True, point)))
+    ends = [obj('LoftTangentEndCondition', tangencyWeight=fakes.param(1.0)) if is_tangent else obj('LoftFreeEndCondition')
+            for is_tangent in tangent]
+    feature = obj('LoftFeature', loftSections=[NS(entity=flat(t), endCondition=end) for t, end in enumerate(ends)],
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3,
+                  bodies=[NS(name='Body2')], faces=[wall])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    return feature
+
+
+def _settled_loft(feature):
+    from extract import loft_ends
+    entry = features.extract_loft(feature, 't3', 'Loft1', False, Context())
+    loft_ends.settle(feature, entry)
+    return entry
+
+
+@pytest.mark.parametrize('place', [dict(shift=1.0), dict(grow=.3), dict()])
+@pytest.mark.parametrize('tangent', [(True, True), (True, False), (False, True)])
+def test_a_tangent_loft_that_leaves_as_solidcrafts_does_is_exported(monkeypatch, place, tangent):
+    # SolidCraft's length at a corner: the distance to the corner it pairs with.
+    sideways = math.hypot(place.get('shift', 0), math.sqrt(2) * place.get('grow', 0))
+    up = math.hypot(sideways, 3) / 3
+    free = (2, 2 - up)  # with one free end the wall is quadratic
+    slopes = [(0, up) if is_tangent else free for is_tangent in tangent]
+    entry = _settled_loft(_tangent_loft(monkeypatch, slopes, tangent, **place))
+    assert entry['continuity'] == ['g1' if is_tangent else 'g0' for is_tangent in tangent]
+    assert 'leave' not in entry and '_loft' not in entry
+    assert [sketch['id'] for sketch in entry['_path_sketches']] == [row['sketch'] for row in entry['sections']]
+    assert len({row['sketch'] for row in entry['sections']}) == 2
+
+
+def test_another_weight_is_the_strength_of_a_loft_whose_sides_move_out_alike(monkeypatch):
+    entry = _settled_loft(_tangent_loft(monkeypatch, ((0, .8), (0, 1.3)), grow=.3))
+    assert 'continuity' not in entry
+    turn, chord = math.degrees(math.atan(.1)), math.hypot(.3, 3)
+    first, last = entry['leave']
+    assert first == dict(angle=pytest.approx(-turn), strength=pytest.approx(.8 * 3 / chord))
+    assert last == dict(angle=pytest.approx(turn), strength=pytest.approx(1.3 * 3 / chord))
+
+
+@pytest.mark.parametrize('tangent', [(True, False), (False, True)])
+@pytest.mark.parametrize('far', [(2, 1.2), (1, 1)])
+def test_a_free_end_beside_another_weight_keeps_its_shape(monkeypatch, tangent, far):
+    # A quadratic wall, or a cubic one that arrives along the straight line between the corners.
+    slopes = [(0, .8), far] if tangent[0] else [far, (0, .8)]
+    leave = _settled_loft(_tangent_loft(monkeypatch, slopes, tangent, grow=.3))['leave']
+    near, other = leave if tangent[0] else leave[::-1]
+    assert near['strength'] == pytest.approx(.8 * 3 / math.hypot(.3, 3))
+    if far == (1, 1):
+        assert other is None
+    else:
+        assert other['strength'] == pytest.approx(math.hypot(2 * .3, 1.2 * 3) / math.hypot(.3, 3))
+
+
+def test_a_weight_that_solidcraft_cannot_state_is_refused_with_the_measured_one(monkeypatch):
+    up = math.hypot(1, 3) / 3
+    with pytest.raises(features.Unsupported) as why:
+        _settled_loft(_tangent_loft(monkeypatch, ((0, 1.5 * up), (0, up)), shift=1.0))
+    assert str(why.value).startswith('LoftFeature start condition LoftTangentEndCondition: ')
+    assert '1.5 times and 1 times the length' in str(why.value)
+    assert 'the start with the tangency weight 1' in str(why.value)
+
+
+@pytest.mark.parametrize('change, reason', [
+    (dict(lean=.1), 'leans by'),
+    (dict(centerLineOrRails='center'), 'together with a center line'),
+    (dict(centerLineOrRails='rails'), 'guide rails'),
+    (dict(faces=[]), "doesn't give the faces"),
+])
+def test_a_tangent_loft_that_cannot_be_compared_is_refused(monkeypatch, change, reason):
+    from unittest.mock import patch
+    guides = change.get('centerLineOrRails')
+    if guides:
+        count = 1 if guides == 'center' else 2
+        change = dict(centerLineOrRails=NS(count=count, isCenterLine=count == 1, item=lambda i: NS(entity=NS())))
+    feature = _tangent_loft(monkeypatch, ((0, 1), (0, 1)), **change)
+    with patch('extract.features._loft_chain', return_value=dict(sketch='g', curves=['l1'])):
+        with pytest.raises(features.Unsupported, match=reason):
+            _settled_loft(feature)
+
+
+def test_a_suppressed_tangent_loft_and_one_of_three_sections_are_refused(monkeypatch):
+    feature = _tangent_loft(monkeypatch, ((0, 1), (0, 1)))
+    with pytest.raises(features.Unsupported, match='suppressed'):
+        features.extract_loft(feature, 't3', 'Loft1', True, Context())
+    feature.loftSections.insert(1, NS(entity=NS(), endCondition=None))
+    with pytest.raises(features.Unsupported, match='a section between its ends'):
+        features.extract_loft(feature, 't3', 'Loft1', False, Context())
+
+
+def test_solidcrafts_pairing_is_only_taken_when_it_is_certain():
+    from extract.loft_ends import _pairing
+    square = [[0, 0], [2, 0], [2, 2], [0, 2]]
+    assert _pairing(square, square[1:] + square[:1], ([1, 1], [1, 1]), (4, 4)) == 3
+    # An eighth of a turn is as far from one corner as from the next.
+    turned = [[1, 1 - 2 ** .5], [1 + 2 ** .5, 1], [1, 1 + 2 ** .5], [1 - 2 ** .5, 1]]
+    assert _pairing(square, turned, ([1, 1], [1, 1]), (4, 4)) is None
+
+
+def test_a_tangent_loft_in_a_timeline_has_a_sketch_for_each_face(monkeypatch):
+    feature = _tangent_loft(monkeypatch, ((0, 1), (0, 1)))
+    design, _ = box_design([fakes.timeline_object(feature, 'Loft1')])
+    design.timeline.item(1).entity.bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))]
+    model = extract_design(fakes.fake_app(), design)
+    *_, first, last, loft = model['timeline']
+    assert (first['kind'], last['kind'], loft['kind']) == ('sketch', 'sketch', 'loft')
+    assert [row['sketch'] for row in loft['sections']] == [first['id'], last['id']]
+    assert loft['continuity'] == ['g1', 'g1']
+    assert not any(key.startswith('_') for key in loft)
+    validate(model)
+
+
 @pytest.mark.parametrize('kind', ['rib', 'web'])
 def test_wall_curve_and_options(kind):
     from extract.common import Context, token

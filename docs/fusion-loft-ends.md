@@ -22,7 +22,7 @@ between the two weights.
 
 ## What is compared
 
-1. Before the step, the add-in reads both outlines and the faces beside each tangent section.
+1. The add-in reads both outlines and the faces beside each tangent section, just before the step.
 2. It works out the walls that SolidCraft would make with `g1`.
 3. After the step, points all over those walls have to lie on the faces that Fusion made.
 4. If they don't, it reads the lengths off an edge of Fusion's loft, states them as `leave`, and repeats the
