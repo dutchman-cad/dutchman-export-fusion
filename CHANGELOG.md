@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Carry over a rigid group that also holds the component it is in. Its path was doubled, so no part was found for it, and the group was left out with a note.
 - Give a body with a glowing appearance, such as a lit display, about the color Fusion shows. Only the base color was read before, so a white display came over as black.
 - Export a body copied where it stands so that SolidCraft 0.71 takes it. That version refuses a pattern without a distance, so a design with such a copy wasn't built, or the part was stored as a shape. It's a copying move now, which every supported version builds. Models that were already exported only need to be written again.
 - Keep the steps after an Offset Face or a moved face editable when SolidCraft refuses that step, or when it gives another shape. The part then goes on from its shape just after the step, and the report names the step with SolidCraft's reason. Before, the part became its finished shape, and only the steps before the refused one were kept. Such a part takes longer to export, because its timeline is read up to three more times.

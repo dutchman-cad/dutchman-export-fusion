@@ -1971,6 +1971,24 @@ def test_a_rigid_group_in_a_component_holds_every_placement(seen):
     assert [j['a']['point'] for j in joints] == [[5, 0, 0], [100, 20, 30]]
 
 
+@pytest.mark.parametrize('own_body', [True, False])
+def test_a_rigid_group_can_hold_the_component_it_is_in(own_body):
+    design, leaf, frame, _ = frame_with_hinge()
+    frame.joints = []
+    if own_body:
+        frame.bRepBodies = leaf.bRepBodies
+    placed = [at('Frame:1', frame, TURN_X), at('Frame:2', frame, TURN_Z)]
+    design.rootComponent.occurrences = placed
+    # Fusion names the component itself through one placement of it, and so its parts.
+    with_group(design, [placed[1], *(seen_in(placed[1], o) for o in frame.occurrences)], owner=frame)
+    held = pairs(exported(design)[0])
+    if own_body:
+        assert held == [(f'{f}/Group1{more}', f'{f}/Frame geometry', f'{f}/Block:{n}') for f in ('Frame:1', 'Frame:2')
+                        for n, more in ((1, ''), (2, ' (2)'))]
+    else:
+        assert held == [(f'{f}/Group1', f'{f}/Block:1', f'{f}/Block:2') for f in ('Frame:1', 'Frame:2')]
+
+
 def test_a_rigid_group_of_a_linked_design_holds_each_copy():
     design, leaf, linked = linked_fixture()
     frame = NS(name='Frame', entityToken='frame', bRepBodies=[], occurrences=[at('Block:1', leaf), at('Block:2', leaf)])

@@ -986,13 +986,15 @@ def extract_assembly(app, design, later=None):
                 notes.extend(f"Info: {name}: {text}" for text in left_out)
 
     def below_owner(owner, occurrence):
-        """The names of a group's member, from the component that owns the group down to it, or None."""
+        """The names of a group's member, from the component that owns the group down to it, or None.
+        They are empty for that component itself."""
         names, inside = [], None
         while occurrence is not None:
             component = getattr(occurrence, 'component', None)
             # Fusion can name the member through a placement of the owner. What is above that
-            # placement tells only where the group was looked at.
-            if inside is None and names and component is not None and component_key(component) == owner:
+            # placement tells only where the group was looked at. The owner itself can be a member
+            # too, for the bodies it has of its own: nothing is below it then.
+            if inside is None and component is not None and component_key(component) == owner:
                 inside = tuple(names)
             names.insert(0, str(occurrence.name))
             occurrence = getattr(occurrence, 'assemblyContext', None)
@@ -1033,7 +1035,7 @@ def extract_assembly(app, design, later=None):
 
         def hold(path, name, members):
             """Hold the group in one placement of its component. Returns why it can't be, or None."""
-            parts, untold = held_parts([member and path + member for member in members])
+            parts, untold = held_parts([None if member is None else path + member or None for member in members])
             if untold:
                 return f"{len(untold)} of its {len(members)} members can't be told: {untold[0]}"
             if len(parts) < 2:
