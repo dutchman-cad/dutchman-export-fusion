@@ -340,31 +340,33 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     return result
 
 
+def measure_body(body):
+    """((volume, area, center) in cm, the mass properties they come from or None) of one body."""
+    from .bodies import _properties
+    try:
+        if getattr(body, "isSolid", True) is False:
+            # Its mass properties didn't show a trim that was undone in a real Fusion. Its area does.
+            return (0.0, float(body.area), (0.0, 0.0, 0.0)), None
+        props = _properties(body)
+        center = props.centerOfMass
+        return (float(props.volume), float(props.area),
+                (float(center.x), float(center.y), float(center.z))), props
+    except Exception:
+        # A consistently unreadable body cannot supply a mass comparison;
+        # extraction records its named diagnostic in the model.
+        return (0.0, 0.0, (0.0, 0.0, 0.0)), None
+
+
+def body_label(component, body):
+    """(part name, body name), as the notes name a body."""
+    return str(getattr(component, "name", "a part")), str(getattr(body, "name", "a body"))
+
+
 def design_bodies(design, keep=lambda component: True):
     """(part name, body name, mass properties) of every body, including non-solid ones."""
-    from .bodies import _properties
     from .common import items
-    bodies = []
-    for component in filter(keep, items(design.allComponents)):
-        for body in items(component.bRepBodies):
-            try:
-                if getattr(body, "isSolid", True) is False:
-                    # Its mass properties didn't show a trim that was undone in a real Fusion. Its area does.
-                    bodies.append((str(getattr(component, "name", "a part")),
-                                   str(getattr(body, "name", "a body")),
-                                   (0.0, float(body.area), (0.0, 0.0, 0.0))))
-                    continue
-                props = _properties(body)
-                center = props.centerOfMass
-                measured = (float(props.volume), float(props.area),
-                            (float(center.x), float(center.y), float(center.z)))
-            except Exception:
-                # A consistently unreadable body cannot supply a mass comparison;
-                # extraction records its named diagnostic in the model.
-                measured = (0.0, 0.0, (0.0, 0.0, 0.0))
-            bodies.append((str(getattr(component, "name", "a part")), str(getattr(body, "name", "a body")),
-                           measured))
-    return bodies
+    return [(*body_label(component, body), measure_body(body)[0])
+            for component in filter(keep, items(design.allComponents)) for body in items(component.bRepBodies)]
 
 
 def design_state(design):
@@ -375,16 +377,59 @@ def design_state(design):
     return (timeline.markerPosition, timeline.count, bodies)
 
 
-def changed_bodies(before, after):
-    """What to call the bodies that differ between two results of design_bodies, or None."""
-    changed = [f"body {a[1]} of part {a[0]}" for a, b in zip(before, after)
-               if not _same_bodies([a[2]], [b[2]])]
-    extra = before[len(after):] or after[len(before):]
-    changed += [f"body {row[1]} of part {row[0]} (added or removed)" for row in extra]
+def _number(value):
+    return f"{value:,.2f}" if abs(value) >= 100 else f"{value:.4g}"
+
+
+def how_much(before, after):
+    """In what two measurements of one body differ, and by how much, or None."""
+    found = []
+    for label, unit, factor, allowed, old, new in (
+            ("volume", "mm3", 1000, _MASS_REL_TOL, before[0], after[0]),
+            ("area", "mm2", 100, _AREA_REL_TOL, before[1], after[1])):
+        if not math.isclose(old, new, rel_tol=allowed, abs_tol=0.0):
+            found.append(f"{label} {_number(old * factor)} to {_number(new * factor)} {unit}"
+                         + (f", {100 * (new - old) / abs(old):+.3g}%" if old else ""))
+    if not all(math.isclose(u, v, rel_tol=0.0, abs_tol=_center_tolerance(before))
+               for u, v in zip(before[2], after[2])):
+        found.append(f"center of mass moved by {math.dist(before[2], after[2]) * 10:.3g} mm")
+    return "; ".join(found) or None
+
+
+def body_changes(before, after):
+    """(part name, body name, what changed) of each body that differs between two results of
+    design_bodies. Bodies are paired by their names, so one that came or went shifts no other."""
+    left = {}
+    for part, body, measured in after:
+        left.setdefault((part, body), []).append(measured)
+    changed = []
+    for part, body, measured in before:
+        same = left.get((part, body))
+        if not same:
+            changed.append((part, body, "removed"))
+            continue
+        at = next((i for i, other in enumerate(same) if _same_bodies([measured], [other])), 0)
+        how = how_much(measured, same.pop(at))
+        if how:
+            changed.append((part, body, how))
+    return changed + [(part, body, "added") for (part, body), rows in left.items() for _ in rows]
+
+
+_BODIES_NAMED = 5
+
+
+def name_changes(changed):
+    """The bodies of body_changes in words, or None without any."""
     if not changed:
         return None
-    more = len(changed) - 1
-    return changed[0] + (f" and {more} more" if more else "")
+    more = len(changed) - _BODIES_NAMED
+    return ", ".join(f"body {body} of part {part} ({how})" for part, body, how in changed[:_BODIES_NAMED]) + (
+        f", and {more} more" if more > 0 else "")
+
+
+def changed_bodies(before, after):
+    """What to call the bodies that differ between two results of design_bodies, or None."""
+    return name_changes(body_changes(before, after))
 
 
 def recompute(design):
@@ -585,6 +630,11 @@ def has_linked(design):
                for occurrence in items(getattr(root, "allOccurrences", None)))
 
 
+def _advice(was_modified):
+    return ("Close this design without saving." if was_modified is False else
+            "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
+
+
 def _changed_by_linked(design, named, marker, count, places, poses, was_modified):
     """The warning when reading the linked designs left the assembly different, else None."""
     from .common import timeline_of
@@ -601,13 +651,14 @@ def _changed_by_linked(design, named, marker, count, places, poses, was_modified
         what = f"it can't be checked: {exc}"
     if not what:
         return None
-    advice = ("Close this design without saving." if was_modified is False else
-              "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
-    return f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. {advice}"
+    return (f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. "
+            f"{_advice(was_modified)}")
 
 
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
             "rolled its timeline back and forward, so you can close it without saving.")
+
+
 class ExportStopped(Exception):
     """The export left the timeline marker, parts, or joints somewhere it couldn't put back."""
 
@@ -691,7 +742,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     `open_linked` then opens linked designs for their steps, after the assembly has been read and
     found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
     """
-    from . import scratch, stray
+    from . import on_screen, scratch, stray
     from .common import timeline_of
     # A linked design is read by a run of its own inside the export's. That one uses the export's
     # scratch document and leaves opening, closing, and the notes to it.
@@ -702,6 +753,8 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     # Where everything stands is noted before anything is touched: opening a group can already undo a
     # move that was never captured, and then nothing would show that a part had stood elsewhere.
     stands = joint_poses(design), placements(design)
+    if outer is None:
+        on_screen.take(design)  # the first roll, or opening a group, can already change a body
     # Positions in the timeline count the steps of open groups only, so the groups are open for the
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
@@ -716,7 +769,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
                     session.open()
                 session.seal()
             session.strayed = False
-            model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+            model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands, outer is None)
             if outer is not None and session.strayed:
                 raise RuntimeError("Fusion couldn't make it the active document again")
     except Exception as exc:
@@ -731,6 +784,8 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
             # Closing a group can undo such a move once more.
             elsewhere = put_back(*stands)
         stray.forget()
+        if outer is None:
+            on_screen.forget()
         opened = timeline = stands = None
         let_go(failed or sys.exc_info()[1])
     notes = [] if outer is not None else session.notes
@@ -766,8 +821,10 @@ def put_back(poses, places):
     return sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
 
 
-def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
-    from . import scratch, stray
+def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, outermost):
+    """`outermost` is False for a linked design that is read inside the export of an assembly. What was
+    on screen belongs to the assembly then, and linked.py compares the linked design itself."""
+    from . import on_screen, scratch, stray
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
@@ -777,17 +834,22 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
     marker, count = timeline.markerPosition, timeline.count
     poses, places = stands
     before = None
+    at_first = None  # the bodies that differ from what was on screen after the first roll
     error = None
     try:
         # Measure "before" on recomputed geometry: Fusion re-evaluates some bodies (a modeled
         # thread's area moved 1.6e-6) the first time the timeline rolls after opening, and the
-        # export rolls it. Without this the guard called an unchanged design changed.
+        # export rolls it. Without this the guard called an unchanged design changed. A larger
+        # change is named below: everything that is read from here on shows the changed body.
         recompute(design)
         stray.note(design, places)  # what the roll left elsewhere than on screen
         # That roll also undoes a move that was never captured, and puts joints to rest. The
         # positions are read next, so put back what was on screen first.
         unmoved = sorted(set(restore_joint_poses(poses) + restore_placements(places)))
-        before = (marker,) + design_state(design)[1:]
+        now = design_bodies(design)
+        before = (marker, timeline_of(design).count, [measured for _, _, measured in now])
+        if outermost:
+            at_first = on_screen.after_first_roll(now)
         model = extractor(app, design, later=later) if open_linked else extractor(app, design)
         if unmoved:
             model["warnings"].append(f"Fusion moved these back when it recomputed, and they couldn't be "
@@ -865,9 +927,17 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         recomputed = _changed_by_linked(design, named, marker, count, places, poses, was_modified)
         if recomputed:
             model["warnings"].append(recomputed)
+    if outermost and isinstance(model, dict):
+        said = on_screen.notes()
+        if at_first:
+            said.insert(0, f"{RECOMPUTED} this design when the export first rolled its timeline: {at_first}. Linked "
+                           "parts are compared with what was on screen before that. The design's own parts are "
+                           f"exported as Fusion computed them now. {_advice(was_modified)}")
+        if said:
+            model.setdefault("warnings", []).extend(said)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
-    elif not recomputed and was_modified is False and _modified(app) and isinstance(model, dict):
+    elif not recomputed and not at_first and was_modified is False and _modified(app) and isinstance(model, dict):
         model.setdefault("warnings", []).append(MODIFIED)
     return model
 

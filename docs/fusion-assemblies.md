@@ -28,7 +28,11 @@ it only moves their timelines back and forward. The message at the end names the
 
 - **Assembly first:** everything of the assembly is read and checked before any linked design
   is opened. If the assembly differs afterwards, the export is kept, and a warning names the
-  first body that differs.
+  bodies that differ, and by how much.
+- **What was on screen:** Fusion can compute a body anew the first time the export moves the
+  timeline. Every body is measured before that. A linked part is compared with these values, so
+  its finished shape passes only when it's the one you saw. A warning names each body that
+  Fusion changed, and by how much.
 - **Recomputed designs:** when a linked design's own bodies change while it is read, its parts
   keep their finished shape, and a warning names the design.
 

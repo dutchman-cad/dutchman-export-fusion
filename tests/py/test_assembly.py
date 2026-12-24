@@ -2773,7 +2773,9 @@ def test_other_bodies_in_the_linked_design_keep_the_stored_shape(monkeypatch, bo
     else:
         component.bRepBodies = [stored_body(), stored_body()]
     model = open_and_extract(app, host)
-    assert_stored(model, 'its bodies differ from those of the linked component')
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
+    assert len(model['warnings']) == 1 and model['warnings'][0].startswith(
+        FALLBACK + 'its bodies differ from those of the linked component: body Body1 of part Block (')
     assert app.log[-1] == ('close', 'Block v3') and app.activeDocument.name == 'Assembly'
 
 
@@ -3138,6 +3140,138 @@ def test_a_recomputed_design_that_stays_open_says_to_close_it(monkeypatch):
     assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
     assert any(w.startswith(RECOMPUTED) and w.endswith('when Fusion asks about it.') for w in model['warnings'])
     assert LINKED_MODIFIED not in model['warnings'] and not users.closed
+
+
+class ChangesOnFirstRoll:
+    """The assembly's timeline. The first time it rolls, Fusion computes something anew."""
+    count = 1
+
+    def __init__(self, change):
+        self.entry, self.position, self.change = fakes.timeline_object(fakes.obj('Snapshot'), 'Position1'), 1, change
+
+    def item(self, index):
+        return self.entry
+
+    @property
+    def markerPosition(self):
+        return self.position
+
+    @markerPosition.setter
+    def markerPosition(self, value):
+        if value != self.position and self.change:
+            self.change()
+            self.change = None
+        self.position = value
+
+
+def grow(body):
+    body.physicalProperties.volume = 1.5
+
+
+GROWN = 'body Body1 of part Block (volume 1,000.00 to 1,500.00 mm3, +50%)'
+
+
+def recomputed_notes(model):
+    return [w for w in model['warnings'] if w.startswith(RECOMPUTED)]
+
+
+@pytest.mark.parametrize('shape', ['shown', 'changed'])
+def test_a_linked_part_is_compared_with_what_was_on_screen_before_the_first_roll(monkeypatch, shape):
+    """Fusion's finished shape can be the one from before the change or the one from after it. The first
+    has to pass the comparison, and the second has to fail it, so the value is the same for both."""
+    app, host, leaf, own, _ = openable(monkeypatch)
+    body = leaf.bRepBodies[0]
+    host.timeline = ChangesOnFirstRoll(lambda: grow(body))
+    monkeypatch.setattr(features, '_step_text', lambda *args: 'STEP of {}'.format(
+        1.0 if shape == 'shown' else body.physicalProperties.volume))
+    model = extract_preserving_design(app, host)
+    part = linked_part(model)
+    assert [row['step_text'] for row in part['timeline'][0]['step_bodies']] == [
+        'STEP of 1.0' if shape == 'shown' else 'STEP of 1.5']
+    assert part['bodies'][0]['volume_mm3'] == 1000
+    said = recomputed_notes(model)
+    assert len(said) == 1 and f'first rolled its timeline: {GROWN}.' in said[0]
+    assert said[0].endswith('Close this design without saving.') and MODIFIED not in model['warnings']
+
+
+def test_a_linked_part_that_changes_on_the_first_roll_gets_the_steps_of_what_was_on_screen(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.timeline = ChangesOnFirstRoll(lambda: grow(leaf.bRepBodies[0]))
+    model = guarded(app, host)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']  # its own design has that body
+    assert part['bodies'][0]['volume_mm3'] == 1000 and len(recomputed_notes(model)) == 1
+
+
+def test_a_linked_part_that_does_not_change_gets_no_note(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.timeline = ChangesOnFirstRoll(lambda: None)
+    model = guarded(app, host)
+    assert linked_part(model)['bodies'][0]['volume_mm3'] == 1000 and recomputed_notes(model) == []
+
+
+def test_a_linked_part_that_changes_when_its_design_is_opened_keeps_what_was_on_screen(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    opening = app.documents.open
+
+    def changing(data_file, visible):
+        grow(own.rootComponent.bRepBodies[0])
+        grow(leaf.bRepBodies[0])
+        return opening(data_file, visible)
+    app.documents.open = changing
+    model = guarded(app, host)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step'] and part['bodies'][0]['volume_mm3'] == 1000
+    assert FALLBACK + f'its bodies differ from those of the linked component: {GROWN}' in model['warnings']
+    said = recomputed_notes(model)
+    assert len(said) == 1 and f'while the linked designs were read: {GROWN}.' in said[0]
+
+
+def test_a_linked_part_that_differs_only_while_it_is_read_is_named(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    original, props = model_module._extract_part, leaf.bRepBodies[0].physicalProperties
+
+    def read(*args, **options):
+        props.volume = 1.5
+        try:
+            return original(*args, **options)
+        finally:
+            props.volume = 1
+    monkeypatch.setattr(model_module, '_extract_part', read)
+    model = extract_preserving_design(app, host)
+    assert linked_part(model)['bodies'][0]['volume_mm3'] == 1000
+    assert recomputed_notes(model) == [f'Fusion recomputed a linked part while it was read: {GROWN}. It is compared '
+                                       'with what was on screen before the export']
+
+
+def test_a_linked_part_without_a_volume_on_screen_says_what_it_is_compared_with(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    props = leaf.bRepBodies[0].physicalProperties
+    props.volume = 0
+    host.timeline = ChangesOnFirstRoll(lambda: setattr(props, 'volume', 1))
+    model = extract_preserving_design(app, host)
+    assert linked_part(model)['bodies'][0]['volume_mm3'] == 1000
+    assert any(w.startswith("Block: these bodies couldn't be measured before the export") and w.endswith(': Body1')
+               for w in model['warnings'])
+
+
+def test_the_box_and_center_of_a_linked_part_come_from_the_screen_too():
+    from extract import on_screen
+    leaf = NS(name='Block', entityToken='block', bRepBodies=[fakes.fake_body('Body1', 1, 6, (1, 1, 1))])
+    leaf.bRepBodies[0].boundingBox = NS(minPoint=fakes.pt(0, 0, 0), maxPoint=fakes.pt(2, 2, 2))
+    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
+    fakes.component_document([root], 'host')
+    fakes.component_document([leaf], 'linked')
+    on_screen.take(NS(rootComponent=root, allComponents=[root]))  # the linked one is only placed
+    try:
+        # Turned about its own center: only its box tells.
+        part = dict(warnings=[], bodies=[dict(name='Body1', volume_mm3=1000.0, area_mm2=600.0, center_of_mass_mm=[
+            10.0, 10.0, 10.0], bounds_mm=[[0.0, 0.0, 5.0], [20.0, 20.0, 15.0]])])
+        on_screen.settle(part, (('file', 'linked'), 'block'), 'Block')
+        assert part['bodies'][0]['bounds_mm'] == [[0, 0, 0], [20, 20, 20]]
+        assert len(on_screen.notes()) == 1 and '(box off by up to 5 mm)' in on_screen.notes()[0]
+    finally:
+        on_screen.forget()
 
 
 class Nested:

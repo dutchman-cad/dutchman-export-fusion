@@ -55,6 +55,7 @@ Why the add-in leaves the mark in place:
   needed for the guard's baseline: measured Fusion geometry changed slightly
   on its first timeline roll after opening (a modeled thread's area changed by
   1.6e-6). Removing that baseline roll would reintroduce false change reports.
+  A larger change by that roll is reported: `on_screen.take` measures every body before it.
 - `model.extract_timeline` rolls before features to read their inputs and after
   features to read resulting bodies, through-all ends, sheet rules, flange
   widths, and split results. Removing the guard's initial roll alone therefore

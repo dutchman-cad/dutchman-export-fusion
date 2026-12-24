@@ -144,9 +144,9 @@ class ComponentTimeline:
 def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
-    from . import versions
+    from . import on_screen, versions
     from .features import Unsupported
-    from .linked import References, Unusable, identity, made_above, moved_out, read_linked, steps_above
+    from .linked import References, Unusable, body_names, identity, made_above, moved_out, read_linked, steps_above
     from .shared_steps import share_steps
     from .bodies import apply_looks, placed_looks, uneven_note
     from .screen_colors import ScreenColors
@@ -321,7 +321,8 @@ def extract_assembly(app, design, later=None):
 
     def linked_row(did, component, warning):
         """Everything about a linked part that must be read while the assembly is open."""
-        row = dict(did=did, name=str(component.name), warning=warning)
+        row = dict(did=did, name=str(component.name), warning=warning, key=component_key(component),
+                   bodies=body_names(component))
         try:
             row['design'] = str(component.parentDesign.parentDocument.name)
         except Exception:
@@ -556,6 +557,11 @@ def extract_assembly(app, design, later=None):
 
         # Last, so it follows what was decided about the steps above.
         stored_costs.append(attach_stored(documents[did], component, design if read_only else None))
+
+        if read_only:
+            # Fusion can compute a linked body anew once a timeline rolls, and the finished shape can
+            # still be the one from before. Both are held to what the person saw.
+            on_screen.settle(documents[did], key, str(component.name))
 
         def read_version(reading):
             from_above = taken if taken and not not_taken else None
@@ -1196,6 +1202,7 @@ def extract_assembly(app, design, later=None):
             outcome, value = results[row['did']]
             if outcome == 'part':
                 value['source']['document'] = row['name']
+                on_screen.settle(value, row['key'], row['name'])
                 refuse_component_patterns(value)
                 apply_looks(value['bodies'], row.get('looks', {}))
                 if row.get('uneven'):

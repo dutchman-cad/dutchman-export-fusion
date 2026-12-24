@@ -1167,6 +1167,21 @@ mod tests {
         assert_eq!(report.json["bodies"][0]["ok"], json!(false));
     }
 
+    #[test]
+    fn a_finished_shape_that_changed_since_it_was_on_screen_is_reported() {
+        // The model has what Fusion showed before the export; the shape can be from after a change.
+        let mut model = model();
+        model["timeline"] = json!([{"id": "stored", "kind": "base_step", "name": "Block",
+            "step_bodies": [{"name": "Body1", "step_text": "STEP"}]}]);
+        assert!(compare(&model, &eval(12000.0)).ok);
+        let report = compare(&model, &eval(18000.0));
+        assert!(!report.ok);
+        assert_eq!(
+            differences(&report.json).parts[SINGLE_PART],
+            "body Body1 volume is 18000.00 mm3, not 12000.00 (50.000% off)"
+        );
+    }
+
     fn assembly(second: Value) -> Value {
         let part = model();
         json!({"bodies": [], "assembly": {"documents": {"c1": part}, "occurrences": [

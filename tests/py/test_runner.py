@@ -130,8 +130,8 @@ class _RecomputingTimeline:
     """A timeline whose first roll re-evaluates a body, as Fusion does for a modeled thread's area."""
     count = 3
 
-    def __init__(self, body):
-        self.position, self.body, self.rolls = 3, body, []
+    def __init__(self, body, factor=1 - 1.6e-6):
+        self.position, self.body, self.rolls, self.factor = 3, body, [], factor
 
     @property
     def markerPosition(self):
@@ -142,7 +142,7 @@ class _RecomputingTimeline:
         self.rolls.append(value)
         if self.position != value and not self.body.recomputed:
             self.body.recomputed = True
-            self.body.physicalProperties.area *= 1 - 1.6e-6
+            self.body.physicalProperties.area *= self.factor
         self.position = value
 
 
@@ -167,6 +167,26 @@ def test_a_body_fusion_recomputes_on_the_first_roll_is_not_called_changed():
     assert runner.extract_preserving_design(fakes.fake_app(), design, export) == {'ok': True}
     assert design.timeline.rolls[:2] == [2, 3]   # one step back and forward before measuring
     assert design.timeline.markerPosition == 3
+
+
+def test_a_body_that_the_first_roll_really_changes_is_named_with_the_amount():
+    import fakes
+    design, body = _recomputing_design()
+    design.timeline = _RecomputingTimeline(body, 1.5)
+    app = NS(version='2', activeDocument=NS(name='box', isModified=False))
+    said = runner.extract_preserving_design(app, design, lambda a, d: {'warnings': []})['warnings']
+    assert len(said) == 1 and said[0].startswith(runner.RECOMPUTED)
+    assert 'body thread of part a part (area 100.00 to 150.00 mm2, +50%)' in said[0]
+
+
+def test_a_body_that_goes_does_not_make_the_ones_after_it_look_changed():
+    at = (0, 0, 0)
+    before = [('Part', 'A', (1, 6, at)), ('Part', 'B', (2, 9, at)), ('Part', 'C', (3, 12, at))]
+    assert runner.changed_bodies(before, before[1:]) == 'body A of part Part (removed)'
+    assert runner.changed_bodies(before[1:], before) == 'body A of part Part (added)'
+    assert runner.changed_bodies(before, list(reversed(before))) is None
+    many = [('Part', str(i), (1, 6, at)) for i in range(7)]
+    assert runner.changed_bodies(many, []).endswith('body 4 of part Part (removed), and 2 more')
 
 
 def test_a_real_change_after_the_recompute_is_still_caught():

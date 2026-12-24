@@ -6,6 +6,7 @@ read. Opened as a document of its own it reads like any other design.
 
 import sys
 
+from . import on_screen
 from .bodies import _properties
 from .common import component_key, is_direct, items, timeline_of
 from .features import named_bodies
@@ -97,12 +98,22 @@ def same_shape(wanted, found):
 
 
 def identity(component):
-    """What a part in the assembly is found by in its own design, read while the assembly is open."""
+    """What a part in the assembly is found by in its own design, read while the assembly is open:
+    its id, and its bodies as they were on screen before the export."""
     try:
         stable = str(component.id)
     except Exception as exc:
         raise Unusable(f"the component has no stable id: {exc}") from None
-    return stable, shape(component)
+    return stable, on_screen.shape_of(component, shape(component))
+
+
+def body_names(component):
+    return [str(getattr(body, 'name', 'a body')) for body in items(getattr(component, 'bRepBodies', None))]
+
+
+def _named(row, names, measured):
+    """Bodies as runner.changed_bodies() takes them."""
+    return [(row['name'], name, one) for name, one in zip(names, measured)]
 
 
 def _bodies(component):
@@ -473,8 +484,11 @@ def _read_parts(app, design, wanted, reader):
             if len(matches) != 1:
                 raise Unusable("it has no component with the same id" if not matches
                                else "several of its components have the same id")
-            if not same_shape(row['shape'], shape(matches[0])):
-                raise Unusable("its bodies differ from those of the linked component")
+            there = shape(matches[0])
+            if not same_shape(row['shape'], there):
+                how = changed_bodies(_named(row, row['bodies'], row['shape']),
+                                     _named(row, body_names(matches[0]), there))
+                raise Unusable("its bodies differ from those of the linked component" + (f": {how}" if how else ""))
             part, above = read(matches[0])
             if all(step.get('kind') == 'base_mesh' for step in part['timeline']):  # a mesh is no step
                 raise Unusable("no step of its timeline makes this part")
