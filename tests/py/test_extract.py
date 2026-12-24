@@ -1978,7 +1978,6 @@ def test_a_direction_end_is_exported_when_it_leaves_square_to_its_section(monkey
 
 
 @pytest.mark.parametrize('change, reason', [
-    (dict(lean=.1), 'leans by'),
     (dict(centerLineOrRails='center'), 'together with a center line'),
     (dict(centerLineOrRails='rails'), 'guide rails'),
     (dict(faces=[]), "doesn't give the faces"),
@@ -2011,6 +2010,203 @@ def test_solidcrafts_pairing_is_only_taken_when_it_is_certain():
     # An eighth of a turn is as far from one corner as from the next.
     turned = [[1, 1 - 2 ** .5], [1 + 2 ** .5, 1], [1, 1 + 2 ** .5], [1 - 2 ** .5, 1]]
     assert _pairing(square, turned, ([1, 1], [1, 1]), (4, 4)) is None
+
+
+def test_solidcrafts_pairing_joins_a_square_to_a_longer_rectangle():
+    from extract.loft_ends import _pairing
+    # Scaled to the area 1, the corners are at (.5, .5) and (.87, .29), so a pair costs .42. A corner that
+    # is left alone costs at least .1 and .5, because one of the two sides there is square to any side.
+    square = [[0, 0], [2, 0], [2, 2], [0, 2]]
+    long = [[0, 0], [3, 0], [3, 1], [0, 1]]
+    assert _pairing(square, long, ([1, 1], [1.5, .5]), (4, 3)) == 0
+    # At four times as long as wide it costs .56, and at nine times 1.0, which isn't certain any more.
+    assert _pairing(square, [[0, 0], [9, 0], [9, 1], [0, 1]], ([1, 1], [4.5, .5]), (4, 9)) is None
+
+
+# A 2 x 2 cm square on z = 0, and the same one after a quarter turn and 30 degrees about the y axis. A corner
+# at the distance r from that axis goes to (0, y, r), or to r (cos 30, y, sin 30).
+_SQUARE = [(1, -1, 0), (3, -1, 0), (3, 1, 0), (1, 1, 0)]
+_UPRIGHT = [(0, -1, 1), (0, -1, 3), (0, 1, 3), (0, 1, 1)]
+_COS, _SIN = math.cos(math.radians(30)), math.sin(math.radians(30))
+_LEANING = [(_COS, -1, _SIN), (3 * _COS, -1, 3 * _SIN), (3 * _COS, 1, 3 * _SIN), (_COS, 1, _SIN)]
+
+
+def _loft_in_space(monkeypatch, before, after, conditions=('Free', 'Free'), first=None, last=None, turn=0, facing=0.0):
+    """A loft in cm whose corner `before[j]` goes to `after[j + turn]`, along the cubic with the derivatives
+    `first(chord)` and `last(chord)` at its ends. They are the straight line by default. The faces beside the
+    sections lean by `facing` degrees."""
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    count = len(before)
+
+    def row(j, t):
+        p, q = before[j % count], after[(j + turn) % count]
+        chord = [b - a for a, b in zip(p, q)]
+        d, e = (shape(chord) if shape else chord for shape in (first, last))
+        parts = 2 * t ** 3 - 3 * t ** 2 + 1, 3 * t ** 2 - 2 * t ** 3, t ** 3 - 2 * t ** 2 + t, t ** 3 - t ** 2
+        return [sum(part * v for part, v in zip(parts, place)) for place in zip(p, q, d, e)]
+
+    def edge(at, faces=()):
+        return NS(geometry=NS(objectType='adsk::core::Line3D', startPoint=at(0), endPoint=at(1)), faces=list(faces),
+                  evaluator=NS(getParameterExtents=lambda: (True, 0.0, 1.0),
+                               getPointAtParameter=lambda t: (True, at(t))))
+
+    def wall(j):
+        def place(s, t):
+            return [a + (b - a) * s for a, b in zip(row(j, t), row(j + 1, t))]
+
+        def nearest(point):
+            aim = [point.x, point.y, point.z]
+            s, t = min(((a / 6, b / 6) for a in range(7) for b in range(7)),
+                       key=lambda way: math.dist(place(*way), aim))
+            for _ in range(15):
+                miss = [a - b for a, b in zip(aim, place(s, t))]
+                across = [b - a for a, b in zip(row(j, t), row(j + 1, t))]
+                along = [(b - a) / 2e-6 for a, b in zip(place(s, t - 1e-6), place(s, t + 1e-6))]
+                aa, ab, bb = (sum(a * b for a, b in zip(m, n)) for m, n in
+                              ((across, across), (across, along), (along, along)))
+                a, b = (sum(m * n for m, n in zip(way, miss)) for way in (across, along))
+                size = aa * bb - ab * ab
+                if size < 1e-12:
+                    break
+                s = min(max(s + (a * bb - b * ab) / size, -.5), 1.5)
+                t = min(max(t + (b * aa - a * ab) / size, -.5), 1.5)
+            return True, NS(s=s, t=t)
+        return obj('BRepFace', edges=[edge(lambda t, i=i: pt(*row(i, t))) for i in (j, j + 1)],
+                   evaluator=NS(getParameterAtPoint=nearest,
+                                isParameterOnFace=lambda at: all(-1e-6 <= v <= 1 + 1e-6 for v in (at.s, at.t)),
+                                getPointAtParameter=lambda at: (True, pt(*place(at.s, at.t)))))
+
+    def cross(a, b):
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    def flat(corners):
+        sides = [[b - a for a, b in zip(p, q)] for p, q in zip(corners, corners[1:] + corners[:1])]
+        normal = cross(sides[0], sides[1])
+        normal = [v / math.hypot(*normal) for v in normal]
+        face = obj('BRepFace', geometry=obj('Plane', origin=pt(*corners[0]), normal=pt(*normal)))
+        edges = []
+        for corner, side in zip(corners, sides):
+            out = [v / math.hypot(*side) for v in cross(side, normal)]
+            lean = [v + math.tan(math.radians(facing)) * n for v, n in zip(out, normal)]
+            beside = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda _, lean=lean: (True, pt(*lean))))
+            edges.append(edge(lambda s, p=corner, way=side: pt(*[a + b * s for a, b in zip(p, way)]), [face, beside]))
+        face.loops = [NS(isOuter=True, edges=edges)]
+        return face
+    ends = [obj(f'Loft{kind}EndCondition', tangencyWeight=fakes.param(1.0)) if kind == 'Tangent'
+            else obj(f'Loft{kind}EndCondition') for kind in conditions]
+    return obj('LoftFeature', loftSections=[NS(entity=flat(corners), endCondition=end)
+                                            for corners, end in zip((before, after), ends)],
+               centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3,
+               bodies=[NS(name='Body2')], faces=[wall(j) for j in range(count)])
+
+
+def _along(*way):
+    """A derivative of SolidCraft's square end: as long as the way between the two corners."""
+    return lambda chord: [math.hypot(*chord) * v for v in way]
+
+
+@pytest.mark.parametrize('after, arrives', [(_UPRIGHT, (-1, 0, 0)), (_LEANING, (-_SIN, 0, _COS))])
+@pytest.mark.parametrize('start', [0, 1, 2])
+def test_square_ends_between_sections_at_an_angle_are_exported(monkeypatch, after, arrives, start):
+    # Each corner goes to the one at its own distance from the y axis, wherever the second outline starts. At 90
+    # degrees its way is r sqrt(2) long, and at 30 degrees 2 r sin(15). It leaves along +Z.
+    after = after[start:] + after[:start]
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, after, ('Tangent', 'Direction'),
+                                         _along(0, 0, 1), _along(*arrives), turn=-start))
+    assert entry['continuity'] == ['g1', 'g1']
+    assert not {'leave', 'connectors', '_loft'} & set(entry)
+
+
+@pytest.mark.parametrize('conditions', [('Tangent', 'Free'), ('Free', 'Tangent')])
+def test_one_square_end_between_sections_at_an_angle_is_quadratic(monkeypatch, conditions):
+    leaves, arrives = _along(0, 0, 1), _along(-1, 0, 0)
+    if conditions[0] == 'Tangent':
+        def arrives(chord):
+            return [2 * c - d for c, d in zip(chord, leaves(chord))]
+    else:
+        square = arrives
+
+        def leaves(chord):
+            return [2 * c - d for c, d in zip(chord, square(chord))]
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, _UPRIGHT, conditions, leaves, arrives))
+    assert entry['continuity'] == ['g1' if kind == 'Tangent' else 'g0' for kind in conditions]
+
+
+@pytest.mark.parametrize('after', [_UPRIGHT, _LEANING, [(0, -.5, 1), (0, -.5, 4), (0, .5, 4), (0, .5, 1)]])
+def test_plain_ends_between_sections_at_an_angle_need_nothing_when_the_pairs_agree(monkeypatch, after):
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, after))
+    assert not {'continuity', 'leave', 'connectors', '_loft'} & set(entry)
+
+
+@pytest.mark.parametrize('after', [_UPRIGHT, _LEANING])
+def test_plain_ends_get_connectors_where_fusion_joins_other_corners(monkeypatch, after):
+    # Fusion's edge from (1, -1, 0) goes to the outer corner here, one place on from where SolidCraft joins it.
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, after, turn=1))
+    assert entry['connectors'] == [[dict(curve=a, at=0), dict(curve=b, at=0)] for a, b in
+                                   (('e1', 'e2'), ('e2', 'e3'), ('e3', 'e4'), ('e4', 'e1'))]
+
+
+def test_a_square_end_that_joins_other_corners_is_refused_with_the_pair(monkeypatch):
+    with pytest.raises(features.Unsupported) as why:
+        _settled_loft(_loft_in_space(monkeypatch, _SQUARE, _UPRIGHT, ('Tangent', 'Tangent'),
+                                     _along(0, 0, 1), _along(-1, 0, 0), turn=1))
+    assert ('Fusion joins the corner (10, -10, 0) mm of the first section to (0, -10, 30) mm, '
+            'and SolidCraft joins it to (0, -10, 10) mm') in str(why.value)
+
+
+def test_a_cut_between_sections_at_an_angle_shows_its_pairs_on_what_is_left_of_its_edges(monkeypatch):
+    feature = _loft_in_space(monkeypatch, _SQUARE, _UPRIGHT)
+    for wall in feature.faces:
+        wall.evaluator.isParameterOnFace = lambda _: False
+        for edge in wall.edges:
+            whole = edge.evaluator.getPointAtParameter
+            edge.evaluator.getPointAtParameter = lambda t, whole=whole: whole(.2 + t / 2)
+    assert 'connectors' not in _settled_loft(feature)
+    feature.faces = feature.faces[:1]
+    with pytest.raises(features.Unsupported, match='only 2 of the 4 edges'):
+        _settled_loft(feature)
+
+
+def test_a_leaning_end_is_exported_when_one_angle_and_strength_give_its_walls(monkeypatch):
+    # From 2 x 2 to 2.6 x 2.6 cm over 3 cm, each side leans outward by atan(.1). Leaving at 20 degrees takes
+    # the rest as the angle. A corner then rises by hypot(.3, 3) cos 20 for a strength of 1, and by 2 here.
+    small = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    large = [(1.3 * x, 1.3 * y, 3) for x, y, _ in small]
+    out = 2 * math.tan(math.radians(20))
+    entry = _settled_loft(_loft_in_space(
+        monkeypatch, small, large, ('Tangent', 'Free'), facing=-20,
+        first=lambda chord: [math.copysign(out, chord[0]), math.copysign(out, chord[1]), 2]))
+    first, last = entry['leave']
+    assert first == dict(angle=pytest.approx(20 - math.degrees(math.atan(.1))),
+                         strength=pytest.approx(2 / (math.hypot(.3, 3) * math.cos(math.radians(20)))))
+    assert last is None
+    assert 'continuity' not in entry
+
+
+def test_a_leaning_end_that_the_command_cannot_state_is_refused_with_its_angle(monkeypatch):
+    # Every corner leaves 10 degrees toward +X, so one wall leans inward, one outward, and two not at all.
+    turn = math.radians(10)
+    with pytest.raises(features.Unsupported) as why:
+        _settled_loft(_loft_in_space(monkeypatch, _SQUARE, _UPRIGHT, ('Tangent', 'Tangent'),
+                                     _along(math.sin(turn), 0, math.cos(turn)), _along(-1, 0, 0), facing=10))
+    assert "At the start, an edge of Fusion's loft leans by 10 degrees" in str(why.value)
+    assert 'A face beside the start section leans by 10 degrees' in str(why.value)
+
+
+def test_a_round_section_at_an_angle_is_refused_with_a_tangent_end():
+    from extract.loft_ends import prepare, prepare_plain
+    regions = [dict(loops=[dict(outer=True, curves=['c1'])])]
+    rows = [dict(plane=dict(origin=origin, x_dir=[0, 1, 0], y_dir=y),
+                 circles=[dict(id='c1', center=[0, 0], radius_mm=5)])
+            for origin, y in (([20, 0, 0], [1, 0, 0]), ([0, 0, 20], [0, 0, 1]))]
+    sections = [dict(sketch=name, profiles=regions) for name in 'ab']
+    with pytest.raises(features.Unsupported, match='arcs or circles stands at an angle'):
+        prepare(rows, sections, (True, True), [], 'Loft: ')
+    assert prepare_plain(rows, sections) is None  # such a loft goes on without the comparison
 
 
 def test_a_tangent_loft_in_a_timeline_has_a_sketch_for_each_face(monkeypatch):
