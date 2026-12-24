@@ -155,6 +155,23 @@ fn unsupported_base_keeps_refusal_without_writing_sidecars() {
     assert!(!dir.path().join("base-0-0.step").exists());
 }
 
+/// The files of stored shapes that the script `name` in `folder` reads. Each one has to be there.
+#[cfg(unix)]
+fn stored_files(folder: &std::path::Path, name: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(folder.join(name)).unwrap();
+    let script: Value = serde_json::from_str(&text).unwrap();
+    let commands = script["commands"].as_array().unwrap();
+    let files: Vec<String> = commands
+        .iter()
+        .filter(|command| command["command"] == "file.insert_step")
+        .map(|command| command["params"]["path"].as_str().unwrap().to_string())
+        .collect();
+    for file in &files {
+        assert!(folder.join(file).is_file(), "{file}");
+    }
+    files
+}
+
 /// A stand-in `solidcraft-cli` that measures a body as right only when the script reads a
 /// stored shape.
 #[cfg(unix)]
@@ -206,7 +223,7 @@ printf '{"bodies":[{"name":"Seed","volume_mm3":%s,"area_mm2":600.0,"center_of_ma
         "{text}"
     );
     assert!(text.contains("bodies still wrong: 0"), "{text}");
-    assert!(dir.path().join("part.json.base-0-0.step").is_file());
+    assert_eq!(stored_files(dir.path(), "part.json").len(), 1);
 }
 
 /// A stand-in `solidcraft-cli` that notes what it was asked to read.
@@ -449,10 +466,12 @@ fn a_wrong_part_of_an_assembly_is_stored_and_the_rest_keeps_its_steps() {
         "{text}"
     );
     assert!(!text.contains("Block: kept"), "{text}");
-    assert!(dir
-        .path()
-        .join("design.json.document-2/base-0-0.step")
-        .is_file());
+    let stored = stored_files(dir.path(), "design.json");
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(
+        stored[0].starts_with("design.json.document-2/"),
+        "{stored:?}"
+    );
     assert!(!dir.path().join("design.json.document-1").exists());
 }
 

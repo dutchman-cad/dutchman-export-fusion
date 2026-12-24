@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import formulas, geometry, places, scratch, stray, threads, units
+from . import combine_across, formulas, geometry, places, scratch, stray, threads, units
 from . import region as outline_check
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
@@ -20,6 +20,14 @@ class Unsupported(Exception):
 
 class TargetGone(Unsupported):
     """Fusion doesn't give what an extrude ends at."""
+
+
+class BothWays(Unsupported):
+    """What an extrude ends at lies on both sides of its profile."""
+
+
+# A point has no outside, so only the finished extrude shows which way its offset went.
+POINT_OFFSET = "to-entity offset: a point doesn't say which way its offset goes"
 
 
 class NothingHere(Unsupported):
@@ -142,12 +150,14 @@ def _profile_samples(profile):
             yield point
 
 
-def _target_hit(target, body, profile, start_offset, direction):
+def _target_hit(target, body, profile, start_offset, direction, offset=False):
     """Where a line from inside the profile first meets the target, on which face, and which way it goes.
 
     Fusion doesn't state which way a one-sided extrude to an object goes, so without a
-    `direction` both ways are tried. A target on both sides is refused.
+    `direction` both ways are tried. A target on both sides is refused. With an `offset`, a point
+    where the target runs along the extrude doesn't count: there it has no outside to go to.
     """
+    grazed = False
     try:
         import adsk.core
         import adsk.fusion
@@ -183,12 +193,29 @@ def _target_hit(target, body, profile, start_offset, direction):
                     _travel, point, face = min(reached, key=lambda hit: hit[0])
                     sides.append((point, face, way))
             if len(sides) > 1:
-                raise Unsupported("to-entity extrude: the target lies on both sides of the profile")
+                raise BothWays("to-entity extrude: the target lies on both sides of the profile")
             if sides:
-                return sides[0]
+                if not (offset and _grazes(*sides[0][:2], n)):
+                    return sides[0]
+                grazed = True
     except (ImportError, AttributeError, RuntimeError, TypeError):
         raise Unsupported("to-entity extrude: Fusion couldn't find where the profile meets its target") from None
+    if grazed:
+        raise Unsupported("to-entity offset: the target runs along the extrude")
     raise Unsupported("to-entity extrude: the profile doesn't meet its target")
+
+
+def _grazes(point, face, normal):
+    """Whether a face runs along the extrude at this point."""
+    try:
+        ok, outward = face.evaluator.getNormalAtPoint(point)
+        return bool(ok) and abs(geometry.dot(units.vector3(outward), normal)) < 1e-9
+    except (AttributeError, RuntimeError):
+        return False  # _outward_offset finds the outside in another way, or refuses
+
+
+def _has_offset(definition):
+    return abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12
 
 
 def _face_extent(definition, target, profile, start_offset, direction):
@@ -200,7 +227,7 @@ def _face_extent(definition, target, profile, start_offset, direction):
     # The runner refuses versions older than 0.61, which includes both the
     # slanted-face (0.44) and analytic terminal-face (0.52) capabilities.
     return _object_extent(definition, profile, *_target_hit(
-        target, getattr(target, "body", None), profile, start_offset, direction))
+        target, getattr(target, "body", None), profile, start_offset, direction, _has_offset(definition)))
 
 
 _IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -509,10 +536,14 @@ def _outward_offset(definition, profile, target, point, way, relative=None):
     if type_name(target) == "BRepFace":
         try:
             ok, outward = target.evaluator.getNormalAtPoint(point)
-        except AttributeError:
+        except (AttributeError, RuntimeError):
             ok = False
         if not ok:
-            raise Unsupported("to-entity offset: the target face's outside is unavailable")
+            if relative:
+                raise Unsupported("to-entity offset: the target face's outside is unavailable")
+            from .extrude_ends import outward_along
+            return offset * outward_along(target, point, way,
+                                          geometry.normalize(units.vector3(_profile_frame(profile)[3])))
     else:
         outward = target.geometry.normal
     outward = units.vector3(outward)
@@ -536,7 +567,8 @@ def _object_extent(definition, profile, point, face, way):
 
 
 def _body_extent(definition, body, profile, start_offset, direction):
-    return _object_extent(definition, profile, *_target_hit(body, body, profile, start_offset, direction))
+    return _object_extent(definition, profile, *_target_hit(body, body, profile, start_offset, direction,
+                                                             _has_offset(definition)))
 
 
 def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled=True):
@@ -555,7 +587,8 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
     try:
         if type_name(target) == "BRepBody":
             return _body_extent(definition, target, profile, start_offset, direction)
-        plane = getattr(target, "geometry", None)
+        # A sketch point's geometry is in the axes of its sketch.
+        plane = getattr(target, "worldGeometry" if type_name(target) == "SketchPoint" else "geometry", None)
         if type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin")):
             return _face_extent(definition, target, profile, start_offset, direction)
         carried = _from_other_component(raw, profile, rolled, "to-entity extrude",
@@ -563,7 +596,9 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
         if carried:
             return _carried_extent(definition, target, plane, profile, start_offset, *carried)
         if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
-            if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+            if _has_offset(definition):
+                if type_name(target) in ("BRepVertex", "ConstructionPoint", "SketchPoint"):
+                    raise TargetGone(POINT_OFFSET)
                 raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
             point = getattr(target, "pointOnFace", None)
             if point is None:
@@ -602,8 +637,8 @@ def _carried_extent(definition, target, plane, profile, start_offset, relative, 
         return geometry.extrude_extent("one_side", distance)
     if type_name(target) != "BRepVertex" or not hasattr(plane, "x"):
         raise Unsupported(lead + "only a flat face, a construction plane, or a vertex can be carried over")
-    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
-        raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
+    if _has_offset(definition):
+        raise TargetGone(POINT_OFFSET)
     return {"type": "to_entity", "point_mm": _carried_point(relative, units.point3_mm(plane)),
             "extend_to_face": bool(getattr(definition, "isExtended", False))}
 
@@ -1266,7 +1301,7 @@ def _face_profile(face, tid, frame=None, sketch=None):
 def _face_profiles(feature, tid, ctx, suppressed, picked=None):
     """(a sketch with the outlines of the flat model faces a step takes as its profile, its regions,
     the faces to read places from, how the sketch was moved into the step's component, or None).
-    `picked` is the section of a loft, which has no profile of its own."""
+    `picked` are the faces, when the step doesn't hold them as its profile."""
     from . import face_outline
     raws = _raw(feature.profile if picked is None else picked)
     profiles = [native(raw) for raw in raws]
@@ -1482,45 +1517,22 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
 
     extent = None
-    gone = None  # (side, the other side's distance) when Fusion doesn't give the target
-    sides = None
+    draft_from = start_offset
+    gone = None  # (side, the other side's distance, why) when only the finished extrude shows an end
+    sides = heights = None
+    either = None  # the extents both ways when the object lies on both sides
+    swapped = False  # whether the second side is the one that ends on a slanted or curved face
     ends_on_model = False
+    bare = ()  # the ways in which nothing of a through-all cut's bodies lies
     two = bool(getattr(feature, "hasTwoExtents", False))
-    both_through = two and all(type_name(e) == "ThroughAllExtentDefinition" for e in (feature.extentOne, feature.extentTwo))
+    kinds = [type_name(e) for e in ((feature.extentOne, feature.extentTwo) if two else ())]
+    both_through = two and set(kinds) == {"ThroughAllExtentDefinition"}
+    from . import extrude_ends, extrude_taper
     if two and not both_through:
-        e1, e2 = feature.extentOne, feature.extentTwo
-        if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
-            sides = (_dist_mm(e1), _dist_mm(e2))
-        elif {type_name(e1), type_name(e2)} == {"DistanceExtentDefinition", "ToEntityExtentDefinition"}:
-            distances = []
-            for side, definition in enumerate((e1, e2)):
-                if type_name(definition) == "DistanceExtentDefinition":
-                    distances.append(_dist_mm(definition))
-                else:
-                    try:
-                        resolved = _extrude_to_entity(definition, profiles[0], start_offset, rolled=not read_only)
-                    except TargetGone as exc:
-                        _check_end_readable(exc, suppressed, read_only, e1, e2)
-                        gone = side
-                        continue
-                    except Unsupported as exc:
-                        raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
-                                          + ": " + str(exc)) from None
-                    expected = "positive" if side == 0 else "negative"
-                    if resolved["type"] != "distance":
-                        raise Unsupported("two-sided extrude: mixed point-target and distance extents "
-                                          "are unsupported; SolidCraft requires two distance sides")
-                    if resolved["direction"] != expected:
-                        raise Unsupported("two-sided extrude: target plane lies opposite its stated side")
-                    distances.append(resolved["distance_mm"])
-            if gone is None:
-                sides = tuple(distances)
-            else:
-                if distances[0] <= 0:
-                    raise Unsupported("two-sided extrude: Fusion doesn't give the object that one side ends at, and "
-                                      "the other side's distance isn't positive")
-                extent, gone = {"type": "two_sides"}, (gone, distances[0])
+        extent, sides, gone, turned, swapped = extrude_ends.two_ends(
+            feature, ctx, profiles[0], start_offset, suppressed, read_only)
         if sides:
+            heights = extrude_ends.end_heights(profiles[0], start_offset, sides) if turned else None
             extent, back = _two_distances(*sides)
             start_offset += back
     else:
@@ -1540,7 +1552,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 extent = _extrude_to_entity(defn, profiles[0], start_offset, rolled=not read_only)
             except TargetGone as exc:
                 _check_end_readable(exc, suppressed, read_only)
-                extent, gone = {"type": "distance"}, (None, None)
+                extent, gone = {"type": "distance"}, (None, None, str(exc))
+            except BothWays:
+                if suppressed or read_only:
+                    raise
+                either = extrude_ends.either_way(defn, profiles[0], start_offset)
+                extent = either[1]
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
@@ -1548,61 +1565,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                           "negative" if bool(getattr(defn, "isFlipDirection", False)) or direction == 1 else "positive"}
                 ends_on_model = int(feature.operation) in (0, 3, 4)
             else:
-                # A step shared between parts may list only another part's bodies.
-                bodies = getattr(ctx, "cut_bodies", None) or (
-                    [] if read_only else items(getattr(feature, "participantBodies", None)))
-                if not bodies:
-                    bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
-                if isinstance(profiles[0], _MovedProfile):
-                    # The bodies are measured in the feature's component, where the sketch now is.
-                    for body in bodies:
-                        other = _from_other_component(body, getattr(ctx, "home", None) or feature,
-                                                      not read_only, "through-all participant", strict=True)
-                        if other:
-                            raise Unsupported(
-                                f"through-all participant: it is in another component ({other[1]}), and "
-                                f"the sketch is carried over from component {profiles[0].source}")
-                    bodies = [native(body) for body in bodies]
-                origin, _, _, normal = _profile_frame(profiles[0])
-                origin = units.point3_mm(origin)
-                normal = geometry.normalize(units.vector3(normal))
-                import itertools
-                projections = []
-                for body in bodies:
-                    box = getattr(body, "boundingBox", None)
-                    if box is None:
-                        raise Unsupported("through-all participant has no evaluated bounds")
-                    for corner in itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint))):
-                        projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
-                if not projections:
-                    raise Unsupported("through-all extrude has no evaluated participant bounds")
-                for taper_name in ("taperAngle", "taperAngleOne", "taperAngleTwo"):
-                    try:
-                        tapered = abs(param_value(getattr(feature, taper_name, None), 0.0)) > 1e-12
-                    except RuntimeError:
-                        tapered = False
-                    if tapered:
-                        raise Unsupported("a tapered through-all cut")
-                ahead = max(projections)
-                behind = -min(projections)
-                if two or both_through or int(getattr(defn, "direction", 0)) == 2:
-                    extent = geometry.extrude_extent("two_sides", max(ahead, 0.0) + 1.0, max(behind, 0.0) + 1.0)
-                elif ahead > 1e-9 and behind > 1e-9:
-                    # Material on both sides of the profile: only Fusion's own side flag decides.
-                    if hasattr(defn, "isFlipDirection"):
-                        flip = bool(defn.isFlipDirection)
-                    elif int(getattr(defn, "direction", -1)) in (0, 1):
-                        flip = int(defn.direction) == 1
-                    else:
-                        raise Unsupported("a through-all cut with material on both sides and no stated side")
-                    extent = geometry.extrude_extent("one_side", -(behind + 1.0) if flip else ahead + 1.0)
-                elif ahead > 1e-9:
-                    extent = geometry.extrude_extent("one_side", ahead + 1.0)
-                elif behind > 1e-9:
-                    # All the material lies behind the profile: a through-all cut goes there.
-                    extent = geometry.extrude_extent("one_side", -(behind + 1.0))
-                else:
-                    raise Unsupported("a through-all cut whose bodies don't reach past its profile")
+                ahead, behind = extrude_ends.reach(feature, ctx, profiles[0], start_offset, read_only)
+                bare = [way for way, far in ((1, ahead), (-1, behind)) if far <= 1e-9]
+                extent = extrude_ends.through_cut(defn, two, ahead, behind)
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) +
                           (" / " + type_name(feature.extentTwo) if two else "") +
@@ -1630,25 +1595,41 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
-    if sides and min(sides) < 0 and (taper or taper2):
-        raise Unsupported("two-sided extrude: a negative distance together with a taper is not supported yet")
-    if two and extent["type"] != "two_sides" and (taper or taper2):
-        # SolidCraft 0.61 exposes taper2 only for a distance second side;
-        # through_all2 explicitly refuses draft. Do not replace through-all
-        # with a guessed distance or collapse independent angles to one taper.
-        raise Unsupported(
-            "extrude: independent tapers on two through-all sides are unsupported by "
-            "SolidCraft 0.61 (through_all2 does not support taper2)"
-        )
+    walls = None
+    if taper or taper2:
+        through = "ThroughAllExtentDefinition" in (kinds or [type_name(getattr(feature, "extentOne", None)
+                                                                      or feature.extentDefinition)])
+        if extent["type"] == "to_entity" and two:
+            if through:
+                raise Unsupported("extrude with a taper: one side goes through all and the other one ends on a "
+                                  "slanted or curved face")
+            if extent["extend_to_face"]:
+                raise Unsupported("extrude with a taper: SolidCraft can't extend the face it ends at then")
+            if swapped:
+                taper, taper2 = taper2, taper  # SolidCraft's first side is the one that ends at the object
+        elif extent["type"] == "through_all" and not ends_on_model:
+            if two:
+                raise Unsupported("extrude with a taper: SolidCraft takes none on the second side of an "
+                                  "intersect that goes through all both ways")
+        elif through or sides and min(sides) <= 0:
+            if thin or open_curves or texts:
+                raise Unsupported("extrude with a taper: a through-all, or two sides that end on one side of the "
+                                  "sketch, can only be proven for a solid extrude of a sketch region or a face")
+            if suppressed or read_only:
+                raise Unsupported("extrude with a taper: a through-all, or two sides that end on one side of the "
+                                  "sketch, needs the finished step, and it " + (
+                                      "is suppressed" if suppressed else "is in a linked design, whose timeline "
+                                                                         "isn't rolled"))
+            walls = extrude_taper.before(profiles, face_sketch, refs, draft_from, (taper, taper2), bare)
 
     proof = None
     if gone:
         from . import object_end
         if thin or open_curves or texts or taper or taper2:
-            raise Unsupported(object_end.GONE + ", and its end faces only prove the distance of a solid "
+            raise Unsupported(gone[2] + ", and its end faces only prove the distance of a solid "
                               "extrude of a sketch region or a face without taper")
         try:
-            proof = object_end.before(profiles, *gone, start_offset)
+            proof = object_end.before(profiles, *gone[:2], start_offset, gone[2])
         except Unsupported as exc:
             if not two:
                 raise
@@ -1669,9 +1650,15 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         "sketch": sketch_id, "profiles": refs, "operation": operation,
         **({"_path_sketches": [face_sketch]} if face_sketch else {}),
         "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
-        **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
+        **({"taper2_deg": taper if taper2 is None else taper2}
+           if extent["type"] == "two_sides" or "distance2_mm" in extent else {}),
         **({"thin": thin} if thin else {}),
         **({"_ends_on_model": _plain_frame(profiles[0])} if ends_on_model else {}),
+        **({"_last_faces": extrude_ends.last_faces(feature, profiles, start_offset)}
+           if ends_on_model and not (suppressed or read_only) else {}),
+        **({"_end_heights": heights} if heights else {}),
+        **({"_either_way": either} if either else {}),
+        **({"_walls": walls} if walls else {}),
         **({"_object_end": proof} if proof else {}),
         "body_name": None,  # the timeline reader fills it in once the feature has made its body
         "targets": [] if read_only else _participants(feature, operation),
@@ -1736,17 +1723,16 @@ def _plain_frame(profile):
     return units.point3_mm(origin), geometry.normalize(units.vector3(normal))
 
 
-def fill_through_all_end(feature, entry, frame):
+def fill_through_all_end(feature, entry, frame, last=None):
     """Added material goes "through all" only as far as the model reaches. Measure that length on
     the finished feature: SolidCraft's through-all runs past the model.
 
     `frame` is the profile's plane, read before the feature: afterwards Fusion refuses to give a
-    profile that is a model face, because the feature has used that face up."""
+    profile that is a model face, because the feature has used that face up. `last` are the last faces
+    of the model that it met then, for an end that isn't flat."""
     both = entry["extent"]["direction"] == "symmetric"
-    if entry["taper_deg"]:
-        raise Unsupported("extrude: a tapered through-all is supported for cuts only")
     origin, normal = frame
-    ends = set()
+    ends, curved = set(), []
     faces = items(getattr(feature, "endFaces", None))
     if both:
         faces += items(getattr(feature, "startFaces", None))
@@ -1754,9 +1740,14 @@ def fill_through_all_end(feature, entry, frame):
         plane = getattr(face, "geometry", None)
         if (type_name(plane) != "Plane" or abs(abs(geometry.dot(
                 geometry.normalize(units.vector3(plane.normal)), normal)) - 1.0) > 1e-8):
-            raise Unsupported("extrude: a through-all that ends on a slanted or curved face is not supported yet")
+            curved.append(face)
+            continue
         ends.add(round(geometry.dot(_sub(units.point3_mm(plane.origin), origin), normal)
                        - entry["start_offset_mm"], 6))
+    if curved:
+        from .extrude_ends import end_on_face
+        entry["extent"] = end_on_face(feature, entry, curved, ends, both, last)
+        return
     extent = None
     if both and len(ends) == 2 and min(ends) < 0 < max(ends):
         extent = geometry.extrude_extent("two_sides", max(ends), -min(ends))
@@ -2074,7 +2065,7 @@ def _seed_names(entities, ctx):
         name = str(entity.name)
         steps = [name] if ctx is None else ctx.split_steps.get(name, [name])
         if isinstance(steps, str):
-            raise Unsupported(steps)
+            raise Unsupported(f"it repeats {name}, {steps}")
         if steps is None:
             raise Unsupported(f"it repeats {name}, which is exported as one step per depth with several holes "
                               "in a step; those holes can't be repeated by name")
@@ -2117,8 +2108,6 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     for number, (edge_set, fields) in enumerate(sets, 1):
         label = f"{type_name(edge_set)} {number}"
         edges = _fillet_set_edges(edge_set, feature, label, ctx)
-        if fields.get("fillet_type") == "variable" and len(edges) != 1:
-            raise Unsupported(f"{label}: one oriented open edge required")
         ends = []
         for edge in edges:
             for key in ("startVertex", "endVertex"):
@@ -2132,6 +2121,9 @@ def _split_fillet_sets(feature, sets, entry, ctx):
                 raise Unsupported(f"fillet edge sets {other} and {number} share a vertex; "
                                   "their corner depends on both being made together")
         corners.append(ends)
+        if fields.get("fillet_type") == "variable":
+            steps.append((f"s{number}", fields))  # already read with its whole chain
+            continue
         radius = fields["edge_sets"][0]["radius_mm"]
         steps.append((f"s{number}", {**fields, "tangent_chain": False, "edge_sets": [
             {"radius_mm": radius, "edges": [{"point": units.point3_mm(e.pointOnEdge)} for e in edges]}]}))
@@ -2440,7 +2432,7 @@ def find_rounding(feature, tid, name, kind, bodies):
     why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
     try:
         size = _rounding(feature, kind)
-        corner = kind == "chamfer" and int(getattr(feature, "cornerType", 0) or 0)
+        corner = kind == "chamfer" and int(getattr(feature, "cornerType", 0) or 0) not in (0, 1)
         found = []
         for body in bodies:
             edges = []
@@ -2479,7 +2471,7 @@ def settle_rounding(entry, bodies):
             gone = [(point, middles, ends) for point, middle, middles, ends in edges
                     if not any(_on_line(middle, line) for line in lines)]
             if any(geometry.close(p, q) for (*_, a), (*_, b) in itertools.combinations(gone, 2) for p in a for q in b):
-                raise Unsupported(why + "where they meet, only Fusion's default corner can be exported")
+                raise Unsupported(why + "they meet at a corner that is neither the default nor the mitered kind")
             faces = _blends(after[name], kind, size)
             hits = [{i for i, face in enumerate(faces) for middle, normal in middles
                      if _on_face(face, middle, normal)} for _, middles, _ in gone]
@@ -2495,6 +2487,217 @@ def settle_rounding(entry, bodies):
         entry["edge_sets"][0]["edges"] = [{"point": point} for point in points]
     else:
         entry["edges"] = points
+
+
+_VARIABLE = "variable radius fillet: "
+
+
+def _variable_radii(edge_set):
+    """The radii of a variable set as [(position, radius in mm)], from its start (0) to its end (1).
+    One radius all along comes back as that radius alone: [(0, radius)]."""
+    if getattr(edge_set, "startRadius", None) is None or getattr(edge_set, "endRadius", None) is None:
+        raise Unsupported(_VARIABLE + "Fusion doesn't give the radius at both ends")
+    first, last = (units.cm_to_mm(param_value(r)) for r in (edge_set.startRadius, edge_set.endRadius))
+    between = [units.cm_to_mm(param_value(r)) for r in items(getattr(edge_set, "midRadii", None))]
+    positions = [param_value(p) for p in items(getattr(edge_set, "midPositions", None))]
+    if len(positions) != len(between):
+        raise Unsupported(f"{_VARIABLE}Fusion doesn't give one position for each radius between the ends "
+                          f"(radii: {len(between)}, positions: {len(positions)})")
+    if min(first, last, *between) < 0 or max(first, last) <= 0:
+        raise Unsupported(_VARIABLE + "at least one of its ends needs a radius above 0")
+    if all(abs(r - first) <= 1e-9 for r in (last, *between)):
+        return [(0.0, first)]
+    if any(r <= 0 for r in between):
+        raise Unsupported(_VARIABLE + "a radius of 0 between the ends isn't supported, only one at an end")
+    radii = [(0.0, first), *sorted(zip(positions, between)), (1.0, last)]
+    if len(radii) > 100 or any(b[0] - a[0] <= 1e-9 for a, b in zip(radii, radii[1:])):
+        raise Unsupported(_VARIABLE + "the positions of the radii between the ends aren't separate shares of "
+                          "the length from 0 to 1")
+    return radii
+
+
+def _open_chain(edges):
+    """The two ends (mm) of a chain of edges, and the edges in their order between them, each as
+    (edge, its end that comes first, its other end)."""
+    left = []
+    for edge in edges:
+        ends = [getattr(edge, key, None) for key in ("startVertex", "endVertex")]
+        if None in ends or geometry.close(*(units.point3_mm(vertex.geometry) for vertex in ends)):
+            raise Unsupported(_VARIABLE + "a closed edge has no end that the radii could start from")
+        left.append((edge, *(units.point3_mm(vertex.geometry) for vertex in ends)))
+    vertices = []  # [point, how many edges end there]
+    for _, *ends in left:
+        for point in ends:
+            known = next((v for v in vertices if geometry.close(v[0], point)), None)
+            if known is None:
+                vertices.append([point, 1])
+            else:
+                known[1] += 1
+    if any(count > 2 for _, count in vertices):
+        raise Unsupported(_VARIABLE + "its edges branch, so they have no single length that the radii run along")
+    loose = [point for point, count in vertices if count == 1]
+    if not loose:
+        raise Unsupported(_VARIABLE + "its edges close on themselves, so they have no end that the radii could "
+                          "start from")
+    # Begin where the first pick begins, if that is an end of the chain.
+    at = next((point for point in loose if geometry.close(point, left[0][1])), loose[0])
+    ends, chain = [at], []
+    while left:
+        found = next((row for row in left if any(geometry.close(at, end) for end in row[1:])), None)
+        if found is None:
+            raise Unsupported(_VARIABLE + "it has separate edges in one set, and it isn't known how the radii "
+                              "are shared between them")
+        left = [row for row in left if row is not found]
+        edge, start, end = found
+        if not geometry.close(at, start):
+            start, end = end, start  # the edge runs against the chain
+        chain.append((edge, start, end))
+        at = end
+    return ends[0], at, chain
+
+
+def _law_fields(radii, start, end):
+    """The fields of a variable fillet whose radii run from the point `start` to `end`."""
+    if radii[0][1] <= 0:
+        # The schema has the 0 at the far end. Read from there, the radii are the same.
+        radii, start = [(1.0 - position, radius) for position, radius in reversed(radii)], end
+    return radii[0][1], {"radius2_mm": radii[-1][1], "start": start,
+                         **({"mid": [list(row) for row in radii[1:-1]]} if len(radii) > 2 else {})}
+
+
+def _flat_sides(edges):
+    """The outward normals of the two flat faces that lie beside every one of these edges."""
+    sides = None
+    for edge in edges:
+        faces = items(getattr(edge, "faces", None))
+        if len(faces) != 2 or any(type_name(getattr(face, "geometry", None)) != "Plane" for face in faces):
+            raise Unsupported(_VARIABLE + "where its radii are can only be proven between two flat faces")
+        normals = [_outward(face, edge.pointOnEdge) for face in faces]
+        sides = sides or normals
+        if math.dist(*normals) < _SMOOTH or not any(
+                math.dist(sides[0], a) <= _SMOOTH and math.dist(sides[1], b) <= _SMOOTH
+                for a, b in (normals, normals[::-1])):
+            raise Unsupported(_VARIABLE + "the two sides of its edges aren't the same two flat faces all along")
+    return sides
+
+
+def _variable_fillet(edge_set, picks, radii, feature, suppressed, ctx):
+    """The start radius and the fields of a set with a changing radius.
+
+    SolidCraft runs the radii along an edge, or along its whole open tangent chain. In a chain, each
+    edge gets a share by the parameter of its curve. For straight edges that is their length. For an
+    arc or a spline it isn't, so a radius there would be in another place.
+
+    Fusion states no end that a chain starts from, and not what it measures a position along.
+    `settle_variable_fillets` proves both from the finished round. A single edge without radii
+    between its ends is taken to run from its start vertex, unless its round shows the other end.
+    """
+    if len(picks) == 1 and getattr(picks[0], "tangentiallyConnectedEdges", None) is None:
+        edges = picks
+    else:
+        edges = _fillet_set_edges(edge_set, feature, _VARIABLE[:-2], ctx)
+    start, end, chain = _open_chain(edges)
+    fields = {"fillet_type": "variable", "tangent_chain": len(edges) > 1}
+    radius, law = _law_fields(radii, start, end)
+    straight = all(type_name(getattr(edge, "geometry", None)) == "Line3D" for edge in edges)
+    if len(edges) == 1 and len(radii) == 2:
+        if straight and not suppressed and not getattr(ctx, "read_only", False):
+            try:
+                law["_law"] = (radii, start, end, _flat_sides(edges), False)
+            except (AttributeError, RuntimeError, TypeError, Unsupported):
+                pass  # its round can't show the start
+        return radius, {**fields, **law}
+    if not straight:
+        raise Unsupported(_VARIABLE + ("a chain of edges" if len(edges) > 1 else "an edge with radii between its ends")
+                          + " can only be exported when it is straight, because SolidCraft doesn't place the radii "
+                          "by length along a curved edge")
+    way = geometry.normalize(_sub(end, start))
+    if any(math.dist(geometry.normalize(_sub(b, a)), way) > _SMOOTH for _, a, b in chain):
+        raise Unsupported(_VARIABLE + "its edges meet at a corner, and SolidCraft runs the radii only along edges "
+                          "that continue each other smoothly")
+    if len(edges) > 1:
+        # SolidCraft follows the whole chain, so the step has to as well.
+        points = [units.point3_mm(edge.pointOnEdge) for edge in edges]
+        for edge in edges:
+            connected = getattr(edge, "tangentiallyConnectedEdges", None)
+            if connected is None:
+                raise Unsupported(_VARIABLE + "its tangent chain can't be read")
+            if not all(any(geometry.close(units.point3_mm(other.pointOnEdge), known) for known in points)
+                       for other in items(connected)):
+                raise Unsupported(_VARIABLE + "its edges are only a part of their tangent chain, and SolidCraft "
+                                  "runs the radii along the whole one")
+    if suppressed or getattr(ctx, "read_only", False):
+        raise Unsupported(_VARIABLE + "only the finished round shows where its radii are, and "
+                          + ("the step is suppressed" if suppressed else "in a linked design the edges can't be read "
+                             "together with it"))
+    return radius, {**fields, **law, "_law": (radii, start, end, _flat_sides(edges), True)}
+
+
+def _radius_at(radii, position, smooth):
+    """The radius that SolidCraft gives a position between 0 and 1: straight between the radii, or
+    `smooth`, as cubic pieces that take their slope at each radius from its two neighbors."""
+    i = next(i for i in range(len(radii) - 1) if position <= radii[i + 1][0])
+    (t0, r0), (t1, r1) = radii[i], radii[i + 1]
+    length = t1 - t0
+    u = (position - t0) / length
+    if not smooth:
+        return r0 + (r1 - r0) * u
+
+    def slope(k):
+        (a, low), (b, high) = radii[max(k - 1, 0)], radii[min(k + 1, len(radii) - 1)]
+        return (high - low) / (b - a) * length
+    return ((1 + 2 * u) * (1 - u) ** 2 * r0 + u * (1 - u) ** 2 * slope(i)
+            + u * u * (3 - 2 * u) * r1 + u * u * (u - 1) * slope(i + 1))
+
+
+def _round_borders(at, sides, radius, way):
+    """Where a round of this radius meets the two flat faces beside the edge, at the point `at` of
+    the edge. `way` is 1 for an edge that sticks out and -1 for one that goes in.
+
+    The ball touches both faces from C = P -/+ r (a + b) / (1 + a.b), so it meets them at C +/- r a
+    and C +/- r b. This also holds while the radius changes.
+    """
+    a, b = sides
+    deep = 1 + geometry.dot(a, b)
+    return [[p + way * radius * (n - (u + v) / deep) for p, n, u, v in zip(at, side, a, b)] for side in sides]
+
+
+def settle_variable_fillets(feature, entry):
+    """Prove from the finished round where the radii of each variable set in `entry` are, and from
+    which end they run. The marker is just after the step. Where the proof isn't needed, a round
+    that shows nothing leaves the set as it is.
+
+    On a flat face, the distance from the edge to the border of the round shows the radius there. So
+    the borders are compared at three places between any two radii.
+    """
+    steps = [(step, step.pop("_law")) for step in (entry, *entry.get("_more_steps", [])) if "_law" in step]
+    borders = []
+    try:
+        borders = [_edge_line(edge)[0] for face in _feature_faces(feature) or [] for edge in items(face.edges)]
+    except (AttributeError, RuntimeError, TypeError, Unsupported) as exc:
+        if any(needed for _, (*_, needed) in steps):
+            raise Unsupported(f"{_VARIABLE}the borders of the finished round can't be read: {exc}") from exc
+    for step, (radii, start, end, sides, needed) in steps:
+        places = [a + (b - a) * share for (a, _), (b, _) in zip(radii, radii[1:]) for share in (.25, .5, .75)]
+
+        def shown(first, last, smooth, way):
+            return all(any(_on_line(point, line) for line in borders)
+                       for place in places
+                       for point in _round_borders([p + place * (q - p) for p, q in zip(first, last)], sides,
+                                                   _radius_at(radii, place, smooth), way))
+        proven = next(((first, last, smooth) for smooth in ((False, True) if len(radii) > 2 else (False,))
+                       for first, last in ((start, end), (end, start)) for way in (1, -1)
+                       if shown(first, last, smooth, way)), None)
+        if proven is None and not needed:
+            continue
+        if proven is None:
+            raise Unsupported(_VARIABLE + "the borders of the finished round don't show its radii at their shares "
+                              "of the length, counted from either end")
+        first, last, smooth = proven
+        for key in ("mid", "smooth"):
+            step.pop(key, None)
+        step["edge_sets"][0]["radius_mm"], law = _law_fields(radii, first, last)
+        step.update(law, **({"smooth": True} if smooth else {}))
 
 
 _OTHER_FILLETS = {
@@ -2540,7 +2743,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         raise Unsupported("setback fillet with several radius sets: only one set can be exported")
     sets, separate, picked_faces = [], [], False
     for es in items(feature.edgeSets):
-        fields = {}
+        fields, radii = {}, None
         weight = param_value(getattr(es, "tangencyWeight", None))
         if weight is not None and abs(weight - 1) > 1e-9:
             raise Unsupported(f"fillet with a tangency weight of {weight:g}: only a weight of 1 gives a round of the radius")
@@ -2550,17 +2753,11 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if variable:
             if options:
                 raise Unsupported("variable radius fillet with setback corners: not supported yet")
-            selected = own_picks(items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx)
-            if not selected and getattr(ctx, "own_part", None) is not None:
+            if getattr(ctx, "own_part", None) is not None and not own_picks(
+                    items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx):
                 continue  # the set is on another part
-            if len(selected) != 1 or not getattr(selected[0], "startVertex", None):
-                raise Unsupported("variable radius fillet: only one edge with two ends can be exported")
-            if items(getattr(es, "midPositions", None)) or items(getattr(es, "midRadii", None)):
-                raise Unsupported("variable radius fillet with radius points between the ends: not supported yet")
-            if getattr(es, "startRadius", None) is None or getattr(es, "endRadius", None) is None:
-                raise Unsupported("variable radius fillet: Fusion doesn't give the radius at both ends")
-            fields.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
-                          start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
+            radii = _variable_radii(es)
+            variable = len(radii) > 1  # one radius all along is a constant round
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
@@ -2586,7 +2783,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             if why:
                 raise Unsupported("a fillet with no readable edges: " + why)
             raise LostInput("a fillet with no readable edges")
-        sets.append({"radius_mm": units.cm_to_mm(param_value(es.startRadius if variable else es.radius)), "edges": edges})
+        if variable:
+            radius, fields = _variable_fillet(es, picked, radii, feature, suppressed, ctx)
+            edges = edges[:1]  # the first pick stands for its whole chain
+        else:
+            radius = radii[0][1] if radii else units.cm_to_mm(param_value(es.radius))
+        sets.append({"radius_mm": radius, "edges": edges})
         separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
     if not sets:
         if getattr(ctx, "own_part", None) is not None and items(feature.edgeSets):
@@ -4295,7 +4497,8 @@ def extract_assembly_constraints(feature, tid, name, suppressed, ctx):
         "the parts stay where they stand, without them")
 
 
-def extract_shell(feature, tid, name, suppressed, ctx):
+def shell_walls(feature):
+    """The inside and outside thickness of a shell in cm, for the kinds that SolidCraft has."""
     inside = param_value(getattr(feature, "insideThickness", None), 0.0)
     outside = param_value(getattr(feature, "outsideThickness", None), 0.0)
     if inside < 0 or outside < 0 or not (inside > 0 or outside > 0):
@@ -4305,11 +4508,17 @@ def extract_shell(feature, tid, name, suppressed, ctx):
         raise Unsupported(f"shell to both sides with {units.cm_to_mm(inside):g} mm inside and "
                           f"{units.cm_to_mm(outside):g} mm outside: SolidCraft's two-sided shell puts "
                           "half of one thickness on each side")
-    selections = items(getattr(feature, "inputEntities", None))
-    if not selections or any(type_name(e) != "BRepFace" for e in selections):
-        raise Unsupported("shell requires explicit removable face selections; closed-body shells are unsupported")
     if int(getattr(feature, "shellType", 0)) != 0:
         raise Unsupported("rounded shell offsets are unsupported")
+    return inside, outside
+
+
+def extract_shell(feature, tid, name, suppressed, ctx):
+    inside, outside = shell_walls(feature)
+    both = inside > 0 and outside > 0
+    selections = items(getattr(feature, "inputEntities", None))
+    if not selections or any(type_name(e) != "BRepFace" for e in selections):
+        raise Unsupported("shell requires explicit removable face selections")
     thickness = 2 * formulas.only((inside, outside)) if both else inside or outside
     if not both and formulas.follows(outside if inside else inside):
         thickness = formulas.unstated(thickness)  # the other side is only 0 for now
@@ -4483,26 +4692,43 @@ def _chamfer_set_edges(edge_set, label, ctx=None):
     return edges
 
 
+def flat_corner_note(name):
+    """Fusion's default corner has a small flat where three chamfers meet. SolidCraft cuts a mitered one."""
+    return (f"{name}: three or more chamfered edges meet at a corner. Fusion cuts a small flat there, and "
+            "SolidCraft a pointed corner, so the shape is slightly different at that corner")
+
+
 def _check_chamfer_corners(feature, sets, ctx=None):
-    """Fusion can miter or blend the corner where chamfered edges meet. The model has only the default
-    corner, so another one is refused where two edges share a vertex."""
+    """SolidCraft cuts mitered corners. A blended one is refused where two edges share a vertex. Returns
+    whether three or more share one at a default corner, since only there Fusion adds a flat to it."""
     corner = int(getattr(feature, "cornerType", 0) or 0)
-    if not corner:
-        return
-    what = {1: "mitered", 2: "blended"}.get(corner, "special")
+    if corner == 1:
+        return False
+    what = {0: "default", 2: "blended"}.get(corner, "special")
     ends = []
     for number, edge_set in enumerate(sets, 1):
         label = f"chamfer set {number} with a {what} corner"
-        edges = _chamfer_set_edges(edge_set, label, ctx)
-        if all(type_name(edge) == "BRepEdge" for edge in items(edge_set.edges)):
-            edges = _fillet_set_edges(edge_set, feature, label, ctx)
         try:
-            ends += [[units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] for edge in edges]
-        except (AttributeError, RuntimeError):
-            raise Unsupported(f"{label}: the vertices of its edges can't be read") from None
-    if any(geometry.close(p, q) for a, b in itertools.combinations(ends, 2) for p in a for q in b):
-        raise Unsupported(f"chamfer with a {what} corner: only Fusion's default corner can be exported "
-                          "where chamfered edges meet")
+            edges = _chamfer_set_edges(edge_set, label, ctx)
+            if all(type_name(edge) == "BRepEdge" for edge in items(edge_set.edges)):
+                edges = _fillet_set_edges(edge_set, feature, label, ctx)
+        except Unsupported:
+            if corner:
+                raise
+            return False  # the step itself says why it can't be exported
+        for edge in edges:
+            try:
+                ends.append([units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)])
+            except (AttributeError, RuntimeError):
+                if corner:
+                    raise Unsupported(f"{label}: the vertices of its edges can't be read") from None
+    if corner:
+        if any(geometry.close(p, q) for a, b in itertools.combinations(ends, 2) for p in a for q in b):
+            raise Unsupported(f"chamfer with a {what} corner: where chamfered edges meet, only the default and "
+                              "the mitered corner can be exported")
+        return False
+    return len(ends) > 2 and any(sum(any(geometry.close(point, end) for end in other) for other in ends) > 2
+                                 for own in ends for point in own)
 
 
 def extract_chamfer(feature, tid, name, suppressed, ctx):
@@ -4511,7 +4737,14 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
         sets = [es for es in sets if own_picks(items(getattr(es, "edges", None)), ctx)]
         if not sets:
             raise NothingHere("it cuts no edge of this part")
-    _check_chamfer_corners(feature, sets, ctx)
+    flat = _check_chamfer_corners(feature, sets, ctx)
+    entry = _chamfer_entry(feature, sets, tid, name, suppressed, ctx)
+    if flat:
+        ctx.warn(flat_corner_note(name))
+    return entry
+
+
+def _chamfer_entry(feature, sets, tid, name, suppressed, ctx):
     if len(sets) > 1 and all(type_name(es) == "EqualDistanceChamferEdgeSet" for es in sets):
         return _split_chamfer_sets(feature, sets,
                                    {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}, ctx)
@@ -5421,7 +5654,9 @@ def extract_combine(feature, tid, name, suppressed, ctx):
     if not tools or any(type_name(b) != "BRepBody" or not getattr(b, "name", None) for b in bodies):
         raise Unsupported("Combine: the target and every tool must be a body with a name")
     names = [str(b.name) for b in bodies]
-    if len(set(names)) != len(names):
+    # Bodies of different components can have one name. Each part then gets names of its own for them.
+    raws = _raw(target) + _raw(getattr(feature, "toolBodies", None))
+    if len(set(names)) != len(names) and (suppressed or combine_across.same_name_twice(raws)):
         raise Unsupported("Combine: two of its bodies have the same name")
     op = int(feature.operation)
     if op not in (0, 1, 2):
@@ -5583,6 +5818,8 @@ def settle_copied_bodies(feature, entry, ctx):
         return
     if kind in ("offset_faces", "move_face") and (entry.get("body") or entry.get("_owners")):
         return
+    if kind in ("fillet", "chamfer", "shell") and entry.get("body"):
+        return  # worked out from the bodies around the step
     if ctx.body_copies == "same component":
         try:
             if len(items(feature.parentComponent.bRepBodies)) == 1:
@@ -6554,6 +6791,39 @@ def _loft_chain(path, ctx):
     return dict(sketch=sid, curves=curves)
 
 
+def _loft_section(feature, picked, tid, ctx, suppressed):
+    """(the section, the sketch made for it when it is flat model faces, or None)."""
+    if not any(type_name(native(raw)) == 'BRepFace' for raw in _raw(picked)):
+        sid, refs = _profile_refs(picked, ctx)
+        return {'sketch': sid, 'profiles': refs}, None
+    sketch, refs, _faces, _relative = _face_profiles(feature, tid, ctx, suppressed, picked)
+    return {'sketch': sketch['id'], 'profiles': refs}, sketch
+
+
+def _check_shaped_loft(sections, shaped, options, suppressed, ctx, what):
+    """Refuse what can't stand beside a tangent or direction end, before the sections are read."""
+    if suppressed or getattr(ctx, 'read_only', False):
+        raise Unsupported(what + 'it can only be exported when the walls of the finished loft prove its weight, '
+                          + ('and the step is suppressed' if suppressed
+                             else "and a linked design that isn't opened doesn't show them"))
+    if getattr(ctx, 'home', None) is not None:
+        raise Unsupported(what + 'the step stands in another component than the body it changes, so its walls '
+                                 "can't be compared")
+    if len(sections) != 2:
+        raise Unsupported(what + 'it has a section between its ends, and only a loft of two sections can be compared')
+    if 'centerline' in options:
+        raise Unsupported(what + "SolidCraft's loft takes no end condition together with a center line")
+    if 'rails' in options:
+        raise Unsupported(what + "SolidCraft's loft takes no end condition with three or more guide rails, and "
+                                 "with two it isn't proven that it follows them as Fusion does")
+    if 'connectors' in options:
+        raise Unsupported(what + "SolidCraft's loft takes no such end together with connectors")
+    from . import loft_ends
+    for index in shaped:
+        if type_name(sections[index].endCondition) == 'LoftTangentEndCondition':
+            loft_ends.check_end([native(raw) for raw in _raw(_required(sections[index], 'entity'))], what)
+
+
 def extract_loft(feature, tid, name, suppressed, ctx):
     if not hasattr(feature, 'loftSections'):
         raise Unsupported(name + ': LoftFeature sections and rails state unavailable')
@@ -6594,8 +6864,9 @@ def extract_loft(feature, tid, name, suppressed, ctx):
         connector_sketches.append(sids)
     if connectors:
         options['connectors'] = connectors
-    sections, face_sketches = [], []
+    sections, shaped, sketches = [], [], []  # `shaped` are the ends that the finished loft has to prove
     ends = items(feature.loftSections)
+    what = ''
     for index, section in enumerate(ends):
         # Fusion states an end condition on the first and last section only; every
         # section between them is just passed through.
@@ -6607,22 +6878,21 @@ def extract_loft(feature, tid, name, suppressed, ctx):
                                   'LoftSection.endCondition is not exposed; '
                                   'cannot establish a free end')
             # SolidCraft's end continuity is relative to an extrusion normal to the
-            # section plane. A tangent, smooth, or direction condition doesn't state
-            # that direction and weight, so only a free end has an exact mapping.
-            if condition != 'LoftFreeEndCondition':
+            # section plane. A tangent or direction end can be that, which the finished loft has
+            # to prove. A smooth one also asks for a curvature, which isn't worked out.
+            if condition in ('LoftTangentEndCondition', 'LoftDirectionEndCondition'):
+                what = what or f'LoftFeature {location} condition {condition}: '
+                shaped.append(index)
+            elif condition != 'LoftFreeEndCondition':
                 raise Unsupported(f'LoftFeature {location} condition {condition}: '
-                                  'only a free end is supported; SolidCraft needs the '
+                                  'only a free, tangent, or direction end is supported; SolidCraft needs the '
                                   'evaluated direction and weight of any other')
-        picked = _required(section, 'entity')
-        if any(type_name(p) == 'BRepFace' for p in items(picked)):
-            face_sketch, refs, _faces, _moved = _face_profiles(
-                feature, f'{tid}_section{index + 1}', ctx, suppressed, picked)
-            sid = face_sketch['id']
-            face_sketches.append(face_sketch)
-            ctx.warn(f'Loft section {index + 1} captured from a model face')
-        else:
-            sid, refs = _profile_refs(picked, ctx)
-        sections.append({'sketch': sid, 'profiles': refs})
+    if shaped:
+        _check_shaped_loft(ends, shaped, options, suppressed, ctx, what)
+    for index, section in enumerate(ends):
+        row, sketch = _loft_section(feature, _required(section, 'entity'), f'{tid}_section_{index + 1}', ctx, suppressed)
+        sections.append(row)
+        sketches.append(sketch)
     if connectors and any(len(c) != len(sections) for c in connectors):
         raise Unsupported('LoftFeature connector must select every section')
     # A connector names a curve by its id alone, which is looked up in the section's own sketch.
@@ -6632,8 +6902,21 @@ def extract_loft(feature, tid, name, suppressed, ctx):
         raise Unsupported('LoftFeature needs at least two sections')
     if not hasattr(feature, 'isSolid') or not feature.isSolid:
         raise Unsupported('LoftFeature surface loft')
+    made = [sketch for sketch in sketches if sketch]
+    if shaped:
+        from . import loft_ends
+        rows = [sketch or ctx.sketch_entries.get(section['sketch']) for sketch, section in zip(sketches, sections)]
+        if not all(rows):
+            raise Unsupported(what + "the sketch of a section isn't a step of its own, so its outline can't be compared")
+        options['_loft'] = loft_ends.prepare(
+            rows, sections, [index in shaped for index in range(2)],
+            [(place, loft_ends.stated_weight(ends[index])) for index, place in enumerate(('start', 'end'))
+             if index in shaped], what)
+    if made:
+        ctx.warn('Loft section captured from a model face')
+        options['_path_sketches'] = made
     return {'id': tid, 'name': name, 'kind': 'loft', 'suppressed': suppressed,
-            'sections': sections, **options, **({'_path_sketches': face_sketches} if face_sketches else {}),
+            'sections': sections, **options,
             'operation': _operation(feature, ctx, name),
             'body_name': _body_name(feature),
             'targets': [str(b.name) for b in items(getattr(feature, 'participantBodies', None))]}
@@ -6676,9 +6959,10 @@ def extract_web(feature, tid, name, suppressed, ctx):
 
 def extract_press_pull(feature, tid, name, suppressed, ctx):
     # Fusion normally records resolved Press Pull as OffsetFaces/Extrude/Fillet.
+    from . import unpicked_blend
     resolved = getattr(feature, "resolvedFeature", None)
     readers = {"OffsetFacesFeature": extract_offset_faces, "ExtrudeFeature": extract_extrude,
-               "FilletFeature": extract_fillet}
+               "FilletFeature": unpicked_blend.extract_fillet}
     reader = readers.get(type_name(resolved))
     if reader is None:
         raise Unsupported("PressPullFeature: resolved OffsetFaces/Extrude/Fillet feature unavailable")

@@ -144,6 +144,8 @@ class ComponentTimeline:
 def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
+    from . import versions
+    from .features import Unsupported
     from .linked import References, Unusable, identity, made_above, moved_out, read_linked, steps_above
     from .shared_steps import share_steps
     from .bodies import apply_looks, placed_looks, uneven_note
@@ -307,7 +309,7 @@ def extract_assembly(app, design, later=None):
     def refuse_component_patterns(part):
         # Assembly occurrences are exported at their evaluated placements. Replaying
         # their pattern as a part edit would duplicate instances and lose identity.
-        for item in part['timeline']:
+        for item in [row for each in (part, *versions.of(part)) for row in each['timeline']]:
             if item.get('parameters', {}).get('components'):
                 item.update(kind='unsupported', reason=(
                     item['name'] + ': circular pattern Occurrence selections: '
@@ -353,14 +355,16 @@ def extract_assembly(app, design, later=None):
         """A part without body rows still has its stored shapes shown as Fusion shows them."""
         if any(row.get('kind') != 'mesh' for row in part['bodies']):
             return
-        shapes = [shape for item in [part.get('stored'), *part['timeline']]
+        every = [part, *versions.of(part)]
+        shapes = [shape for item in [part.get('stored'), *(row for each in every for row in each['timeline'])]
                   if item and item.get('kind') == 'base_step' for shape in item.get('step_bodies', [])]
         if not shapes:
             return
         looks, uneven = placed_looks(component, placements_of.get(component_key(component)), screen)
         apply_looks(shapes, looks)
         if uneven:
-            part['warnings'].append(uneven_note(component.name, uneven))
+            for each in every:
+                each['warnings'].append(uneven_note(component.name, uneven))
 
     took = set()  # components whose steps went to a component under them, which now holds their bodies
     carried = set()  # ids of those steps' timeline entries: the component under writes them
@@ -430,30 +434,32 @@ def extract_assembly(app, design, later=None):
         definitions[key] = did
         source, source_timeline, read_only = source_design(component)
         documented[(key[0][1], str(getattr(component, 'id', None)))] = did
-        def read_part(steps, above=None):
+        def read_part(steps, above=None, reading=None):
             proxy = part_proxy(source, source_timeline, steps, component, given,
                                None if read_only else shared, above)
             proxy.placements, proxy.screen = placements_of, screen
-            return _extract_part(app, proxy, read_only=read_only, host=design)
+            return _extract_part(app, proxy, read_only=read_only, host=design, reading=reading)
 
         # A body made in one component and moved into one under it keeps its steps there.
-        taken, not_taken = None, None
+        taken, not_taken, first = None, None, versions.Reading()
         if source is design and not read_only and not is_direct(design):
             taken, not_taken = moved_in(component, key)
         try:
             if taken:
-                part = read_part(taken.entries, taken.above)
+                part = read_part(taken.entries, taken.above, first)
                 not_taken = taken.finish(part)
                 if not not_taken:
                     took.add(component_key(taken.above))
                     carried.update(map(id, taken.entries))
             handed = taken.entries if taken and not not_taken else owned.get(key, [])
             if not taken or not_taken:
-                part = read_part(handed)
+                first = versions.Reading()
+                part = read_part(handed, reading=first)
             documents[did] = part
         except Exception as exc:
             from .common import Context
             from .features import extract_base
+            first = versions.Reading()  # it gave no steps to read again
             ctx = Context()
             ctx.host_design = design if read_only else None
             try:
@@ -544,11 +550,26 @@ def extract_assembly(app, design, later=None):
             if dropped and not read_only:
                 said = {found.group(1) for found in map(_SAID_OF.match, part['warnings']) if found}
                 for entry in handed:
+                    share = shared.get(id(entry))
+                    if share is not None and share.owner != key:
+                        continue  # the component it stands in says what became of it
                     if entry.name in dropped - said and not getattr(entry, 'isSuppressed', False):
                         left_out[id(entry)] = _left_out(entry, component)
 
         # Last, so it follows what was decided about the steps above.
         stored_costs.append(attach_stored(documents[did], component, design if read_only else None))
+
+        def read_version(reading):
+            from_above = taken if taken and not not_taken else None
+            version = read_part(handed, from_above and from_above.above, reading)
+            why = from_above.finish(version) if from_above else None
+            if why:
+                raise Unsupported(why)
+            drop_moved_out(source, version, component, owned, ComponentTimeline(timeline, entries), read_at)
+            refuse_component_patterns(version)
+            return version
+        if not read_only and items(getattr(component, 'bRepBodies', None)):
+            versions.add(part, component, first, read_version)
         color_stored(documents[did], component)
 
         if not items(getattr(component, 'bRepBodies', None)):
@@ -556,6 +577,7 @@ def extract_assembly(app, design, later=None):
         elif later is not None and again and not direct:
             reopen.append(linked_row(did, component, lost))
             return did
+        versions.share_texts(part)
         if lost:
             warnings.append(lost)
         return did
@@ -939,7 +961,7 @@ def extract_assembly(app, design, later=None):
                 ends, moved_ends = joint_ends(sides)
                 joints.append(dict(row, **{side: dict(row[side], occurrence=part) for side, part in ends.items()}))
                 notes.extend(f"Info: {root.name}/{row['name']}: {text}" for text in left_out + moved_ends)
-            except ValueError as exc:
+            except (ValueError, RuntimeError) as exc:
                 notes.append(f"Info: {root.name}/{row['name']}: {exc}; skipped")
         # Every placement's entry of a joint, under its type and the full chains of both sides. As-built
         # joints are left out: Fusion lists the first placement again instead of the second.
@@ -965,7 +987,7 @@ def extract_assembly(app, design, later=None):
             for owner, joint, as_built, sides in found:
                 try:
                     local.setdefault(key, []).append(read_through(key, joint, as_built, sides))
-                except ValueError as exc:
+                except (ValueError, RuntimeError) as exc:
                     notes.append(f"Info: {owner}/{joint.name}: {exc}; skipped")
         used = {row['name'] for row in joints}
         for key, path, world in placements:
@@ -973,7 +995,7 @@ def extract_assembly(app, design, later=None):
                 base = '/'.join(path + (row['name'],))
                 try:
                     here, moved_ends = joint_at(path, world, row, seen, sides, entries)
-                except ValueError as exc:
+                except (ValueError, RuntimeError) as exc:
                     notes.append(f"Info: {base}: {exc}; skipped")
                     continue
                 name, number = base, 1
@@ -1232,13 +1254,21 @@ def extract_assembly(app, design, later=None):
             above = taken.above if taken else None
             proxy = part_proxy(source, tl, entries, component, linked_given, linked_shared, above)
             proxy.screen = ScreenColors()  # the assembly has told the colors that need a file
-            part = _extract_part(app, proxy)
-            why = taken.finish(part) if taken else None
-            if why:
-                raise Unusable(why)
-            drop_moved_out(source, part, component, linked_owned, marked, linked_read_at)
+
+            def read_steps(reading):
+                part = _extract_part(app, proxy, reading=reading)
+                why = taken.finish(part) if taken else None
+                if why:
+                    raise Unusable(why)
+                drop_moved_out(source, part, component, linked_owned, marked, linked_read_at)
+                return part
+            first = versions.Reading()
+            part = read_steps(first)
+            if items(getattr(component, 'bRepBodies', None)):
+                versions.add(part, component, first, read_steps)
             if tl.count > marker:
-                part['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
+                for each in (part, *versions.of(part)):
+                    each['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             return part, above
         return read, said
 
@@ -1253,11 +1283,12 @@ def extract_assembly(app, design, later=None):
                 apply_looks(value['bodies'], row.get('looks', {}))
                 if row.get('uneven'):
                     note = uneven_note(row['name'], row['uneven'])
-                    if note not in value['warnings']:
-                        value['warnings'].append(note)
+                    for each in (value, *versions.of(value)):
+                        if note not in each['warnings']:
+                            each['warnings'].append(note)
                 hidden = row.get('hidden_sketches')
                 if hidden is not None:
-                    for item in value['timeline']:
+                    for item in [item for each in (value, *versions.of(value)) for item in each['timeline']]:
                         # A profile taken from a face is no sketch of the design and stays hidden.
                         if item.get('kind') == 'sketch' and item['name'] != 'Model face profile':
                             item.pop('visible', None)
@@ -1265,6 +1296,7 @@ def extract_assembly(app, design, later=None):
                                 item['visible'] = False
                 if row['stored'] and not all(item.get('kind') in STORED_ONLY for item in value['timeline']):
                     value['stored'] = row['stored']
+                versions.share_texts(value)
                 documents[row['did']] = value
                 continue
             if outcome == 'closed':

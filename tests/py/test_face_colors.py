@@ -245,6 +245,34 @@ SIDES = [(0, 1, 3), (0, 3, 2), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
          (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 3, 7), (1, 7, 5)]
 
 
+def lit(base, glow, level, on=True):
+    color = lambda c: NS(red=c[0], green=c[1], blue=c[2])
+    return NS(id="Lit", name="Lit", appearanceProperties=[
+        NS(id="opaque_albedo", name="Color", value=color(base)), NS(id="opaque_emission", value=on),
+        NS(id="opaque_luminance", value=level), NS(id="opaque_luminance_modifier", value=color(glow))])
+
+
+def test_a_lit_display_gets_the_color_of_its_light():
+    # The white display of a printer whose base color is nearly black.
+    color = appearance._appearance_color(lit((25, 25, 25), (141, 144, 147), 1100.0), {})
+    assert min(color) >= 250
+    # A red box that glows green is olive at a low level and green at a high one, as Fusion shows it.
+    dim, bright = (appearance._appearance_color(lit((180, 30, 30), (30, 180, 30), level), {})
+                   for level in (200.0, 3000.0))
+    assert dim[0] > dim[1] > 100 > dim[2]
+    assert bright[1] == 255 > bright[0]
+
+
+@pytest.mark.parametrize("look", [
+    lit((25, 25, 25), (141, 144, 147), 1100.0, on=False),
+    lit((25, 25, 25), (141, 144, 147), 0.0),
+    lit((25, 25, 25), (141, 144, 147), None),
+    lit((25, 25, 25), (0, 0, 0), 1100.0),
+])
+def test_an_unlit_look_keeps_its_base_color(look):
+    assert appearance._appearance_color(look, {}) == (25, 25, 25)
+
+
 def corners(size, at=(0, 0, 0)):
     return [tuple(at[i] + size[i] * bit[i] for i in range(3))
             for bit in ((x, y, z) for z in (0, 1) for y in (0, 1) for x in (0, 1))]
@@ -344,6 +372,50 @@ def test_the_faces_get_their_colors_on_screen():
     assert row["face_colors"] == [{"color": [250, 250, 250], "points_mm": [[10.0, 10.0, 10.0]]}]
 
 
+DISPLAY = lit((25, 25, 25), (141, 144, 147), 1100.0)
+
+
+@pytest.mark.parametrize("sides", [{}, {2: 1, 3: 1}])
+def test_a_lit_face_gets_its_light_that_the_file_leaves_out(sides):
+    # The file has a black body, or one whose top is black. Only the API knows that the top is lit.
+    top = face(DISPLAY, OVERRIDE, at=(1.0, 1.0, 1.0))
+    others = [face(BLUE, at=at) for at in ((1, 1, 0), (1, 0, .5), (1, 3, .5), (0, 1, .5), (2, 1, .5))]
+    colors = [WHITE_3MF, BLACK_3MF] if sides else [BLACK_3MF]
+    row, notes = alone(shaped(SIZE, ORANGE, top, *others), Writer(mesh(corners(SIZE), colors, sides)),
+                       (ORANGE, BLUE, DISPLAY))
+    assert row["color"] == ([250, 250, 250] if sides else [25, 25, 25]) and notes == []
+    (entry,) = row["face_colors"]
+    assert min(entry["color"]) >= 250 and entry["points_mm"] == [[10.0, 10.0, 10.0]]
+
+
+@pytest.mark.parametrize("shown, looks", [
+    (WHITE_3MF, (ORANGE, BLUE, DISPLAY)),  # the file has another color there than this appearance
+    (BLACK_3MF, (ORANGE, BLUE, DISPLAY, lit((90, 0, 0), (0, 90, 0), 500.0))),  # its ID isn't its own
+])
+def test_a_light_that_is_not_certain_is_left_out(shown, looks):
+    body = shaped(SIZE, ORANGE, face(DISPLAY, OVERRIDE, at=(1.0, 1.0, 1.0)), face(BLUE, at=(1, 1, 0)))
+    row, _ = alone(body, Writer(mesh(corners(SIZE), [shown])), looks)
+    assert row["color"] == [25 if shown == BLACK_3MF else 250] * 3 and "face_colors" not in row
+
+
+def test_a_body_that_is_lit_all_over_has_the_color_of_its_light():
+    faces = [face(DISPLAY, at=at) for at in ((1, 1, 0), (1, 1, 1), (1, 0, .5))]
+    screw = face(ORANGE, at=(1, 3, .5))
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF, WHITE_3MF], {8: 1, 9: 1}))
+    row, _ = alone(shaped(SIZE, ORANGE, *faces, *faces, *faces, *faces, screw), writer, (ORANGE, BLUE, DISPLAY))
+    assert min(row["color"]) >= 250
+
+
+def test_a_lit_body_with_one_color_in_the_file_gets_one_color():
+    faces = [face(DISPLAY, at=at) for at in ((1, 1, 0), (1, 1, 1), (1, 0, .5), (1, 3, .5), (0, 1, .5))]
+    unproven = face(DISPLAY, at=(2, 1, .5), on=False)
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF]))
+    row, notes = alone(shaped(SIZE, ORANGE, *faces), writer, (ORANGE, BLUE, DISPLAY))
+    assert min(row["color"]) >= 250 and "face_colors" not in row and notes == []
+    # A face without a sure point costs no note: the file has one color for all of them.
+    assert alone(shaped(SIZE, ORANGE, *faces, unproven), writer, (ORANGE, BLUE, DISPLAY))[1] == []
+
+
 def test_a_face_at_the_border_of_two_colors_is_named():
     faces = [face(ORANGE, at=(1, 0, 1)), face(ORANGE, at=(1, 1, 0))]
     writer = Writer(mesh(corners(SIZE), [BLACK_3MF, WHITE_3MF], {2: 1, 3: 1}))
@@ -395,11 +467,26 @@ def test_without_a_sure_color_the_material_is_used_and_said(writer, reason):
 
 
 @pytest.mark.parametrize("limit, reason", [("MAX_BYTES", "its file is too large"),
-                                           ("MAX_SECONDS", "reading the colors took too long")])
+                                           ("MAX_SECONDS", "getting the colors took too long"),
+                                           ("MAX_READ_SECONDS", "getting the colors took too long")])
 def test_the_file_is_limited(monkeypatch, limit, reason):
     monkeypatch.setattr(screen_colors, limit, -1)
     row, notes = alone(shaped(SIZE, ORANGE), Writer(mesh(corners(SIZE), [BLACK_3MF])))
     assert row["color"] == [160, 160, 160] and reason in notes[0]
+
+
+def test_a_file_that_took_fusion_long_is_still_read(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(screen_colors, "time", NS(monotonic=lambda: now[0]))
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF]))
+    write = writer.execute
+
+    def slowly(options):
+        now[0] += screen_colors.MAX_SECONDS + 1
+        return write(options)
+    writer.execute = slowly
+    row, notes = alone(shaped(SIZE, ORANGE), writer)
+    assert row["color"] == [25, 25, 25] and notes == []
 
 
 def test_a_mesh_without_some_round_corners_still_fits():
@@ -453,3 +540,98 @@ def test_the_note_lists_a_few_of_many_bodies():
     screen._failed = {"why": [f"Part/Body{i}" for i in range(1200)]}
     note, = screen.notes()
     assert "Part/Body9, and 1,190 more (why)" in note and "Body10" not in note
+
+
+def owned(document, color, transparency=None):
+    """An appearance that a design has under the ID and name that other designs use too."""
+    look = paint("Paint", color, transparency)
+    look.parent = NS(parentDocument=NS(name=document, dataFile=NS(id=document)))
+    return look
+
+
+def linked_component(document, look, faces=0):
+    """A component of its own linked design, with a body in that design's appearance."""
+    body = fakes.fake_body("Body1", 1, 6, (0, 0, 0))
+    body.appearance, body.faces = look, [NS(appearance=look) for _ in range(faces)]
+    component = fakes.obj("Component", name=document, token="same", bRepBodies=[body])
+    fakes.component_document([component], document)
+    return component
+
+
+@pytest.mark.parametrize("faces", [0, 61])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_designs_with_the_same_appearance_name_keep_their_own_looks(order, faces):
+    components = [linked_component("first", owned("first", (0, 0, 192)), faces),
+                  linked_component("second", owned("second", (219, 219, 219), 0.7), faces)]
+    rows = extract_bodies(NS(allComponents=[components[i] for i in order]), Context())
+    shown = {i: (row["color"], row.get("opacity", 1)) for i, row in zip(order, rows)}
+    assert shown == {0: ([0, 0, 192], 1), 1: ([219, 219, 219], pytest.approx(0.3))}
+
+
+@pytest.mark.parametrize("has_parent", [True, False])
+@pytest.mark.parametrize("faces", [0, 61])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_an_override_of_the_assembly_is_kept_apart_from_the_parts_own_look(order, faces, has_parent):
+    own, over = owned("part", (0, 0, 192)), owned("assembly", (219, 219, 219), 0.7)
+    if not has_parent:
+        del own.parent, over.parent
+    component = linked_component("part", own, faces)
+    first, second = component.bRepBodies[0], fakes.fake_body("Body2", 1, 6, (0, 0, 0))
+    second.appearance, second.faces = own, first.faces
+    component.bRepBodies.append(second)
+    plain, painted_over = NS(appearance=None, assemblyContext=None), NS(appearance=over, assemblyContext=None)
+    for body in component.bRepBodies:
+        body.createForAssemblyContext = lambda each: NS(
+            appearance=each.appearance or own, faces=[NS(appearance=each.appearance or own)] * faces)
+    placements = [[plain, painted_over][i] for i in order]
+    opacities, colors = {}, {}
+    for body in component.bRepBodies:
+        # Both placements at once: two colors, and the part's own opacity as they differ in it.
+        opacity, color, differs = appearance.body_look(body, component, opacities, colors, placements)
+        assert (opacity, color, differs) == (1, [(0, 0, 192), (219, 219, 219)][order[0]], True)
+        # One at a time, with what the others left in the caches.
+        for i in order:
+            look = appearance.body_look(body, component, opacities, colors, [[plain, painted_over][i]])
+            assert look == [(1, (0, 0, 192), False), (pytest.approx(0.3), (219, 219, 219), False)][i]
+
+
+def test_an_override_named_like_the_material_still_covers_it():
+    own, over = owned("part", (0, 0, 192)), owned("assembly", (219, 219, 219))
+    component = linked_component("part", own)
+    body = component.bRepBodies[0]
+    body.material = NS(appearance=own)
+    body.createForAssemblyContext = lambda _: NS(appearance=own, faces=[])
+    placement = NS(appearance=over, assemblyContext=None)
+    assert appearance.body_look(body, component, {}, {}, [placement])[1] == (219, 219, 219)
+
+
+def test_the_caches_hold_only_plain_values():
+    own, over = owned("part", (0, 0, 192)), owned("assembly", (219, 219, 219), 0.7)
+    component = linked_component("part", own)
+    body = component.bRepBodies[0]
+    body.createForAssemblyContext = lambda each: NS(appearance=each.appearance, faces=[])
+    opacities, colors = {}, {}
+    appearance.body_look(body, component, opacities, colors, [NS(appearance=over, assemblyContext=None)])
+
+    def plain(value):
+        return all(map(plain, value)) if isinstance(value, tuple) else isinstance(value, (str, int, float, type(None)))
+    assert colors and opacities and all(plain(pair) for cache in (opacities, colors) for pair in cache.items())
+
+
+def test_an_overridden_appearance_is_read_once_for_many_bodies_and_placements():
+    reads = []
+
+    class Counted(NS):
+        @property
+        def appearanceProperties(self):
+            reads.append(self.name)
+            return paint("Paint", (219, 219, 219)).appearanceProperties
+
+    over = Counted(id="Paint", name="Paint", parent=owned("assembly", (0, 0, 0)).parent)
+    component = linked_component("part", owned("part", (0, 0, 192)))
+    body = component.bRepBodies[0]
+    body.createForAssemblyContext = lambda each: NS(appearance=over, faces=[NS(appearance=over)] * 61)
+    opacities, colors = {}, {}
+    for _ in range(50):
+        appearance.body_look(body, component, opacities, colors, [NS(appearance=over, assemblyContext=None)] * 200)
+    assert len(reads) == 2  # once for the color, once for the opacity

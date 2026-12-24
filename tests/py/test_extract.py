@@ -421,7 +421,9 @@ def test_input_edges_read_before_feature_and_exception_reason():
             raise RuntimeError('edge read failed')
     design, _ = box_design([fakes.timeline_object(BadFillet(), 'Fillet')])
     result = extract_design(fakes.fake_app(), design)
-    assert result['timeline'][-1]['reason'] == "FilletFeature Fillet: Fusion doesn't give its edgeSets (edge read failed)"
+    reason = result['timeline'][-1]['reason']
+    assert reason.startswith("FilletFeature Fillet: Fusion doesn't give its edgeSets (edge read failed)")
+    assert "the bodies around the step don't show the picks either" in reason
     assert design.timeline.markerPosition == 3
 
 
@@ -768,7 +770,7 @@ def test_through_all_added_material_takes_its_length_from_the_finished_feature(o
 
 
 @pytest.mark.parametrize('operation,taper', [(1, 0.1)])
-def test_tapered_through_all_cut_is_refused(operation, taper):
+def test_tapered_through_all_cut_of_an_unreadable_profile_is_refused(operation, taper):
     design, _ = box_design()
     ext = design.timeline.item(1).entity
     ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=0)
@@ -776,8 +778,9 @@ def test_tapered_through_all_cut_is_refused(operation, taper):
     ext.taperAngle = fakes.param(taper)
     ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, 0), maxPoint=pt(1, 1, 1)))]
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    # The stand-in profile has no curves to move over. test_object_end.py has the ones that are exported.
     assert entry['kind'] == 'unsupported'
-    assert 'through-all' in entry['reason']
+    assert 'extrude with a taper: the curves of its profile' in entry['reason']
 
 
 def test_symmetric_revolve_stated_on_its_angle_extent():
@@ -2295,6 +2298,187 @@ def test_loft_passes_through_a_middle_section_without_a_condition():
         assert len(extract_loft(feature, 'loft', 'Loft', False, Context())['sections']) == 3
 
 
+def _tangent_loft(monkeypatch, slopes, tangent=(True, True), shift=0.0, grow=0.0, lean=0.0, **change):
+    """A loft from a flat 4 x 2 cm face to one 3 cm above it, which is moved by `shift` and is larger
+    by `grow` on every side. A corner goes sideways and up as the cubics with these slopes at both
+    ends say: ((sideways, up), (sideways, up)), each a part of the whole way."""
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+
+    def way(axis, t):
+        first, last = slopes[0][axis] / 3, 1 - slopes[1][axis] / 3
+        return 3 * first * t * (1 - t) ** 2 + 3 * last * t ** 2 * (1 - t) + t ** 3
+
+    def section(t):
+        return shift * way(0, t), 2 + grow * way(0, t), 1 + grow * way(0, t), 3 * way(1, t)
+
+    def nearest(point):
+        low, high = 0.0, 1.0
+        for _ in range(60):
+            middle = (low + high) / 2
+            low, high = (middle, high) if 3 * way(1, middle) < point.z else (low, middle)
+        x, a, b, z = section(low)
+        dx, dy = min(max(point.x - x, -a), a), min(max(point.y, -b), b)
+        if a - abs(dx) < b - abs(dy):
+            dx = math.copysign(a, dx)
+        else:
+            dy = math.copysign(b, dy)
+        return True, pt(x + dx, dy, z)
+
+    def corner(i, t):
+        x, a, b, z = section(t)
+        return pt(x + a * (1, 1, -1, -1)[i], b * (-1, 1, 1, -1)[i], z)
+
+    def edge(at, faces=()):
+        return NS(geometry=NS(objectType='adsk::core::Line3D', startPoint=at(0), endPoint=at(1)), faces=list(faces),
+                  evaluator=NS(getParameterExtents=lambda: (True, 0.0, 1.0),
+                               getPointAtParameter=lambda t: (True, at(t))))
+
+    def flat(t):
+        face = obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 3 * t), normal=pt(0, 0, 1)))
+        edges = []
+        for i in range(4):
+            a, b = corner(i, t), corner((i + 1) % 4, t)
+            out = pt(*[(1, 0), (0, 1), (-1, 0), (0, -1)][i], lean)
+            beside = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda _, out=out: (True, out)))
+            edges.append(edge(lambda s, a=a, b=b: pt(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z), [face, beside]))
+        face.loops = [NS(isOuter=True, edges=edges)]
+        return face
+    wall = obj('BRepFace', edges=[edge(lambda t, i=i: corner(i, t)) for i in range(4)],
+               evaluator=NS(getParameterAtPoint=nearest, isParameterOnFace=lambda _: True,
+                            getPointAtParameter=lambda point: (True, point)))
+    ends = [obj('LoftTangentEndCondition', tangencyWeight=fakes.param(1.0)) if is_tangent else obj('LoftFreeEndCondition')
+            for is_tangent in tangent]
+    feature = obj('LoftFeature', loftSections=[NS(entity=flat(t), endCondition=end) for t, end in enumerate(ends)],
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3,
+                  bodies=[NS(name='Body2')], faces=[wall])
+    for key, value in change.items():
+        setattr(feature, key, value)
+    return feature
+
+
+def _settled_loft(feature):
+    from extract import loft_ends
+    entry = features.extract_loft(feature, 't3', 'Loft1', False, Context())
+    loft_ends.settle(feature, entry)
+    return entry
+
+
+@pytest.mark.parametrize('place', [dict(shift=1.0), dict(grow=.3), dict()])
+@pytest.mark.parametrize('tangent', [(True, True), (True, False), (False, True)])
+def test_a_tangent_loft_that_leaves_as_solidcrafts_does_is_exported(monkeypatch, place, tangent):
+    # SolidCraft's length at a corner: the distance to the corner it pairs with.
+    sideways = math.hypot(place.get('shift', 0), math.sqrt(2) * place.get('grow', 0))
+    up = math.hypot(sideways, 3) / 3
+    free = (2, 2 - up)  # with one free end the wall is quadratic
+    slopes = [(0, up) if is_tangent else free for is_tangent in tangent]
+    entry = _settled_loft(_tangent_loft(monkeypatch, slopes, tangent, **place))
+    assert entry['continuity'] == ['g1' if is_tangent else 'g0' for is_tangent in tangent]
+    assert 'leave' not in entry and '_loft' not in entry
+    assert [sketch['id'] for sketch in entry['_path_sketches']] == [row['sketch'] for row in entry['sections']]
+    assert len({row['sketch'] for row in entry['sections']}) == 2
+
+
+def test_another_weight_is_the_strength_of_a_loft_whose_sides_move_out_alike(monkeypatch):
+    entry = _settled_loft(_tangent_loft(monkeypatch, ((0, .8), (0, 1.3)), grow=.3))
+    assert 'continuity' not in entry
+    turn, chord = math.degrees(math.atan(.1)), math.hypot(.3, 3)
+    first, last = entry['leave']
+    assert first == dict(angle=pytest.approx(-turn), strength=pytest.approx(.8 * 3 / chord))
+    assert last == dict(angle=pytest.approx(turn), strength=pytest.approx(1.3 * 3 / chord))
+
+
+@pytest.mark.parametrize('tangent', [(True, False), (False, True)])
+@pytest.mark.parametrize('far', [(2, 1.2), (1, 1)])
+def test_a_free_end_beside_another_weight_keeps_its_shape(monkeypatch, tangent, far):
+    # A quadratic wall, or a cubic one that arrives along the straight line between the corners.
+    slopes = [(0, .8), far] if tangent[0] else [far, (0, .8)]
+    leave = _settled_loft(_tangent_loft(monkeypatch, slopes, tangent, grow=.3))['leave']
+    near, other = leave if tangent[0] else leave[::-1]
+    assert near['strength'] == pytest.approx(.8 * 3 / math.hypot(.3, 3))
+    if far == (1, 1):
+        assert other is None
+    else:
+        assert other['strength'] == pytest.approx(math.hypot(2 * .3, 1.2 * 3) / math.hypot(.3, 3))
+
+
+def test_a_weight_that_solidcraft_cannot_state_is_refused_with_the_measured_one(monkeypatch):
+    up = math.hypot(1, 3) / 3
+    with pytest.raises(features.Unsupported) as why:
+        _settled_loft(_tangent_loft(monkeypatch, ((0, 1.5 * up), (0, up)), shift=1.0))
+    assert str(why.value).startswith('LoftFeature start condition LoftTangentEndCondition: ')
+    assert '1.5 times and 1 times the length' in str(why.value)
+    assert 'the start with the tangency weight 1' in str(why.value)
+
+
+def test_a_direction_end_is_exported_when_it_leaves_square_to_its_section(monkeypatch):
+    # Nothing has to be tangent to the faces beside it, so they may lean.
+    up = math.hypot(1, 3) / 3
+    ends = [obj('LoftDirectionEndCondition') for _ in range(2)]
+    feature = _tangent_loft(monkeypatch, ((0, up), (0, up)), shift=1.0, lean=.1)
+    for section, end in zip(feature.loftSections, ends):
+        section.endCondition = end
+    assert _settled_loft(feature)['continuity'] == ['g1', 'g1']
+    # An end that leans sideways isn't that wall.
+    feature = _tangent_loft(monkeypatch, ((.3, up), (0, up)), shift=1.0)
+    for section, end in zip(feature.loftSections, ends):
+        section.endCondition = end
+    with pytest.raises(features.Unsupported, match='LoftFeature start condition LoftDirectionEndCondition: '):
+        _settled_loft(feature)
+
+
+@pytest.mark.parametrize('change, reason', [
+    (dict(lean=.1), 'leans by'),
+    (dict(centerLineOrRails='center'), 'together with a center line'),
+    (dict(centerLineOrRails='rails'), 'guide rails'),
+    (dict(faces=[]), "doesn't give the faces"),
+])
+def test_a_tangent_loft_that_cannot_be_compared_is_refused(monkeypatch, change, reason):
+    from unittest.mock import patch
+    guides = change.get('centerLineOrRails')
+    if guides:
+        count = 1 if guides == 'center' else 2
+        change = dict(centerLineOrRails=NS(count=count, isCenterLine=count == 1, item=lambda i: NS(entity=NS())))
+    feature = _tangent_loft(monkeypatch, ((0, 1), (0, 1)), **change)
+    with patch('extract.features._loft_chain', return_value=dict(sketch='g', curves=['l1'])):
+        with pytest.raises(features.Unsupported, match=reason):
+            _settled_loft(feature)
+
+
+def test_a_suppressed_tangent_loft_and_one_of_three_sections_are_refused(monkeypatch):
+    feature = _tangent_loft(monkeypatch, ((0, 1), (0, 1)))
+    with pytest.raises(features.Unsupported, match='suppressed'):
+        features.extract_loft(feature, 't3', 'Loft1', True, Context())
+    feature.loftSections.insert(1, NS(entity=NS(), endCondition=None))
+    with pytest.raises(features.Unsupported, match='a section between its ends'):
+        features.extract_loft(feature, 't3', 'Loft1', False, Context())
+
+
+def test_solidcrafts_pairing_is_only_taken_when_it_is_certain():
+    from extract.loft_ends import _pairing
+    square = [[0, 0], [2, 0], [2, 2], [0, 2]]
+    assert _pairing(square, square[1:] + square[:1], ([1, 1], [1, 1]), (4, 4)) == 3
+    # An eighth of a turn is as far from one corner as from the next.
+    turned = [[1, 1 - 2 ** .5], [1 + 2 ** .5, 1], [1, 1 + 2 ** .5], [1 - 2 ** .5, 1]]
+    assert _pairing(square, turned, ([1, 1], [1, 1]), (4, 4)) is None
+
+
+def test_a_tangent_loft_in_a_timeline_has_a_sketch_for_each_face(monkeypatch):
+    feature = _tangent_loft(monkeypatch, ((0, 1), (0, 1)))
+    design, _ = box_design([fakes.timeline_object(feature, 'Loft1')])
+    design.timeline.item(1).entity.bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))]
+    model = extract_design(fakes.fake_app(), design)
+    *_, first, last, loft = model['timeline']
+    assert (first['kind'], last['kind'], loft['kind']) == ('sketch', 'sketch', 'loft')
+    assert [row['sketch'] for row in loft['sections']] == [first['id'], last['id']]
+    assert loft['continuity'] == ['g1', 'g1']
+    assert not any(key.startswith('_') for key in loft)
+    validate(model)
+
+
 @pytest.mark.parametrize('kind', ['rib', 'web'])
 def test_wall_curve_and_options(kind):
     from extract.common import Context, token
@@ -2314,7 +2498,8 @@ def test_wall_curve_and_options(kind):
 
 def test_variable_fillet_evaluated_endpoints():
     from extract.features import extract_fillet
-    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), startVertex=NS(geometry=pt(0, 0, 1)))
+    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), startVertex=NS(geometry=pt(0, 0, 1)),
+               endVertex=NS(geometry=pt(4, 0, 1)))
     feature = obj('FilletFeature', edgeSets=[obj('VariableRadiusFilletEdgeSet',
         edges=[edge], startRadius=0.1, endRadius=0.2)])
     result = extract_fillet(feature, 'v', 'Variable', False, None)
@@ -2409,7 +2594,7 @@ def _refused_fillets():
          'fillet edge sets 1 and 2 share a vertex'),
         ('variable chain', [_variable_set(_straight_edge(*upright, [_straight_edge(*top)]), .1, .2),
                             _constant_set([_straight_edge(*far)], .3)], dict(isTangentChain=True),
-         'VariableRadiusFilletEdgeSet 1: one oriented open edge required'),
+         'a chain of edges can only be exported when it is straight'),
         ('unread chain', [_constant_set([unread], .3), _variable_set(_straight_edge(*far), .1, .2)],
          dict(isTangentChain=True), "ConstantRadiusFilletEdgeSet 1: its tangent chain can't be read"),
         ('unknown chain', [_constant_set([_straight_edge(*upright, [_straight_edge(*top)])], .3),
@@ -2423,7 +2608,7 @@ def _refused_fillets():
                                _constant_set([_straight_edge(*far)], .3)], setback,
          'setback fillet with several radius sets'),
         ('middle radius', [_variable_set(_straight_edge(*upright), .1, .2, midRadii=[fakes.param(.3)])], {},
-         'radius points between the ends'),
+         'radii: 1, positions: 0'),
         ('chord', [_constant_set([_straight_edge(*upright)], .3, isChordLength=True),
                    _constant_set([_straight_edge(*far)], .3)], {},
          'chord-length fillet multiple edge sets'),
@@ -2436,6 +2621,210 @@ def test_fillet_sets_that_stay_refused(sets, options, message):
     assert entry['kind'] == 'unsupported'
     assert entry['reason'].startswith('FilletFeature Round: ')
     assert message in entry['reason']
+
+
+def _on_top_front(a, b, flip=False):
+    """A straight edge at the top front of a block, from x = `a` to `b` in cm, between two flat faces.
+    A flipped one runs the other way in Fusion."""
+    ends = [(a, 0, 1), (b, 0, 1)]
+    edge = _straight_edge(*(ends[::-1] if flip else ends))
+    edge.geometry = obj('Line3D')
+    edge.faces = [obj('BRepFace', geometry=obj('Plane'), evaluator=NS(
+        getNormalAtPoint=lambda _p, n=normal: (True, pt(*n)))) for normal in ((0, 0, 1), (0, -1, 0))]
+    return edge
+
+
+def _in_one_chain(*edges):
+    for edge in edges:
+        edge.tangentiallyConnectedEdges = list(edges)
+    return list(edges)
+
+
+def _six_long(flips=()):
+    """Three edges of 1, 2, and 3 cm in one line."""
+    return _in_one_chain(*(_on_top_front(a, b, i in flips) for i, (a, b) in enumerate(((0, 1), (1, 3), (3, 6)))))
+
+
+def _finished_round(radius, length=6):
+    """The face of a round at the top front whose radius at the share s of the length is radius(s)."""
+    def border(at):
+        def strokes(_low, _high, _tolerance):
+            return True, [pt(*at(i / 240)) for i in range(241)]
+        return obj('BRepEdge', evaluator=NS(getParameterExtents=lambda: (True, 0, 1), getStrokes=strokes,
+                                            getPointAtParameter=lambda s: (True, pt(*at(s)))))
+    return obj('BRepFace', edges=[border(lambda s: (s * length, radius(s), 1)),
+                                  border(lambda s: (s * length, 0, 1 - radius(s)))])
+
+
+def _variable_round(picks, start, end, radius=None, *, chain=True, suppressed=False, ctx=None, **kw):
+    """The entry of a variable fillet, proven from a finished round when `radius` gives one."""
+    from extract.features import extract_fillet, settle_variable_fillets
+    edge_set = obj('VariableRadiusFilletEdgeSet', edges=picks, startRadius=fakes.param(start),
+                   endRadius=fakes.param(end), isTangentChain=chain, **kw)
+    feature = obj('FilletFeature', edgeSets=[edge_set], faces=[_finished_round(radius)] if radius else [])
+    entry = extract_fillet(feature, 'v', 'Round', suppressed, ctx)
+    if '_law' in entry:
+        settle_variable_fillets(feature, entry)
+    return entry
+
+
+def _between(**radii):
+    return dict(midPositions=[fakes.param(v) for v in radii['at']], midRadii=[fakes.param(v) for v in radii['radii']])
+
+
+FLIPS = [(), (0,), (1,), (2,), (0, 1, 2)]
+
+
+@pytest.mark.parametrize('pick', [0, 1, 2])
+@pytest.mark.parametrize('flips', FLIPS)
+def test_a_changing_radius_runs_along_a_whole_straight_chain(flips, pick):
+    # Which way Fusion runs one of the edges doesn't change where the radii are.
+    edges = _six_long(flips)
+    entry = _variable_round([edges[pick]], .1, .3, lambda s: .1 + .2 * s)
+    assert entry['fillet_type'] == 'variable' and entry['tangent_chain'] is True
+    assert entry['start'] == pytest.approx([0, 0, 10])
+    assert entry['edge_sets'][0]['radius_mm'] == pytest.approx(1)
+    assert entry['radius2_mm'] == pytest.approx(3)
+    assert len(entry['edge_sets'][0]['edges']) == 1
+    assert not {'mid', 'smooth', '_law'} & entry.keys()
+
+
+@pytest.mark.parametrize('flips', FLIPS)
+def test_the_radii_of_a_chain_start_from_the_end_that_the_round_shows(flips):
+    entry = _variable_round(_six_long(flips), .1, .3, lambda s: .3 - .2 * s)
+    assert entry['start'] == pytest.approx([60, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+
+
+def _peak(s):
+    return .1 + .3 * s / .25 if s <= .25 else .4 - .2 * (s - .25) / .75
+
+
+@pytest.mark.parametrize('backward', [False, True])
+def test_radii_between_the_ends_keep_their_share_of_the_length(backward):
+    entry = _variable_round(_six_long(), .1, .2, lambda s: _peak(1 - s if backward else s),
+                            **_between(at=[.25], radii=[.4]))
+    assert entry['start'] == pytest.approx([60 if backward else 0, 0, 10])
+    assert entry['mid'] == [pytest.approx([.25, 4])]
+    assert 'smooth' not in entry
+
+
+def test_radii_between_the_ends_of_one_straight_edge():
+    entry = _variable_round([_in_one_chain(_on_top_front(0, 6))[0]], .1, .2, _peak, **_between(at=[.25], radii=[.4]))
+    assert entry['tangent_chain'] is False
+    assert entry['mid'] == [pytest.approx([.25, 4])]
+
+
+@pytest.mark.parametrize('flip', [False, True])
+@pytest.mark.parametrize('radius,start', [
+    (lambda s: .1 + .2 * s, 0), (lambda s: .3 - .2 * s, 60), (None, None)])
+def test_the_round_of_a_single_edge_shows_its_start(flip, radius, start):
+    entry = _variable_round([_in_one_chain(_on_top_front(0, 6, flip))[0]], .1, .3, radius)
+    if start is None:  # no round shows it: the start vertex of the edge
+        start = 60 if flip else 0
+    assert entry['start'] == pytest.approx([start, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+    assert entry['tangent_chain'] is False and '_law' not in entry
+
+
+def test_a_smooth_change_between_the_radii_is_told_from_a_straight_one():
+    # Through 1, 4, and 1 mm at 0, 1/2, and 1: the slope is 0 in the middle, 6 and -6 mm at the ends.
+    def smooth(s):
+        u = min(s, 1 - s) * 2
+        return .1 + .3 * (u + u * u - u ** 3)
+    entry = _variable_round(_six_long(), .1, .1, smooth, **_between(at=[.5], radii=[.4]))
+    assert entry['smooth'] is True
+    assert entry['mid'] == [pytest.approx([.5, 4])]
+
+
+def test_a_radius_of_0_goes_to_the_far_end():
+    entry = _variable_round(_six_long(), 0, .3, lambda s: .1 * s / .25 if s <= .25 else .1 + .2 * (s - .25) / .75,
+                            **_between(at=[.25], radii=[.1]))
+    assert entry['start'] == pytest.approx([60, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((3, 0))
+    assert entry['mid'] == [pytest.approx([.75, 1])]
+
+
+def _closed_edges():
+    corners = [(0, 0, 1), (4, 0, 1), (4, 3, 1), (0, 3, 1)]
+    return _in_one_chain(*(_straight_edge(a, b) for a, b in zip(corners, corners[1:] + corners[:1])))
+
+
+def test_one_radius_all_along_is_a_constant_round_on_any_edges():
+    entry = _variable_round(_closed_edges(), .2, .2, **_between(at=[.5], radii=[.2]))
+    assert entry['edge_sets'][0]['radius_mm'] == 2 and len(entry['edge_sets'][0]['edges']) == 4
+    assert not {'fillet_type', 'radius2_mm', 'start', 'mid'} & entry.keys()
+
+
+def _refused_chains():
+    def bent():
+        edges = _six_long()
+        edges[1].geometry = obj('Arc3D')
+        return edges
+
+    def curved_side():
+        edges = _six_long()
+        edges[1].faces[0].geometry = obj('Cylinder')
+        return edges
+    branch = _in_one_chain(_on_top_front(0, 1), _on_top_front(1, 3), _straight_edge((1, 0, 1), (1, 2, 1)))
+    corner = [_on_top_front(0, 1), _straight_edge((1, 0, 1), (1, 2, 1))]
+    corner[1].geometry = obj('Line3D')
+    return [
+        ('closed', _closed_edges(), {}, 'close on themselves'),
+        ('branch', branch, {}, 'branch'),
+        ('separate', [_on_top_front(0, 1), _on_top_front(3, 6)], dict(chain=False), 'separate edges in one set'),
+        ('arc', bent(), {}, "doesn't place the radii by length along a curved edge"),
+        ('corner', corner, dict(chain=False), 'meet at a corner'),
+        ('part of a chain', _six_long()[:2], dict(chain=False), 'only a part of their tangent chain'),
+        ('curved side', curved_side(), {}, 'between two flat faces'),
+        ('suppressed', _six_long(), dict(suppressed=True), 'the step is suppressed'),
+        ('linked', _six_long(), dict(ctx=NS(read_only=True)), 'in a linked design'),
+        ('no round', _six_long(), {}, "don't show its radii"),
+        ('another round', _six_long(), dict(radius=lambda s: .1 + .2 * s * s), "don't show its radii"),
+        ('no position', _six_long(), _between(at=[], radii=[.3]), 'radii: 1, positions: 0'),
+        ('position as a length', _six_long(), _between(at=[2.5], radii=[.3]), 'shares of the length'),
+        ('0 between', _six_long(), _between(at=[.5], radii=[0]), 'a radius of 0 between the ends'),
+    ]
+
+
+@pytest.mark.parametrize('picks,options,message', [pytest.param(*case[1:], id=case[0]) for case in _refused_chains()])
+def test_chains_that_stay_refused(picks, options, message):
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported, match=message):
+        _variable_round(picks, .1, .2, **options)
+
+
+def test_a_chain_beside_a_constant_set_is_a_step_of_its_own():
+    from extract.common import Context
+    from extract.features import extract_fillet, settle_variable_fillets
+    feature = obj('FilletFeature', faces=[_finished_round(lambda s: .3 - .2 * s)], edgeSets=[
+        _constant_set([_straight_edge((0, 3, 0), (0, 3, 1))], .3, isTangentChain=False),
+        obj('VariableRadiusFilletEdgeSet', edges=_six_long((1,))[:1], startRadius=fakes.param(.1),
+            endRadius=fakes.param(.3), isTangentChain=True)])
+    entry = extract_fillet(feature, 'v', 'Round', False, Context())
+    settle_variable_fillets(feature, entry)
+    [chain] = entry['_more_steps']
+    assert entry['tangent_chain'] is False and 'fillet_type' not in entry
+    assert chain['tangent_chain'] is True and chain['start'] == pytest.approx([60, 0, 10])
+    assert '_law' not in chain
+
+
+def test_the_timeline_reader_proves_a_chain_after_its_step():
+    holder = []
+
+    class Fillet(NS):
+        @property
+        def faces(self):
+            return [_finished_round(lambda s: .3 - .2 * s)] if holder[0].timeline.markerPosition == 3 else []
+    fillet = Fillet(objectType='adsk::fusion::FilletFeature', entityToken='round', name='Round', edgeSets=[
+        obj('VariableRadiusFilletEdgeSet', edges=_six_long(), startRadius=fakes.param(.1), endRadius=fakes.param(.3),
+            isTangentChain=True)])
+    holder.append(box_design([fakes.timeline_object(fillet, 'Round')])[0])
+    model = extract_design(fakes.fake_app(), holder[0])
+    validate(model)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'fillet' and entry['start'] == pytest.approx([60, 0, 10])
+    assert not [key for key in entry if key.startswith('_')]
 
 
 def _chamfer_edge_set(kind, attrs, order, flipped=None):
@@ -3037,9 +3426,10 @@ def test_two_negative_distances_run_to_both_sides_the_other_way_round():
 @pytest.mark.parametrize('first,second,taper,reason', [
     (.5, -.5, 0, 'it has no thickness'),
     (0, 0, 0, 'it has no thickness'),
-    (-1.2, 0, 5, 'together with a taper'),
-    (1.5, -.5, 5, 'together with a taper'),
-    (-1.5, -.5, 5, 'together with a taper'),
+    # The stand-in profile has no curves to move over. test_object_end.py has the ones that are exported.
+    (-1.2, 0, 5, 'extrude with a taper'),
+    (1.5, -.5, 5, 'extrude with a taper'),
+    (-1.5, -.5, 5, 'extrude with a taper'),
 ])
 def test_other_negative_two_sided_distances_are_refused(first, second, taper, reason):
     entry = two_distances(first, second, taper)
@@ -3235,7 +3625,7 @@ def test_revolve_one_side_to_object_has_precise_refusal(target):
     assert 'SolidCraft point-target mapping' in entry['reason']
     assert 'angle_deg' not in entry
 @pytest.mark.parametrize('first, second', [(5, -3), (5, 0), (0, 7)])
-def test_two_through_all_side_tapers_name_engine_limitation(first, second):
+def test_two_through_all_side_tapers_of_an_unreadable_profile_are_refused(first, second):
     design, _ = box_design()
     ext = design.timeline.item(1).entity
     ext.hasTwoExtents = True
@@ -3245,7 +3635,7 @@ def test_two_through_all_side_tapers_name_engine_limitation(first, second):
     ext.taperAngleTwo = fakes.param(math.radians(second))
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
-    assert 'through_all2 does not support taper2' in entry['reason']
+    assert 'extrude with a taper: the curves of its profile' in entry['reason']
 
 
 def test_two_through_all_sides_without_taper_still_map():

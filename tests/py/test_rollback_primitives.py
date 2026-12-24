@@ -53,7 +53,8 @@ def test_restore_after_refused_read():
     result = extract_timeline(design, Context())
     assert all(e['kind'] == 'unsupported' for e in result)
     # The marker comes from just after the refused step, where its bodies are read, then from the end.
-    assert positions == [1, 2]
+    # It does so twice, because the picks the step lost are looked for on the bodies around it.
+    assert positions == [1, 2, 1, 2]
     assert design.timeline.markerPosition == 2
 
 

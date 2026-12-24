@@ -25,6 +25,7 @@ _SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it c
 _SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
 _SHARED_LOSSES = {"CutPasteBody"}       # worked out from each part's own bodies too
 _SHARED_CUTS = {"ExtrudeFeature", "RevolveFeature", "SweepFeature", "HoleFeature"}
+_SHARED_COMBINES = {"CombineFeature"}  # divided by combine_across
 
 # Rows that neither use nor make a solid.
 _NO_BODY = {"sketch", "construction_plane", "empty_base", "base_wire", "base_mesh", "unsupported"}
@@ -243,6 +244,7 @@ class StartShapes:
         self.rows = []       # the exported rows that can use or make a body, in order
         self.made = set()    # names shown to come from one of those rows
         self.stored = set()  # names whose starting shape is written
+        self.lent = set()    # names given to stored tools of other components
         self.notes = []
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
 
@@ -311,7 +313,8 @@ class StartShapes:
             if ftype in _SHARED_FACES and not alone:
                 raise features.Unsupported(f"{lead}; one face offset that changes bodies of several "
                                            "components can't be split between their parts")
-            if not alone and ftype not in _SHARED_EDGES | _SHARED_MOVES | _SHARED_LOSSES | _SHARED_CUTS:
+            if not alone and ftype not in (_SHARED_EDGES | _SHARED_MOVES | _SHARED_LOSSES | _SHARED_CUTS
+                                           | _SHARED_COMBINES):
                 raise features.Unsupported(f"{lead}, and this kind of step can't be split")
             if ftype in _SHARED_CUTS and self.key in share.strayed and not moved:
                 raise features.Unsupported(f"{lead}, and this component or the one it stands in was "
@@ -335,7 +338,7 @@ class StartShapes:
     def cut_after(self, tobj, tid, name, reason, row):
         """Begin again behind a step that can't be exported. Its rows end before index `row`."""
         self.cut = SimpleNamespace(tobj=tobj, tid=tid, name=name, reason=reason, row=row,
-                                   names=None, start=None, why=None)
+                                   names=None, start=None, why=None, place=self.ctx.place)
         self.rows, self.made, self.stored, self.notes = [], set(), set(), []
 
     def _bodies_at_cut(self):
@@ -421,7 +424,8 @@ class StartShapes:
             if names != self.cut.names:
                 raise features.Unsupported("Fusion showed other bodies just after it the second time")
             if present:
-                self.cut.start = self._store(present, self.cut.tid + "_start", self.cut.name + " start")
+                self.cut.start = self._store(present, self.cut.tid + "_start", self.cut.name + " start",
+                                             ("after", self.cut.place))
         except Exception as exc:
             self.cut.why = str(exc) or type(exc).__name__
 
@@ -535,19 +539,30 @@ class StartShapes:
             pass
         return "it was moved, copied, mirrored, or inserted into this part"
 
-    def _store(self, bodies, tid, name):
-        """The shapes at the current position, as the row a base feature gets."""
+    def _store(self, bodies, tid, name, where, component=None):
+        """The shapes at the current position, as the row a base feature gets. `where` names that
+        position: a shape that another reading of the part wrote there isn't written again.
+        `component` holds the bodies when it isn't this part's own."""
         for body in bodies:
             if getattr(body, "isSolid", True) is False:
                 raise features.Unsupported(f"{_name(body)} is a surface, not a solid")
-        entry = features.extract_base(SimpleNamespace(bodies=bodies, parentComponent=self.component),
-                                      tid, name, False, self.ctx)
-        if entry["kind"] != "base_step":
-            raise features.Unsupported("it has no solid")
-        for body in entry["step_bodies"]:
-            if body["step_text"].count("MANIFOLD_SOLID_BREP(") != 1:
-                raise features.Unsupported(f"the STEP file of {body['name']} doesn't hold exactly one solid")
-        return entry
+        if component is not None:  # its bodies can have the names of this part's
+            where = (*where, component_key(component))
+        known = {} if where[1] is None else self.ctx.shapes  # without a place, nothing can be shared
+        missing = [body for body in bodies if (*where, _name(body)) not in known]
+        written = {}
+        if missing:
+            entry = features.extract_base(SimpleNamespace(bodies=missing, parentComponent=component or self.component),
+                                          tid, name, False, self.ctx)
+            if entry["kind"] != "base_step":
+                raise features.Unsupported("it has no solid")
+            self.ctx.step_files += len(entry["step_bodies"])
+            for body in entry["step_bodies"]:
+                if body["step_text"].count("MANIFOLD_SOLID_BREP(") != 1:
+                    raise features.Unsupported(f"the STEP file of {body['name']} doesn't hold exactly one solid")
+                written[body["name"]] = known[(*where, body["name"])] = body
+        return {"id": tid, "name": name, "kind": "base_step", "suppressed": False,
+                "step_bodies": [dict(written.get(_name(body)) or known[(*where, _name(body))]) for body in bodies]}
 
     def prepare(self, tobj, entity, tid, name, entry, read_after, changed=None):
         """Called for each row that was read, before it is added to the part's timeline. `changed`
@@ -658,7 +673,7 @@ class StartShapes:
         notes = [f"Info: {name}: no earlier step of this part makes {_name(body)}; its shape just "
                  f"before this step is stored ({self._source(body)})" for body in bodies]
         try:
-            start = self._store(bodies, tid + "_start", name + " start")
+            start = self._store(bodies, tid + "_start", name + " start", ("before", self.ctx.place))
         except Exception as exc:
             raise features.Unsupported(
                 f"no earlier step of this part makes {', '.join(wanted)}, and the shape just before "
@@ -674,11 +689,11 @@ class StartShapes:
             return []
         named = set().union(self.stored, *(_named_by(row.entry) for row in self.rows))
         found = []
-        for body in self._present() or []:
+        for number, body in enumerate(self._present() or []):  # two of them can have one name
             if _name(body) not in self.rows[0].names or _name(body) in named:
                 continue
             try:
-                found.append(self._store([body], f"rest{len(found) + 1}", _name(body)))
+                found.append(self._store([body], f"rest{len(found) + 1}", _name(body), ("end", number)))
                 self.notes.append(f"Info: {_name(body)}: no step of this part makes or uses it; "
                                   "its finished shape is stored")
             except Exception as exc:

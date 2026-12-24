@@ -43,7 +43,7 @@ def watch(feature, entry, groups, ctx):
             raise Unsupported(lead + "the bodies before the step can't be read") from None
         return entry
     # `uses` names every sketch, for the checks on where the sketches of a step lie.
-    entry["_walls"] = dict(groups=list(groups.items()), rows=rows, volume=volume, lead=lead,
+    entry["_ribs"] = dict(groups=list(groups.items()), rows=rows, volume=volume, lead=lead,
                            uses=[{"sketch": sid} for sid in groups])
     return entry
 
@@ -55,7 +55,7 @@ def _volume(feature, ctx):
 def settle(finished, entry, ctx):
     """Write the step as Fusion's walls show it. `finished` gives the feature as it reads just after
     the step. Returns the sketches to put before it."""
-    check = entry.pop("_walls")
+    check = entry.pop("_ribs")
     several = len(check["groups"]) > 1
     try:
         feature = finished()

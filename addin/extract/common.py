@@ -202,7 +202,7 @@ class Context:
         # The bodies of this part that such a step changes, else None.
         self.cut_bodies = None
         # Fusion feature name -> the names of the steps it was split into, or None when a
-        # pattern can't name them, or the reason as a text.
+        # pattern can't name them, or a text that says why it can't be repeated.
         self.split_steps = {}
         # Set once a copied body stands in the place of its source: "same component" or "other component".
         self.body_copies = None
@@ -214,6 +214,16 @@ class Context:
         # each body they made -> the mirror's name, and the names of the mirrors.
         self.mirrored_bodies = {}
         self.split_mirrors = set()
+        # Places in the timeline of the steps that this reading refuses (see versions.py).
+        self.without = frozenset()
+        # The place in the timeline of the step being read, and the place of each step by its id.
+        self.place = None
+        self.step_places = {}
+        # (where, place, body name) -> the stored shape of a body at that position of the timeline.
+        # Every reading of one part shares them, so each is written once.
+        self.shapes = {}
+        # How many STEP files this reading wrote.
+        self.step_files = 0
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):

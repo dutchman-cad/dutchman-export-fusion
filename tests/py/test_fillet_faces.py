@@ -285,13 +285,16 @@ def lost_edges(**health):
 def test_edges_that_are_gone_in_fusion_come_with_its_warning():
     model = lost_edges(state=1, said="<b>1 Reference Failures</b>The edge is lost.")
     reason = model["timeline"][-1]["reason"]
-    assert reason.startswith("FilletFeature Round: a fillet with no readable edges; Fusion marks it with a warning")
+    assert reason.startswith("FilletFeature Round: a fillet with no readable edges; the bodies around the step")
+    assert "; Fusion marks it with a warning" in reason
     assert "The edge is lost" in reason and "Repair it in Fusion" in reason
     assert any("The edge is lost" in note for note in model["warnings"])
 
 
 def test_edges_that_fusion_says_nothing_about():
-    assert lost_edges()["timeline"][-1]["reason"] == "FilletFeature Round: a fillet with no readable edges"
+    reason = lost_edges()["timeline"][-1]["reason"]
+    assert reason.startswith("FilletFeature Round: a fillet with no readable edges; the bodies around the step")
+    assert "Fusion marks" not in reason
 
 
 @pytest.mark.parametrize("read_only, suppressed, why", [

@@ -1,5 +1,6 @@
 """The DutchmanRunner add-in with stand-ins for Fusion and the exporter."""
 
+import errno
 import importlib.util
 import json
 import os
@@ -30,7 +31,10 @@ def export_files(model, script, runner):
         json.dump(model, f)
     return {"emitted": True, "validated": True, "messages": []}
 def save_design(script, runner):
-    return script[:-len(".solidcraft.json")] + ".sc", "built"
+    path = script[:-len(".solidcraft.json")] + ".sc"
+    with open(path, "w") as f:
+        f.write("built")
+    return path, "built"
 '''
 
 
@@ -194,6 +198,63 @@ def test_a_design_counts_as_exported_only_when_its_files_are_on_the_disk(fusion,
     assert written and len(order) == len(written) + 2  # the line `started`, the files, the line `exported`
     if "file" not in order:
         assert (order[0], order[-1], sorted(order[1:-1])) == ("designs.jsonl", "designs.jsonl", sorted(written))
+
+
+@pytest.mark.parametrize("lost, named", [
+    ("os.remove(path)", "a.sc"), ("open(path, 'w').close()", "a.sc"), ("os.remove(model_path_for(script))", "a.model.json"),
+])
+def test_an_export_without_its_file_does_not_count(fusion, lost, named):
+    """Also not when another design's files begin with the same name."""
+    (fusion.extract / "runner.py").write_text(EXPORTER.replace('    return path, "built"', f'    {lost}\n    return path, "built"'))
+    (fusion.base / "exports").mkdir()
+    (fusion.base / "exports" / "a.b.model.json").write_text("{}")
+    (fusion.source / "a.f3d").write_text("x")
+    got = fusion.ask("e", action="export", folder=".")
+    assert (got["exported"], got["failed"]) == (0, 1)
+    assert lines(fusion)[-1]["state"] == "failed" and named in lines(fusion)[-1]["why"]
+
+
+def test_no_file_on_the_disk_is_an_error(fusion, tmp_path):
+    with pytest.raises(RuntimeError, match="no file"):
+        fusion.module._on_disk(str(tmp_path), "clip")
+    (tmp_path / "clip.parts").mkdir()
+    with pytest.raises(RuntimeError, match="no file"):
+        fusion.module._on_disk(str(tmp_path), "clip")
+    (tmp_path / "clip.parts" / "1.step").write_text("x")
+    fusion.module._on_disk(str(tmp_path), "clip")
+
+
+@pytest.mark.parametrize("error, calls, raises", [
+    (None, ["full"], False), (errno.ENOTSUP, ["full", "fsync"], False), (errno.ENOTTY, ["full", "fsync"], False),
+    (errno.EIO, ["full"], True),
+])
+def test_a_mac_empties_the_cache_of_its_drive(fusion, tmp_path, monkeypatch, error, calls, raises):
+    seen = []
+
+    def control(number, command):
+        assert command == 51
+        seen.append("full")
+        if error:
+            raise OSError(error, os.strerror(error))
+    monkeypatch.setattr(fusion.module, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=control))
+    monkeypatch.setattr(os, "fsync", lambda number: seen.append("fsync"))
+    (tmp_path / "clip.sc").write_text("x")
+    if raises:
+        with pytest.raises(OSError):
+            fusion.module._on_disk(str(tmp_path), "clip")
+    else:
+        fusion.module._on_disk(str(tmp_path), "clip")
+    assert seen == calls
+
+
+@pytest.mark.parametrize("module", [None, types.SimpleNamespace()])  # Windows, Linux
+def test_without_a_macs_call_the_system_is_asked(fusion, tmp_path, monkeypatch, module):
+    seen = []
+    monkeypatch.setattr(fusion.module, "fcntl", module)
+    monkeypatch.setattr(os, "fsync", seen.append)
+    (tmp_path / "clip.sc").write_text("x")
+    fusion.module._on_disk(str(tmp_path), "clip")
+    assert len(seen) == 1
 
 
 def test_a_last_line_without_a_line_break_is_kept_when_it_is_whole(fusion):

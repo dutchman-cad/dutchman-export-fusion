@@ -1746,6 +1746,46 @@ fn loft_guides_resolve_timeline_sketch_ids() {
 }
 
 #[test]
+fn loft_ends_reach_the_command() {
+    for (key, value) in [
+        ("continuity", json!(["g1", "g0"])),
+        ("leave", json!([{"angle": -5.5, "strength": 0.8}, null])),
+    ] {
+        let mut model = read(repo_root().join("tests/models/loft.json"));
+        let loft = model["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        loft[key] = value.clone();
+        let result = emit(&model).unwrap();
+        let command = result.script["commands"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(command["command"], "solid.loft");
+        assert_eq!(command["params"][key], value);
+    }
+}
+
+#[test]
+fn a_variable_fillet_along_a_chain_keeps_its_radii_and_follows_the_chain() {
+    let result = emit(&json!({"schema": "dutchman-export.model/1", "timeline": [
+    {"kind":"fillet", "name":"Round", "fillet_type":"variable", "tangent_chain":true,
+     "start":[60,0,10], "radius2_mm":0, "mid":[[0.25,2.0]], "smooth":true,
+     "edge_sets":[{"radius_mm":3, "edges":[{"point":[5,0,10]}]}]}]}))
+    .unwrap();
+    assert_eq!(
+        commands_named(&result.script, "solid.fillet")[0],
+        normalize_numbers(&json!({
+            "name":"Round", "type":"variable", "tangent_chain":true, "start":[60,0,10],
+            "radius":3, "radius2":0, "mid":[[0.25,2]], "smooth":true, "edges":[[5,0,10]]
+        }))
+    );
+}
+
+#[test]
 fn variable_and_setback_fillet_goldens() {
     check("fillet_variable");
     check("fillet_setback");
@@ -2917,6 +2957,13 @@ fn hidden_stored_placement_without_addressable_bodies_has_no_manual_hide_note() 
 #[test]
 fn extrude_object_offset_matches_golden() {
     check("extrude_object_offset");
+}
+
+/// A wedge of 16000 mm3 with a slanted top, and a post of 10 x 10 mm that goes down to that top and
+/// 5 mm up from its sketch: 100 * (32.5 + 5) = 3750 mm3 more.
+#[test]
+fn extrude_to_slanted_face_and_distance_matches_golden() {
+    check("extrude_to_slanted_face_and_distance");
 }
 
 #[test]

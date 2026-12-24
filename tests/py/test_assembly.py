@@ -1971,6 +1971,24 @@ def test_a_rigid_group_in_a_component_holds_every_placement(seen):
     assert [j['a']['point'] for j in joints] == [[5, 0, 0], [100, 20, 30]]
 
 
+@pytest.mark.parametrize('own_body', [True, False])
+def test_a_rigid_group_can_hold_the_component_it_is_in(own_body):
+    design, leaf, frame, _ = frame_with_hinge()
+    frame.joints = []
+    if own_body:
+        frame.bRepBodies = leaf.bRepBodies
+    placed = [at('Frame:1', frame, TURN_X), at('Frame:2', frame, TURN_Z)]
+    design.rootComponent.occurrences = placed
+    # Fusion names the component itself through one placement of it, and so its parts.
+    with_group(design, [placed[1], *(seen_in(placed[1], o) for o in frame.occurrences)], owner=frame)
+    held = pairs(exported(design)[0])
+    if own_body:
+        assert held == [(f'{f}/Group1{more}', f'{f}/Frame geometry', f'{f}/Block:{n}') for f in ('Frame:1', 'Frame:2')
+                        for n, more in ((1, ''), (2, ' (2)'))]
+    else:
+        assert held == [(f'{f}/Group1', f'{f}/Block:1', f'{f}/Block:2') for f in ('Frame:1', 'Frame:2')]
+
+
 def test_a_rigid_group_of_a_linked_design_holds_each_copy():
     design, leaf, linked = linked_fixture()
     frame = NS(name='Frame', entityToken='frame', bRepBodies=[], occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
@@ -2068,7 +2086,7 @@ def test_two_bare_subassemblies_in_one_group_are_joined_through_their_parts():
 
 @pytest.mark.parametrize('own', [True, False])
 @pytest.mark.parametrize('nested', [True, False])
-def test_a_rigid_group_can_hold_the_component_it_is_in(own, nested):
+def test_a_rigid_group_holds_its_own_component_through_a_placement(own, nested):
     design, leaf = four_blocks()
     root, outer = design.rootComponent, pair_of_blocks(leaf, own=own)
     context = None
@@ -4151,3 +4169,60 @@ def test_a_body_cut_and_pasted_into_another_component_leaves_one_part_and_is_sto
     assert [body['name'] for body in part['timeline'][0]['step_bodies']] == ['Body2']
     assert any('Body2 comes from another component; its shape is stored in component Pasted' in note
                for note in part['warnings'])
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_two_linked_designs_with_one_appearance_name_keep_their_own_looks(order):
+    """In both orders of reading, with the same ID and name and another color and transparency."""
+    host, first, _ = linked_fixture()
+    second = box_design()[0].allComponents[0]
+    second.name, second.entityToken, second.occurrences = 'Other', 'block', []
+    source = fakes.component_document([second], 'other')
+    source.rootComponent, source.timeline = second, ReadOnlyTimeline(fakes.Timeline([]))
+    leaves = [first, second]
+    for leaf, color, transparency in zip(leaves, (RED, BLUE), (0.0, 0.7)):
+        look = shade(*color)
+        look.id = look.name = 'Paint'
+        look.appearanceProperties.append(NS(id='generic_transparency', name='Transparency', value=transparency))
+        leaf.bRepBodies[0].appearance = look
+    root = host.rootComponent
+    root.occurrences = root.allOccurrences = [occurrence(f'{leaves[i].name}:1', leaves[i], 4 * i) for i in order]
+    parts = extract_design(fakes.fake_app(), host)['assembly']['documents'].values()
+    looks = {part['source']['document']: (part['bodies'][0]['color'], part['bodies'][0].get('opacity', 1))
+             for part in parts}
+    assert looks == {'Block': (RED, 1), 'Other': (BLUE, pytest.approx(0.3))}
+
+
+class Refusing(NS):
+    """A joint of which Fusion fails to give one value."""
+    refused = None
+
+    def __getattribute__(self, name):
+        if name != 'refused' and name == object.__getattribute__(self, 'refused'):
+            raise RuntimeError(f'2 : InternalValidationError : {name}')
+        return super().__getattribute__(name)
+
+
+def refusing(design, member):
+    joints = design.rootComponent.joints
+    joints[0] = Refusing(**vars(joints[0]), refused=member)
+    return design
+
+
+@pytest.mark.parametrize('member', ['offsetX', 'offsetY', 'angleX', 'angleY'])
+def test_a_joint_is_exported_when_fusion_refuses_its_sideways_values(member):
+    joints, notes = exported(refusing(top_joint(NS(jointType=0)), member))
+    assert notes == [] and [joint['type'] for joint in joints] == ['rigid']
+
+
+@pytest.mark.parametrize('member', ['offset', 'angle', 'isFlipped', 'jointMotion'])
+def test_a_joint_that_fusion_cannot_state_is_skipped_and_the_export_goes_on(member):
+    joints, notes = exported(refusing(top_joint(NS(jointType=0)), member))
+    assert joints == [] and len(notes) == 1
+    assert notes[0].endswith('; skipped') and 'InternalValidationError' in notes[0]
+
+
+def test_the_note_of_a_skipped_joint_names_the_sideways_value_that_fusion_refuses():
+    joints, notes = exported(refusing(top_joint(turn(bounds()), moved=(.3, 0, 0)), 'angleX'))
+    assert joints == []
+    assert notes[0].endswith("does not match where the parts stand; Fusion doesn't give its angleX; skipped")

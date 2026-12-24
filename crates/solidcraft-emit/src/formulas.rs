@@ -1086,7 +1086,8 @@ mod tests {
         model["parameters"] = parameters();
         let steps = model["timeline"].as_array_mut().unwrap();
         let extrude = steps.iter_mut().find(|s| s["kind"] == "extrude").unwrap();
-        extrude["extent"] = json!({"type": "distance", "distance_mm": 15.0, "direction": "positive"});
+        extrude["extent"] =
+            json!({"type": "distance", "distance_mm": 15.0, "direction": "positive"});
         extrude["formulas"] = json!({"extent.distance_mm": "d7 + wall"});
         model
     }

@@ -197,7 +197,9 @@ fn base_steps(
             }
             pieces.push(piece);
         }
-        let had = vec![name.to_string(); pieces.len()];
+        // A copy of another component's body has the name it has there in its file.
+        let label = str_of(body, "label").unwrap_or(name);
+        let had = vec![label.to_string(); pieces.len()];
         let text = Some(name)
             .filter(|name| !name.is_empty())
             .and_then(|_| relabel(text, &had, &pieces))
@@ -584,9 +586,26 @@ struct BodyNames {
     only: Option<usize>,
     /// Whether SolidCraft numbered copies or pieces itself, as `Body1 (2)`.
     numbered: bool,
+    /// Whether a body besides `only` has a name that no step stated.
+    unnamed: bool,
+    /// Whether a step with one stated name can have made more than one body.
+    unsure: bool,
 }
 
 impl BodyNames {
+    /// Whether the design surely has no second body.
+    fn at_most_one(&self) -> bool {
+        !self.unnamed
+            && !self.unsure
+            && self.several.is_empty()
+            && self.known.len() + usize::from(self.only.is_some()) <= 1
+    }
+
+    /// Whether every body has a name that a step stated.
+    fn all_stated(&self) -> bool {
+        !self.unnamed && self.only.is_none()
+    }
+
     /// Follow the commands of one step, from `start` on. An error leaves the names as they were.
     fn follow(&mut self, commands: &mut [Value], start: usize, step: &str) -> Result<(), String> {
         let mut next = self.clone();
@@ -666,7 +685,7 @@ impl BodyNames {
                 }
             }
             self.any = true;
-            self.only = None;
+            self.unnamed |= self.only.take().is_some();
         }
         let stated = if kind == "body.rename" {
             self.known.remove(str_of(params, "body").unwrap_or(""));
@@ -688,13 +707,18 @@ impl BodyNames {
             let doubtful = self.numbered && name.ends_with(')');
             if complete && !doubtful {
                 self.known.insert(name.to_string());
+            } else {
+                self.unnamed = true;
             }
         }
         if made == Makes::Nothing {
             return Ok(());
         }
+        // A body from before that still has no stated name isn't the only one any more.
+        self.unnamed |= self.only.is_some();
         if !complete {
             self.numbered = true;
+            self.unnamed = true;
             if kind == "solid.split_body" {
                 // Which piece keeps the body's name isn't stated either.
                 self.known.remove(str_of(params, "body").unwrap_or(""));
@@ -702,7 +726,9 @@ impl BodyNames {
         }
         // More than one picked region can make more than one body.
         let one = made == Makes::Bodies && arr_of(params, "profiles").len() <= 1;
+        self.unsure |= made == Makes::Bodies && !one;
         self.only = (!self.any && one && stated.is_empty()).then_some(at);
+        self.unnamed |= made == Makes::Bodies && stated.is_empty() && self.only.is_none();
         self.any = true;
         self.makers
             .extend(str_of(params, "name").map(str::to_string));
@@ -1527,7 +1553,58 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         params[if two { "distance2" } else { "angle" }] = json!(size);
         params["flip"] = json!(flip);
     }
+    if let Some(body) = str_of(item, "body") {
+        params["body"] = json!(body);
+    }
     out.push(cmd("solid.chamfer", params));
+    Ok(())
+}
+
+/// A pattern of two that takes no step is a copy where the body stands. SolidCraft 0.71 refuses
+/// that as a pattern. Every version takes it as a move by nothing that keeps its source.
+fn copy_in_place(params: &Value) -> Option<Value> {
+    let bodies = arr_of(params, "bodies");
+    let names: Vec<Value> = match str_of(params, "body_name") {
+        Some(name) if bodies.len() == 1 => vec![json!(name)],
+        _ => arr_of(params, "body_names").to_vec(),
+    };
+    let in_place = params["join"] == false
+        && params["distance1"] == "count_spacing"
+        && params["count1"].as_f64() == Some(2.0)
+        && params["spacing1"].as_f64() == Some(0.0)
+        && ["count2", "dir2", "skip"]
+            .iter()
+            .all(|key| params.get(*key).is_none());
+    if !in_place || bodies.is_empty() || names.len() != bodies.len() {
+        return None;
+    }
+    let mut copy = json!({"bodies": bodies, "copy": true, "body_names": names,
+        "matrix": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]});
+    if let Some(name) = str_of(params, "name") {
+        copy["name"] = json!(name);
+    }
+    Some(cmd("solid.move", copy))
+}
+
+/// `alone` says that the part surely has no second body, so a closed shell needs no name.
+fn emit_shell(item: &Value, alone: bool, out: &mut Vec<Value>) -> Result<(), String> {
+    let faces = need_val(item, "faces", "shell")?;
+    let mut params = json!({
+        "name": need_str(item, "name", "shell")?,
+        "thickness": need_num(item, "thickness_mm", "shell")?,
+        "direction": need_str(item, "direction", "shell")?,
+        "faces": faces,
+        "tangent_chain": false,
+    });
+    match str_of(item, "body") {
+        Some(body) => params["body"] = json!(body),
+        // No picked point says which body becomes a closed hollow one.
+        None if !alone && faces.as_array().map_or(true, |f| f.is_empty()) => {
+            return Err("shell: without an opened face it has to name its body".into());
+        }
+        None => {}
+    }
+    out.push(cmd("solid.shell", params));
     Ok(())
 }
 
@@ -1571,7 +1648,7 @@ fn emit_extrude(
     }
     // Zero is significant: the engine otherwise inherits the first side's taper.
     if let Some(value) = num_of(item, "taper2_deg") {
-        if str_of(extent, "type") != Some("two_sides") {
+        if str_of(extent, "type") != Some("two_sides") && extent.get("distance2_mm").is_none() {
             return Err(format!("{what}: taper2 requires two distance extents"));
         }
         p.insert("taper2".into(), json!(value));
@@ -1620,6 +1697,16 @@ fn emit_extrude(
                     "to_offset".into(),
                     json!(need_num(extent, "to_offset", &what)?),
                 );
+            }
+            // The second side is a distance and runs the other way from the object.
+            if extent.get("distance2_mm").is_some() {
+                let distance2 = need_num(extent, "distance2_mm", &what)?;
+                if distance2 <= 0.0 {
+                    return Err(format!(
+                        "{what}: the side away from the object needs a positive distance"
+                    ));
+                }
+                p.insert("distance2".into(), json!(distance2));
             }
             p.insert("to".into(), need_val(extent, "point_mm", &what)?.clone());
             p.insert(
@@ -4175,6 +4262,8 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             warnings.push(format!("{kind} {name}: suppressed, skipped"));
             continue;
         }
+        let alone = names.at_most_one();
+        let all_stated = names.all_stated();
         let checkpoint = commands.len();
         let sidecar_checkpoint = sidecars.len();
         let info_checkpoint = infos.len();
@@ -4280,18 +4369,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     ));
                 }
                 "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
-                "shell" => {
-                    commands.push(cmd(
-                        "solid.shell",
-                        json!({
-                            "name": name,
-                            "thickness": need_num(item, "thickness_mm", "shell")?,
-                            "direction": need_str(item, "direction", "shell")?,
-                            "faces": need_val(item, "faces", "shell")?,
-                            "tangent_chain": false,
-                        }),
-                    ));
-                }
+                "shell" => emit_shell(item, alone, &mut commands)?,
                 "combine" => {
                     let target = need_str(item, "target", "combine")?;
                     let tools = arr_of(item, "tools");
@@ -4363,14 +4441,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if !params.is_object() {
                         return Err(format!("pattern {name}: parameters must be an object"));
                     }
-                    commands.push(cmd(
-                        if kind == "rectangular_pattern" {
-                            "solid.pattern.rectangular"
-                        } else {
-                            "solid.pattern.circular"
-                        },
-                        params.clone(),
-                    ));
+                    commands.push(if kind == "circular_pattern" {
+                        cmd("solid.pattern.circular", params.clone())
+                    } else if let Some(copy) = copy_in_place(params) {
+                        copy
+                    } else {
+                        cmd("solid.pattern.rectangular", params.clone())
+                    });
                 }
                 "path_pattern" => commands.push(path_pattern(item, name, &sketches)?),
                 "mirror" => {
@@ -4423,7 +4500,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     {
                         return Err("split: input or result body identity collision".into());
                     }
-                    if keep.is_some() && named_bodies.len() > 1 {
+                    if keep.is_some() && !alone {
                         return Err("Split_trim: replay requires a single input body".into());
                     }
                     // Explicit temporary names prevent swaps from colliding.
@@ -4541,11 +4618,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     match operation {
                         "new" if participants.is_empty() => {}
                         "join" | "cut" if !participants.is_empty() => {}
-                        _ => {
-                            return Err(format!(
-                                "{name}: a fill makes a new body, or names the bodies it joins or cuts"
-                            ))
-                        }
+                        _ => return Err(format!(
+                            "{name}: a fill makes a new body, or names the bodies it joins or cuts"
+                        )),
                     }
                     if participants
                         .iter()
@@ -4564,7 +4639,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                                 .iter()
                                 .all(|key| plane.get(*key).is_some_and(is_triple))
                             {
-                                return Err(format!("{name}: a plane needs an origin and a normal"));
+                                return Err(format!(
+                                    "{name}: a plane needs an origin and a normal"
+                                ));
                             }
                             commands.push(cmd(
                                 "construct.plane.offset",
@@ -4762,6 +4839,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "empty_base" => {}
                 // What the steps so far made gives way to the stored shape that follows.
                 "replace_bodies" => {
+                    if !all_stated {
+                        return Err(
+                            "a body from the steps before has no stated name, so it can't be removed"
+                                .into(),
+                        );
+                    }
                     let mut bodies: Vec<String> = named_bodies.drain().collect();
                     bodies.sort();
                     if !bodies.is_empty() {
@@ -6012,6 +6095,56 @@ mod refusal_tests {
     }
 
     #[test]
+    fn a_copy_where_the_body_stands_is_a_move_that_copies() {
+        let row = json!({"bodies": ["Body1"], "body_name": "Body2", "count1": 2, "dir1": [1, 0, 0],
+            "distance1": "count_spacing", "join": false, "name": "Copy", "spacing1": 0.0});
+        let copy = copy_in_place(&row).unwrap();
+        assert_eq!(copy["command"], "solid.move");
+        assert_eq!(copy["params"]["copy"], true);
+        assert_eq!(copy["params"]["bodies"], json!(["Body1"]));
+        assert_eq!(copy["params"]["body_names"], json!(["Body2"]));
+        assert_eq!(copy["params"]["name"], "Copy");
+        for (key, other) in [
+            ("spacing1", json!(5)),
+            ("count1", json!(3)),
+            ("join", json!(true)),
+            ("count2", json!(2)),
+        ] {
+            let mut row = row.clone();
+            row[key] = other;
+            assert!(copy_in_place(&row).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_shell_without_an_opened_face_names_its_body() {
+        let mut item = json!({"name":"Shell1", "thickness_mm":2, "direction":"inside", "faces":[]});
+        assert!(emit_shell(&item, false, &mut Vec::new()).is_err());
+        assert!(emit_shell(&item, true, &mut Vec::new()).is_ok());
+        item["body"] = json!("Body1");
+        let mut commands = Vec::new();
+        emit_shell(&item, false, &mut commands).unwrap();
+        assert_eq!(
+            commands,
+            vec![cmd(
+                "solid.shell",
+                json!({
+                    "name":"Shell1", "thickness":2.0, "direction":"inside", "faces":[],
+                    "tangent_chain":false, "body":"Body1"
+                })
+            )]
+        );
+    }
+
+    #[test]
+    fn a_chamfer_names_its_body_when_the_model_does() {
+        let item = json!({"name":"Chamfer1", "distance_mm":2, "edges":[[1,2,3]], "body":"Body2"});
+        let mut commands = Vec::new();
+        emit_chamfer(&item, &mut commands).unwrap();
+        assert_eq!(commands[0]["params"]["body"], "Body2");
+    }
+
+    #[test]
     fn fillet_refuses_partial_edge_sets_and_keeps_explicit_selection() {
         let mut item = json!({"name":"Round", "tangent_chain":false,
             "edge_sets":[{"radius_mm":2, "edges":[{"point":[1,2,3]}]}]});
@@ -6547,9 +6680,10 @@ mod body_name_tests {
     #[test]
     fn the_pieces_of_a_stored_body_keep_clear_of_the_other_names() {
         let file = |name: &str, count: usize| {
-            let solids: String = (0..count)
+            let solids = (0..count)
                 .map(|n| format!("#{}=MANIFOLD_SOLID_BREP('{name}',#1);\n", n + 10))
-                .collect();
+                .collect::<Vec<_>>()
+                .concat();
             json!({"name": name, "step_text": format!("DATA;\n{solids}ENDSEC;")})
         };
         let item = json!({"step_bodies": [file("Block", 2), file("Block (2)", 1)]});
@@ -6567,6 +6701,95 @@ mod body_name_tests {
         };
         assert!(step("Block").unwrap_err().contains("more than one body"));
         assert!(step("Block (2)").is_ok());
+    }
+
+    #[test]
+    fn bodies_without_a_stated_name_count_too() {
+        let extrude = |body: Option<&str>, regions: usize| {
+            let mut params = json!({"operation": "new", "profiles": vec![0; regions]});
+            if let Some(body) = body {
+                params["body_name"] = json!(body);
+            }
+            cmd("solid.extrude", params)
+        };
+        let split = cmd("solid.split_body", json!({"body": "Block"}));
+        let copy = cmd("solid.move", json!({"bodies": ["Block"], "copy": true}));
+        for (commands, at_most_one, all_stated) in [
+            (vec![], true, true),
+            (vec![extrude(Some("Block"), 1)], true, true),
+            (vec![extrude(None, 1)], true, false),
+            // One stated name, but each region can become a body of its own.
+            (vec![extrude(Some("Block"), 2)], false, true),
+            (
+                vec![extrude(None, 1), extrude(Some("Lid"), 1)],
+                false,
+                false,
+            ),
+            (
+                vec![extrude(Some("Lid"), 1), extrude(None, 1)],
+                false,
+                false,
+            ),
+            (vec![extrude(Some("Block"), 1), split], false, false),
+            (vec![extrude(Some("Block"), 1), copy], false, false),
+        ] {
+            let mut commands = commands;
+            let mut names = BodyNames::default();
+            names.follow(&mut commands, 0, "Step").expect("names");
+            assert_eq!(names.at_most_one(), at_most_one, "{commands:?}");
+            assert_eq!(names.all_stated(), all_stated, "{commands:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_shape_never_stands_beside_a_body_that_cannot_be_removed() {
+        let stored = json!({"id": "s", "name": "Stored", "kind": "base_step", "step_bodies": [
+            {"name": "Block", "step_text": "DATA;\n#10=MANIFOLD_SOLID_BREP('Block',#1);\nENDSEC;"}]});
+        let replace = json!({"kind": "replace_bodies"});
+        for (name, lost) in [(Some("Block"), false), (None, true)] {
+            let steps = [block("e", name), replace.clone(), stored.clone()];
+            let (_, loss) = emit_steps(&part(&steps)).expect("emit");
+            assert_eq!(loss.is_some(), lost, "{loss:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_tool_of_another_component_gets_its_name_in_this_part() {
+        let text = "DATA;\n#10=MANIFOLD_SOLID_BREP('Block',#1);\nENDSEC;";
+        let tool = json!({"id": "t", "name": "Combine tool 1", "kind": "base_step", "step_bodies": [
+            {"name": "Arm Block tool original", "label": "Block", "step_text": text}]});
+        let image = json!({"name": "Combine tool 1 image", "kind": "mirror", "combine": false,
+            "bodies": ["Arm Block tool original"], "body_names": ["Arm Block tool"],
+            "plane": {"origin": [0, 0, 0], "normal": [1, 0, 0]}});
+        let original = json!({"name": "Combine tool 1 original", "kind": "remove",
+            "bodies": ["Arm Block tool original"]});
+        let mut cut = cut_with("Block", "Arm Block tool");
+        cut["keep_tools"] = json!(false);
+        let steps = [
+            block("e", Some("Block")),
+            tool,
+            image,
+            original,
+            move_of("Arm Block tool"),
+            cut,
+        ];
+        let alone = part(&steps);
+        let inside = assembly(&[("Part", alone.clone())]);
+        for (model, end) in [(alone, ""), (inside, " (Part)")] {
+            let emitted = emit(&model).expect("emit");
+            assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+            let label = format!("MANIFOLD_SOLID_BREP('Arm Block tool original{end}',");
+            assert!(emitted.sidecars[0].text.contains(&label));
+            let combine = arr_of(&emitted.script, "commands")
+                .iter()
+                .find(|command| command["command"] == "solid.combine")
+                .expect("combine");
+            assert_eq!(combine["params"]["target"], format!("Block{end}"));
+            assert_eq!(
+                combine["params"]["tools"],
+                json!([format!("Arm Block tool{end}")])
+            );
+        }
     }
 
     #[test]
@@ -6956,5 +7179,30 @@ mod extent_offset_tests {
             .unwrap();
             assert_eq!(commands[0]["params"]["to_offset"], json!(offset));
         }
+    }
+
+    fn two_ends(distance2: f64) -> Result<Vec<Value>, String> {
+        let item = json!({"name":"Post", "sketch":"s", "operation":"join", "taper_deg":0.0,
+            "taper2_deg":2.0,
+            "extent":{"type":"to_entity", "point_mm":[2,3,7], "distance2_mm":distance2}});
+        let mut commands = Vec::new();
+        emit_extrude(
+            &item,
+            &HashMap::from([("s".into(), "Profile".into())]),
+            &mut commands,
+            &mut Vec::new(),
+        )?;
+        Ok(commands)
+    }
+
+    #[test]
+    fn an_object_on_one_side_keeps_the_distance_and_taper_of_the_other_side() {
+        let commands = two_ends(5.0).unwrap();
+        let params = &commands[0]["params"];
+        assert_eq!(params["to"], json!([2, 3, 7]));
+        assert_eq!(params["distance2"], json!(5.0));
+        assert_eq!(params["taper2"], json!(2.0));
+        assert!(params.get("direction").is_none() && params.get("distance").is_none());
+        assert!(two_ends(-5.0).unwrap_err().contains("positive distance"));
     }
 }

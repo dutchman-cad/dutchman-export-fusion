@@ -378,7 +378,7 @@ def test_a_face_split_needs_the_name_of_the_body(fusion):  # noqa: F811
 
 
 def test_a_pattern_of_a_draft_with_two_sides_is_refused():
-    ctx = NS(split_steps={'Draft1': "it repeats Draft1, and a face split can't be repeated"})
+    ctx = NS(split_steps={'Draft1': "and a face split can't be repeated"})
     with pytest.raises(Unsupported, match="a face split can't be repeated"):
         features._seed_names([NS(name='Draft1')], ctx)
 

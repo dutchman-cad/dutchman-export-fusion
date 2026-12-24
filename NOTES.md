@@ -84,3 +84,23 @@ Shared files changed:
   The words of a thread are no longer taken for parameter names in an assembly.
 - `model-schema/model.schema.json`: `thread.parameters.standard`.
 - `crates/solidcraft-emit/tests/golden.rs`: a test for the label. No golden or model file changed.
+
+## Ends of an extrude
+
+Shared files to mirror into the Inventor exporter:
+
+- `model-schema/model.schema.json`: a `to_entity` extent may have `distance2_mm`, the length of the second side.
+- `crates/solidcraft-emit/src/lib.rs`: writes it as `distance2`, and allows `taper2_deg` with it.
+- `crates/solidcraft-emit/tests/golden.rs`, `tests/models/extrude_to_slanted_face_and_distance.json`, and
+  `tests/golden/extrude_to_slanted_face_and_distance.solidcraft.json`: a test with hand-derived numbers. The
+  golden script was written by hand and hasn't been built yet.
+
+SolidCraft 0.62.0 and 0.70.0 have the same rules here: the second side can't end on a slanted or curved face, a
+second side through all or to an object takes no taper, and two sides that end on one side of the start take none.
+
+## Variable radius along a chain
+
+Shared files to mirror into the Inventor exporter:
+
+- `model-schema/model.schema.json`: what `tangent_chain: true` means with a variable radius. No field changed.
+- `crates/solidcraft-emit/tests/golden.rs`: a test for the chain. The emitter itself didn't change.

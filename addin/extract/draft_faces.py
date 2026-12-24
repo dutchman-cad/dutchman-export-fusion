@@ -643,6 +643,6 @@ def settle(feature, entry, ctx, known):
     made = features._split_steps({key: entry[key] for key in ("id", "name", "suppressed")}, rows, ctx)
     formulas.leave_out(made, "draftDefinition", *lost)
     if counts["split_face"]:
-        ctx.split_steps[name] = (f"it repeats {name}, which is exported as a face split and a draft for each side, "
+        ctx.split_steps[name] = ("which is exported as a face split and a draft for each side, "
                                  "and a face split can't be repeated")
     return made

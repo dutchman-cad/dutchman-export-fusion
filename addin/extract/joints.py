@@ -16,7 +16,10 @@ CUSTOM = 3  # JointDirections.CustomJointDirection
 
 
 def required(value, member):
-    result = getattr(value, member, None)
+    try:
+        result = getattr(value, member, None)
+    except RuntimeError as exc:  # Fusion can fail on a single value of a joint that it shows and moves
+        raise ValueError(f"Fusion doesn't give the joint's {member} ({exc})") from None
     if result is None:
         raise ValueError(f'joint API member {member} is unavailable')
     return result
@@ -40,6 +43,20 @@ def _param(value, scale):
     if not math.isfinite(number):
         raise ValueError('nonfinite joint origin offset')
     return number
+
+
+def _sideways(joint):
+    """The offsets and tilts across its axis that the joint sets, and those that Fusion can't give.
+    Only the wording of a note depends on them."""
+    stated, unread = [], []
+    for member, label in (('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y'),
+                          ('angleX', 'an angle about X'), ('angleY', 'an angle about Y')):
+        try:
+            if abs(_param(getattr(joint, member, None), 1)) > 1e-9:
+                stated.append(label)
+        except RuntimeError:
+            unread.append(member)
+    return stated, unread
 
 
 def origin(geometry, occurrence, turn=None):
@@ -320,14 +337,17 @@ def extract_joint(joint, as_built=False, top=False, notes=None):
 
 def finish(row):
     """Check a joint's position, and write it the way SolidCraft expects."""
-    sideways = row.pop('_sideways', None)
+    stated, unread = row.pop('_sideways', ((), ()))
     if not row['as_built']:
         try:
             return seat(row)
         except ValueError as exc:
-            if sideways:
-                raise ValueError(f"{exc}; the joint sets {', '.join(sideways)}, which the model can't state") from None
-            raise
+            said = [str(exc)]
+            if stated:
+                said.append(f"the joint sets {', '.join(stated)}, which the model can't state")
+            if unread:
+                said.append(f"Fusion doesn't give its {', '.join(unread)}")
+            raise ValueError('; '.join(said)) from None
     values = row.pop('values', [])
     motion = row.pop('_motion', None)
     if any(abs(v) > 1e-9 for v in values):
@@ -435,10 +455,8 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
                 raise ValueError(f'nonfinite {source}')
             row[target] = value
         # Newer joints can also be moved and tilted across their axis.
-        sideways = [label for member, label in (('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y'),
-                                                ('angleX', 'an angle about X'), ('angleY', 'an angle about Y'))
-                    if abs(_param(getattr(joint, member, None), 1)) > 1e-9]
-        if sideways:
+        sideways = _sideways(joint)
+        if any(sideways):
             row['_sideways'] = sideways
     if kind == 2:
         direction = getattr(motion, 'slideDirection', None)

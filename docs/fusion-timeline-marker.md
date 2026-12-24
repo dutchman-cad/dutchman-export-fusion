@@ -28,7 +28,8 @@ moves, so the feature is fetched again after each roll, and values that are need
 side, such as the profile's plane, are kept as plain numbers.
 
 A feature costs one roll, or two when it also needs a result: the name of a new body, a
-through-all end, a sheet rule, a flange width, or split bodies. All results share the second roll.
+through-all end, a sheet rule, a flange width, the bodies that a Combine across components leaves, or split
+bodies. The end or taper of an extrude needs it too, when its settings leave it open. All results share the second roll.
 An extrude or a revolve that joins, cuts, or intersects makes no body to name, so it costs one.
 
 The marker is reset after a refused roll and once at the end of extraction,
@@ -86,7 +87,8 @@ The part is kept as its finished shape, with the reason, when:
 - Fusion can't roll to that position or can't write the shape there.
 - The body is a surface, or its STEP file doesn't hold exactly one solid.
 - Two bodies have the same name, and only one of them comes from a step of the part.
-- The step works on a body of another component. A move or removal of only such
+- The step works on a body of another component. A Combine is
+  [divided between the parts](fusion-combine.md) instead. A move or removal of only such
   bodies is skipped instead, and a cut keeps the bodies of this part. A step of
   another component that changes this part's bodies is exported here. That
   includes an extrude from a component that stands elsewhere, when it changes no
@@ -123,3 +125,40 @@ or changes a body. It also does, with a note that says why, when:
 The finished shape is kept in the model beside the steps. The `validate` and
 `complete` commands still use it. Linked designs that are only read in place are never rolled, so
 nothing changes for them.
+
+## A step that SolidCraft refuses
+
+SolidCraft builds the script after Fusion is done, so a step that it refuses
+can't be cut out in Fusion any more. Faces that are offset or moved are the
+steps it refuses most often. A part with such a step, and a later step that
+makes or changes a body, is therefore read again without it, by the rules of the
+section above. What comes of that is in the model under `other`: the timeline,
+the warnings, and the names of the steps left out (`without`).
+
+With several such steps, a version begins behind each of them, so that a refusal
+of the first one doesn't cost the steps up to the last. There are at most three
+versions. Of more steps, the last one is always among them, and the other two
+are those that lose the fewest steps.
+
+When SolidCraft stops at a step of the part, or its steps give another shape
+than Fusion's, `complete` goes on in this order:
+
+1. The versions that do without the step SolidCraft stopped at, the one with the
+   most editable steps first. The first one that builds and matches is used.
+2. The steps before the refused one, followed by the finished shape.
+3. The finished shape alone.
+
+The version that is used takes the place of the part's steps and warnings in the
+saved model. Its note names the step SolidCraft refused, with SolidCraft's words,
+and says how many steps are stored and how many stay editable. A part that is
+placed many times is handled once.
+
+Each version costs one more reading of the part's timeline, and a STEP file for
+each body behind its cut. An Info note of the part gives the timeline moves, the
+STEP files, and the time. A shape that an earlier reading stored at the same
+place in the timeline isn't written again, and a version names a body with the
+same STEP text (`same_as`) instead of holding the text twice. When anything goes
+wrong in such a reading, only the version is dropped, with an Info note.
+
+A linked design that is only read in place gets no version. One that is opened
+for the export does.
