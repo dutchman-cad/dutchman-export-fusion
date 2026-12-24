@@ -582,9 +582,26 @@ struct BodyNames {
     only: Option<usize>,
     /// Whether SolidCraft numbered copies or pieces itself, as `Body1 (2)`.
     numbered: bool,
+    /// Whether a body besides `only` has a name that no step stated.
+    unnamed: bool,
+    /// Whether a step with one stated name can have made more than one body.
+    unsure: bool,
 }
 
 impl BodyNames {
+    /// Whether the design surely has no second body.
+    fn at_most_one(&self) -> bool {
+        !self.unnamed
+            && !self.unsure
+            && self.several.is_empty()
+            && self.known.len() + usize::from(self.only.is_some()) <= 1
+    }
+
+    /// Whether every body has a name that a step stated.
+    fn all_stated(&self) -> bool {
+        !self.unnamed && self.only.is_none()
+    }
+
     /// Follow the commands of one step, from `start` on. An error leaves the names as they were.
     fn follow(&mut self, commands: &mut [Value], start: usize, step: &str) -> Result<(), String> {
         let mut next = self.clone();
@@ -660,7 +677,7 @@ impl BodyNames {
                 }
             }
             self.any = true;
-            self.only = None;
+            self.unnamed |= self.only.take().is_some();
         }
         let stated = if kind == "body.rename" {
             self.known.remove(str_of(params, "body").unwrap_or(""));
@@ -682,13 +699,18 @@ impl BodyNames {
             let doubtful = self.numbered && name.ends_with(')');
             if complete && !doubtful {
                 self.known.insert(name.to_string());
+            } else {
+                self.unnamed = true;
             }
         }
         if made == Makes::Nothing {
             return Ok(());
         }
+        // A body from before that still has no stated name isn't the only one any more.
+        self.unnamed |= self.only.is_some();
         if !complete {
             self.numbered = true;
+            self.unnamed = true;
             if kind == "solid.split_body" {
                 // Which piece keeps the body's name isn't stated either.
                 self.known.remove(str_of(params, "body").unwrap_or(""));
@@ -696,7 +718,9 @@ impl BodyNames {
         }
         // More than one picked region can make more than one body.
         let one = made == Makes::Bodies && arr_of(params, "profiles").len() <= 1;
+        self.unsure |= made == Makes::Bodies && !one;
         self.only = (!self.any && one && stated.is_empty()).then_some(at);
+        self.unnamed |= made == Makes::Bodies && stated.is_empty() && self.only.is_none();
         self.any = true;
         self.makers
             .extend(str_of(params, "name").map(str::to_string));
@@ -1475,7 +1499,7 @@ fn copy_in_place(params: &Value) -> Option<Value> {
     Some(cmd("solid.move", copy))
 }
 
-/// `alone` says that the part has at most one body with a name, so a closed shell needs none.
+/// `alone` says that the part surely has no second body, so a closed shell needs no name.
 fn emit_shell(item: &Value, alone: bool, out: &mut Vec<Value>) -> Result<(), String> {
     let faces = need_val(item, "faces", "shell")?;
     let mut params = json!({
@@ -4016,6 +4040,8 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             warnings.push(format!("{kind} {name}: suppressed, skipped"));
             continue;
         }
+        let alone = names.at_most_one();
+        let all_stated = names.all_stated();
         let checkpoint = commands.len();
         let sidecar_checkpoint = sidecars.len();
         let info_checkpoint = infos.len();
@@ -4116,7 +4142,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     ));
                 }
                 "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
-                "shell" => emit_shell(item, named_bodies.len() <= 1, &mut commands)?,
+                "shell" => emit_shell(item, alone, &mut commands)?,
                 "combine" => {
                     let target = need_str(item, "target", "combine")?;
                     let tools = arr_of(item, "tools");
@@ -4246,7 +4272,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     {
                         return Err("split: input or result body identity collision".into());
                     }
-                    if keep.is_some() && named_bodies.len() > 1 {
+                    if keep.is_some() && !alone {
                         return Err("Split_trim: replay requires a single input body".into());
                     }
                     // Explicit temporary names prevent swaps from colliding.
@@ -4534,6 +4560,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "empty_base" => {}
                 // What the steps so far made gives way to the stored shape that follows.
                 "replace_bodies" => {
+                    if !all_stated {
+                        return Err(
+                            "a body from the steps before has no stated name, so it can't be removed"
+                                .into(),
+                        );
+                    }
                     let mut bodies: Vec<String> = named_bodies.drain().collect();
                     bodies.sort();
                     if !bodies.is_empty() {
@@ -6354,6 +6386,56 @@ mod body_name_tests {
         };
         assert!(step("Block").unwrap_err().contains("more than one body"));
         assert!(step("Block (2)").is_ok());
+    }
+
+    #[test]
+    fn bodies_without_a_stated_name_count_too() {
+        let extrude = |body: Option<&str>, regions: usize| {
+            let mut params = json!({"operation": "new", "profiles": vec![0; regions]});
+            if let Some(body) = body {
+                params["body_name"] = json!(body);
+            }
+            cmd("solid.extrude", params)
+        };
+        let split = cmd("solid.split_body", json!({"body": "Block"}));
+        let copy = cmd("solid.move", json!({"bodies": ["Block"], "copy": true}));
+        for (commands, at_most_one, all_stated) in [
+            (vec![], true, true),
+            (vec![extrude(Some("Block"), 1)], true, true),
+            (vec![extrude(None, 1)], true, false),
+            // One stated name, but each region can become a body of its own.
+            (vec![extrude(Some("Block"), 2)], false, true),
+            (
+                vec![extrude(None, 1), extrude(Some("Lid"), 1)],
+                false,
+                false,
+            ),
+            (
+                vec![extrude(Some("Lid"), 1), extrude(None, 1)],
+                false,
+                false,
+            ),
+            (vec![extrude(Some("Block"), 1), split], false, false),
+            (vec![extrude(Some("Block"), 1), copy], false, false),
+        ] {
+            let mut commands = commands;
+            let mut names = BodyNames::default();
+            names.follow(&mut commands, 0, "Step").expect("names");
+            assert_eq!(names.at_most_one(), at_most_one, "{commands:?}");
+            assert_eq!(names.all_stated(), all_stated, "{commands:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_shape_never_stands_beside_a_body_that_cannot_be_removed() {
+        let stored = json!({"id": "s", "name": "Stored", "kind": "base_step", "step_bodies": [
+            {"name": "Block", "step_text": "DATA;\n#10=MANIFOLD_SOLID_BREP('Block',#1);\nENDSEC;"}]});
+        let replace = json!({"kind": "replace_bodies"});
+        for (name, lost) in [(Some("Block"), false), (None, true)] {
+            let steps = [block("e", name), replace.clone(), stored.clone()];
+            let (_, loss) = emit_steps(&part(&steps)).expect("emit");
+            assert_eq!(loss.is_some(), lost, "{loss:?}");
+        }
     }
 
     #[test]

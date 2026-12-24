@@ -1763,6 +1763,23 @@ def test_a_combine_across_components_in_a_linked_design_is_refused(case):
         combine_across.divide(starts, feature, entry, None, Context(), set())
 
 
+@pytest.mark.parametrize('top, spots', [
+    (None, {('S:1',): 5}),          # only inside the step's own subassembly
+    (5, {('S:1',): 5}),             # from the top too, at the same place
+    (9, {}),                        # from the top at another place: Fusion doesn't say which one it means
+])
+def test_a_path_that_leads_to_two_places_is_not_guessed(monkeypatch, top, spots):
+    from extract import combine_across, places
+
+    def at(x):
+        return [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0]
+    rows = [(('S:1', 'B:1'), at(5)), (('S:1', 'B:2'), at(7))] + ([] if top is None else [(('B:1',), at(top))])
+    monkeypatch.setattr(places, 'placed', lambda root, component: rows)
+    root, tool, owner = (NS(name=name, entityToken=name) for name in ('Root', 'B', 'S'))
+    found = combine_across._spots(root, tool, ('B:1',), [('S:1',)], owner)
+    assert {above: row[1][3] for above, row in found.items()} == spots
+
+
 def test_a_combine_on_a_body_that_later_moved_into_a_component_goes_with_it():
     top = ('Root', 'Body1')
     design = combined(('Combine1', combine(top, ARM), 'Arm', {top: 3.5}),

@@ -79,10 +79,14 @@ def _spots(root, component, path, step_paths, step_owner):
         own = component_key(component) == component_key(step_owner) if step_owner is not None else False
         return {row[0]: row for row in found} if own else {}
     exact = [row for row in found if row[0] == path]
-    if len(exact) == 1:
-        return {None: exact[0]}
     # A step inside a subassembly states the occurrences from there on.
-    return {above: row for above in step_paths for row in found if row[0] == above + path}
+    inside = {above: row for above in step_paths for row in found if row[0] == above + path}
+    if len(exact) != 1:
+        return inside
+    if any(abs(a - b) > _SAME_PLACE for row in inside.values() for a, b in zip(exact[0][1], row[1])):
+        # The same path also leads to another place from the top, and nothing says which one is meant.
+        return {}
+    return inside or {None: exact[0]}
 
 
 def _carried(target, target_path, tool, tool_path, step_owner, lead):
