@@ -98,12 +98,17 @@ their limits when both a minimum and a maximum are set. A rest value doesn't com
 skipped, and the export list says why: ball joints away from rest, for example, or a joint whose
 position doesn't fit where its parts stand. [Details](fusion-assemblies.md#joints-inside-a-component).
 
+A rigid group comes over as rigid joints from one of its parts to each other one, so the parts are
+held where they stand. When a member can't be told, such as a mirrored part, or a subassembly whose
+parts the group doesn't name, the group isn't exported. A warning says why.
+[Details](fusion-assemblies.md#rigid-groups).
+
 ## Components
 
 Each component is a part, and each placement of it shows that part where it stands. A part keeps
 its own steps. A mirrored placement gets a mirrored copy of the part. Patterns and mirrors of
-components come over as parts. You can't edit them as a pattern or mirror. Rigid groups and motion
-links don't come over, and a warning names each. The same goes for a user coordinate system. What was
+components come over as parts. You can't edit them as a pattern or mirror. Motion links
+don't come over, and a warning names each. The same goes for a user coordinate system. What was
 built on it keeps its place. A design without a timeline (direct modeling)
 comes over as finished shape.
 

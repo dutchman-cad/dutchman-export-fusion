@@ -57,6 +57,7 @@ All notable changes to this project are listed here.
 - Export parts where they stand on screen, also when a move was never captured in the timeline and
   the export has to roll it to sort the steps.
 - Notice when an export would leave a surface body changed in the open design.
+- Export a rigid group as rigid joints that hold its parts where they stand. Parts inside a component or a linked design are held too. Its parts could be dragged apart. A group with a member that can't be told, such as a subassembly whose parts it doesn't name, keeps its warning, which now says how many.
 - Hide the sketches of a part that's hidden, and the profiles that were taken from a face.
 - Export a sheet metal base flange whose sketch stands in another component than the flange, as Fusion can leave it when the flange and its body end up in the root component. It was refused, and the part stayed finished shape.
 - Name each timeline step that no part gets, such as a step of a component that holds no body or isn't written. It was left out without a word.
