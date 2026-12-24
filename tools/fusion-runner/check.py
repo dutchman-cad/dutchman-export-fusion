@@ -298,7 +298,8 @@ def match(wanted, built):
 
 # What SolidCraft is asked, with the command for it and its settings. None of them changes the design.
 QUESTIONS = (("names", "inspect.measure", {"names_only": True}), ("parts", "component.list", {}),
-             ("looks", "appearance.list", {}))
+             ("looks", "appearance.list", {}),
+             ("joints", "joint.list", {}))
 
 
 def solidcraft_says(design, cli):
@@ -391,6 +392,7 @@ class Sides:
         self.definition = {body["name"]: body["definition"] for body in answers.get("names", {}).get("bodies") or []}
         self.components = {part["id"]: part for part in answers.get("parts", {}).get("components") or []}
         self.owner = {body: number for number, part in self.components.items() for body in part.get("bodies") or []}
+        self.built_places_by_id = {}
         self.pair_places()
 
     def answer(self, name):
@@ -443,6 +445,9 @@ class Sides:
                 votes[row["part"], mirrored(row["at"])].update(self.owner[name] for name in self.built_names(row)
                                                                if name in self.owner)
         built = self.built_places()
+        self.built_places_by_id = defaultdict(list)
+        for place in built:
+            self.built_places_by_id[place["id"]].append(place)
         by_component = defaultdict(list)
         for place in built:
             by_component[place["part"]["id"]].append(place)
@@ -706,8 +711,126 @@ def compare_faces(kind, where, entries, name, looks, flipped):
         kind.wrong.append(f"{where}: {len(extra)} face(s) with a color of their own in SolidCraft, such as {look_text(extra[0])}, and not in Fusion")
 
 
+# How a side of a joint can lie elsewhere without moving anything else than in Fusion.
+ALONG_AXIS = {"revolute", "cylindrical", "pin_slot"}
+# "Info: Box/Hinge: AsBuiltJoint timeline item skipped; placements and joints read separately" names every joint in
+# Fusion's timeline, whether it comes over or not.
+JOINT_ITEM = re.compile(r"Info: (?:.*/)?(?P<name>.*): (?:Joint|AsBuiltJoint) timeline item skipped; .*", re.S)
+# Other notes about the whole design that end like the one about a joint that was left out.
+NO_JOINT = ("JointOrigin frame: ", "carries no geometry", "/Occurrence ", "suppressed joint skipped", "timeline item skipped")
+JOINTS_UNREAD = re.compile(r"Info: .*: its (?:joints|asBuiltJoints) could not be read: ", re.S)
+NOTHING_HOLDS = ("the rigid group isn't carried over", "the motion link isn't carried over")
+
+
+def joint_left_out(note):
+    """Whether the note says that a joint of Fusion isn't in SolidCraft, or doesn't do all it does there."""
+    if JOINTS_UNREAD.match(note) or any(text in note for text in NOTHING_HOLDS):
+        return True
+    return (note.startswith("Info: ") and note.endswith("; skipped") and not any(text in note for text in NO_JOINT)
+            and (note.startswith("Info: joint ") or "/" in note.split(": ")[1]))
+
+
+def compare_joints(sides, kind):
+    built = defaultdict(list)
+    for joint in sides.answer("joints")["joints"]:
+        built[joint["name"]].append(joint)
+    wanted = (sides.model.get("assembly") or {}).get("joints") or []
+    notes = [str(note) for note in sides.model.get("warnings") or []]
+    gone = [note for note in dict.fromkeys(notes) if joint_left_out(note)]
+    kind.unknown += [f"left out, as the export says: {re.sub('^Info: ', '', note)}" for note in gone]
+    for joint in wanted:
+        name = joint["name"]
+        if not built.get(name):
+            if not any(note.startswith(f"Info: joint {json.dumps(name, ensure_ascii=False)}: ") for note in gone):
+                kind.wrong.append(f"{name}: it isn't in SolidCraft, and no note says why")
+            continue
+        differ, unsaid = joint_differences(sides, joint, built[name].pop(0))
+        # What the exporter left out of a joint that it did export, such as a limit on one side only.
+        unsaid += [note.split(": ", 2)[2] for note in dict.fromkeys(notes)
+                   if note.startswith(f"Info: {name}: ") or note.startswith("Info: ") and f"/{name}: " in note
+                   and note not in gone and not any(text in note for text in NO_JOINT)]
+        kind.wrong += [f"{name}: {text}" for text in differ]
+        kind.unknown += [f"{name}: {text}" for text in dict.fromkeys(unsaid)]
+        kind.right += not differ and not unsaid
+    kind.wrong += [f"{name}: this joint is only in SolidCraft" for name, rest in built.items() for _ in rest]
+    # A joint inside a component is called by its path, "Frame:2/Hinge", and "Frame:2/Hinge (2)" when that is taken.
+    known = {re.sub(r" \(\d+\)$", "", joint["name"].rsplit("/", 1)[-1]) for joint in wanted} | {
+        joint["name"].rsplit("/", 1)[-1] for joint in wanted}
+    for note in dict.fromkeys(notes):
+        item = JOINT_ITEM.fullmatch(note)
+        if item and item["name"] not in known and not any(
+                f"/{item['name']}: " in other for other in notes if other != note and "timeline item skipped" not in other):
+            kind.wrong.append(f"{item['name']}: this joint of Fusion isn't in the export, and no note says why")
+
+
+def joint_differences(sides, joint, built):
+    """What differs between a joint in the export and SolidCraft's, and what can't be compared."""
+    differ, unsaid = [], []
+    if built["type"] != joint["type"]:
+        return [f"{joint['type']} in Fusion, {built['type']} in SolidCraft"], []
+    if built.get("suppressed"):
+        differ.append("it is suppressed in SolidCraft")
+    for side in ("a", "b"):
+        where = joint[side]["occurrence"]
+        ids = {place["built"]["id"] for place in sides.places if place["where"] == where and place["built"]}
+        there = (built.get(side + "_inside") or [built[side]])[-1]
+        if not ids:
+            unsaid.append(f"the part {where}, because SolidCraft has no component for it")
+        elif there not in ids:
+            name = next((each["where"] for each in sides.built_places_by_id.get(there, ())), "another part")
+            differ.append(f"it holds {where} in Fusion, {name} in SolidCraft")
+        far = axis_differences(joint, side, built)
+        (unsaid if far is None else differ).extend([f"SolidCraft doesn't say where side {side} is"] if far is None else far)
+    if joint["type"] in ("pin_slot", "planar"):
+        unsaid.append("the direction it slides in, because SolidCraft only says its axis")
+    limits, values = joint.get("limits") or [], built.get("values") or []
+    for index, value in enumerate(values):
+        limit, there = limits[index] if index < len(limits) else None, value.get("limits")
+        if limit is None and there is None:
+            continue
+        if limit is None or there is None or any(abs(x - y) > PLACE_MM for x, y in zip(limit, there)):
+            unit = value.get("unit", "")
+            differ.append(f"{value.get('name', 'value')} limits: {span(limit, unit)} in Fusion, {span(there, unit)} in SolidCraft")
+    if len(limits) > len(values):
+        unsaid.append("its limits, because SolidCraft doesn't list all of them")
+    return differ, unsaid
+
+
+def span(limit, unit):
+    return f"{number(limit[0])} to {number(limit[1])} {unit}" if limit else "none"
+
+
+def axis_differences(joint, side, built):
+    """How the axis of one side lies elsewhere. None when SolidCraft doesn't say where it is."""
+    frame = built.get(f"frame_{side}")
+    if frame is None:
+        return None
+    # An as-built joint has one frame for both sides. A rigid joint moves nothing, so it has no axis.
+    wanted, name = joint["a" if joint.get("as_built") else side], joint["type"]
+    if name == "rigid":
+        return []
+    found = []
+    axis = wanted["z"]
+    if name != "ball" and math.dist(axis, frame["z"]) > 2 * TURN:
+        cosine = max(-1.0, min(1.0, sum(x * y for x, y in zip(axis, frame["z"]))))
+        found.append(f"the axis of side {side} is turned by {math.degrees(math.acos(cosine)):.3f} degrees")
+    off = [x - y for x, y in zip(frame["origin"], wanted["point"])]
+    along = sum(x * y for x, y in zip(off, axis))
+    if name == "ball":
+        far = math.hypot(*off)
+    elif name in ALONG_AXIS:
+        far = math.hypot(*(x - along * y for x, y in zip(off, axis)))
+    else:
+        far = abs(along) if name == "planar" else 0.0
+    # SolidCraft gives side a with the offset across the axis already in it.
+    shifted = side == "a" and any(abs(joint.get(key) or 0.0) > 0 for key in ("offset_x", "offset_y"))
+    if far > PLACE_MM and not shifted:
+        found.append(f"the axis of side {side} is {number(far)} mm away")
+    return found
+
+
 # The columns of results.csv after the bodies, in this order, with how each is compared.
-KINDS = {"places": compare_places, "names": compare_names, "colors": compare_colors}
+KINDS = {"places": compare_places, "names": compare_names, "colors": compare_colors, "joints": compare_joints}
 
 
 def compare_kinds(model, design, cli, rows):

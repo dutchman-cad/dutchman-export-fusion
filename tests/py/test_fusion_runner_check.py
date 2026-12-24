@@ -693,3 +693,77 @@ def test_the_colors_of_the_faces_of_a_mirrored_part(compared):
         "bodies": {name: look("#c80010")}, "faces": [{"body": name, "point": [-5, 5, 10], "appearance": look("#ffffff")}]})
     kinds = compared(value, says)
     assert [kinds[name].cell() for name in ("places", "names", "colors")] == ["yes"] * 3
+
+
+def hinge(**more):
+    """A joint in the export, and the same one in SolidCraft."""
+    side = {"point": [10, 0, 0], "x": [1, 0, 0], "z": [0, 0, 1]}
+    joint = {"name": "Hinge", "type": "revolute", "as_built": False, "a": {"occurrence": "Lid:1", **side},
+             "b": {"occurrence": "Base:1", **side}, "limits": [[-30, 90]]}
+    frame = {"origin": [10, 0, 0], "z": [0, 0, 1]}
+    built = {"id": 9, "name": "Hinge", "type": "revolute", "a": 11, "b": 12, "suppressed": False, "frame_a": frame, "frame_b": frame,
+             "values": [{"name": "angle", "value": 0, "unit": "deg", "limits": [-30, 90]}]}
+    return joint, {**built, **more}
+
+
+def jointed(compared, joint, built, notes=()):
+    value = model("Box", bodies=[], warnings=list(notes), assembly=assembly(
+        {"a": empty("Lid"), "b": empty("Base")}, [("Lid:1", "a", at()), ("Base:1", "b", at())], joints=joint))
+    says = solidcraft([(1, "Lid", [], [(11, "Lid:1", at())]), (2, "Base", [], [(12, "Base:1", at())])], joints={"joints": built})
+    return compared(value, says)["joints"]
+
+
+@pytest.mark.parametrize("change, wrong", [
+    ({}, []),
+    ({"frame_a": {"origin": [10, 0, 8], "z": [0, 0, 1]}}, []),  # along its own axis
+    ({"frame_a": {"origin": [12, 0, 0], "z": [0, 0, 1]}}, ["Hinge: the axis of side a is 2.00 mm away"]),
+    ({"frame_b": {"origin": [10, 0, 0], "z": [0, 1, 0]}}, ["Hinge: the axis of side b is turned by 90.000 degrees"]),
+    ({"type": "slider"}, ["Hinge: revolute in Fusion, slider in SolidCraft"]),
+    ({"b": 11}, ["Hinge: it holds Base:1 in Fusion, Lid:1 in SolidCraft"]),
+    ({"b": 4, "b_inside": [12]}, []),
+    ({"suppressed": True}, ["Hinge: it is suppressed in SolidCraft"]),
+    ({"values": [{"name": "angle", "unit": "deg", "limits": None}]}, ["Hinge: angle limits: -30.00 to 90.00 deg in Fusion, none in SolidCraft"]),
+    ({"values": [{"name": "angle", "unit": "deg", "limits": [-30, 80]}]},
+     ["Hinge: angle limits: -30.00 to 90.00 deg in Fusion, -30.00 to 80.00 deg in SolidCraft"]),
+])
+def test_a_joint(compared, change, wrong):
+    joint, built = hinge(**change)
+    kind = jointed(compared, [joint], [built])
+    assert (kind.wrong, kind.unknown) == (wrong, [])
+
+
+def test_a_joint_that_is_only_in_one_design(compared):
+    joint, built = hinge()
+    assert jointed(compared, [joint], []).wrong == ["Hinge: it isn't in SolidCraft, and no note says why"]
+    assert jointed(compared, [], [built]).wrong == ["Hinge: this joint is only in SolidCraft"]
+    kind = jointed(compared, [joint], [], ['Info: joint "Hinge": Hinge: origin axes must be orthonormal; skipped'])
+    assert (kind.wrong, len(kind.unknown), kind.state) == ([], 1, "not compared")
+
+
+def test_a_joint_that_the_export_left_out_has_to_be_named_in_its_notes(compared):
+    item = "Info: Box/Hinge: Joint timeline item skipped; placements and joints read separately"
+    joint, built = hinge()
+    assert jointed(compared, [joint], [built], [item]).state == "yes"
+    assert jointed(compared, [], [], [item]).wrong == ["Hinge: this joint of Fusion isn't in the export, and no note says why"]
+    kind = jointed(compared, [], [], [item, "Info: Box/Hinge: joint axes are not parallel where the parts stand; skipped"])
+    assert (kind.wrong, len(kind.unknown)) == ([], 1)
+    assert jointed(compared, [], [], [item, "Info: Box/Hinge: suppressed joint skipped"]).state == "yes"
+    assert jointed(compared, [], [], ["Box/Group1: the rigid group isn't carried over; nothing holds them together"]).state == "not compared"
+
+
+def test_what_is_not_known_of_a_joint_is_not_right(compared):
+    joint, built = hinge(frame_a=None)
+    kind = jointed(compared, [joint], [built])
+    assert (kind.right, kind.wrong, kind.unknown) == (0, [], ["Hinge: SolidCraft doesn't say where side a is"])
+    joint, built = hinge()
+    one_side = "Info: Box/Hinge: exported without angle limits: only the minimum (-30) is set"
+    del joint["limits"]
+    built["values"][0]["limits"] = None
+    kind = jointed(compared, [joint], [built], [one_side])
+    assert (kind.right, kind.wrong, len(kind.unknown)) == (0, [], 1)
+
+
+def test_an_as_built_joint_has_one_axis_for_both_sides(compared):
+    joint, built = hinge()
+    joint.update(as_built=True, b={**joint["b"], "point": [0, 0, 0]})
+    assert jointed(compared, [joint], [built]).state == "yes"
