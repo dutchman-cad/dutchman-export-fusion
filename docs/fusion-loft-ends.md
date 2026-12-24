@@ -11,7 +11,7 @@ In SolidCraft, `P` is a corner of one section, `Q` is the corner of the other se
 | Parameter of `solid.loft` | How the wall leaves `P` | Weight | Shape across |
 | --- | --- | --- | --- |
 | `continuity`: `g1` | `abs(Q - P) * n` | Always 1 | Cubic with two such ends, quadratic with one |
-| `leave`: `angle`, `strength` | `Q - P`, turned by `angle` and scaled by `strength` | `strength`, above 0 and below 3 | Cubic |
+| `leave`: `angle`, `strength` | `Q - P` after a turn by `angle` and a scale by `strength` | `strength`, more than 0 but less than 3 | Cubic |
 
 This is from SolidCraft's published source: `skin_ends.rs` for the lengths, `loft_sections.rs` for the pairs, and
 `loft_shape.rs` for what the command passes on. `leave` can take the place of a weight only where one angle turns
@@ -52,7 +52,7 @@ what the check of the rebuilt body accepts. That check is unchanged.
 | Arcs or circles that change size | SolidCraft gives each part of the outline a length of its own |
 | Different numbers of sides, or very different outlines | It isn't proven which corners SolidCraft joins |
 | More than two sections, or planes that aren't parallel | The walls can't be worked out with certainty |
-| A center line, three or more rails, or connectors | SolidCraft takes no `g1` end with them |
+| A center line, connectors, or at least three rails | SolidCraft takes no `g1` end with them |
 | Two rails | SolidCraft takes them, but it isn't proven that it follows them as Fusion does |
 | A direction end at another angle | The comparison refuses it, because only square ends are worked out |
 | Smooth and point ends | They keep their own reason |
