@@ -48,6 +48,7 @@ SIZE = 1e-4      # relative difference in volume and area; the exporter's own ch
 PLACE = 1e-4     # difference in place, as a part of the body's size ...
 PLACE_MM = 0.01  # ... or this many millimeters, whichever is larger
 BOX_MM = 0.1     # how far a body may reach out of its box in Fusion
+TURN = 1e-4      # difference in the direction of an axis, about 0.006 degrees
 CELL_MM = 5.0
 UNPLACED = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 
@@ -57,14 +58,19 @@ class NotCompared(Exception):
     """Why there is nothing to say about the design."""
 
 
-def read_json(path):
+def read_value(path):
+    """Any JSON value in a file."""
     try:
         # A report that PowerShell wrote to a file is UTF-16 or starts with a mark.
         data = Path(path).read_bytes()
         text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
-        value = json.loads(text)
+        return json.loads(text)
     except (OSError, ValueError) as problem:
         raise NotCompared(f"cannot read {path}: {problem}") from None
+
+
+def read_json(path):
+    value = read_value(path)
     if not isinstance(value, dict):
         raise NotCompared(f"{path} is not the file this needs")
     return value
@@ -126,35 +132,46 @@ def put(at, point):
     return [sum(at[r * 4 + k] * point[k] for k in range(3)) + at[r * 4 + 3] for r in range(3)]
 
 
-def placed(body, at, where, key):
+def mirrored(at):
+    """Whether a placement shows the mirror image."""
+    return (at[0] * (at[5] * at[10] - at[6] * at[9]) - at[1] * (at[4] * at[10] - at[6] * at[8])
+            + at[2] * (at[4] * at[9] - at[5] * at[8])) < 0
+
+
+def occurrences(model):
+    """Every placement in Fusion's design that isn't suppressed, with its place in the whole design. "shown" says
+    whether it and all around it are shown, "key" is its part, and "holds" whether others stand in it."""
+    def walk(rows, parent, path, shown):
+        for row in rows or []:
+            if row.get("suppressed"):
+                continue
+            at = compose(parent, row.get("matrix_mm") or UNPLACED)
+            where, seen = path + [row.get("name", "?")], shown and row.get("visible") is not False
+            yield {"where": "/".join(where), "name": where[-1], "key": row.get("document"), "at": at, "shown": seen,
+                   "holds": bool(row.get("children"))}
+            yield from walk(row.get("children"), at, where, seen)
+    return walk((model.get("assembly") or {}).get("occurrences"), UNPLACED, [], True)
+
+
+def placed(body, place):
+    at = place["at"]
     box = body.get("bounds_mm")
     if box:
         corners = [put(at, [box[(n >> k) & 1][k] for k in range(3)]) for n in range(8)]
         box = [[pick(corner[k] for corner in corners) for k in range(3)] for pick in (min, max)]
     center = body.get("center_of_mass_mm")
-    return {"where": where, "name": body.get("name", "?"), "part": key, "volume": body.get("volume_mm3"),
+    return {"where": place["where"], "name": body.get("name", "?"), "part": place["key"], "at": at,
+            "shown": place["shown"], "raw": body, "volume": body.get("volume_mm3"),
             "area": body.get("area_mm2"), "center": center and put(at, center), "box": box}
 
 
 def fusion_bodies(model, kind):
     """The bodies Fusion shows, each at its place in the design. `kind` is a key of the model."""
-    found = []
-
-    def walk(occurrences, parent, path):
-        for occurrence in occurrences or []:
-            if occurrence.get("suppressed"):
-                continue
-            at = compose(parent, occurrence.get("matrix_mm") or UNPLACED)
-            where = path + [occurrence.get("name", "?")]
-            key = occurrence.get("document")
-            for body in documents(model).get(key, {}).get(kind) or []:
-                found.append(placed(body, at, "/".join(where), key))
-            walk(occurrence.get("children"), at, where)
-
     if "assembly" in model:
-        walk(model["assembly"].get("occurrences"), UNPLACED, [])
-        return found
-    return [placed(body, UNPLACED, "", "part") for body in model.get(kind) or []]
+        return [placed(body, place) for place in occurrences(model)
+                for body in documents(model).get(place["key"], {}).get(kind) or []]
+    alone = {"where": "", "key": "part", "at": UNPLACED, "shown": True}
+    return [placed(body, alone) for body in model.get(kind) or []]
 
 
 # SolidCraft's side
@@ -239,7 +256,11 @@ def match(wanted, built):
         at = cell(body)
         near = [at] if at is None else [(at[0] + x, at[1] + y, at[2] + z)
                                         for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1)]
-        hit = next((n for c in near for n in cells.get(c, ()) if n in left and apart(body, left[n])[2]), None)
+        hits = [n for c in near for n in cells.get(c, ()) if n in left and apart(body, left[n])[2]]
+        # Of several equal bodies in one place, the one with its name.
+        own = (body["name"], f"{body['name']} (")
+        hit = next((n for n in hits if left[n]["name"] == own[0] or left[n]["name"].lstrip('"').startswith(own[1])),
+                   hits[0] if hits else None)
         row = {**body, "state": "missing", "built": None}
         rows.append(row)
         if hit is None:
@@ -249,7 +270,8 @@ def match(wanted, built):
     for row in open_rows:
         parts = pieces(row, left)
         if parts:
-            row.update(state="right", built={"name": f"{len(parts)} separate bodies"})
+            row.update(state="right", built={"name": f"{len(parts)} separate bodies",
+                                             "names": [left[number]["name"] for number in parts]})
             for number in parts:
                 del left[number]
     for state in ("wrong place", "wrong shape"):
@@ -267,6 +289,264 @@ def match(wanted, built):
             if fits:
                 row.update(state=state, built=left.pop(best), size_off=differ[best][0], mm_off=differ[best][1])
     return rows, list(left.values())
+
+
+# What else a person sees: places, and so on. Each kind is compared by itself, and what one of the programs doesn't
+# say is "not compared", never right.
+
+# What SolidCraft is asked, with the command for it and its settings. None of them changes the design.
+QUESTIONS = (("names", "inspect.measure", {"names_only": True}), ("parts", "component.list", {}))
+
+
+def solidcraft_says(design, cli):
+    """SolidCraft's answers to QUESTIONS, and why one is missing."""
+    with tempfile.TemporaryDirectory(prefix="compare-design-") as folder:
+        script, out = Path(folder) / "questions.json", Path(folder) / "answers.json"
+        script.write_text(json.dumps({"commands": [{"command": command, "params": settings}
+                                                   for _, command, settings in QUESTIONS]}), encoding="utf-8")
+        # Without --save, nothing is written but the answers.
+        done = subprocess.run([cli, "run", str(script), "--in", str(Path(design).resolve()), "--results", "--quiet",
+                               "--allow-errors", "--json-out", str(out)], stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", errors="replace")
+        if not out.is_file():
+            return {}, "SolidCraft did not answer: " + last_line(done.stderr or done.stdout)
+        value = read_value(out)
+    # A question that an older SolidCraft doesn't know ends the list. The answers before it still count.
+    stopped = (value.get("error") or {}) if isinstance(value, dict) else {}
+    results = (value.get("results") or []) if isinstance(value, dict) else value
+    why = f"SolidCraft did not answer {stopped.get('command', 'this')}: {stopped.get('error', 'it gave no reason')}"
+    return dict(zip((name for name, _, _ in QUESTIONS), results)), one_line(why)
+
+
+class Kind:
+    """What came of comparing one kind of thing."""
+
+    def __init__(self):
+        self.right, self.wrong, self.unknown, self.notes = 0, [], [], []
+
+    @property
+    def state(self):
+        return "no" if self.wrong else "not compared" if self.unknown else "yes"
+
+    def cell(self):
+        """For the table: yes, no, or not compared, and the first reason."""
+        said = self.wrong or self.unknown
+        more = f" (and {len(said) - 1} more)" if len(said) > 1 else ""
+        return f"{self.state}: {short(one_line(said[0]))}{more}" if said else self.state
+
+
+class Near:
+    """Finds the things near a point without a look at all of them."""
+
+    def __init__(self):
+        self.cells = defaultdict(list)
+
+    @staticmethod
+    def cell(point):
+        return tuple(math.floor(x) for x in point)
+
+    def add(self, point, thing):
+        self.cells[self.cell(point)].append((point, thing))
+
+    def at(self, point):
+        x, y, z = self.cell(point)
+        return [thing for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)
+                for there, thing in self.cells.get((x + i, y + j, z + k), ()) if math.dist(there, point) <= PLACE_MM]
+
+
+def shared_notes(model):
+    """What the export says about the design as a whole."""
+    return [str(note) for note in [*(model.get("warnings") or []), *((model.get("assembly") or {}).get("refusals") or [])]]
+
+
+def called(name, wanted):
+    """Whether `name` is `wanted`, or `wanted` with the number it gets when another one has that name."""
+    return name == wanted or bool(re.fullmatch(re.escape(wanted) + r" \(\d+\)", name))
+
+
+def component_name(place, documents_there):
+    """What the exporter calls the component of a placement, before a number is added."""
+    document = part_name(place["key"], documents_there.get(place["key"]) or {}).strip()
+    document = re.sub(r"(?i)\.ipt$", "", document).strip()
+    return (document or place["where"].strip() or "Part") + (" (mirrored)" if mirrored(place["at"]) else "")
+
+
+# The exporter reads a finished shape through a component of its own, whose bodies then move into the part.
+HELPER = re.compile(r"__base_\d+_\d+(?!\w)")
+
+
+class Sides:
+    """The two designs, with what belongs together."""
+
+    def __init__(self, model, rows, answers, why):
+        self.model, self.rows, self.answers, self.why = model, rows, answers, why
+        self.documents, self.notes = documents(model), shared_notes(model)
+        self.places = [{**place, "built": None} for place in occurrences(model) if place["key"] or not place["holds"]]
+        self.groups = sum(not place["key"] and place["holds"] for place in occurrences(model))
+        self.extra, self.helpers, self.built_groups = [], 0, 0
+        # A body of a component has one name there and another one in each placement.
+        self.definition = {body["name"]: body["definition"] for body in answers.get("names", {}).get("bodies") or []}
+        self.components = {part["id"]: part for part in answers.get("parts", {}).get("components") or []}
+        self.owner = {body: number for number, part in self.components.items() for body in part.get("bodies") or []}
+        self.pair_places()
+
+    def answer(self, name):
+        if name not in self.answers:
+            raise NotCompared(self.why)
+        return self.answers[name]
+
+    def built_names(self, row):
+        """The names that SolidCraft gives the bodies it built for this one, in their component."""
+        built = row["built"]
+        return [self.definition.get(name, name) for name in built.get("names") or [built["name"]]]
+
+    def built_places(self):
+        inside = defaultdict(list)
+        for part in self.components.values():
+            for placement in part.get("occurrences") or []:
+                inside[placement["parent"]].append((part, placement))
+
+        def helper(part):
+            return HELPER.match(part["name"]) and not part.get("bodies") and part["id"] not in inside
+
+        def walk(parent, at, ids, names):
+            for part, placement in inside.get(parent, ()):
+                if placement["id"] in ids:
+                    continue
+                if helper(part):
+                    self.helpers += 1
+                    continue
+                columns = placement["transform"]
+                own = tuple(columns[column][row] for row in range(3) for column in range(4))
+                here = (compose(at, own), ids + [placement["id"]], names + [placement["name"]])
+                # A component that only holds others is a group, as in Fusion.
+                if part.get("bodies") or all(helper(child) for child, _ in inside.get(part["id"], ())):
+                    yield {"at": here[0], "id": placement["id"], "ids": here[1], "where": "/".join(here[2]), "part": part}
+                else:
+                    self.built_groups += 1
+                yield from walk(part["id"], *here)
+        return list(walk(0, UNPLACED, [], []))
+
+    def pair_places(self):
+        """Give every placement in Fusion the one that SolidCraft has for it."""
+        votes = defaultdict(Counter)
+        for row in self.rows:
+            if row["state"] == "right":
+                votes[row["part"], mirrored(row["at"])].update(self.owner[name] for name in self.built_names(row)
+                                                               if name in self.owner)
+        built = self.built_places()
+        by_component = defaultdict(list)
+        for place in built:
+            by_component[place["part"]["id"]].append(place)
+        # SolidCraft can't mirror a placement: the exporter mirrors the part in its YZ plane, and places that.
+        for place in self.places:
+            at = place["at"]
+            place["wanted"] = tuple(-x if n % 4 == 0 else x for n, x in enumerate(at)) if mirrored(at) else at
+        there = {number: Near() for number in by_component}
+        for place in built:
+            there[place["part"]["id"]].add(put(place["at"], (0, 0, 0)), place)
+
+        def components(place):
+            known = votes.get((place["key"], mirrored(place["at"])))
+            if known:
+                return [known.most_common(1)[0][0]]
+            wanted = component_name(place, self.documents)
+            return [number for number in by_component if called(self.components[number]["name"], wanted)]
+        taken, open_places = set(), []
+        for place in self.places:
+            place["components"] = components(place)
+            hits = [hit for number in place["components"] if number in there
+                    for hit in there[number].at(put(place["wanted"], (0, 0, 0)))]
+            hit = next((hit for hit in hits if id(hit) not in taken and turned(place["wanted"], hit["at"]) <= TURN), None)
+            if hit is None:
+                open_places.append(place)
+            else:
+                taken.add(id(hit))
+                place["built"] = hit
+        for place in open_places:
+            free = [hit for number in place["components"] for hit in by_component.get(number, ()) if id(hit) not in taken]
+            if free:
+                place["built"] = min(free, key=lambda hit: (moved(place["wanted"], hit["at"]), turned(place["wanted"], hit["at"])))
+                taken.add(id(place["built"]))
+        self.extra = [place for place in built if id(place) not in taken]
+
+
+def moved(a, b):
+    return math.dist(put(a, (0, 0, 0)), put(b, (0, 0, 0)))
+
+
+def turned(a, b):
+    """The largest difference between the directions of the axes of two placements."""
+    return max(math.dist(*([at[row * 4 + column] for row in range(3)] for at in (a, b))) for column in range(3))
+
+
+def degrees(a, b):
+    """The angle between two placements."""
+    trace = sum(a[row * 4 + column] * b[row * 4 + column] for row in range(3) for column in range(3))
+    return math.degrees(math.acos(max(-1.0, min(1.0, (trace - 1) / 2))))
+
+
+def left_out(place, notes):
+    """The note that says why a placement isn't there."""
+    starts = (json.dumps(place["where"], ensure_ascii=False) + ": ", place["where"] + ": missing document")
+    said = f"Occurrence {place['name']}: "
+    return next((note for note in notes if note.startswith(starts) or said in note), None)
+
+
+def compare_places(sides, kind):
+    sides.answer("parts")
+    used = set()
+    for place in sides.places:
+        built = place["built"]
+        if built is None:
+            note = left_out(place, sides.notes)
+            used.add(note)
+            if note:
+                kind.unknown.append(f"left out, as the export says: {place['where']}: {note}")
+            else:
+                kind.wrong.append(f"missing: {place['where']}")
+            continue
+        far, turn = moved(place["wanted"], built["at"]), turned(place["wanted"], built["at"])
+        if far <= PLACE_MM and turn <= TURN:
+            kind.right += 1
+            continue
+        angle = f"turned by {degrees(place['wanted'], built['at']):.3f} degrees" if turn > TURN else ""
+        way = f"moved by {number(far)} mm" if far > PLACE_MM else ""
+        kind.wrong.append(f"{' and '.join(filter(None, (way, angle)))}: {place['where']}")
+    kind.wrong += [f"extra, not in Fusion: {place['where']}" for place in sides.extra]
+    # A placement that Fusion didn't give isn't in the model at all, only in a note.
+    kind.unknown += [f"not in the export: {note}" for note in dict.fromkeys(sides.notes)
+                     if note not in used and "Occurrence " in note and "timeline item skipped" not in note
+                     and re.match(r"(?:[^:]*/)?Occurrence ", note)]
+    if sides.groups and not sides.built_groups:
+        kind.notes.append(f"{sides.groups} subassemblies of Fusion are no components in SolidCraft; their parts stand directly in the design")
+    if sides.helpers:
+        kind.notes.append(f"{sides.helpers} empty components named __base_... are left over from reading finished shapes")
+
+
+# The columns of results.csv after the bodies, in this order, with how each is compared.
+KINDS = {"places": compare_places}
+
+
+def compare_kinds(model, design, cli, rows):
+    """One Kind for each of KINDS. Nothing here changes what is said about the bodies."""
+    found = {name: Kind() for name in KINDS}
+    try:
+        sides = Sides(model, rows, *solidcraft_says(design, cli))
+    except (NotCompared, AttributeError, KeyError, IndexError, TypeError, ValueError) as problem:
+        for kind in found.values():
+            kind.unknown.append(unreadable(problem))
+        return found
+    for name, kind in found.items():
+        try:
+            KINDS[name](sides, kind)
+        except (NotCompared, AttributeError, KeyError, IndexError, TypeError, ValueError) as problem:
+            kind.unknown.append(unreadable(problem))
+    return found
+
+
+def unreadable(problem):
+    return str(problem) if isinstance(problem, NotCompared) else f"a value can't be read: {problem!r}"
 
 
 # Steps
@@ -396,6 +676,17 @@ def tell(rows, extra, limit):
     hidden = max(0, sum(row["state"] != "right" for row in rows) - limit) + max(0, len(extra) - limit)
     if hidden:
         yield f"  and {hidden} more; --all shows them"
+
+
+def tell_kind(name, kind, limit):
+    """What came of one kind, in plain words."""
+    counts = f"{kind.right} right, {len(kind.wrong)} wrong, {len(kind.unknown)} not compared"
+    yield f"{name.capitalize()}: {counts}" if kind.right or kind.wrong or kind.unknown else f"{name.capitalize()}: none in either design"
+    for title, said in (("wrong", kind.wrong), ("not compared", kind.unknown)):
+        yield from (f"  {title}: {one_line(line)}" for line in said[:limit])
+        if len(said) > limit:
+            yield f"  and {len(said) - limit} more {title}; --all shows them"
+    yield from (f"  note: {note}" for note in kind.notes)
 
 
 # Private things
@@ -761,12 +1052,18 @@ def last_line(text):
     return (errors or lines or ["it gave no reason"])[-1]
 
 
-FIELDS = ("design", "steps", "blocked", "bodies", "matches", "first_problem")
+FIRST_FIELDS = ("design", "steps", "blocked", "bodies", "matches", "first_problem")  # what a table of any age has
+FIELDS = FIRST_FIELDS + tuple(KINDS)
+
+
+def state_of(cell):
+    """yes, no, or not compared, without the reason. Empty when the table is older than the column."""
+    return (cell or "").split(":", 1)[0]
 
 
 def result(name, target, stopped, cli):
     """One row of results.csv, and whether the design is wrong without a reason in the export."""
-    row = dict(zip(FIELDS, (name, 0, 0, "", "not compared", "")))
+    row = {**dict.fromkeys(FIELDS, "not compared"), **dict(zip(FIRST_FIELDS, (name, 0, 0, "", "not compared", "")))}
     try:
         model = read_json(target)
         blocked = list(blocked_steps(model))
@@ -779,7 +1076,13 @@ def result(name, target, stopped, cli):
         if stopped:
             row.update(matches="no", first_problem=stopped)
             return row, False
-        bodies, extra, _ = compare(model, beside(target, ".sc"), cli)
+        design = beside(target, ".sc")
+        try:
+            bodies, extra, _ = compare(model, design, cli)
+        except NotCompared:
+            row.update(cells(compare_kinds(model, design, cli, [])))
+            raise
+        row.update(cells(compare_kinds(model, design, cli, bodies)))
         wrong = [f"{body['state']}: {body['name']}" for body in bodies if body["state"] != "right"]
         wrong += [f"extra: {body['name']}" for body in extra]
         row.update(bodies=len(bodies), matches="no" if wrong else "yes")
@@ -789,6 +1092,10 @@ def result(name, target, stopped, cli):
     except (NotCompared, AttributeError, KeyError, TypeError, ValueError) as problem:
         row["first_problem"] = row["first_problem"] or one_line(problem)
         return row, False
+
+
+def cells(kinds):
+    return {name: kind.cell() for name, kind in kinds.items()}
 
 
 def write_csv(path, fields, rows):
@@ -801,7 +1108,8 @@ def write_csv(path, fields, rows):
 def read_table(path):
     try:
         with open(path, encoding="utf-8", newline="") as table:
-            return {row["design"]: {key: row[key] for key in FIELDS} for row in csv.DictReader(table)}
+            return {row["design"]: {**{key: row[key] for key in FIRST_FIELDS}, **{key: row.get(key) or "" for key in KINDS}}
+                    for row in csv.DictReader(table)}
     except (OSError, KeyError, ValueError) as problem:
         raise NotCompared(f"cannot read {path} as a results.csv: {problem!r}") from None
 
@@ -809,6 +1117,9 @@ def read_table(path):
 def worse(before, after):
     for name, old in before.items():
         new = after.get(name)
+        for kind in KINDS if new else ():
+            if state_of(old[kind]) == "yes" != state_of(new[kind]):
+                yield f"{name}: {kind} matched Fusion before; now {new[kind]}"
         if new and old["matches"] == "yes" and new["matches"] != "yes":
             yield f"{name}: it matched Fusion before; now {new['first_problem']}"
         elif new and int(new["blocked"] or 0) > int(old["blocked"] or 0):
@@ -844,8 +1155,13 @@ def run_all(args):
         if stopped:
             stops[stopped] += 1
             first_stop.setdefault(stopped, name)
-    order = {"no": 1, "not compared": 2, "yes": 3}
-    rows.sort(key=lambda row: (0 if row in silent else order[row["matches"]], row["design"]))
+    order = {"no": 1, "not compared": 2, "yes": 4}
+
+    def rank(row):
+        if row["matches"] == "yes" and any(state_of(row[kind]) == "no" for kind in KINDS):
+            return 3
+        return 0 if row in silent else order[row["matches"]]
+    rows.sort(key=lambda row: (rank(row), row["design"]))
     missing, _ = gaps(work, targets)
     for row in missing:
         row["feature"] = row["kind"]
@@ -862,6 +1178,9 @@ def run_all(args):
     states = Counter(row["matches"] for row in rows)
     print(f"{len(rows)} designs: {states['yes']} match Fusion, {states['no']} don't, {states['not compared']} not compared. "
           f"{sum(int(row['blocked']) for row in rows)} of {sum(int(row['steps']) for row in rows)} steps didn't come over.")
+    seen = {kind: Counter(state_of(row[kind]) for row in rows) for kind in KINDS}
+    print("Besides the bodies: " + "; ".join(f"{kind} {count['yes']} right, {count['no']} wrong, {count['not compared']} not compared"
+                                             for kind, count in seen.items()) + ".")
     lost = list(worse(before, {row["design"]: row for row in rows}))
     for row in missing[: 4 if lost else 7]:
         print(short(f"{row['steps']} x {row['feature'] or 'design'}: {row['reason']} (in {row['example']})"))
@@ -879,12 +1198,18 @@ def compare_one(args):
     report = read_json(args.report) if args.report else None
     if not args.design.is_file():
         raise NotCompared(f"there is no file {args.design}")
-    rows, extra, built = compare(model, args.design, find_cli(args.solidcraft_cli))
+    cli = find_cli(args.solidcraft_cli)
+    rows, extra, built = compare(model, args.design, cli)
     states = Counter(row["state"] for row in rows)
     print(f"Bodies: {len(rows)} in Fusion, {built} rebuilt; {states['right']} right, {states['wrong shape']} wrong shape, "
           f"{states['wrong place']} wrong place, {states['missing']} missing, {len(extra)} extra")
-    for line in tell(rows, extra, 5):
+    limit = sys.maxsize if args.all else 5
+    for line in tell(rows, extra, limit):
         print(short(line, 300))
+    kinds = compare_kinds(model, args.design, cli, rows)
+    for name, kind in kinds.items():
+        for line in tell_kind(name, kind, limit):
+            print(short(line, 300))
     if report:
         lines = list(dutchman_lines(report))
     else:
@@ -893,11 +1218,12 @@ def compare_one(args):
         for row in firsts:
             step = f" (step {row['number']} of {row['of']})" if row["number"] else ""
             lines.append(f"  {row['part']}: {row['step']}{step}: {row['reason']}")
-    for line in lines[:8]:
+    most = len(lines) if args.all else 8
+    for line in lines[:most]:
         print(short(line, 400))
-    if len(lines) > 8:
-        print(f"  and {len(lines) - 8} more")
-    return 0 if states["right"] == len(rows) and not extra else 1
+    if len(lines) > most:
+        print(f"  and {len(lines) - most} more; --all shows them")
+    return 0 if states["right"] == len(rows) and not extra and not any(kind.wrong for kind in kinds.values()) else 1
 
 
 def check_words(args):
@@ -947,6 +1273,7 @@ def main(argv=None):
     one.add_argument("model", type=Path)
     one.add_argument("design", type=Path)
     one.add_argument("--solidcraft-cli")
+    one.add_argument("--all", action="store_true", help="every line, not only the first five of each kind")
     one.add_argument("--report", type=Path, help="what `dutchman convert --json` printed")
     words = commands.add_parser("words", help="check a text before it is published")
     words.add_argument("exports", type=Path)

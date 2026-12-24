@@ -26,16 +26,28 @@ m = json.load(open(a[1])); json.dump(m, open(a[3], "w")); m["warnings"].append("
 SOLIDCRAFT = '''#!{python}
 import json, sys
 a = sys.argv[1:]
-open(sys.argv[0] + ".calls", "a").write(a[0] + "\\n")
-m = json.load(open(a[1]))
-if a[0] == "run":
+asked = "--in" in a
+open(sys.argv[0] + ".calls", "a").write(("ask" if asked else a[0]) + "\\n")
+m = json.load(open(a[a.index("--in") + 1] if asked else a[1]))
+if asked:
+    assert "--save" not in a and "--results" in a
+    said, stop = [], None
+    for step in json.load(open(a[1]))["commands"]:
+        name = step["command"]
+        if name not in m.get("says", {}):
+            stop = dict(step=len(said) + 1, command=name, error="unknown command")
+            break
+        said.append(m["says"][name])
+    json.dump(dict(results=said, error=stop) if stop else said, open(a[a.index("--json-out") + 1], "w"))
+    sys.exit(1 if stop else 0)
+elif a[0] == "run":
     if m.get("stops"): sys.exit("error: step 3 (solid.fillet): too large")
     json.dump(m, open(a[3], "w"))
 else:
     f = m.get("factor", 1)
     rows = [dict(name=b["name"], volume_mm3=b["volume_mm3"] * f, area_mm2=b["area_mm2"], center_of_mass=b["center_of_mass_mm"],
                  bbox=dict(min=[0, 0, 0], max=[9, 9, 9])) for b in m["bodies"]]
-    json.dump(dict(bodies=rows), open(a[3], "w"))
+    json.dump(dict(bodies=rows + m.get("more_bodies", [])), open(a[3], "w"))
 '''
 needs_scripts = pytest.mark.skipif(os.name == "nt", reason="the stand-ins are scripts with a #! line")
 
@@ -420,3 +432,149 @@ def test_one_word_names_are_left_out_of_the_reasons_too(loop):
     loop.export("a", value)
     loop.run()
     assert loop.table("gaps.csv")[0]["reason"] == "the edge of NAME is on another body"
+
+
+# What else a person sees
+
+FLAT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+
+
+def at(x=0, y=0, z=0, axes=(1, 0, 0, 0, 1, 0, 0, 0, 1)):
+    a = axes
+    return [a[0], a[1], a[2], x, a[3], a[4], a[5], y, a[6], a[7], a[8], z]
+
+
+def columns(matrix):
+    """The same placement as SolidCraft prints it: a list of columns."""
+    return [[matrix[row * 4 + column] for row in range(3)] + [1 if column == 3 else 0] for column in range(4)]
+
+
+def solidcraft(parts=(), bodies=(), **more):
+    """SolidCraft's answers. `parts` are (id, name, body names, [(placement id, name, matrix)]), all in the design."""
+    nodes = [{"id": 0, "name": "Box", "parent": None, "bodies": [], "sketches": [], "construction": [], "occurrences": [], "children": []}]
+    for number, name, own, placements in parts:
+        nodes.append({"id": number, "name": name, "parent": 0, "bodies": own, "sketches": [], "construction": [], "children": [],
+                      "occurrences": [{"id": i, "component": number, "parent": 0, "name": n, "grounded": False,
+                                       "transform": columns(m)} for i, n, m in placements]})
+    said = {"inspect.measure": {"body_count": len(bodies), "bodies": [{"name": a, "definition": b} for a, b in bodies]},
+            "component.list": {"active": 0, "components": nodes},
+            "document.inspect": {"name": "Box", "bodies": [{"name": a, "visible": True} for a, _ in bodies], "sketches": [],
+                                 "hidden_origin": []},
+            "joint.list": {"joints": []},
+            "appearance.list": {"in_design": [], "bodies": {}, "faces": [], "components": []}}
+    for name, change in more.items():
+        said[{"document": "document.inspect", "joints": "joint.list", "looks": "appearance.list"}[name]].update(change)
+    return said
+
+
+def assembly(documents, placements, **more):
+    """`placements` are (name, part or None, matrix)."""
+    rows = [{"name": n, "suppressed": False, "visible": True, "grounded": False, "matrix_mm": m, **({"document": k} if k else {})}
+            for n, k, m in placements]
+    return {"documents": documents, "occurrences": rows, "refusals": [], **more}
+
+
+def empty(name):
+    return {**model(name), "bodies": [], "timeline": []}
+
+
+@pytest.fixture
+def compared(monkeypatch):
+    """The Kind of each comparison, for a model and what SolidCraft says about the design."""
+    def go(value, says, why="SolidCraft did not say"):
+        monkeypatch.setattr(check, "solidcraft_says", lambda design, cli: (
+            {name: says[command] for name, command, _ in check.QUESTIONS if command in says}, why))
+        wanted = check.fusion_bodies(value, "bodies")
+        built = [{key: body[key] for key in ("volume", "area", "center", "box")} for body in wanted]
+        names = [body["name"] for body in says.get("inspect.measure", {}).get("bodies", [])]
+        rows, _ = check.match(wanted, [{**body, "name": name} for body, name in zip(built, names)])
+        return check.compare_kinds(value, "a.sc", "cli", rows)
+    return go
+
+
+def test_every_component_has_its_place_also_without_a_body(compared):
+    turn = (0, -1, 0, 1, 0, 0, 0, 0, 1)
+    value = model("Box", bodies=[], assembly=assembly(
+        {"a": empty("Lid"), "b": empty("Pin"), "c": empty("Cap"), "d": empty("Ring")},
+        [("Lid:1", "a", at(10)), ("Lid:2", "a", at(20)), ("Pin:1", "b", at()), ("Cap:1", "c", at(5)), ("Ring:1", "d", at())]))
+    says = solidcraft([(1, "Lid", [], [(11, "Lid:1", at(20)), (12, "Lid:2", at(13))]), (2, "Pin", [], [(13, "Pin:1", at(axes=turn))]),
+                       (4, "Ring", [], [(14, "Ring:1", at(0.001))]), (5, "Knob", [], [(15, "Knob:1", at())])])
+    kind = compared(value, says)["places"]
+    assert kind.right == 2
+    assert kind.wrong == ["moved by 3.00 mm: Lid:1", "turned by 90.000 degrees: Pin:1", "missing: Cap:1", "extra, not in Fusion: Knob:1"]
+    assert kind.cell() == "no: moved by 3.00 mm: Lid:1 (and 3 more)"
+
+
+def test_a_component_inside_others_is_compared_where_it_stands_in_the_design(compared):
+    inner = {"name": "Pin:1", "suppressed": False, "visible": True, "grounded": False, "matrix_mm": at(1), "document": "b"}
+    outer = {"name": "Group:1", "suppressed": False, "visible": True, "grounded": False, "matrix_mm": at(10), "children": [inner]}
+    value = model("Box", bodies=[], assembly={"documents": {"b": empty("Pin")}, "refusals": [], "occurrences": [outer]})
+    kind = compared(value, solidcraft([(2, "Pin", [], [(13, "Pin:1", at(11))])]))["places"]
+    assert (kind.state, kind.right) == ("yes", 1) and "1 subassemblies" in kind.notes[0]
+    says = solidcraft([(1, "Group", [], [(12, "Group:1", at(10))]), (2, "Pin", [], [(13, "Pin:1", at(1))])])
+    says["component.list"]["components"][2]["occurrences"][0]["parent"] = 1
+    kind = compared(value, says)["places"]
+    assert (kind.state, kind.right, kind.notes) == ("yes", 1, [])
+
+
+def test_a_mirrored_placement_is_the_mirrored_part(compared):
+    value = model("Box", bodies=[], assembly=assembly({"a": empty("Lid")}, [("Lid:1", "a", at(4, axes=(-1, 0, 0, 0, 1, 0, 0, 0, 1)))]))
+    assert compared(value, solidcraft([(1, "Lid (mirrored)", [], [(11, "Lid (mirrored):1", at(4))])]))["places"].state == "yes"
+    assert compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at(4))])]))["places"].state == "no"
+
+
+def test_a_place_that_the_export_names_as_left_out_is_not_compared(compared):
+    value = model("Box", bodies=[], assembly=assembly({"a": empty("Lid")}, [("Lid:1", "a", at()), ("Pin:1", None, at())]))
+    value["assembly"]["refusals"] = ["Occurrence Pin:1: it can't be read", "Box/Occurrence Cap:1: not rigid; left native"]
+    kind = compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at())])]))["places"]
+    assert (kind.right, kind.wrong, len(kind.unknown)) == (1, [], 2)
+    value["assembly"]["refusals"] = []
+    assert compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at())])]))["places"].wrong == ["missing: Pin:1"]
+
+
+def test_what_solidcraft_does_not_say_is_never_right(compared):
+    kinds = compared(model(), {}, why="SolidCraft did not answer component.list: unknown command")
+    assert {kind.state for kind in kinds.values()} == {"not compared"}
+    assert "unknown command" in kinds["places"].cell()
+
+
+def test_the_left_over_component_of_a_finished_shape_is_no_extra_part(compared):
+    kind = compared(model(), solidcraft([(1, "__base_0_0", [], [(11, "__base_0_0:1", at())])]))["places"]
+    assert (kind.state, len(kind.notes)) == ("yes", 1)
+
+
+@needs_scripts
+def test_the_table_has_the_places_and_an_older_one_still_works(loop):
+    lid = {"documents": {"a": empty("Lid")}, "refusals": [],
+           "occurrences": [{"name": "Lid:1", "document": "a", "suppressed": False, "visible": True, "matrix_mm": FLAT}]}
+    good = model("Box", assembly=lid, says=solidcraft([(1, "Lid", [], [(11, "Lid:1", at())])]))
+    good["assembly"]["documents"]["b"] = model("Body")
+    good["assembly"]["occurrences"].append({"name": "Body:1", "document": "b", "suppressed": False, "visible": True, "matrix_mm": FLAT})
+    good["says"] = solidcraft([(1, "Lid", [], [(11, "Lid:1", at())]), (2, "Body", ["Body1 (Body)"], [(12, "Body:1", at())])],
+                              [("Body1", "Body1 (Body)")])
+    loop.export("box", good)
+    assert loop.run()[0] == 0
+    assert loop.table("results.csv")[0]["places"] == "yes"
+    old = loop.folder / "old.csv"
+    old.write_text("design,steps,blocked,bodies,matches,first_problem\nbox.model.json,1,0,1,yes,\n", encoding="utf-8")
+    good["says"]["component.list"]["components"][1]["occurrences"][0]["transform"] = columns(at(7))
+    loop.export("box", good)
+    code, said = loop.run("new", "--before", str(old))
+    assert code == 0 and "Nothing got worse." in said
+    code, said = loop.run("new", "--before", str(loop.folder / "found" / "results.csv"))
+    assert code == 1 and "WORSE: box.model.json: places matched Fusion before; now no: moved by 7.00 mm: Lid:1" in said
+    row = loop.table("results.csv", "new")[0]
+    assert (row["matches"], row["places"]) == ("yes", "no: moved by 7.00 mm: Lid:1")
+
+
+@needs_scripts
+def test_surface_bodies_are_compared_with_surface_bodies(loop):
+    sheet = {"name": "Skin", "volume_mm3": None, "area_mm2": 100.0, "center_of_mass": None, "measured_by": "smlib",
+             "bbox": {"min": [0, 0, 0], "max": [10, 10, 0]}}
+    listed = [{"name": "Skin", "visible": True, "area_mm2": 100.0, "bounds_mm": [[0, 0, 0], [10, 10, 0]]}]
+    loop.export("same", model(surface_bodies=listed, more_bodies=[sheet]))
+    loop.export("smaller", model(surface_bodies=listed, more_bodies=[{**sheet, "area_mm2": 90.0}]))
+    loop.export("unlisted", model(more_bodies=[sheet]))
+    assert loop.run()[0] == 0
+    assert {row["design"]: row["matches"] for row in loop.table("results.csv")} == {
+        "same.model.json": "yes", "smaller.model.json": "no", "unlisted.model.json": "yes"}
