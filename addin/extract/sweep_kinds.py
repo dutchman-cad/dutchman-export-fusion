@@ -494,7 +494,7 @@ def _unproven(entry, check, ctx, faces, fits):
         return whole
     if faces and not fits and _elsewhere(check, faces):
         raise Unsupported(f"sweep with a twist: its end face isn't where a twist of {asked.twist:g} degrees along the path "
-                          "puts it, to the left or to the right")
+                          "puts it, whichever way it turns")
     _unchecked(ctx, entry, asked.twist, reason)
     return whole
 

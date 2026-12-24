@@ -337,13 +337,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if ftype == "SweepFeature" and not suppressed:
                     # A path sketch may not have its own earlier timeline entry.
                     from .common import items
-                    for index, path_entry in enumerate(items(features.Reads(entity).path)):
+                    picks = [(f"{tid}_path_{index + 1}", "sweep path sketch", pick)
+                             for index, pick in enumerate(items(features.Reads(entity).path))]
+                    picks += [(f"{tid}_rail_{index + 1}", "sweep guide rail sketch", pick) for index, pick in
+                              enumerate(items(getattr(features.Reads(entity), "guideRail", None)))]
+                    for sid, what, path_entry in picks:
                         curve = getattr(path_entry, "entity", None)
                         parent = getattr(curve, "parentSketch", None)
                         if parent is not None:
-                            snapshot = features.input_sketch(entity, curve, parent, f"{tid}_path_{index + 1}",
-                                                             name, "sweep path sketch", ctx, read_only,
-                                                             suppressed)
+                            snapshot = features.input_sketch(entity, curve, parent, sid, name, what, ctx,
+                                                             read_only, suppressed)
                             if snapshot:
                                 timeline.append(snapshot)
                                 ctx.sketch_entries[snapshot["id"]] = snapshot
