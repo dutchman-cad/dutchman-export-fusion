@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Compare an assembly with Fusion also when it has copies of a hidden part and SolidCraft names their bodies in another way than we expected. The comparison stopped at the command that hides them, so the steps weren't checked. It now goes without those commands, since hiding changes no shape.
+- Refuse a Combine across components when its tool stands both at the top of the design and in the subassembly of the step, at different places. The one from the top was taken.
 - Carry over a rigid group that also holds the component it is in. Its path was doubled, so no part was found for it, and the group was left out with a note.
 - Give a body with a glowing appearance, such as a lit display, about the color Fusion shows. Only the base color was read before, so a white display came over as black.
 - Export a body copied where it stands so that SolidCraft 0.71 takes it. That version refuses a pattern without a distance, so a design with such a copy wasn't built, or the part was stored as a shape. It's a copying move now, which every supported version builds. Models that were already exported only need to be written again.

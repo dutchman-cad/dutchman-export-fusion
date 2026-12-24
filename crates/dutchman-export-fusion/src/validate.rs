@@ -4,7 +4,8 @@
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, parts, SINGLE_PART};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Relative tolerance for volume, area and center of mass.
@@ -806,31 +807,71 @@ pub fn run(
             return Ok(compare(&model_json, &eval));
         }
     }
+    // Hiding a body changes no shape, and SolidCraft's name for the body of a copy isn't always
+    // known, so the comparison goes without those commands. The add-in hides them by their place.
+    let script_json = read_script(script);
+    let hides = hiding_steps(&script_json);
+    let shown = match &hides {
+        Some(range) => Some(without_steps(script, &script_json, range)?),
+        None => None,
+    };
+    let measured = shown.as_deref().unwrap_or(script);
     // SolidCraft reads a script's stored-geometry STEP files relative to its
     // working folder, so run it from the script's folder.
     let mut command = Command::new(&cli);
     command.arg("eval");
-    match (script.parent(), script.file_name()) {
+    match (measured.parent(), measured.file_name()) {
         (Some(folder), Some(name)) if !folder.as_os_str().is_empty() => {
             command.current_dir(folder).arg(name);
         }
         _ => {
-            command.arg(script);
+            command.arg(measured);
         }
     }
-    let output = command
-        .output()
-        .map_err(|e| format!("cannot run {cli}: {e}"))?;
+    let output = command.output();
+    if let Some(shown) = &shown {
+        let _ = std::fs::remove_file(shown);
+    }
+    let output = output.map_err(|e| format!("cannot run {cli}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let script_json = read_script(script);
-        return Ok(failed(&model_json, &script_json, &output.stdout, &stderr));
+        let left_out = hides.unwrap_or(0..0);
+        return Ok(failed(
+            &model_json,
+            &script_json,
+            &output.stdout,
+            &stderr,
+            &left_out,
+        ));
     }
     let eval: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("solidcraft-cli eval printed invalid JSON: {e}"))?;
     let mut eval = eval;
-    join_lumps(&read_script(script), &mut eval);
+    join_lumps(&script_json, &mut eval);
     Ok(compare(&model_json, &eval))
+}
+
+/// The commands of an assembly's script that only hide bodies, for a SolidCraft that can't hide them
+/// by their place. The add-in leaves them out too (see `_hide_by_path` in runner.py).
+fn hiding_steps(script: &Value) -> Option<Range<usize>> {
+    let visibility = script.get("occurrence_visibility")?;
+    let start = usize::try_from(visibility["fallback_start"].as_u64()?).ok()?;
+    let end = usize::try_from(visibility["fallback_end"].as_u64()?).ok()?;
+    let hides = script["commands"].as_array()?.get(start..end)?;
+    let only_hides = hides.iter().all(|c| c["command"] == "browser.visibility");
+    (!hides.is_empty() && only_hides).then_some(start..end)
+}
+
+/// Write `script` without the commands in `range` beside it, and give the new file.
+fn without_steps(path: &Path, script: &Value, range: &Range<usize>) -> Result<PathBuf, String> {
+    let mut commands = list(script, "commands");
+    commands.drain(range.clone());
+    let mut name = path.as_os_str().to_owned();
+    name.push(".measured.json");
+    let measured = PathBuf::from(name);
+    std::fs::write(&measured, json!({ "commands": commands }).to_string())
+        .map_err(|e| format!("cannot write {}: {e}", measured.display()))?;
+    Ok(measured)
 }
 
 fn read_script(script: &Path) -> Value {
@@ -919,8 +960,15 @@ fn joined(bodies: Vec<Value>, first: &HashMap<String, String>) -> Vec<Value> {
 }
 
 /// The report of an `eval` that failed. A failing feature still leaves a measurement to
-/// compare; a step that stops the script leaves only its number.
-fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report {
+/// compare; a step that stops the script leaves only its number. `left_out` are the commands of
+/// `script` that weren't run, so the steps after them have a higher number in `script`.
+fn failed(
+    model: &Value,
+    script: &Value,
+    stdout: &[u8],
+    stderr: &str,
+    left_out: &Range<usize>,
+) -> Report {
     let problem = format!("solidcraft-cli eval failed: {}", stderr.trim());
     let measured = serde_json::from_slice::<Value>(stdout)
         .ok()
@@ -930,7 +978,13 @@ fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report 
             eval
         });
     let step = if measured.is_none() {
-        failed_step(stderr)
+        failed_step(stderr).map(|step| {
+            if step > left_out.start {
+                step + left_out.len()
+            } else {
+                step
+            }
+        })
     } else {
         None
     };
@@ -1162,7 +1216,7 @@ mod tests {
         assert_eq!(part_of_name(&model, "\"Body1 (Block)\"@occ[7]"), Some("c1"));
         let stderr = "error: step 4 (face.delete): invalid input: Delete Face";
         assert_eq!(
-            failed(&model, &script, b"", stderr).json["parts"],
+            failed(&model, &script, b"", stderr, &(0..0)).json["parts"],
             json!(["c2"])
         );
     }
@@ -1253,6 +1307,7 @@ mod tests {
             &script,
             b"",
             "error: step 2 (solid.fillet): no edge",
+            &(0..0),
         );
         assert_eq!(report.json["parts"], json!(["c1"]));
         assert_eq!(report.json["failed_step"], json!(2));
@@ -1261,8 +1316,69 @@ mod tests {
             &script,
             b"",
             "error: step 3 (component.activate): no",
+            &(0..0),
         );
         assert_eq!(report.json["parts"], json!([]));
+    }
+
+    fn hiding_script() -> Value {
+        json!({"commands": [
+            {"command": "component.create", "params": {"name": "Block"}},
+            {"command": "solid.fillet", "params": {}},
+            {"command": "browser.visibility", "params": {"items": ["Body1 (Block:2)"], "visible": false}},
+            {"command": "browser.visibility", "params": {"items": ["Body1 (Block:3)"], "visible": false}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "joint.create", "params": {}}],
+            "occurrence_visibility": {"fallback_start": 2, "fallback_end": 4}})
+    }
+
+    #[test]
+    fn only_the_commands_that_hide_bodies_are_left_out() {
+        let mut script = hiding_script();
+        assert_eq!(hiding_steps(&script), Some(2..4));
+        script["commands"][3]["command"] = json!("solid.remove");
+        assert_eq!(hiding_steps(&script), None);
+        script["occurrence_visibility"]["fallback_end"] = json!(9);
+        assert_eq!(hiding_steps(&script), None);
+        assert_eq!(hiding_steps(&json!({"commands": []})), None);
+    }
+
+    #[test]
+    fn a_step_after_the_hiding_ones_keeps_its_number_in_the_script() {
+        let model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        let step = |stderr: &str| {
+            failed(&model, &hiding_script(), b"", stderr, &(2..4)).json["failed_step"].clone()
+        };
+        assert_eq!(step("error: step 2 (solid.fillet): no edge"), json!(2));
+        assert_eq!(step("error: step 4 (joint.create): no"), json!(6));
+    }
+
+    /// A stand-in `solidcraft-cli` that doesn't know the name of any hidden body.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_that_cannot_be_hidden_by_name_does_not_stop_the_comparison() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let cli = write(
+            "fake-cli",
+            &r#"#!/bin/sh
+if grep -q browser.visibility "$2"; then echo "error: step 3 (browser.visibility): no body" >&2; exit 1; fi
+echo 'MEASURED'
+"#
+            .replace("MEASURED", &eval(1000.0).to_string()),
+        );
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = write("model.json", &model().to_string());
+        let script = write("part.json", &hiding_script().to_string());
+        let report = run(&model, &script, Some(&cli), &BTreeMap::new(), None).unwrap();
+        assert_eq!(report.json["compared"], json!(true), "{}", report.json);
+        assert!(!dir.path().join("part.json.measured.json").exists());
+        assert_eq!(read_script(&script), hiding_script());
     }
 
     fn surface_model() -> Value {
