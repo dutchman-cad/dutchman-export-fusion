@@ -43,10 +43,10 @@ The exporter needs SolidCraft 0.62 or newer.
 | Torus (`TorusFeature`) | It is a ring torus with its face complete. | The face is cut, or the ring closes its own hole. | Open linked designs (for a linked part). |
 | Coil (`CoilFeature`) | Not today. Fusion doesn't give add-ins the settings of a coil. | Always. | |
 | Press Pull (`PressPullFeature`) | Fusion says it made an offset, an extrude, or a fillet, and that step comes over. | Anything else. | |
-| Fillet (`FilletFeature`) | A constant radius, or a radius that changes along one open edge. Picked faces and features work with a plain constant radius. Corners with equal setbacks work. A rule fillet with one radius works. Where the rounds of a convex and a concave edge overlap on a flat wall, the step comes over as several steps in the order of the picks. | It is a G2, full round, chord length, or two-radius fillet. The tangency weight isn't 1. A variable radius has points in the middle. Two rounds overlap on a flat wall, and one of their edges meets another picked edge in a corner, or the first round uses up the whole wall. | Open linked designs (for picked faces). |
+| Fillet (`FilletFeature`) | A constant radius, or a radius that changes along one open edge. Picked faces and features work with a plain constant radius. Corners with equal setbacks work. A rule fillet with one radius works. Where the rounds of a convex and a concave edge overlap on a flat wall, the step comes over as several steps in the order of the picks. When Fusion doesn't give the picked edges, they're worked out from the shape. [More](#lost-picks). | It is a G2, full round, chord length, or two-radius fillet. The tangency weight isn't 1. A variable radius has points in the middle. Two rounds overlap on a flat wall, and one of their edges meets another picked edge in a corner, or the first round uses up the whole wall. | Open linked designs (for picked faces or lost picks). |
 | Rule fillet (`RuleFilletFeature`) | Fusion lists the edges that the step rounds, and they pass the fillet rules above. | Fusion lists no edges. | |
-| Chamfer (`ChamferFeature`) | Equal distance, two distances, or distance and angle. Several equal-distance sets work when they are well apart. A face can be picked with equal distance. | Sets touch or are very close. A mitered or blended corner joins two chamfered edges. The first distance can't be told which face it is on, such as between two faces that face up equally. | |
-| Shell (`ShellFeature`) | You removed at least one face. The wall goes inside, outside, or both with equal thickness. | No face is removed. The corners are rounded. The two thicknesses differ. | |
+| Chamfer (`ChamferFeature`) | Equal distance, two distances, or distance and angle. Several equal-distance sets work when they are well apart. A face can be picked with equal distance. When Fusion doesn't give the picked edges, they're worked out from the shape. [More](#lost-picks). | Sets touch or are very close. A mitered or blended corner joins two chamfered edges. The first distance can't be told which face it is on, such as between two faces that face up equally. | Open linked designs (for lost picks). |
+| Shell (`ShellFeature`) | You removed at least one face, or the shape shows that none is removed. The wall goes inside, outside, or both with equal thickness. When Fusion doesn't give the removed faces, they're worked out from the shape. [More](#lost-picks). | The corners are rounded. The two thicknesses differ. A picked face or body can't be read, and the shape doesn't prove what was removed. | Open linked designs (for lost picks). |
 | Draft (`DraftFeature`) | A fixed plane, flat faces square to it, and one angle. | A parting line, a curved face, a face that splits, or different angles. | |
 | Scale (`ScaleFeature`) | Bodies are scaled about a point by one factor, or by one for each axis. | Something other than a body is scaled, or no exported step names the body. | |
 | Combine (`CombineFeature`) | Join, cut, or intersect of named bodies. Keep Tools may be on or off. | New Component is on, or two bodies have the same name. | |
@@ -90,6 +90,26 @@ shape up to there. An extrude with straight sides is recognized by its side face
 For a revolve, sweep, loft, or drafted or thin extrude, only Fusion's message says so, and it's
 understood only when Fusion is set to English. In another language, such a step comes over with the
 profiles that are left, so repair steps with a warning before you export.
+
+## Lost picks
+
+Fusion sometimes doesn't give the edges or faces that a fillet, chamfer, or shell was made on. The
+export then compares the faces of the part just before and just after the step. The step stays
+editable when that comparison leaves only one answer, and a note in the export list says so.
+
+- Fillet and chamfer: every sharp edge that is gone has a new face along it, and every new face
+  belongs to such an edge or to a corner where such edges meet. The size is measured from the new
+  face. If Fusion still states the size, the two have to agree. A rule fillet with one radius
+  that lost its faces works the same way.
+- Shell: every closed face has a wall of the stated thickness, and the opened ones have none.
+
+The step is refused, with the reason, in these cases:
+
+- A face is gone altogether. Edges on either side of it could then have been picked.
+- An edge is gone without a face of its own, as when the rounds beside it use it up.
+- A face beside a gone edge, or a wall of the shell, is freeform.
+- Chamfers of different sizes in one step meet or are close to each other.
+- The design is a linked one that wasn't opened, because its earlier shapes can't be read then.
 
 ## Joints
 

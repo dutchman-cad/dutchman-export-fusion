@@ -3,8 +3,8 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
-from . import places, region, unread, versions
+from . import face_moves, features, object_end, places, primitive_operation, region, surfaces, unpicked_blend
+from . import unpicked_offset, unread, versions
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -19,9 +19,9 @@ _FEATURES = {
     "ExtrudeFeature": features.extract_extrude,
     "RevolveFeature": features.extract_revolve,
     "SweepFeature": features.extract_sweep,
-    "FilletFeature": features.extract_fillet,
-    "ShellFeature": features.extract_shell,
-    "ChamferFeature": features.extract_chamfer,
+    "FilletFeature": unpicked_blend.extract_fillet,
+    "ShellFeature": unpicked_blend.extract_shell,
+    "ChamferFeature": unpicked_blend.extract_chamfer,
     "Joint": features.extract_joint,
     "AsBuiltJoint": features.extract_joint,
     "HoleFeature": features.extract_hole,
@@ -413,6 +413,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                     face_moves.inner_points(entry, features.items(state[0].bRepBodies))
+                proven = "_lost_picks" in entry
+                if proven:
+                    state = entry.pop("_lost_picks")
+                    changed = unpicked_blend.settle(entry, state, finished("what it changed"), ctx)
+                    if not _roll(tl, tobj, True, marker):
+                        raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                   "this feature")
+                    rolled_after, entity = False, native(tobj.entity)
+                    if entry["kind"] == "shell":
+                        face_moves.inner_points(entry, features.items(state.component.bRepBodies))
                 if "_lost_profile" in entry:
                     changed = unread.settle_extrude(finished("the faces it left"), entry, lost)
                     if changed is unread.NOTHING:
@@ -470,6 +480,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.check_face_bodies(entry, starts.named_bodies(timeline + ([start] if start else [])), ctx,
                                                [] if suppressed or rolled_after
                                                else features.part_bodies(entity, ctx))
+                if proven:
+                    unpicked_blend.check_bodies(
+                        entry, starts.named_bodies(timeline + ([start] if start else [])), ctx)
+                    ctx.warn(unpicked_blend.note(entry, name))
                 starts.check_bodies(entry, start, timeline)
                 if entry["kind"] in surfaces.ON_BODIES or "_split" in entry:
                     starts.check_named(entry, start, timeline)

@@ -4316,7 +4316,8 @@ def extract_assembly_constraints(feature, tid, name, suppressed, ctx):
         "the parts stay where they stand, without them")
 
 
-def extract_shell(feature, tid, name, suppressed, ctx):
+def shell_walls(feature):
+    """The inside and outside thickness of a shell in cm, for the kinds that SolidCraft has."""
     inside = param_value(getattr(feature, "insideThickness", None), 0.0)
     outside = param_value(getattr(feature, "outsideThickness", None), 0.0)
     if inside < 0 or outside < 0 or not (inside > 0 or outside > 0):
@@ -4326,11 +4327,17 @@ def extract_shell(feature, tid, name, suppressed, ctx):
         raise Unsupported(f"shell to both sides with {units.cm_to_mm(inside):g} mm inside and "
                           f"{units.cm_to_mm(outside):g} mm outside: SolidCraft's two-sided shell puts "
                           "half of one thickness on each side")
-    selections = items(getattr(feature, "inputEntities", None))
-    if not selections or any(type_name(e) != "BRepFace" for e in selections):
-        raise Unsupported("shell requires explicit removable face selections; closed-body shells are unsupported")
     if int(getattr(feature, "shellType", 0)) != 0:
         raise Unsupported("rounded shell offsets are unsupported")
+    return inside, outside
+
+
+def extract_shell(feature, tid, name, suppressed, ctx):
+    inside, outside = shell_walls(feature)
+    both = inside > 0 and outside > 0
+    selections = items(getattr(feature, "inputEntities", None))
+    if not selections or any(type_name(e) != "BRepFace" for e in selections):
+        raise Unsupported("shell requires explicit removable face selections")
     entry = {"id": tid, "name": name, "kind": "shell", "suppressed": suppressed,
              "thickness_mm": units.cm_to_mm(inside + outside),
              "direction": "both" if both else "inside" if inside else "outside",
@@ -5574,6 +5581,8 @@ def settle_copied_bodies(feature, entry, ctx):
         return
     if kind in ("offset_faces", "move_face") and (entry.get("body") or entry.get("_owners")):
         return
+    if kind in ("fillet", "chamfer", "shell") and entry.get("body"):
+        return  # worked out from the bodies around the step
     if ctx.body_copies == "same component":
         try:
             if len(items(feature.parentComponent.bRepBodies)) == 1:
@@ -6819,9 +6828,10 @@ def extract_web(feature, tid, name, suppressed, ctx):
 
 def extract_press_pull(feature, tid, name, suppressed, ctx):
     # Fusion normally records resolved Press Pull as OffsetFaces/Extrude/Fillet.
+    from . import unpicked_blend
     resolved = getattr(feature, "resolvedFeature", None)
     readers = {"OffsetFacesFeature": extract_offset_faces, "ExtrudeFeature": extract_extrude,
-               "FilletFeature": extract_fillet}
+               "FilletFeature": unpicked_blend.extract_fillet}
     reader = readers.get(type_name(resolved))
     if reader is None:
         raise Unsupported("PressPullFeature: resolved OffsetFaces/Extrude/Fillet feature unavailable")

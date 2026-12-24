@@ -1439,7 +1439,31 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         params[if two { "distance2" } else { "angle" }] = json!(size);
         params["flip"] = json!(flip);
     }
+    if let Some(body) = str_of(item, "body") {
+        params["body"] = json!(body);
+    }
     out.push(cmd("solid.chamfer", params));
+    Ok(())
+}
+
+fn emit_shell(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let faces = need_val(item, "faces", "shell")?;
+    let mut params = json!({
+        "name": need_str(item, "name", "shell")?,
+        "thickness": need_num(item, "thickness_mm", "shell")?,
+        "direction": need_str(item, "direction", "shell")?,
+        "faces": faces,
+        "tangent_chain": false,
+    });
+    match str_of(item, "body") {
+        Some(body) => params["body"] = json!(body),
+        // No picked point says which body becomes a closed hollow one.
+        None if faces.as_array().map_or(true, |f| f.is_empty()) => {
+            return Err("shell: without an opened face it has to name its body".into());
+        }
+        None => {}
+    }
+    out.push(cmd("solid.shell", params));
     Ok(())
 }
 
@@ -4052,18 +4076,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     ));
                 }
                 "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
-                "shell" => {
-                    commands.push(cmd(
-                        "solid.shell",
-                        json!({
-                            "name": name,
-                            "thickness": need_num(item, "thickness_mm", "shell")?,
-                            "direction": need_str(item, "direction", "shell")?,
-                            "faces": need_val(item, "faces", "shell")?,
-                            "tangent_chain": false,
-                        }),
-                    ));
-                }
+                "shell" => emit_shell(item, &mut commands)?,
                 "combine" => {
                     let target = need_str(item, "target", "combine")?;
                     let tools = arr_of(item, "tools");
@@ -5718,6 +5731,33 @@ mod refusal_tests {
         assert_eq!(stated.len(), 2);
         assert_eq!(stated["Block"], "c2");
         assert_eq!(stated["Block (2)"], "c1");
+    }
+
+    #[test]
+    fn a_shell_without_an_opened_face_names_its_body() {
+        let mut item = json!({"name":"Shell1", "thickness_mm":2, "direction":"inside", "faces":[]});
+        assert!(emit_shell(&item, &mut Vec::new()).is_err());
+        item["body"] = json!("Body1");
+        let mut commands = Vec::new();
+        emit_shell(&item, &mut commands).unwrap();
+        assert_eq!(
+            commands,
+            vec![cmd(
+                "solid.shell",
+                json!({
+                    "name":"Shell1", "thickness":2.0, "direction":"inside", "faces":[],
+                    "tangent_chain":false, "body":"Body1"
+                })
+            )]
+        );
+    }
+
+    #[test]
+    fn a_chamfer_names_its_body_when_the_model_does() {
+        let item = json!({"name":"Chamfer1", "distance_mm":2, "edges":[[1,2,3]], "body":"Body2"});
+        let mut commands = Vec::new();
+        emit_chamfer(&item, &mut commands).unwrap();
+        assert_eq!(commands[0]["params"]["body"], "Body2");
     }
 
     #[test]

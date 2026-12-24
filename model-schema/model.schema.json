@@ -1706,6 +1706,11 @@
         "edges"
       ],
       "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The body whose edges the points select."
+        },
         "kind": {
           "const": "chamfer"
         },
