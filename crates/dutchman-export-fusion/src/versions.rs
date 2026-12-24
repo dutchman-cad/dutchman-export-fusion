@@ -105,6 +105,20 @@ impl Failure {
     }
 }
 
+/// How often SolidCraft has refused the step of `version` that it refused most.
+fn most_refusals(version: &Value, failures: &[Failure]) -> usize {
+    rows(&version["timeline"])
+        .filter_map(|row| row["name"].as_str())
+        .map(|name| {
+            failures
+                .iter()
+                .filter(|failure| failure.step.as_deref() == Some(name))
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// What is left to try for a part.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Turn {
@@ -136,7 +150,9 @@ impl Versions {
 
     /// The steps of a part didn't work: go on to its next version. `stopped_at` is the name of the
     /// command that SolidCraft refused, if it is known, and `problem` its words about it. `why` is
-    /// the full reason, for a failure that no step can be named for. A version is tried once, and never when it still has a step that SolidCraft refused.
+    /// the full reason, for a failure that no step can be named for. A version is tried once. One
+    /// that still has a refused step comes after the others: from another start the step often
+    /// works. A step that was refused twice is not tried again.
     pub fn next(
         &mut self,
         document: &Value,
@@ -165,21 +181,15 @@ impl Versions {
             .iter()
             .enumerate()
             .filter(|(at, _)| !tried.contains(at))
-            .filter(|(_, version)| {
-                failures
-                    .iter()
-                    .filter_map(|failure| failure.step.as_deref())
-                    .all(|step| rows(&version["timeline"]).all(|row| row["name"] != step))
+            .map(|(at, version)| (at, version, most_refusals(version, failures)))
+            .filter(|(_, _, refusals)| *refusals < 2)
+            .min_by_key(|(_, version, refusals)| {
+                let steps = rows(&version["timeline"])
+                    .filter(|row| is_step(row))
+                    .count();
+                (*refusals, Reverse(steps))
             })
-            .min_by_key(|(_, version)| {
-                Reverse(
-                    list(version, "timeline")
-                        .iter()
-                        .filter(|r| is_step(r))
-                        .count(),
-                )
-            })
-            .map(|(at, _)| at);
+            .map(|(at, _, _)| at);
         if let Some(at) = next {
             tried.insert(at);
             self.using.insert(key.to_string(), at);
@@ -402,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_that_still_has_the_refused_step_is_skipped() {
+    fn a_version_that_still_has_the_refused_step_comes_last() {
         let part = part();
         let mut versions = Versions::default();
         assert_eq!(
@@ -410,11 +420,31 @@ mod tests {
             Turn::Version
         );
         assert_eq!(names(&versions.applied(&part)), ["start", "Round2"]);
+
+        // The fillet is refused behind the first offset, and may still work behind the second.
         let mut versions = Versions::default();
-        assert_eq!(
-            versions.next(&part, "part", Some("Round2"), "no", "no"),
-            Turn::Nothing
-        );
+        for (step, left) in [
+            ("Offset1", &["start", "Round1", "Offset2", "Round2"][..]),
+            ("Round2", &["start", "Round2"]),
+        ] {
+            assert_eq!(
+                versions.next(&part, "part", Some(step), "no", "no"),
+                Turn::Version
+            );
+            assert_eq!(names(&versions.applied(&part)), left);
+        }
+    }
+
+    #[test]
+    fn a_step_that_was_refused_twice_is_not_tried_again() {
+        let part = part();
+        let mut versions = Versions::default();
+        for turn in [Turn::Version, Turn::Original] {
+            assert_eq!(
+                versions.next(&part, "part", Some("Round2"), "no", "no"),
+                turn
+            );
+        }
     }
 
     #[test]

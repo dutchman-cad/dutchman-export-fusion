@@ -992,10 +992,10 @@ echo '{{"bodies":[{}]}}'
     }
 
     #[test]
-    fn a_later_step_that_no_version_does_without_goes_the_old_way_at_once() {
+    fn a_later_step_that_no_version_does_without_gets_one_more_try() {
         let (outcome, names, model, builds) = tried(&offset_block(), &["Round2"], &[], &[0]);
         assert!(outcome == Outcome::Matches);
-        assert_eq!(builds, 2);
+        assert_eq!(builds, 3);
         assert!(has(&names, "Raise") && has(&names, "Offset2"), "{names:?}");
         assert!(!has(&names, "Round2"), "{names:?}");
         // The versions weren't used, so they say nothing.
