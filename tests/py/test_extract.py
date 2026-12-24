@@ -2317,6 +2317,7 @@ def test_flange_bend_position_outside_maps_to_material_outside():
     ({'edge_definitions': []}, 'no resolved flange edges'),
     ({'distance': fakes.param(0)}, 'invalid height or angle'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 1)]}, 'symmetric width'),
+    ({'edge_definitions': [_edge_definition(_plate_edge(), 7)]}, 'flange width type 7'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 2)]}, 'two-sided width'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 3)]}, 'bend faces do not give one stretch'),
     ({'threeBendCornerOverride': _override(True)}, 'three-bend corner override'),
@@ -3271,13 +3272,16 @@ def test_two_offsets_width_off_the_base_plate_refused():
     assert entry['kind'] == 'unsupported' and 'unequal offsets' in entry['reason']
 
 
-def test_two_offsets_width_differing_between_edges_refused():
+def test_two_offsets_widths_differing_between_edges_become_steps():
     other = _edge_of((0, 3, 0.2), (4, 3, 0.2), normal=(0, 1, 0))
     for vertex in (other.startVertex, other.endVertex):
         vertex.edges = [other, other, other]
     faces = _bends() + [_bend(1.0, 2.0, 0.1, y=2.7), _bend(1.0, 2.0, 0.3, y=2.7)]
     entry = _width_entry([_width_edge(), other], faces)
-    assert entry['kind'] == 'unsupported' and 'differs between the edges' in entry['reason'], entry['reason']
+    assert (entry['kind'], entry['name']) == ('sheet_flange', 'Flange1_e2'), entry
+    p = entry['parameters']
+    # SolidCraft walks the far edge from x = 40 to x = 0.
+    assert (p['name'], p['edges'], p['start_setback'], p['end_setback']) == ('Flange1_e2', [[20, 30, 2]], 20, 10)
 
 
 def test_two_offsets_width_at_a_meeting_corner_refused():
