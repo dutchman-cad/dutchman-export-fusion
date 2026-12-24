@@ -666,6 +666,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
     }
 }
 
+/// A volume below this, in mm3, is one that Fusion didn't measure.
+const NO_VOLUME_MM3: f64 = 1e-6;
+
 /// The most differences named for one part.
 const DIFFERENCES_NAMED: usize = 3;
 
@@ -686,12 +689,27 @@ fn body_differences(body: &Value) -> Vec<String> {
         return vec![format!("SolidCraft did not build {kind} {name}")];
     }
     let mut found = Vec::new();
+    // Fusion can state 0 for the volume of a solid, and then its center means nothing either.
+    let unmeasured = body["volume_mm3"]["expected"]
+        .as_f64()
+        .is_some_and(|volume| volume.abs() < NO_VOLUME_MM3)
+        && body["volume_mm3"]["actual"]
+            .as_f64()
+            .is_some_and(|volume| volume.abs() >= NO_VOLUME_MM3);
+    if unmeasured {
+        found.push(format!(
+            "Fusion gives no volume for {kind} {name}, so its volume and center of mass can't be compared"
+        ));
+    }
     let off = |value: &Value| {
         value["rel_error"]
             .as_f64()
             .filter(|error| *error > TOLERANCE)
     };
     for (key, label, unit) in [("volume_mm3", "volume", "mm3"), ("area_mm2", "area", "mm2")] {
+        if unmeasured && key == "volume_mm3" {
+            continue;
+        }
         let value = &body[key];
         if let (Some(error), Some(expected), Some(actual)) = (
             off(value),
@@ -706,7 +724,7 @@ fn body_differences(body: &Value) -> Vec<String> {
     }
     let center = &body["center_of_mass_mm"];
     if let (Some(_), Some(expected), Some(actual)) = (
-        off(center),
+        off(center).filter(|_| !unmeasured),
         vec3(center.get("expected")),
         vec3(center.get("actual")),
     ) {
@@ -1305,6 +1323,20 @@ mod tests {
             let body = &report.json["bodies"][at];
             assert_eq!(body["volume_mm3"]["actual"], json!(volume), "{body}");
         }
+    }
+
+    #[test]
+    fn a_body_that_fusion_gives_no_volume_for_is_named_without_a_percentage() {
+        let mut model = model();
+        model["bodies"][0]["volume_mm3"] = json!(1e-12);
+        model["bodies"][0]["center_of_mass_mm"] = json!([0.0, 0.0, 0.0]);
+        let report = compare(&model, &eval(12000.0));
+        assert!(!report.ok);
+        let said = &differences(&report.json).parts[SINGLE_PART];
+        assert_eq!(
+            said,
+            "Fusion gives no volume for body Body1, so its volume and center of mass can't be compared"
+        );
     }
 
     #[test]
