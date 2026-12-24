@@ -300,6 +300,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
                 timeline.append(entry)
                 ctx.sketch_entries[tid] = entry
+            elif (ftype in ("ConstructionAxis", "ConstructionPoint") and not suppressed
+                  and (read_only or _roll(tl, tobj, False, marker))
+                  and design_data.note_construction(ctx, native(tobj.entity), name,
+                                                    timeline[-1]["id"] if timeline else None)):
+                n -= 1  # it has a list of its own
+                continue
             elif ftype in ("JointOrigin", "Joint", "AsBuiltJoint", "Snapshot", "ConstructionAxis", "ConstructionPoint"):
                 ctx.warn(f"Info: {name}: {ftype} carries no geometry; skipped")
                 # A joint origin only defines a frame for joints (read where a joint uses it);
@@ -609,6 +615,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if bodies_before is not None:
                     features.record_mixed_mirror(finished("the bodies it makes"), entry, bodies_before, ctx)
                 timeline.append(entry)
+                if ftype == "ConstructionPlane" and not suppressed:
+                    design_data.note_construction(ctx, entity, name, tid, entry["plane"])
                 timeline.extend(more_steps)
                 if feature_mirror is not None:
                     timeline.append(feature_mirror)
@@ -656,6 +664,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             done.append((tobj, entity, entry))
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
+    design_data.note_fixed(ctx)
     region.drop_tiny_lines(timeline, ctx)
     starts.store_cut(timeline)
     return timeline
@@ -755,6 +764,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
             timeline.append(mesh)
             bodies.append({"name": mesh["body_name"], "visible": mesh["visible"], "kind": "mesh"})
     mark_hidden_sketches(timeline, ctx.sketch_owners, items(design.allComponents))
+    design_data.mark_hidden_construction(ctx.construction, items(design.allComponents))
     try:
         document = str(app.activeDocument.name)
     except Exception:
@@ -768,6 +778,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         "timeline": timeline,
         "bodies": bodies,
         "surface_bodies": extract_surface_bodies(design, ctx),
+        **({"construction": ctx.construction} if ctx.construction else {}),
         **({"properties": properties} if properties else {}),
         "warnings": ctx.warnings,
     }

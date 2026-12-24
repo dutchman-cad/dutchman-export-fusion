@@ -70,7 +70,8 @@ The exporter needs SolidCraft 0.62 or newer.
 | Trim (`TrimFeature`) | A plane, flat face, or straight sketch line cuts one surface body. A sketch circle cuts a flat one. | Another tool, or a tool that ends on a curved surface. | |
 | Extend (`ExtendFeature`) | A natural extension of straight edges of flat faces, or of the round end of a cylinder. | Tangent or perpendicular extension, or two edges that meet. | |
 | Base feature, imported body (`BaseFeature`) | Never: it has no steps. Its bodies come over as they are, and later steps stay editable. A base feature of loose curves comes over as sketch curves. | Always. | |
-| Construction plane (`ConstructionPlane`) | Sketches on it keep their place. SolidCraft gets no plane object. | | |
+| Construction plane (`ConstructionPlane`) | Always, with its name. A plane offset from an origin plane or from another construction plane follows that plane. Every other one stands where Fusion shows it, with a note that names what it was made from. Sketches keep their own place. | | |
+| Construction axis (`ConstructionAxis`), construction point (`ConstructionPoint`) | Always, with its name, where Fusion shows it. It doesn't follow what it was made from, and a note names that. | | |
 | Flange (`FlangeFeature`) | A base flange with its thickness to one side. An edge flange on straight full edges, or with two offsets, with a distance for its height. [More](fusion-two-offsets-flange.md). | The thickness is centered. The height goes to an object. The width is symmetric or two-sided. A [bend position](fusion-bend-positions.md), bend relief, or [corner relief](fusion-corner-reliefs.md) that isn't supported. | |
 | Contour flange (`ContourFlangeFeature`) | Not yet. | Always. It isn't proven which side the sheet goes to. | |
 | Hem (`HemFeature`) | Not yet. | Always. It isn't proven how the size and position of a hem map. | |
@@ -153,6 +154,17 @@ and a note names it and says why. See-through settings still come from the API.
   whose density Fusion doesn't state is left out with a note. SolidCraft has a few materials of its
   own. When one of them has the same name and another density, the name gets the density added, as
   in `Steel (7.6 g/cm3)`.
+
+## Construction geometry
+
+Planes, axes, and points come over in the order they were made, also when a part comes over as
+finished shape. One that is hidden in Fusion, by itself or with its folder, is hidden in SolidCraft.
+A name that a step, sketch, body, or origin plane already has gets a number. Three cases are left
+out:
+
+- the construction geometry of a mirrored placement of a part, which would stand on the wrong side
+- a suppressed item
+- the axes and points of a component without a body and without a step
 
 ## Hidden things
 

@@ -3,6 +3,7 @@ import math
 import re
 from types import SimpleNamespace
 
+from . import design_data
 from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, native, no_shape_notes,
                      refuse_collapsed, timeline_entries, timeline_of, type_name)
 from .start_shape import _NO_BODY
@@ -175,14 +176,18 @@ def extract_assembly(app, design, later=None):
     # each extracted part remain local to that document and still use token().
     owned = {}
     given = {}  # id of a face offset's timeline entry -> the other component whose part gets the step
+    aside = {}  # component key -> its construction axes and points, which no part is written for alone
+    order = {}  # id of a timeline entry -> its place among the entries it was collected with
 
     # Rigid groups: (document key, name, label, the group, whether it is suppressed). Whether one is
     # exported is known only once every part's place is, so what is said about it waits until then.
     groups = []
 
-    def collect(entries, owner_root, owned, notes, warnings, refusals, given=None, rolls=None, groups=groups):
+    def collect(entries, owner_root, owned, notes, warnings, refusals, given=None, rolls=None, groups=groups,
+                aside=aside):
         """`rolls` is the timeline of the entries when it may be rolled."""
-        for entry in entries:
+        for place, entry in enumerate(entries):
+            order[id(entry)] = place
             if getattr(entry, 'isGroup', False):
                 notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
                 continue
@@ -224,7 +229,11 @@ def extract_assembly(app, design, later=None):
                         warnings.append(lost)
                     continue
                 if kind in ('ConstructionAxis', 'ConstructionPoint'):
-                    notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
+                    owner = getattr(entity, 'parentComponent', None) or getattr(entity, 'component', None)
+                    if owner is None or design_data.read(entity, 'geometry') is None:
+                        notes.append(f"Info: {entry.name}: {kind} skipped; Fusion doesn't say where it stands")
+                    else:
+                        aside.setdefault(component_key(owner), []).append(entry)
                     continue
                 owner = getattr(entity, 'parentComponent', None)
                 if owner is None and kind in CONSTRUCTION_KINDS:
@@ -288,6 +297,10 @@ def extract_assembly(app, design, later=None):
         if component_key(component) not in unreadable:
             unreadable.add(component_key(component))
         return design, timeline, True
+
+    def with_aside(steps, key, aside=aside):
+        """The steps of a component with its construction axes and points in their places."""
+        return sorted([*steps, *aside.get(key, [])], key=lambda entry: order.get(id(entry), 0))
 
     def part_proxy(source, source_timeline, entries, component, given=None, shared=None, above=None):
         """The design as one component's part is read from it."""
@@ -447,7 +460,9 @@ def extract_assembly(app, design, later=None):
                     carried.update(map(id, taken.entries))
             handed = taken.entries if taken and not not_taken else owned.get(key, [])
             if not taken or not_taken:
-                part = read_part(handed)
+                part = read_part(with_aside(handed, key))
+            elif key in aside:
+                notes.append(design_data.not_placed(component, aside[key], 'its steps come from the component above it'))
             documents[did] = part
         except Exception as exc:
             from .common import Context
@@ -1104,6 +1119,9 @@ def extract_assembly(app, design, later=None):
         elif id(entry) in left_out:
             text = left_out[id(entry)]
             (notes if text.startswith('Info:') else warnings).append(text)
+    for key, found in aside.items():
+        if key not in written:
+            notes.append(design_data.not_placed(None, found, 'the component they are in holds no body and no step'))
     note_stored_cost(warnings, stored_costs)
     warnings.extend(screen.notes())
     model = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),
@@ -1115,11 +1133,12 @@ def extract_assembly(app, design, later=None):
     def reader(source):
         tl = timeline_of(source)
         marker = tl.markerPosition
-        linked_owned, linked_given, said, linked_groups = {}, {}, ([], [], []), []
+        linked_owned, linked_given, said, linked_groups, linked_aside = {}, {}, ([], [], []), [], {}
         entries_read = [tl.item(i) for i in range(marker)]
         for entry in entries_read:
             refuse_collapsed(entry)
-        collect(entries_read, source.rootComponent, linked_owned, *said, linked_given, tl, linked_groups)
+        collect(entries_read, source.rootComponent, linked_owned, *said, linked_given, tl, linked_groups,
+                linked_aside)
         # The assembly has dealt with the groups it saw; only one it could not see is news.
         known = {(document, name) for document, name, *_ in groups}
         for document, name, label, group, suppressed in linked_groups:
@@ -1145,6 +1164,8 @@ def extract_assembly(app, design, later=None):
             elif not entries:
                 made_above(source, marked, linked_owned, component)  # says why there are none
             above = taken.above if taken else None
+            if not taken:
+                entries = with_aside(entries, component_key(component), linked_aside)
             proxy = part_proxy(source, tl, entries, component, linked_given, linked_shared, above)
             proxy.screen = ScreenColors()  # the assembly has told the colors that need a file
             part = _extract_part(app, proxy)

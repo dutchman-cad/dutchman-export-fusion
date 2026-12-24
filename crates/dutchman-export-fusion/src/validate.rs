@@ -288,10 +288,9 @@ pub fn drop_design_data(script: &mut Value, step: usize, problem: &str) -> Optio
     if !solidcraft_emit::is_design_data(commands.get(at)?) {
         return None;
     }
-    let command = commands.remove(at);
-    // A script can refer to an earlier command by its place.
-    if let Some(visibility) = script.get_mut("occurrence_visibility") {
-        move_places(visibility, at);
+    let command = take_out(script, at)?;
+    if solidcraft_emit::makes_construction(&command) {
+        forget_name(script, &command["params"]["name"]);
     }
     let params = &command["params"];
     let name = ["name", "component", "material"]
@@ -302,6 +301,40 @@ pub fn drop_design_data(script: &mut Value, step: usize, problem: &str) -> Optio
         "SolidCraft didn't take {}{name}, so it is left out: {problem}",
         solidcraft_emit::design_data_label(&command)
     ))
+}
+
+/// Remove the command at `at`. A script can refer to its commands by their place.
+fn take_out(script: &mut Value, at: usize) -> Option<Value> {
+    let command = script.get_mut("commands")?.as_array_mut()?.remove(at);
+    if let Some(visibility) = script.get_mut("occurrence_visibility") {
+        move_places(visibility, at);
+    }
+    Some(command)
+}
+
+/// Take a construction item that isn't made out of the commands that hide or group it.
+fn forget_name(script: &mut Value, name: &Value) {
+    let mut at = 0;
+    while let Some(command) = script["commands"].get_mut(at) {
+        let mut empty = false;
+        for (id, list) in [
+            ("browser.visibility", "items"),
+            ("timeline.group", "features"),
+        ] {
+            if command["command"] == id {
+                if let Some(names) = command["params"][list].as_array_mut() {
+                    let before = names.len();
+                    names.retain(|known| known != name);
+                    empty = names.is_empty() && before > 0;
+                }
+            }
+        }
+        if empty {
+            take_out(script, at);
+        } else {
+            at += 1;
+        }
+    }
 }
 
 /// Follow the removal of the command at `at` in the places that `occurrence_visibility` states.
@@ -1048,6 +1081,20 @@ mod tests {
                 "occurrence_visibility": {"placements": [0, 1], "body_hides": [{"placement": 1}],
                     "fallback_start": 1, "fallback_end": 2},
             })
+        );
+    }
+
+    #[test]
+    fn a_construction_item_that_is_taken_out_is_not_hidden() {
+        let plane =
+            |name: &str| json!({"command": "construct.plane.offset", "params": {"name": name}});
+        let hide = |names: Value| json!({"command": "browser.visibility", "params": {"items": names, "visible": false}});
+        let mut script = json!({"commands": [
+            plane("A"), plane("B"), hide(json!(["A"])), hide(json!(["A", "B"]))]});
+        assert!(drop_design_data(&mut script, 1, "no").is_some());
+        assert_eq!(
+            script,
+            json!({"commands": [plane("B"), hide(json!(["B"]))]})
         );
     }
 

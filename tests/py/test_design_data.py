@@ -87,3 +87,102 @@ def test_a_material_without_a_certain_density_is_left_out(stated):
     assert "material" not in model["bodies"][0]
     assert model["warnings"] == [
         "Info: Body1: the density of its material Steel, Mild can't be told, so the material is left out"]
+
+
+def plane(z, name="Plane1", **more):
+    entity = fakes.obj("ConstructionPlane", geometry=NS(origin=fakes.pt(1, 2, z), normal=fakes.pt(0, 0, 1)), **more)
+    return fakes.timeline_object(entity, name)
+
+
+def offset_from(target):
+    return fakes.obj("ConstructionPlaneOffsetDefinition", planarEntity=target)
+
+
+def origin_plane(name, normal, at=0.0):
+    return fakes.obj("ConstructionPlane", name=name, geometry=NS(origin=fakes.pt(0, 0, at), normal=fakes.pt(*normal)))
+
+
+def test_planes_follow_what_they_are_offset_from():
+    first = plane(2, "Shelf", definition=offset_from(origin_plane("XY", (0, 0, 1))))
+    second = plane(1.5, "Below", definition=offset_from(first.entity))
+    model = exported(box_design([first, second])[0])
+    assert [(row["id"], row["kind"], row["name"], row["after"], row["base"], row["offset_mm"])
+            for row in model["construction"]] == [
+        ("k1", "plane", "Shelf", "t3", "XY", 20), ("k2", "plane", "Below", "t4", "k1", -5)]
+    assert model["warnings"] == []
+
+
+def test_an_offset_from_the_xz_plane_counts_the_other_way():
+    entity = fakes.obj("ConstructionPlane", geometry=NS(origin=fakes.pt(0, 3, 0), normal=fakes.pt(0, 1, 0)),
+                       definition=offset_from(origin_plane("XZ", (0, 1, 0))))
+    (row,) = exported(box_design([fakes.timeline_object(entity, "Side")])[0])["construction"]
+    assert (row["base"], row["offset_mm"]) == ("XZ", -30)
+
+
+@pytest.mark.parametrize("target", [
+    origin_plane("XY", (0, 1, 0)), origin_plane("XY", (0, 0, 1), at=1.0), fakes.obj("BRepFace"), None])
+def test_a_plane_that_does_not_fit_its_base_stands_where_it_is(target):
+    model = exported(box_design([plane(2, definition=offset_from(target))])[0])
+    (row,) = model["construction"]
+    assert "base" not in row and row["plane"]["origin"] == [10, 20, 20]
+    assert model["warnings"] == ["Info: these construction items stand where Fusion shows them, but no longer follow "
+                                 "what they were made from: Plane1 (offset)"]
+
+
+def axis_and_point():
+    line = NS(origin=fakes.pt(1, 0, 0), direction=fakes.pt(0, 0, 2))
+    return [fakes.timeline_object(fakes.obj("ConstructionAxis", geometry=line, definition=fakes.obj(
+                "ConstructionAxisTwoPlanesDefinition")), "Axis1"),
+            fakes.timeline_object(fakes.obj("ConstructionPoint", geometry=fakes.pt(1, 2, 3)), "Point1")]
+
+
+def test_axes_and_points():
+    model = exported(box_design(axis_and_point())[0])
+    assert model["construction"] == [
+        {"id": "k1", "kind": "axis", "name": "Axis1", "after": "t2", "origin": [10, 0, 0], "direction": [0, 0, 1]},
+        {"id": "k2", "kind": "point", "name": "Point1", "after": "t2", "point": [10, 20, 30]}]
+    assert [row["kind"] for row in model["timeline"]] == ["sketch", "extrude"]
+    assert model["warnings"] == ["Info: these construction items stand where Fusion shows them, but no longer follow "
+                                 "what they were made from: Axis1 (two planes)"]
+
+
+def test_an_axis_without_a_place_is_skipped_as_before():
+    model = exported(box_design([fakes.timeline_object(fakes.obj("ConstructionAxis"), "Axis1")])[0])
+    assert "construction" not in model
+    assert model["warnings"] == ["Info: Axis1: ConstructionAxis carries no geometry; skipped"]
+
+
+@pytest.mark.parametrize("folder", [True, False])
+def test_hidden_construction_items(folder):
+    design, _ = box_design(axis_and_point())
+    component = design.allComponents[0]
+    component.isConstructionFolderLightBulbOn = folder
+    component.constructionAxes = [NS(name="Axis1", isLightBulbOn=False)]
+    component.constructionPoints = [NS(name="Point1", isLightBulbOn=True)]
+    assert [row.get("visible") for row in exported(design)["construction"]] == [False, None if folder else False]
+
+
+def in_assembly(owner_of):
+    """The box assembly with an axis and a point at the start of its timeline."""
+    design, leaf = assembly_design()
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    added = axis_and_point()
+    for entry in added:
+        entry.entity.component = owner_of(design, leaf)
+    design.timeline = fakes.Timeline([*added, *entries])
+    return exported(design)
+
+
+def test_an_axis_of_a_part_in_an_assembly():
+    model = in_assembly(lambda design, leaf: leaf)
+    (part,) = model["assembly"]["documents"].values()
+    assert [(row["name"], row["after"]) for row in part["construction"]] == [("Axis1", None), ("Point1", None)]
+    assert [row["kind"] for row in part["timeline"]] == ["sketch", "extrude"]
+
+
+def test_an_axis_alone_makes_no_part():
+    model = in_assembly(lambda design, leaf: design.rootComponent)
+    assert len(model["assembly"]["documents"]) == 1
+    assert model["warnings"] == [
+        "Info: these construction axes and points aren't exported, because the component they are in holds no body "
+        "and no step: Axis1, Point1"]

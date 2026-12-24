@@ -182,6 +182,12 @@ class Context:
         # the ids whose place the step being read has checked itself
         self.checked_sketches = set()
         self.entity_ids = {}
+        # The construction planes, axes, and points, see design_data.
+        self.construction = []
+        # entity token of a plane among them -> (its id, the way its offsets count, its origin)
+        self.construction_planes = {}
+        # the ones that no longer follow what they were made from, each with what that was
+        self.construction_fixed = []
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}
         # (timeline id, curve id) of a line shorter than a corner is wide -> (its length in mm,

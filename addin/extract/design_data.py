@@ -9,7 +9,7 @@ import math
 import re
 
 from . import geometry, units
-from .common import collapsed, component_key, is_direct, items, native, no_shape_notes, type_name
+from .common import collapsed, component_key, is_direct, items, native, no_shape_notes, token, type_name
 
 
 def read(obj, name, label=None, warn=None):
@@ -133,3 +133,143 @@ def note_parameter(row, parameter):
     if row["kind"] == "user" and read(parameter, "isFavorite") is True:
         row["favorite"] = True
     return row
+
+
+# --- Construction planes, axes, and points ----------------------------------------------------
+
+CONSTRUCTION = {"ConstructionPlane": "plane", "ConstructionAxis": "axis", "ConstructionPoint": "point"}
+
+# The origin planes as SolidCraft has them: the direction its offsets count in. Fusion's XZ plane
+# faces the other way.
+_ORIGIN_PLANES = {"XY": ([0.0, 0.0, 1.0], "xYConstructionPlane"),
+                  "XZ": ([0.0, -1.0, 0.0], "xZConstructionPlane"),
+                  "YZ": ([1.0, 0.0, 0.0], "yZConstructionPlane")}
+
+
+def _place(entity, kind, plane):
+    """Where a construction item stands, in mm, or None when Fusion doesn't say."""
+    try:
+        if kind == "plane":
+            return {"plane": {key: list(value) for key, value in plane.items()}}
+        shape = entity.geometry
+        if kind == "point":
+            row = {"point": [units.cm_to_mm(v) for v in (shape.x, shape.y, shape.z)]}
+            return row if _finite(row["point"]) else None
+        direction = geometry.normalize(units.vector3(shape.direction))
+        row = {"origin": [units.cm_to_mm(v) for v in (shape.origin.x, shape.origin.y, shape.origin.z)],
+               "direction": direction}
+        ok = _finite(row["origin"] + direction) and abs(geometry.dot(direction, direction) - 1) < 1e-6
+        return row if ok else None
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _is_origin_plane(target, name, member):
+    """Whether `target` is an origin plane of its component. Its place has to agree as well."""
+    try:
+        normal = geometry.normalize(units.vector3(target.geometry.normal))
+        origin = units.point3_mm(target.geometry.origin)
+        if abs(abs(geometry.dot(normal, _ORIGIN_PLANES[name][0])) - 1) > 1e-9 or not geometry.close(origin, [0, 0, 0]):
+            return False
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+    own = read(read(target, "component"), member)
+    return native(own) is target or own is not None and token(own) == token(target) or read(target, "name") == name
+
+
+def _base(entity, row, ctx):
+    """What an offset plane follows, as (name of an origin plane or id of an earlier plane, the
+    distance in mm), or None. The distance is measured between the two planes, so it doesn't depend
+    on which way Fusion counts it."""
+    definition = read(entity, "definition")
+    if "Offset" not in type_name(definition):
+        return None
+    target = native(read(definition, "planarEntity"))
+    if type_name(target) != "ConstructionPlane":
+        return None
+    found = None
+    for name, (normal, member) in _ORIGIN_PLANES.items():
+        if _is_origin_plane(target, name, member):
+            found = name, normal, [0.0, 0.0, 0.0]
+    if found is None:
+        found = ctx.construction_planes.get(token(target))
+    if found is None:
+        return None
+    base, normal, origin = found
+    own = geometry.cross(row["plane"]["x_dir"], row["plane"]["y_dir"])
+    if abs(abs(geometry.dot(own, normal)) - 1) > 1e-9:
+        return None
+    apart = [a - b for a, b in zip(row["plane"]["origin"], origin)]
+    return base, geometry.dot(apart, normal), normal
+
+
+def _made_from(entity):
+    """What a construction item was made from, in words, such as "two edges", or ""."""
+    kind = re.sub(r"Construction(Plane|Axis|Point)|Definition", "", type_name(read(entity, "definition")))
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", kind).lower()
+
+
+def note_construction(ctx, entity, name, after, plane=None):
+    """Add a construction item to those of the part. `after` is the id of the timeline row it
+    follows, or None. `plane` is the frame of a plane that was read already. False when Fusion
+    doesn't say where the item stands."""
+    try:
+        return _note_construction(ctx, entity, name, after, plane)
+    except Exception as exc:
+        ctx.warn(f"Info: {name}: this construction item could not be read: {exc}; left out")
+        return True
+
+
+def _note_construction(ctx, entity, name, after, plane):
+    kind = CONSTRUCTION[type_name(entity)]
+    row = _place(entity, kind, plane)
+    if row is None:
+        return False
+    row = {"id": f"k{len(ctx.construction) + 1}", "kind": kind, "name": name, "after": after, **row}
+    base = None
+    if kind == "plane":
+        base = _base(entity, row, ctx)
+        normal = geometry.cross(row["plane"]["x_dir"], row["plane"]["y_dir"])
+        if base:
+            row["base"], row["offset_mm"], normal = base
+        ctx.construction_planes[token(entity)] = row["id"], normal, row["plane"]["origin"]
+    made_from = "" if base else _made_from(entity)
+    if made_from:
+        ctx.construction_fixed.append(f"{name} ({made_from})")
+    ctx.construction.append(row)
+    return True
+
+
+def note_fixed(ctx):
+    """Name the construction items that no longer follow what they were made from."""
+    if ctx.construction_fixed:
+        ctx.warn("Info: these construction items stand where Fusion shows them, but no longer follow what they were "
+                 f"made from: {listed(ctx.construction_fixed)}")
+
+
+def mark_hidden_construction(rows, components):
+    """State "visible": false on the construction items that Fusion hides, by their own light bulb or
+    that of the Construction folder. Call it with the timeline marker where the user left it."""
+    collections = {"plane": "constructionPlanes", "axis": "constructionAxes", "point": "constructionPoints"}
+    shown, hidden = set(), set()
+    if not rows:
+        return
+    for component in components:
+        folder = read(component, "isConstructionFolderLightBulbOn") is False
+        for kind, collection in collections.items():
+            try:
+                for item in items(read(component, collection)):
+                    off = folder or read(item, "isLightBulbOn") is False
+                    (hidden if off else shown).add((kind, str(item.name)))
+            except (AttributeError, RuntimeError):
+                continue
+    for row in rows:
+        if (row["kind"], row["name"]) in hidden - shown:
+            row["visible"] = False
+
+
+def not_placed(component, entries, why):
+    """What to say for construction axes and points that no part can take."""
+    where = f"{read(component, 'name')}: " if component is not None else ""
+    return (f"Info: {where}these construction axes and points aren't exported, because {why}: "
+            f"{listed([str(entry.name) for entry in entries])}")

@@ -143,6 +143,13 @@
         "type": "string"
       }
     },
+    "construction": {
+      "description": "The part's construction planes, axes, and points, in the order they were made.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/constructionItem"
+      }
+    },
     "properties": {
       "description": "What a person wrote about the part, or about the whole design at the top of an assembly. A part number that only repeats the component's name is left out.",
       "type": "object",
@@ -345,6 +352,49 @@
           "description": "Whether the person marked the parameter as a favorite."
         }
       }
+    },
+    "constructionItem": {
+      "type": "object",
+      "required": ["id", "kind", "name", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "description": "Unique in the part; a plane refers to an earlier one by it."},
+        "kind": {"enum": ["plane", "axis", "point"]},
+        "name": {"type": "string"},
+        "after": {
+          "type": ["string", "null"],
+          "description": "The id of the timeline item it follows. Null when it comes first."
+        },
+        "visible": {"type": "boolean", "description": "Left out for one that is shown."},
+        "plane": {
+          "type": "object",
+          "description": "Where a plane stands.",
+          "required": ["origin", "x_dir", "y_dir"],
+          "additionalProperties": false,
+          "properties": {
+            "origin": {"$ref": "#/$defs/point3"},
+            "x_dir": {"$ref": "#/$defs/point3"},
+            "y_dir": {"$ref": "#/$defs/point3"}
+          }
+        },
+        "base": {
+          "type": "string",
+          "description": "What an offset plane follows: XY, XZ, YZ, or the id of an earlier plane."
+        },
+        "offset_mm": {
+          "type": "number",
+          "description": "The distance from the base. It counts toward +Z from XY, -Y from XZ, and +X from YZ. From an earlier plane it counts as that one's own offset does, or along x_dir cross y_dir."
+        },
+        "origin": {"$ref": "#/$defs/point3", "description": "A point on an axis."},
+        "direction": {"$ref": "#/$defs/point3", "description": "The unit direction of an axis."},
+        "point": {"$ref": "#/$defs/point3", "description": "Where a point stands."}
+      },
+      "dependentRequired": {"base": ["offset_mm"], "offset_mm": ["base"]},
+      "oneOf": [
+        {"properties": {"kind": {"const": "plane"}}, "required": ["plane"]},
+        {"properties": {"kind": {"const": "axis"}}, "required": ["origin", "direction"]},
+        {"properties": {"kind": {"const": "point"}}, "required": ["point"]}
+      ]
     },
     "surfaceBody": {
       "type": "object",

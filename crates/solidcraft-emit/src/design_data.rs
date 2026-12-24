@@ -5,11 +5,11 @@
 
 use crate::{arr_of, cmd, num_of, str_of, Sidecar};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The commands that only carry design data, each with what to call it. Leaving one out changes
 /// no shape.
-const COMMANDS: [(&str, &str); 5] = [
+const COMMANDS: [(&str, &str); 8] = [
     (
         "component.metadata.set",
         "the part number and the description of",
@@ -18,6 +18,9 @@ const COMMANDS: [(&str, &str); 5] = [
         "document.metadata.set",
         "the part number and the description of the design",
     ),
+    ("construct.axis.two_points", "the construction axis"),
+    ("construct.plane.offset", "the construction plane"),
+    ("construct.point.vertex", "the construction point"),
     ("material.assign", "the assignment of the material"),
     ("material.create", "the material"),
     ("parameters.move", "the place in the list of the parameter"),
@@ -194,6 +197,136 @@ pub(crate) fn assign_materials(
             "material.assign",
             json!({"bodies": bodies, "material": material}),
         ));
+    }
+}
+
+/// Whether a command makes a construction plane, axis, or point.
+pub fn makes_construction(command: &Value) -> bool {
+    command["command"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("construct."))
+}
+
+/// The construction planes, axes, and points of a part, written each after the timeline item it
+/// follows.
+pub(crate) struct Construction<'a> {
+    waiting: Vec<(&'a Value, String)>,
+    /// The planes written so far: the name of each by its id.
+    planes: HashMap<&'a str, String>,
+    pub(crate) hidden: Vec<String>,
+}
+
+impl<'a> Construction<'a> {
+    /// `names` are those of the part's sketches, steps, and bodies. SolidCraft finds all of them
+    /// and the construction items by name alone, whatever their case.
+    pub(crate) fn new(model: &'a Value, names: impl Iterator<Item = &'a str>) -> Self {
+        // SolidCraft calls its own origin planes and axes by these.
+        const ORIGIN: [&str; 12] = [
+            "xy", "xz", "yz", "x", "y", "z", "top", "bottom", "front", "back", "left", "right",
+        ];
+        let rows = arr_of(model, "construction");
+        let mut taken: HashSet<String> = HashSet::new();
+        if !rows.is_empty() {
+            taken.extend(ORIGIN.iter().map(|name| (*name).to_string()));
+            taken.extend(names.map(str::to_lowercase));
+        }
+        let mut waiting = Vec::new();
+        for row in rows {
+            let base = str_of(row, "name").unwrap_or("").trim();
+            let base = if base.is_empty() {
+                str_of(row, "kind").unwrap_or("item")
+            } else {
+                base
+            };
+            let mut name = base.to_string();
+            let mut number = 1;
+            while !taken.insert(name.to_lowercase()) {
+                number += 1;
+                name = format!("{base} {number}");
+            }
+            waiting.push((row, name));
+        }
+        Construction {
+            waiting,
+            planes: HashMap::new(),
+            hidden: Vec::new(),
+        }
+    }
+
+    /// Write the items that follow the timeline item `after`, or come before the first one.
+    pub(crate) fn write_after(&mut self, after: Option<&str>, commands: &mut Vec<Value>) {
+        while let Some(at) = self
+            .waiting
+            .iter()
+            .position(|(row, _)| str_of(row, "after") == after)
+        {
+            let (row, name) = self.waiting.remove(at);
+            self.write(row, name, commands);
+        }
+    }
+
+    /// Write the items left over: a stored shape has taken the place of the steps they follow.
+    pub(crate) fn write_rest(&mut self, commands: &mut Vec<Value>) {
+        for (row, name) in std::mem::take(&mut self.waiting) {
+            self.write(row, name, commands);
+        }
+    }
+
+    fn write(&mut self, row: &'a Value, name: String, commands: &mut Vec<Value>) {
+        let triple = |value: &Value| -> Option<[f64; 3]> {
+            let found: Vec<f64> = value.as_array()?.iter().filter_map(Value::as_f64).collect();
+            found.try_into().ok()
+        };
+        let made = match str_of(row, "kind") {
+            Some("plane") => {
+                let base = str_of(row, "base").and_then(|base| {
+                    if ["XY", "XZ", "YZ"].contains(&base) {
+                        Some(base.to_string())
+                    } else {
+                        self.planes.get(base).cloned()
+                    }
+                });
+                let (base, offset) = match (base, num_of(row, "offset_mm")) {
+                    (Some(base), Some(offset)) => (json!(base), offset),
+                    _ => (row["plane"].clone(), 0.0),
+                };
+                if base.is_null() {
+                    return;
+                }
+                if let Some(id) = str_of(row, "id") {
+                    self.planes.insert(id, name.clone());
+                }
+                cmd(
+                    "construct.plane.offset",
+                    json!({"base": base, "offset": offset, "name": name}),
+                )
+            }
+            Some("axis") => {
+                let (Some(a), Some(direction)) = (triple(&row["origin"]), triple(&row["direction"]))
+                else {
+                    return;
+                };
+                let b: Vec<f64> = a.iter().zip(direction).map(|(a, d)| a + 10.0 * d).collect();
+                cmd(
+                    "construct.axis.two_points",
+                    json!({"a": {"point": a}, "b": {"point": b}, "name": name}),
+                )
+            }
+            Some("point") => {
+                let Some(at) = triple(&row["point"]) else {
+                    return;
+                };
+                cmd(
+                    "construct.point.vertex",
+                    json!({"point": {"point": at}, "name": name}),
+                )
+            }
+            _ => return,
+        };
+        commands.push(made);
+        if row["visible"] == false {
+            self.hidden.push(name);
+        }
     }
 }
 
@@ -422,6 +555,84 @@ mod tests {
             params(&model, "parameters.move"),
             [json!({"name": "Width__component_1", "before": "Label__component_1"})]
         );
+    }
+
+    fn with_construction() -> Value {
+        let frame = json!({"origin": [0, 0, 5], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]});
+        let mut block = part(json!([{"name": "A"}]));
+        block["construction"] = json!([
+            {"id": "k1", "kind": "plane", "name": "Top", "after": null, "plane": frame,
+                "base": "XY", "offset_mm": 5},
+            {"id": "k2", "kind": "plane", "name": "Upper", "after": "s0", "plane": frame,
+                "base": "k1", "offset_mm": 3, "visible": false},
+            {"id": "k3", "kind": "plane", "name": "Extrude0", "after": "e0", "plane": frame},
+            {"id": "k4", "kind": "axis", "name": "Pin", "after": "gone", "origin": [1, 2, 3],
+                "direction": [0, 0, 1]},
+            {"id": "k5", "kind": "point", "name": "Pin", "after": "gone", "point": [1, 2, 3]},
+        ]);
+        block
+    }
+
+    #[test]
+    fn construction_items_stand_at_their_place_in_the_timeline() {
+        let script = emit(&with_construction()).unwrap().script;
+        let frame = json!({"origin": [0, 0, 5], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]});
+        let made: Vec<(&str, Value)> = arr_of(&script, "commands")
+            .iter()
+            .map(|c| (c["command"].as_str().unwrap(), c["params"].clone()))
+            .filter(|(id, _)| id.starts_with("construct.") || *id == "solid.extrude")
+            .map(|(id, params)| match id {
+                "solid.extrude" => (id, params["name"].clone()),
+                _ => (id, params),
+            })
+            .collect();
+        assert_eq!(
+            made,
+            [
+                (
+                    "construct.plane.offset",
+                    json!({"base": "XY", "offset": 5.0, "name": "Top 2"})
+                ),
+                (
+                    "construct.plane.offset",
+                    json!({"base": "Top 2", "offset": 3.0, "name": "Upper"})
+                ),
+                ("solid.extrude", json!("Extrude0")),
+                (
+                    "construct.plane.offset",
+                    json!({"base": frame, "offset": 0.0, "name": "Extrude0 2"})
+                ),
+                (
+                    "construct.axis.two_points",
+                    json!({"a": {"point": [1.0, 2.0, 3.0]}, "b": {"point": [1.0, 2.0, 13.0]}, "name": "Pin"})
+                ),
+                (
+                    "construct.point.vertex",
+                    json!({"point": {"point": [1.0, 2.0, 3.0]}, "name": "Pin 2"})
+                ),
+            ]
+        );
+        assert_eq!(
+            params(&with_construction(), "browser.visibility"),
+            [json!({"items": ["Upper"], "visible": false})]
+        );
+    }
+
+    #[test]
+    fn a_mirrored_part_has_no_construction_items() {
+        let documents = json!({ "c1": with_construction() });
+        let model = assembly(documents.clone(), json!([placed("Block:1", "c1")]));
+        let planes = params(&model, "construct.plane.offset");
+        assert_eq!(planes[1]["base"], "Top 2 (Block)");
+        assert_eq!(planes[1]["name"], "Upper (Block)");
+        assert_eq!(
+            params(&model, "browser.visibility"),
+            [json!({"items": ["Upper (Block)"], "visible": false})]
+        );
+        let mut mirrored = placed("Block:1", "c1");
+        mirrored["matrix_mm"][0] = json!(-1);
+        let model = assembly(documents, json!([mirrored]));
+        assert!(params(&model, "construct.plane.offset").is_empty());
     }
 
     #[test]

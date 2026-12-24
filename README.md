@@ -167,8 +167,8 @@ See [assemblies](docs/fusion-assemblies.md).
 ## Assembly construction geometry
 
 Assembly timelines preserve construction planes, including planes with no component
-owner (exported in the root component). Construction axes and points have no model
-schema item, so they are skipped with an Info note. Joint frames still use Fusion's
+owner (exported in the root component), axes, and points. Axes and points of a component
+without a body and without a step are left out with an Info note. Joint frames still use Fusion's
 evaluated geometry, including frames referencing construction planes.
 Grounding is read only for top-level occurrences; nested occurrences export as
 not grounded. Supported joint types are unchanged. Joints inside a component are

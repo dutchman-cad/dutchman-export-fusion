@@ -10,7 +10,7 @@ mod step_file;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-pub use design_data::{design_data_label, is_design_data};
+pub use design_data::{design_data_label, is_design_data, makes_construction};
 
 /// The schema string a model must carry.
 pub const MODEL_SCHEMA: &str = "dutchman-export.model/1";
@@ -40,8 +40,8 @@ pub struct Emitted {
     /// The subset of `named_bodies` that the model records as hidden. The script
     /// hides them with a trailing `browser.visibility` command.
     pub hidden_bodies: Vec<String>,
-    /// Names of the sketches that the model records as hidden and the script creates. The
-    /// script of a part hides them; an assembly hides them once for all placements of the part.
+    /// Names of the sketches, and of the construction planes, axes, and points, that the model
+    /// records as hidden and the script creates. The script of a part hides them; an assembly hides them once for all placements of the part.
     pub hidden_sketches: Vec<String>,
     /// Whether every solid body of the model is in `named_bodies`.
     pub all_bodies_named: bool,
@@ -2933,6 +2933,20 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                                 &empty
                             }
                         };
+                        // A mirrored part mirrors its bodies alone, so its construction
+                        // geometry would stand in the wrong place.
+                        let bodies_only;
+                        let source = if mirrored && !arr_of(source, "construction").is_empty() {
+                            let mut without = source.clone();
+                            without["construction"] = json!([]);
+                            self.infos.push(format!(
+                                "{name}: mirrored placement; its construction planes, axes, and points are left out"
+                            ));
+                            bodies_only = without;
+                            &bodies_only
+                        } else {
+                            source
+                        };
                         let linked = source["source"]["linked"].as_bool() == Some(true);
                         let result = emit_part(source, self.forced.get(doc).map(String::as_str));
                         let refused = result.as_ref().map_or(true, |(part, kept)| {
@@ -3096,7 +3110,10 @@ fn emit_assembly(assembly: &Value, forced: &BTreeMap<String, String>) -> Result<
                         } else {
                             source_commands
                                 .iter()
-                                .filter(|command| command["command"] == "sketch.create")
+                                .filter(|command| {
+                                    command["command"] == "sketch.create"
+                                        || design_data::makes_construction(command)
+                                })
                                 .filter_map(|command| command["params"]["name"].as_str())
                                 .map(|name| qualified(&name.to_owned()))
                                 .collect()
@@ -3983,7 +4000,18 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         .collect();
     let timeline = arr_of(model, "timeline");
     let renamed = renamed_sketches(timeline, arr_of(model, "bodies"));
+    let named = timeline
+        .iter()
+        .enumerate()
+        .map(|(index, item)| renamed.get(&index).unwrap_or(item))
+        .filter(|item| str_of(item, "kind") != Some("construction_plane"))
+        .chain(arr_of(model, "bodies"))
+        .filter_map(|item| str_of(item, "name"));
+    let mut construction = design_data::Construction::new(model, named);
+    let mut previous: Option<&str> = None;
     for (index, item) in timeline.iter().enumerate() {
+        construction.write_after(previous, &mut commands);
+        previous = str_of(item, "id");
         let item = renamed.get(&index).unwrap_or(item);
         let kind = str_of(item, "kind").unwrap_or("");
         let name = str_of(item, "name").unwrap_or("?");
@@ -4562,6 +4590,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         }
         named_bodies.clone_from(&names.known);
     }
+    construction.write_rest(&mut commands);
 
     // Hidden solids are written like visible ones and then hidden, so geometry and
     // mass match. SolidCraft finds a body by name, and only bodies that a command
@@ -4607,7 +4636,8 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             json!({"items": hidden_bodies, "visible": false}),
         ));
     }
-    let hidden_sketches = hidden_sketches(timeline, &renamed, &commands);
+    let mut hidden_sketches = hidden_sketches(timeline, &renamed, &commands);
+    hidden_sketches.append(&mut construction.hidden);
     if !hidden_sketches.is_empty() {
         commands.push(cmd(
             "browser.visibility",
