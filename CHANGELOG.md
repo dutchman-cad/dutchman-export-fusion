@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Compare a linked part with what was on screen before the export. Fusion can compute a linked body anew when the export first moves the timeline, and the part's finished shape could still be the one from before, so the report warned of a difference that wasn't there. A shape that really changed is still reported. A note now names each body that Fusion changed, and by how much.
+- Compare a linked part with what was on screen before the export. Fusion can compute a linked body anew when the export first moves the timeline, and the part's finished shape could still be the one from before, so the report warned of a difference that wasn't there. A shape that really changed is still reported. A note now names each body that Fusion changed, and by how much. A part whose steps can't be read at all is compared with Fusion too, instead of being called an extra body.
 - Count a part that the comparison with Fusion brought over as finished shape in the result window. The window said "0 kept as stored geometry" for it. A note about a chamfer corner is no longer counted as a skipped step, because the step is exported.
 - Export a chamfer with a mitered corner where its edges meet. It was refused, although SolidCraft makes the same shape. Where three or more edges meet at a default corner, Fusion cuts a small flat that SolidCraft leaves out, and the report now names it.
 - Use the colors on screen also when Fusion takes minutes to write their file, as for a large assembly of linked designs. The finished file was thrown away after three minutes, so most parts got the gray of their material.

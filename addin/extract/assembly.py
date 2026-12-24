@@ -425,6 +425,19 @@ def extract_assembly(app, design, later=None):
         return extract_base(SimpleNamespace(bodies=component.bRepBodies, parentComponent=component),
                             'stored', str(component.name), False, ctx)
 
+    def measured_rows(component):
+        """What the finished shape of a part without readable steps is compared with: its body rows, its
+        surface rows, and what was said about them."""
+        from .bodies import extract_bodies, extract_surface_bodies
+        from .common import Context
+        ctx = Context()
+        proxy = SimpleNamespace(allComponents=[component], placements=placements_of, screen=screen)
+        try:
+            return extract_bodies(proxy, ctx), extract_surface_bodies(proxy, ctx), ctx.warnings
+        except Exception as exc:
+            return [], [], [f"{component.name}: its bodies couldn't be measured, so its finished shape isn't "
+                            f"compared with Fusion: {exc}"]
+
     def definition(component):
         key = component_key(component)
         if key in definitions:
@@ -461,16 +474,18 @@ def extract_assembly(app, design, later=None):
             first = versions.Reading()  # it gave no steps to read again
             ctx = Context()
             ctx.host_design = design if read_only else None
+            rows, surfaces, said = [], [], []
             try:
                 stored = extract_base(SimpleNamespace(bodies=component.bRepBodies,
                     parentComponent=component), 'stored', str(component.name), False, ctx)
                 history, outcome = [stored], 'kept as stored geometry'
+                rows, surfaces, said = measured_rows(component)
             except Exception as stored_error:
                 history, outcome = [], f'left native: {stored_error}'
             documents[did] = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version)),
                 units='mm',
-                parameters=[], timeline=history, bodies=[],
-                warnings=[f'{component.name}: component unreadable: {exc}; {outcome}'])
+                parameters=[], timeline=history, bodies=rows, surface_bodies=surfaces,
+                warnings=[f'{component.name}: component unreadable: {exc}; {outcome}', *said])
         part = documents[did]
         direct = is_direct(source) and key not in unreadable
         if not direct:
@@ -520,15 +535,16 @@ def extract_assembly(app, design, later=None):
                                             for item in steps):
                     # Its steps go, and it gets the shape that the assembly shows. Meshes are
                     # finished shapes already, and stay.
+                    measured = part['bodies'], part.pop('surface_bodies', [])
                     part.update(timeline=[item for item in steps if item.get('kind') == 'base_mesh'],
                                 bodies=[row for row in part['bodies'] if row.get('kind') == 'mesh'], warnings=[])
-                    # Without body rows its surfaces aren't compared either.
-                    part.pop('surface_bodies', None)
                     outcome = 'it is left empty'
                     if items(getattr(component, 'bRepBodies', None)):
                         try:
                             part['timeline'].insert(0, finished_shape(component, design))
                             del part['source']['linked']
+                            # The shape is compared with the bodies it was made from.
+                            part['bodies'], part['surface_bodies'] = measured
                             outcome = 'its shape is kept as stored geometry'
                         except Exception as exc:
                             part['warnings'].append(f'Info: {component.name}: no stored shape to fall back on: {exc}')

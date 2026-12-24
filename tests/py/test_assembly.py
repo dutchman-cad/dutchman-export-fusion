@@ -2595,7 +2595,8 @@ def test_a_part_read_without_rolling_that_loses_its_steps_gets_its_finished_shap
     validate(model)
     part = linked_part(model)
     assert [s['kind'] for s in part['timeline']] == ['base_step']
-    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]  # no body row is left to state it
+    # Its rows stay with the shape: they state the color, and what the shape is compared with.
+    assert [(row['name'], row['volume_mm3'], row['color']) for row in part['bodies']] == [('Body1', 1000, [0, 200, 0])]
     assert model['warnings'][-1].endswith('its shape is kept as stored geometry')
     assert written == [('manager', 'Block')]
 
@@ -3946,8 +3947,8 @@ def test_a_part_that_cannot_be_read_keeps_the_color_of_its_stored_shape(monkeypa
     model = extract_design(fakes.fake_app(), design)
     validate(model)
     part = linked_part(model)
-    assert part['bodies'] == []
-    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]
+    # The row has the color, and the values that the finished shape is compared with.
+    assert [(row['name'], row['volume_mm3'], row['color']) for row in part['bodies']] == [('Body1', 1000, [0, 200, 0])]
 
 
 @pytest.mark.parametrize('bulb, folder, hidden', [
