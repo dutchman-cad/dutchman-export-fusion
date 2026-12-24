@@ -2049,6 +2049,8 @@ def _seed_names(entities, ctx):
     for entity in entities:
         name = str(entity.name)
         steps = [name] if ctx is None else ctx.split_steps.get(name, [name])
+        if isinstance(steps, str):
+            raise Unsupported(steps)
         if steps is None:
             raise Unsupported(f"it repeats {name}, which is exported as one step per depth with several holes "
                               "in a step; those holes can't be repeated by name")
@@ -6464,91 +6466,6 @@ def settle_emboss(feature, entry):
     if len(made) != 1 or abs(float(made[0].volume) - check['volume'] - change) > 1e-3 * abs(change):
         raise Unsupported(f'EmbossFeature {name}: the volume does not change by its profiles times its depth')
     return check['notes']
-
-
-def _planar_face(face, name):
-    """A point on a flat face in mm and its unit normal, pointing out of the body."""
-    if type_name(face.geometry) != 'Plane':
-        raise Unsupported(f'DraftFeature {name}: only flat faces can be checked against the result')
-    ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
-    if not ok:
-        raise Unsupported(f'DraftFeature {name}: face normal unavailable')
-    return units.point3_mm(face.pointOnFace), geometry.normalize(units.vector3(normal))
-
-
-def extract_draft(feature, tid, name, suppressed, ctx):
-    """A draft about a fixed plane. Which way it leans is left to settle_draft, which reads it off
-    the faces the feature made, so no sign convention of Fusion's is assumed."""
-    # adsk.fusion.DraftFeatureTypes: 0 is a fixed plane, 1 a parting line.
-    if int(_required(feature, 'draftType')) != 0:
-        raise Unsupported(f'DraftFeature {name}: parting-line draft')
-    if suppressed:
-        raise Unsupported(f'DraftFeature {name}: a suppressed draft has no faces that show which way it leans')
-    picked = _required(feature, 'plane')
-    g = getattr(native(picked), 'geometry', None)
-    if type_name(g) != 'Plane':
-        raise Unsupported(f'DraftFeature {name}: neutral plane geometry unavailable')
-    g = _plane_there(_reference(picked, feature, ctx, 'draft neutral plane'), g)
-    definition = _required(feature, 'draftDefinition')
-    keys = {'AngleExtentDefinition': ('angle',),
-            'TwoSidesAngleExtentDefinition': ('angleOne', 'angleTwo')}.get(type_name(definition))
-    if keys is None:
-        raise Unsupported(f'DraftFeature {name}: angle definition {type_name(definition)}')
-    angles = [abs(units.rad_to_deg(param_value(_required(definition, key)))) for key in keys]
-    faces = [_planar_face(face, name) for face in items(_required(feature, 'inputFaces'))]
-    if not faces:
-        raise Unsupported(f'DraftFeature {name}: no faces')
-    normal = geometry.normalize(units.vector3(g.normal))
-    if any(abs(geometry.dot(out, normal)) > 1e-6 for _, out in faces):
-        raise Unsupported(f'DraftFeature {name}: a face that is not square to the neutral plane '
-                          'before the draft')
-    entry = _native_item(tid, name, suppressed, 'draft', dict(
-        faces=[point for point, _ in faces], angle=angles[0],
-        neutral=dict(origin=units.point3_mm(g.origin), normal=normal), pull=normal))
-    entry['_draft'] = dict(faces=faces, angles=angles)
-    return entry
-
-
-def settle_draft(feature, entry):
-    """Prove a draft from the faces it made, read with the marker just after it.
-
-    Every face must have become one face that leans by the same angle, the same way, about its own
-    line on the neutral plane. That is what SolidCraft's draft does, and nothing else is written.
-    """
-    name, check, p = entry['name'], entry.pop('_draft'), entry['parameters']
-    origin, pull = p['neutral']['origin'], p['pull']
-    made = [_planar_face(face, name) for face in items(_required(feature, 'faces'))]
-    if len(made) != len(check['faces']):
-        raise Unsupported(
-            f'DraftFeature {name}: {len(check["faces"])} faces became {len(made)}. SolidCraft\'s '
-            'draft tilts each whole face, so one split at the neutral plane has no SolidCraft step')
-    tilts, used = [], set()
-    for point, out in check['faces']:
-        height = geometry.dot([c - o for c, o in zip(point, origin)], pull)
-        hinge = [c - height * n for c, n in zip(point, pull)]
-        found = False
-        for i, (at, lean) in enumerate(made):
-            tilt = geometry.dot(lean, pull)
-            flat = [c - tilt * n for c, n in zip(lean, pull)]
-            length = math.sqrt(geometry.dot(flat, flat))
-            if (length > 1e-9 and geometry.dot(flat, out) / length > 1 - 1e-9
-                    and abs(geometry.dot([c - o for c, o in zip(hinge, at)], lean)) < 1e-4):
-                used.add(i)
-                tilts.append(math.degrees(math.asin(max(-1.0, min(1.0, tilt)))))
-                found = True
-        if not found:
-            raise Unsupported(f'DraftFeature {name}: a face does not turn about its line on the neutral plane')
-    if len(used) != len(made):
-        raise Unsupported(f'DraftFeature {name}: a face it made matches none of the faces drafted')
-    if max(tilts) - min(tilts) > 1e-4:
-        raise Unsupported(f'DraftFeature {name}: its faces lean by different angles or ways, and '
-                          'SolidCraft\'s draft takes one angle and one pull direction')
-    angle = next((a for a in check['angles'] if a > 1e-9 and abs(abs(tilts[0]) - a) < 1e-4), None)
-    if angle is None:
-        raise Unsupported(f'DraftFeature {name}: the faces lean by {abs(tilts[0]):.4f} degrees, '
-                          'which is not the angle of the feature')
-    # A positive angle leans a face in going along the pull: its outward normal then points that way.
-    p['angle'] = math.copysign(angle, tilts[0])
 
 
 def _extent(body, name):
