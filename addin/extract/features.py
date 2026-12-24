@@ -7254,6 +7254,8 @@ def _extract_edge_flange(feature, definition, tid, name, suppressed, ctx):
         where = f'{kind} {name}: ' + (label or f'bend position {_FLANGE_POSITION_NAMES[number]}')
         entry['_width'] = dict(_flange_width_picks(where, feature, edges, radius), widths=widths,
                                label=label, straight=straight)
+        if label:
+            flange_options.orient(entry['_width'], ctx)
         if shifted:
             flange_options.place(f'{kind} {name}: bend position {_FLANGE_POSITION_NAMES[number]}', number,
                                  param_value(definition.angle), entry)
@@ -7289,7 +7291,7 @@ def _flange_width_picks(prefix, feature, edges, radius):
         start, end = _xyz_mm(edge.startVertex.geometry), _xyz_mm(edge.endVertex.geometry)
         # The wall face is the thin one at the edge; the other face is the sheet's plate face.
         wall = _wall_normal(edge)
-        plate = None
+        plate = face = None
         faces = items(getattr(edge, 'faces', None))
         if wall is not None:
             face = max(faces, key=lambda f: f.area)
@@ -7299,7 +7301,7 @@ def _flange_width_picks(prefix, feature, edges, radius):
                 plate = [normal.x, normal.y, normal.z] if ok else None
         # Whether the sheet ends with the edge, at its start and at its end.
         free = [_free_corner(edge, vertex, wall) for vertex in (edge.startVertex, edge.endVertex)]
-        picks.append(dict(start=start, end=end, wall=wall, plate=plate, free=free))
+        picks.append(dict(start=start, end=end, wall=wall, plate=plate, free=free, face=face))
     return dict(picks=picks, radius=radius, thickness=thickness)
 
 

@@ -122,7 +122,7 @@ An edge flange becomes `sheet.flange` with `type` `edge`:
 | Tangent to Side | 4 | `tangent`, and below 90 degrees an `offset` of -(R + T)(1 - sin(a)) | Yes, when the bend that Fusion made starts R + T inside the edge. |
 | Legacy | 0 | `material_outside` with an `offset` of -T / sin(a) | Yes, when the bend that Fusion made starts R tan(a/2) + T / sin(a) inside the edge. |
 | Width: full edge | `widthType` 0 | no setbacks | Yes. |
-| Width: symmetric, two-sided, two offsets | 1, 2, 3; measured on the bend that Fusion made | `start_setback`, `end_setback` | Yes. [Unequal setbacks](fusion-two-offsets-flange.md#which-end-is-the-start) only on the outline of a base flange. Refused where flange edges meet at a corner. |
+| Width: symmetric, two-sided, two offsets | 1, 2, 3; measured on the bend that Fusion made | `start_setback`, `end_setback` | Yes. [Unequal setbacks](fusion-two-offsets-flange.md#which-end-is-the-start) only where smooth faces join the edge to a base flange. Refused where flange edges meet at a corner. |
 | Widths that differ between the edges | the same | one `sheet.flange` for each width | Yes. No two of the edges may meet at a corner. |
 | Bend relief Tear | `reliefShape` 1, or `bendReliefOverride` | `bend_relief_shape` `tear` | Yes. |
 | Straight, beside a partial width | 0, with the sizes of the rule or the override | `rectangular`; the sizes go on the rule of the sheet | Yes, with [these limits](fusion-two-offsets-flange.md#straight-relief-body-rule). |

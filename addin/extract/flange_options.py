@@ -9,7 +9,7 @@ bend position has to be assumed. docs/fusion-steps.md lists the options.
 import math
 
 from . import units
-from .common import items, type_name
+from .common import items, token, type_name
 from .features import (_FLANGE_FULL, Unsupported, _cross, _dot, _overridden, _rule_mm, _rule_signature,
                        _sheet_rule, _split_steps, _sub, _xyz_mm)
 
@@ -148,48 +148,99 @@ def _bend_span(prefix, bend, pick, radius, thickness):
     return [round(max(low, 0.0), 6), round(max(length - high, 0.0), 6)]
 
 
-def _starts_at_edge_start(prefix, pick, thickness, ctx):
-    """True when SolidCraft's start of this edge is Fusion's start vertex.
+def orient(data, ctx):
+    """State for each picked edge whether SolidCraft's start of it is Fusion's start vertex, or None.
 
-    SolidCraft measures start_setback from the end met first walking along the edge with
-    the sheet on the left, seen from the side the base flange's thickness grew to.
+    SolidCraft measures start_setback from the end met first walking along the edge with the sheet on
+    the left, seen from the side the base flange's thickness grew to. That side goes on across every
+    bend, so it's known for any face that smooth faces join to a base flange. This is read with the
+    marker just before the flange: its new bend replaces the edge.
     """
-    refused = f"{prefix} with unequal offsets is not supported yet except on the outline of a base flange"
-    if pick["wall"] is None or pick["plate"] is None:
-        raise Unsupported(refused)
-    found = set()
+    for pick in data["picks"]:
+        face, pick["forward"] = pick.pop("face"), None
+        if pick["wall"] is None or pick["plate"] is None:
+            continue
+        seen = _side_of_outline(pick, data["thickness"], ctx)
+        if seen is None and face is not None:
+            try:
+                seen = _side_through_bends(face, data["thickness"], ctx)
+            except (AttributeError, RuntimeError, TypeError):
+                seen = None
+        if seen is not None:
+            inward = [-c for c in pick["wall"]]
+            walk = _dot(_cross(inward, [seen * c for c in pick["plate"]]), _sub(pick["end"], pick["start"]))
+            pick["forward"] = walk > 0 if abs(walk) > 1e-6 else None
+
+
+def _planes(thickness, ctx):
+    """The base flanges of this thickness, each with its sketch, axes, and normal."""
     for base in ctx.sheet_bases:
         sketch = ctx.sketch_entries.get(base["sketch"])
-        if sketch is None or abs(base["thickness_mm"] - thickness) > 1e-6:
+        if sketch is not None and abs(base["thickness_mm"] - thickness) <= 1e-6:
+            x, y = sketch["plane"]["x_dir"], sketch["plane"]["y_dir"]
+            yield base, sketch, (x, y, _cross(x, y))
+
+
+def _in_plane(point, sketch, axes):
+    offset = _sub(point, sketch["plane"]["origin"])
+    return [_dot(offset, axis) for axis in axes]
+
+
+def _grown_side(normal, height, axes, thickness):
+    """1 for a face on the side a base flange grew to, -1 for one on its sketch plane, else None."""
+    facing = _dot(normal, axes[2])
+    if abs(abs(facing) - 1) > 1e-6:
+        return None
+    # A face on the sketch plane looks away from the growth direction; one a thickness away, along it.
+    if abs(height) <= 1e-3:
+        return -1
+    if abs(abs(height) - thickness) <= 1e-3 and (height > 0) == (facing > 0):
+        return 1
+    return None
+
+
+def _on_outline(points, sketch):
+    return any(_on_segment(points, line) for line in sketch["lines"] if not line["construction"])
+
+
+def _side_of_outline(pick, thickness, ctx):
+    """The side of the plate face at an edge that lies on the outline of a base flange."""
+    found = set()
+    for _, sketch, axes in _planes(thickness, ctx):
+        flat = [_in_plane(pick[key], sketch, axes) for key in ("start", "end")]
+        if abs(flat[1][2] - flat[0][2]) > 1e-3 or not _on_outline(flat, sketch):
             continue
-        plane = sketch["plane"]
-        x, y = plane["x_dir"], plane["y_dir"]
-        normal = _cross(x, y)
-        flat = []
-        for key in ("start", "end"):
-            offset = _sub(pick[key], plane["origin"])
-            flat.append((_dot(offset, x), _dot(offset, y), _dot(offset, normal)))
-        height = flat[0][2]
-        facing = _dot(pick["plate"], normal)
-        if abs(flat[1][2] - height) > 1e-3 or abs(abs(facing) - 1) > 1e-6:
+        found.add(_grown_side(pick["plate"], flat[0][2], axes, thickness))
+    found.discard(None)
+    return found.pop() if len(found) == 1 else None
+
+
+def _side_through_bends(face, thickness, ctx):
+    """The side of a plate face, from the base flange that smooth faces join it to. A face of the
+    base flange is known by its body, its place, and an edge on the sketch's outline."""
+    body, found = getattr(face.body, "name", None), set()
+    planes = [row for row in _planes(thickness, ctx) if body and row[0].get("body_name") == body]
+    waiting, known = [face], {token(face)}
+    while planes and waiting:
+        other = waiting.pop()
+        for each in items(other.tangentiallyConnectedFaces):
+            if token(each) not in known:
+                known.add(token(each))
+                waiting.append(each)
+        if type_name(other.geometry) != "Plane":
             continue
-        # An edge on the sketch plane has its plate face looking away from the growth
-        # direction; an edge a thickness away has it looking along it.
-        if abs(height) <= 1e-3:
-            up = -1 if facing > 0 else 1
-        elif abs(abs(height) - thickness) <= 1e-3 and (height > 0) == (facing > 0):
-            up = 1 if facing > 0 else -1
-        else:
-            continue
-        if not any(_on_segment(flat, line) for line in sketch["lines"] if not line["construction"]):
-            continue
-        inward = [-c for c in pick["wall"]]
-        walk = _dot(_cross(inward, [up * c for c in normal]), _sub(pick["end"], pick["start"]))
-        if abs(walk) > 1e-6:
-            found.add(walk > 0)
-    if len(found) != 1:
-        raise Unsupported(refused)
-    return found.pop()
+        ok, normal = other.evaluator.getNormalAtPoint(other.pointOnFace)
+        if not ok:
+            return None
+        ends = [[_xyz_mm(vertex.geometry) for vertex in (edge.startVertex, edge.endVertex)]
+                for edge in items(other.edges) if edge.startVertex is not None and edge.endVertex is not None]
+        for _, sketch, axes in planes:
+            height = _in_plane(_xyz_mm(other.pointOnFace), sketch, axes)[2]
+            side = _grown_side([normal.x, normal.y, normal.z], height, axes, thickness)
+            if side is not None and any(
+                    _on_outline([_in_plane(point, sketch, axes) for point in pair], sketch) for pair in ends):
+                found.add(side)
+    return found.pop() if len(found) == 1 else None
 
 
 def _on_segment(points, line):
@@ -239,8 +290,12 @@ def settle(feature, entry, ctx):
         pair = [0.0, 0.0] if width == _FLANGE_FULL else _bend_span(prefix, bend, pick, radius, thickness)
         if straight:
             _check_relief(straight, pair, pick["free"])
-        if abs(pair[0] - pair[1]) > _SAME and not _starts_at_edge_start(prefix, pick, thickness, ctx):
-            pair.reverse()
+        if abs(pair[0] - pair[1]) > _SAME:
+            if pick["forward"] is None:
+                raise Unsupported(f"{prefix} with unequal offsets is not supported yet except on the outline of a "
+                                  "base flange, or where smooth faces join the sheet to one")
+            if not pick["forward"]:
+                pair.reverse()
         for known, members in groups:
             if all(abs(a - b) <= _SAME for a, b in zip(known, pair)):
                 members.append(index)

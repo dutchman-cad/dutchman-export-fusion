@@ -13,7 +13,8 @@ Useful designs: a 100 x 60 x 1 mm base flange with bend radius 2 and one edge fl
 5. that relief with bend position Tangent to Side, and on a full edge that ends at an inside corner
    of the sheet: `volume_mm3`;
 6. a Round relief of 3 x 4 mm beside a partial width: `volume_mm3`;
-7. two offsets on two edges that meet at a corner, 0 at the corner: `span_mm`, `volume_mm3`.
+7. two offsets of 5 and 12 mm on the far edge of an earlier flange: `span_mm`;
+8. two offsets on two edges that meet at a corner, 0 at the corner: `span_mm`, `volume_mm3`.
 """
 import json
 

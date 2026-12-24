@@ -23,6 +23,13 @@ the sheet on the left, seen from the side the base flange's thickness grew to. T
 not matter. With unequal offsets the add-in needs the growth direction, which it knows for an
 edge on a plate face of an exported base flange, along a line of its sketch.
 
+The side goes on across every bend: SolidCraft keeps each panel's material on the same side of the
+sheet. So for another edge, such as the far edge of an earlier flange, the add-in follows the smooth
+faces from its plate face to a face of the base flange. That face has to be on the same body, on the
+sketch plane or a thickness from it, and to have an edge on the sketch's outline. When both sides are
+reached, or none, the flange is refused. This part was read in SolidCraft's source and hasn't been
+measured.
+
 `scripts/measure-flange-setbacks.py` checks the convention on a 40 x 30 x 2 mm sheet with
 setbacks of 5 and 12 mm: 288 cases over six sketch planes, both base flange sides, four edges,
 both faces, two angle/position pairs (plus a repeat on a sheet with an earlier flange). Each flange
@@ -37,8 +44,8 @@ against a body exported from Fusion.
 
 Each of these is not supported yet and is reported with the feature's name:
 
-- unequal setbacks on an edge that is not on the outline of a base flange (for example the far
-  edge of another flange, or a contour flange's sheet);
+- unequal setbacks on an edge that smooth faces don't join to the outline of a base flange, such as
+  one on a contour flange's sheet;
 - such a width on edges that meet at a corner;
 - a Round bend relief, or a Straight one outside the limits below;
 - bend faces that do not give a single stretch within the edge.

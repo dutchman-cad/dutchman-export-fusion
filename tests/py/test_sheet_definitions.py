@@ -186,3 +186,43 @@ def test_a_straight_relief_needs_no_strip_at_a_free_end():
     _, [entry] = flanges([_edge_definition(edge((True, True)), 3)], bend(0, 3.0, 3), rule=RELIEF)
     assert entry["kind"] == "sheet_flange", entry
     assert (entry["parameters"]["start_setback"], entry["parameters"]["end_setback"]) == (0, 10)
+
+
+def plate(name, normal, spot, ends, body="Plate"):
+    """A flat face of the sheet with one of its edges, in cm."""
+    return obj("BRepFace", entityToken=name, body=NS(name=body), area=9.0, pointOnFace=pt(*spot),
+               geometry=obj("Plane"), evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))),
+               edges=[NS(startVertex=_vertex(*ends[0]), endVertex=_vertex(*ends[1]))])
+
+
+def join(*faces):
+    for face in faces:
+        face.tangentiallyConnectedFaces = [other for other in faces if other is not face]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("inner", [True, False])
+def test_unequal_setbacks_at_the_far_edge_of_another_flange(inner, reverse):
+    # A flange stands up at y = 0, 12 mm high. Its inner face, at y = 1, goes on from the top of the
+    # sheet, and its outer face, at y = 0, from the bottom, which is the sketch plane. Laid flat, the
+    # flange lies at y < 0, so walking with the sheet on the left goes toward +x on both faces.
+    y, normal, level = (0.1, (0, 1, 0), 0.1) if inner else (0.0, (0, -1, 0), 0.0)
+    sheet = plate("sheet", (0, 0, 1 if inner else -1), (2, 1.5, level), ((4, 3, level), (0, 3, level)))
+    side = plate("side", normal, (2, y, 0.8), ((0, y, 1.2), (4, y, 1.2)))
+    join(sheet, side)
+    wall = NS(area=0.4, evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))))
+    ends = [(4, y, 1.2), (0, y, 1.2)] if reverse else [(0, y, 1.2), (4, y, 1.2)]
+    far = _edge_of(*ends, faces=[wall, side])
+    for vertex in (far.startVertex, far.endVertex):
+        vertex.edges = [far, far, far]
+    # The bend starts 3 mm inside the far edge, so its axis stands at z = 12 - 3 = 9.
+    faces = [NS(geometry=obj("Cylinder", axis=pt(1, 0, 0), radius=r, origin=pt(0.5, 0.3, 0.9)),
+                vertices=[_vertex(0.5, 0.3, 0.9), _vertex(2.8, 0.3, 0.9)]) for r in (0.2, 0.3)]
+    _, [entry] = flanges([_edge_definition(far, 3)], faces)
+    assert entry["kind"] == "sheet_flange", entry
+    p = entry["parameters"]
+    assert (p["start_setback"], p["end_setback"]) == pytest.approx((5, 12))
+
+    sheet.body = side.body = NS(name="Other")
+    _, [entry] = flanges([_edge_definition(far, 3)], faces)
+    assert entry["kind"] == "unsupported" and "where smooth faces join the sheet to one" in entry["reason"]

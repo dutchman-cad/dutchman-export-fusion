@@ -55,7 +55,7 @@ Fusion sheet metal exports through SolidCraft's `sheet.flange`:
   the feature's override), flip, and any of Fusion's bend positions
   ([how](docs/fusion-bend-positions.md)).
 - A **symmetric, two-sided, or two-offsets width** becomes the edge flange's start and end setbacks,
-  measured from the bend Fusion built. Unequal setbacks need the edge to be on the outline of a base
+  measured from the bend Fusion built. Unequal setbacks need smooth faces that join the edge to a base
   flange. See [how a width is read](docs/fusion-two-offsets-flange.md).
 
 These stop with a named reason instead of an approximate shape: a centered base flange,
