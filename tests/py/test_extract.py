@@ -768,7 +768,7 @@ def test_through_all_added_material_takes_its_length_from_the_finished_feature(o
 
 
 @pytest.mark.parametrize('operation,taper', [(1, 0.1)])
-def test_tapered_through_all_cut_is_refused(operation, taper):
+def test_tapered_through_all_cut_of_an_unreadable_profile_is_refused(operation, taper):
     design, _ = box_design()
     ext = design.timeline.item(1).entity
     ext.extentDefinition = obj('ThroughAllExtentDefinition', direction=0)
@@ -776,8 +776,9 @@ def test_tapered_through_all_cut_is_refused(operation, taper):
     ext.taperAngle = fakes.param(taper)
     ext.participantBodies = [NS(name='Body1', boundingBox=NS(minPoint=pt(-1, -1, 0), maxPoint=pt(1, 1, 1)))]
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
+    # The stand-in profile has no curves to move over. test_object_end.py has the ones that are exported.
     assert entry['kind'] == 'unsupported'
-    assert 'through-all' in entry['reason']
+    assert 'extrude with a taper: the curves of its profile' in entry['reason']
 
 
 def test_symmetric_revolve_stated_on_its_angle_extent():
@@ -2592,9 +2593,10 @@ def test_two_negative_distances_run_to_both_sides_the_other_way_round():
 @pytest.mark.parametrize('first,second,taper,reason', [
     (.5, -.5, 0, 'it has no thickness'),
     (0, 0, 0, 'it has no thickness'),
-    (-1.2, 0, 5, 'together with a taper'),
-    (1.5, -.5, 5, 'together with a taper'),
-    (-1.5, -.5, 5, 'together with a taper'),
+    # The stand-in profile has no curves to move over. test_object_end.py has the ones that are exported.
+    (-1.2, 0, 5, 'extrude with a taper'),
+    (1.5, -.5, 5, 'extrude with a taper'),
+    (-1.5, -.5, 5, 'extrude with a taper'),
 ])
 def test_other_negative_two_sided_distances_are_refused(first, second, taper, reason):
     entry = two_distances(first, second, taper)
@@ -2790,7 +2792,7 @@ def test_revolve_one_side_to_object_has_precise_refusal(target):
     assert 'SolidCraft point-target mapping' in entry['reason']
     assert 'angle_deg' not in entry
 @pytest.mark.parametrize('first, second', [(5, -3), (5, 0), (0, 7)])
-def test_two_through_all_side_tapers_name_engine_limitation(first, second):
+def test_two_through_all_side_tapers_of_an_unreadable_profile_are_refused(first, second):
     design, _ = box_design()
     ext = design.timeline.item(1).entity
     ext.hasTwoExtents = True
@@ -2800,7 +2802,7 @@ def test_two_through_all_side_tapers_name_engine_limitation(first, second):
     ext.taperAngleTwo = fakes.param(math.radians(second))
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
-    assert 'through_all2 does not support taper2' in entry['reason']
+    assert 'extrude with a taper: the curves of its profile' in entry['reason']
 
 
 def test_two_through_all_sides_without_taper_still_map():

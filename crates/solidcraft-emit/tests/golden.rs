@@ -2726,6 +2726,13 @@ fn extrude_object_offset_matches_golden() {
     check("extrude_object_offset");
 }
 
+/// A wedge of 16000 mm3 with a slanted top, and a post of 10 x 10 mm that goes down to that top and
+/// 5 mm up from its sketch: 100 * (32.5 + 5) = 3750 mm3 more.
+#[test]
+fn extrude_to_slanted_face_and_distance_matches_golden() {
+    check("extrude_to_slanted_face_and_distance");
+}
+
 #[test]
 fn surface_steps_match_goldens() {
     for name in [

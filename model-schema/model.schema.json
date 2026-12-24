@@ -1365,6 +1365,11 @@
                   "type": "number",
                   "description": "Signed termination offset in mm along the sweep direction."
                 },
+                "distance2_mm": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Two sides: how far the second side runs, the other way from the object."
+                },
                 "extend_to_face": {
                   "type": "boolean"
                 }

@@ -73,3 +73,16 @@ Shared files to mirror into the Inventor exporter:
 
 SolidCraft 0.70.0 keeps the last 500 files it read. A design made of more files than that reads all of them
 again in every build, so the number of files matters as much as their size.
+
+## Ends of an extrude
+
+Shared files to mirror into the Inventor exporter:
+
+- `model-schema/model.schema.json`: a `to_entity` extent may have `distance2_mm`, the length of the second side.
+- `crates/solidcraft-emit/src/lib.rs`: writes it as `distance2`, and allows `taper2_deg` with it.
+- `crates/solidcraft-emit/tests/golden.rs`, `tests/models/extrude_to_slanted_face_and_distance.json`, and
+  `tests/golden/extrude_to_slanted_face_and_distance.solidcraft.json`: a test with hand-derived numbers. The
+  golden script was written by hand and hasn't been built yet.
+
+SolidCraft 0.62.0 and 0.70.0 have the same rules here: the second side can't end on a slanted or curved face, a
+second side through all or to an object takes no taper, and two sides that end on one side of the start take none.

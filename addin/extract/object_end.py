@@ -48,11 +48,11 @@ def _weighted(pieces):
     return total, [sum(area * middle[axis] for area, middle in pieces) / total for axis in range(3)]
 
 
-def before(profiles, side, known_mm, start_offset):
+def before(profiles, side, known_mm, start_offset, why=GONE):
     """What `fill` needs, read with the marker just before the extrude. `side` is None for an extrude
     to one side; with two sides it is the side that ends at the object (0 along the sketch's normal),
-    and `known_mm` is the distance of the other one."""
-    lead = GONE + ", and "
+    and `known_mm` is the distance of the other one. `why` says why only its end faces can tell."""
+    lead = why + ", and "
     if any(isinstance(p, _MovedProfile) for p in profiles):
         raise Unsupported(lead + "its sketch is in another component, so its end faces can't be compared")
     if side is not None and not known_mm > 0:
@@ -62,7 +62,7 @@ def before(profiles, side, known_mm, start_offset):
         origin, _x, _y, normal = _profile_frame(profiles[0])
         return {"origin": units.point3_mm(origin), "normal": geometry.normalize(units.vector3(normal)),
                 "area": area, "middle": middle, "side": side, "known_mm": known_mm,
-                "start_offset_mm": start_offset}
+                "start_offset_mm": start_offset, "why": why}
     except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
         raise Unsupported(lead + "its profile can't be measured") from None
 
@@ -76,7 +76,7 @@ def _of_the_step(face, feature):
 
 def fill(feature, entry, proof):
     """Give the entry its distance from the end faces of the finished extrude, or refuse it."""
-    lead = GONE + ", and "
+    lead = proof["why"] + ", and "
     normal, side = proof["normal"], proof["side"]
     ends, others = [], []
     try:

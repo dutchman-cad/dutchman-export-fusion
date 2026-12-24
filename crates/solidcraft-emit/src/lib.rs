@@ -1507,7 +1507,7 @@ fn emit_extrude(
     }
     // Zero is significant: the engine otherwise inherits the first side's taper.
     if let Some(value) = num_of(item, "taper2_deg") {
-        if str_of(extent, "type") != Some("two_sides") {
+        if str_of(extent, "type") != Some("two_sides") && extent.get("distance2_mm").is_none() {
             return Err(format!("{what}: taper2 requires two distance extents"));
         }
         p.insert("taper2".into(), json!(value));
@@ -1556,6 +1556,16 @@ fn emit_extrude(
                     "to_offset".into(),
                     json!(need_num(extent, "to_offset", &what)?),
                 );
+            }
+            // The second side is a distance and runs the other way from the object.
+            if extent.get("distance2_mm").is_some() {
+                let distance2 = need_num(extent, "distance2_mm", &what)?;
+                if distance2 <= 0.0 {
+                    return Err(format!(
+                        "{what}: the side away from the object needs a positive distance"
+                    ));
+                }
+                p.insert("distance2".into(), json!(distance2));
             }
             p.insert("to".into(), need_val(extent, "point_mm", &what)?.clone());
             p.insert(
@@ -6621,5 +6631,30 @@ mod extent_offset_tests {
             .unwrap();
             assert_eq!(commands[0]["params"]["to_offset"], json!(offset));
         }
+    }
+
+    fn two_ends(distance2: f64) -> Result<Vec<Value>, String> {
+        let item = json!({"name":"Post", "sketch":"s", "operation":"join", "taper_deg":0.0,
+            "taper2_deg":2.0,
+            "extent":{"type":"to_entity", "point_mm":[2,3,7], "distance2_mm":distance2}});
+        let mut commands = Vec::new();
+        emit_extrude(
+            &item,
+            &HashMap::from([("s".into(), "Profile".into())]),
+            &mut commands,
+            &mut Vec::new(),
+        )?;
+        Ok(commands)
+    }
+
+    #[test]
+    fn an_object_on_one_side_keeps_the_distance_and_taper_of_the_other_side() {
+        let commands = two_ends(5.0).unwrap();
+        let params = &commands[0]["params"];
+        assert_eq!(params["to"], json!([2, 3, 7]));
+        assert_eq!(params["distance2"], json!(5.0));
+        assert_eq!(params["taper2"], json!(2.0));
+        assert!(params.get("direction").is_none() && params.get("distance").is_none());
+        assert!(two_ends(-5.0).unwrap_err().contains("positive distance"));
     }
 }

@@ -22,6 +22,14 @@ class TargetGone(Unsupported):
     """Fusion doesn't give what an extrude ends at."""
 
 
+class BothWays(Unsupported):
+    """What an extrude ends at lies on both sides of its profile."""
+
+
+# A point has no outside, so only the finished extrude shows which way its offset went.
+POINT_OFFSET = "to-entity offset: a point doesn't say which way its offset goes"
+
+
 class NothingHere(Unsupported):
     """A step shared between components that selects nothing of this part."""
 
@@ -142,12 +150,14 @@ def _profile_samples(profile):
             yield point
 
 
-def _target_hit(target, body, profile, start_offset, direction):
+def _target_hit(target, body, profile, start_offset, direction, offset=False):
     """Where a line from inside the profile first meets the target, on which face, and which way it goes.
 
     Fusion doesn't state which way a one-sided extrude to an object goes, so without a
-    `direction` both ways are tried. A target on both sides is refused.
+    `direction` both ways are tried. A target on both sides is refused. With an `offset`, a point
+    where the target runs along the extrude doesn't count: there it has no outside to go to.
     """
+    grazed = False
     try:
         import adsk.core
         import adsk.fusion
@@ -183,12 +193,29 @@ def _target_hit(target, body, profile, start_offset, direction):
                     _travel, point, face = min(reached, key=lambda hit: hit[0])
                     sides.append((point, face, way))
             if len(sides) > 1:
-                raise Unsupported("to-entity extrude: the target lies on both sides of the profile")
+                raise BothWays("to-entity extrude: the target lies on both sides of the profile")
             if sides:
-                return sides[0]
+                if not (offset and _grazes(*sides[0][:2], n)):
+                    return sides[0]
+                grazed = True
     except (ImportError, AttributeError, RuntimeError, TypeError):
         raise Unsupported("to-entity extrude: Fusion couldn't find where the profile meets its target") from None
+    if grazed:
+        raise Unsupported("to-entity offset: the target runs along the extrude")
     raise Unsupported("to-entity extrude: the profile doesn't meet its target")
+
+
+def _grazes(point, face, normal):
+    """Whether a face runs along the extrude at this point."""
+    try:
+        ok, outward = face.evaluator.getNormalAtPoint(point)
+        return bool(ok) and abs(geometry.dot(units.vector3(outward), normal)) < 1e-9
+    except (AttributeError, RuntimeError):
+        return False  # _outward_offset finds the outside in another way, or refuses
+
+
+def _has_offset(definition):
+    return abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12
 
 
 def _face_extent(definition, target, profile, start_offset, direction):
@@ -200,7 +227,7 @@ def _face_extent(definition, target, profile, start_offset, direction):
     # The runner refuses versions older than 0.61, which includes both the
     # slanted-face (0.44) and analytic terminal-face (0.52) capabilities.
     return _object_extent(definition, profile, *_target_hit(
-        target, getattr(target, "body", None), profile, start_offset, direction))
+        target, getattr(target, "body", None), profile, start_offset, direction, _has_offset(definition)))
 
 
 _IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
@@ -509,10 +536,14 @@ def _outward_offset(definition, profile, target, point, way, relative=None):
     if type_name(target) == "BRepFace":
         try:
             ok, outward = target.evaluator.getNormalAtPoint(point)
-        except AttributeError:
+        except (AttributeError, RuntimeError):
             ok = False
         if not ok:
-            raise Unsupported("to-entity offset: the target face's outside is unavailable")
+            if relative:
+                raise Unsupported("to-entity offset: the target face's outside is unavailable")
+            from .extrude_ends import outward_along
+            return offset * outward_along(target, point, way,
+                                          geometry.normalize(units.vector3(_profile_frame(profile)[3])))
     else:
         outward = target.geometry.normal
     outward = units.vector3(outward)
@@ -536,7 +567,8 @@ def _object_extent(definition, profile, point, face, way):
 
 
 def _body_extent(definition, body, profile, start_offset, direction):
-    return _object_extent(definition, profile, *_target_hit(body, body, profile, start_offset, direction))
+    return _object_extent(definition, profile, *_target_hit(body, body, profile, start_offset, direction,
+                                                             _has_offset(definition)))
 
 
 def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled=True):
@@ -555,7 +587,8 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
     try:
         if type_name(target) == "BRepBody":
             return _body_extent(definition, target, profile, start_offset, direction)
-        plane = getattr(target, "geometry", None)
+        # A sketch point's geometry is in the axes of its sketch.
+        plane = getattr(target, "worldGeometry" if type_name(target) == "SketchPoint" else "geometry", None)
         if type_name(target) == "BRepFace" and not (hasattr(plane, "normal") and hasattr(plane, "origin")):
             return _face_extent(definition, target, profile, start_offset, direction)
         carried = _from_other_component(raw, profile, rolled, "to-entity extrude",
@@ -563,7 +596,9 @@ def _extrude_to_entity(definition, profile, start_offset, direction=None, rolled
         if carried:
             return _carried_extent(definition, target, plane, profile, start_offset, *carried)
         if plane is None or not hasattr(plane, "normal") or not hasattr(plane, "origin"):
-            if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
+            if _has_offset(definition):
+                if type_name(target) in ("BRepVertex", "ConstructionPoint", "SketchPoint"):
+                    raise TargetGone(POINT_OFFSET)
                 raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
             point = getattr(target, "pointOnFace", None)
             if point is None:
@@ -602,8 +637,8 @@ def _carried_extent(definition, target, plane, profile, start_offset, relative, 
         return geometry.extrude_extent("one_side", distance)
     if type_name(target) != "BRepVertex" or not hasattr(plane, "x"):
         raise Unsupported(lead + "only a flat face, a construction plane, or a vertex can be carried over")
-    if abs(param_value(getattr(definition, "offset", None), 0.0)) > 1e-12:
-        raise Unsupported("to-entity offset: SolidCraft has no equivalent surface offset")
+    if _has_offset(definition):
+        raise TargetGone(POINT_OFFSET)
     return {"type": "to_entity", "point_mm": _carried_point(relative, units.point3_mm(plane)),
             "extend_to_face": bool(getattr(definition, "isExtended", False))}
 
@@ -1468,45 +1503,22 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
 
     extent = None
-    gone = None  # (side, the other side's distance) when Fusion doesn't give the target
-    sides = None
+    draft_from = start_offset
+    gone = None  # (side, the other side's distance, why) when only the finished extrude shows an end
+    sides = heights = None
+    either = None  # the extents both ways when the object lies on both sides
+    swapped = False  # whether the second side is the one that ends on a slanted or curved face
     ends_on_model = False
+    bare = ()  # the ways in which nothing of a through-all cut's bodies lies
     two = bool(getattr(feature, "hasTwoExtents", False))
-    both_through = two and all(type_name(e) == "ThroughAllExtentDefinition" for e in (feature.extentOne, feature.extentTwo))
+    kinds = [type_name(e) for e in ((feature.extentOne, feature.extentTwo) if two else ())]
+    both_through = two and set(kinds) == {"ThroughAllExtentDefinition"}
+    from . import extrude_ends, extrude_taper
     if two and not both_through:
-        e1, e2 = feature.extentOne, feature.extentTwo
-        if type_name(e1) == "DistanceExtentDefinition" and type_name(e2) == "DistanceExtentDefinition":
-            sides = (_dist_mm(e1), _dist_mm(e2))
-        elif {type_name(e1), type_name(e2)} == {"DistanceExtentDefinition", "ToEntityExtentDefinition"}:
-            distances = []
-            for side, definition in enumerate((e1, e2)):
-                if type_name(definition) == "DistanceExtentDefinition":
-                    distances.append(_dist_mm(definition))
-                else:
-                    try:
-                        resolved = _extrude_to_entity(definition, profiles[0], start_offset, rolled=not read_only)
-                    except TargetGone as exc:
-                        _check_end_readable(exc, suppressed, read_only, e1, e2)
-                        gone = side
-                        continue
-                    except Unsupported as exc:
-                        raise Unsupported("extrude extent " + type_name(e1) + " / " + type_name(e2)
-                                          + ": " + str(exc)) from None
-                    expected = "positive" if side == 0 else "negative"
-                    if resolved["type"] != "distance":
-                        raise Unsupported("two-sided extrude: mixed point-target and distance extents "
-                                          "are unsupported; SolidCraft requires two distance sides")
-                    if resolved["direction"] != expected:
-                        raise Unsupported("two-sided extrude: target plane lies opposite its stated side")
-                    distances.append(resolved["distance_mm"])
-            if gone is None:
-                sides = tuple(distances)
-            else:
-                if distances[0] <= 0:
-                    raise Unsupported("two-sided extrude: Fusion doesn't give the object that one side ends at, and "
-                                      "the other side's distance isn't positive")
-                extent, gone = {"type": "two_sides"}, (gone, distances[0])
+        extent, sides, gone, turned, swapped = extrude_ends.two_ends(
+            feature, ctx, profiles[0], start_offset, suppressed, read_only)
         if sides:
+            heights = extrude_ends.end_heights(profiles[0], start_offset, sides) if turned else None
             extent, back = _two_distances(*sides)
             start_offset += back
     else:
@@ -1526,7 +1538,12 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 extent = _extrude_to_entity(defn, profiles[0], start_offset, rolled=not read_only)
             except TargetGone as exc:
                 _check_end_readable(exc, suppressed, read_only)
-                extent, gone = {"type": "distance"}, (None, None)
+                extent, gone = {"type": "distance"}, (None, None, str(exc))
+            except BothWays:
+                if suppressed or read_only:
+                    raise
+                either = extrude_ends.either_way(defn, profiles[0], start_offset)
+                extent = either[1]
         elif kind == "ThroughAllExtentDefinition":
             if int(feature.operation) != 1:
                 direction = int(getattr(defn, "direction", 0))
@@ -1534,61 +1551,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                           "negative" if bool(getattr(defn, "isFlipDirection", False)) or direction == 1 else "positive"}
                 ends_on_model = int(feature.operation) in (0, 3, 4)
             else:
-                # A step shared between parts may list only another part's bodies.
-                bodies = getattr(ctx, "cut_bodies", None) or (
-                    [] if read_only else items(getattr(feature, "participantBodies", None)))
-                if not bodies:
-                    bodies = items(getattr(getattr(feature, "parentComponent", None), "bRepBodies", None))
-                if isinstance(profiles[0], _MovedProfile):
-                    # The bodies are measured in the feature's component, where the sketch now is.
-                    for body in bodies:
-                        other = _from_other_component(body, getattr(ctx, "home", None) or feature,
-                                                      not read_only, "through-all participant", strict=True)
-                        if other:
-                            raise Unsupported(
-                                f"through-all participant: it is in another component ({other[1]}), and "
-                                f"the sketch is carried over from component {profiles[0].source}")
-                    bodies = [native(body) for body in bodies]
-                origin, _, _, normal = _profile_frame(profiles[0])
-                origin = units.point3_mm(origin)
-                normal = geometry.normalize(units.vector3(normal))
-                import itertools
-                projections = []
-                for body in bodies:
-                    box = getattr(body, "boundingBox", None)
-                    if box is None:
-                        raise Unsupported("through-all participant has no evaluated bounds")
-                    for corner in itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint))):
-                        projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
-                if not projections:
-                    raise Unsupported("through-all extrude has no evaluated participant bounds")
-                for taper_name in ("taperAngle", "taperAngleOne", "taperAngleTwo"):
-                    try:
-                        tapered = abs(param_value(getattr(feature, taper_name, None), 0.0)) > 1e-12
-                    except RuntimeError:
-                        tapered = False
-                    if tapered:
-                        raise Unsupported("a tapered through-all cut")
-                ahead = max(projections)
-                behind = -min(projections)
-                if two or both_through or int(getattr(defn, "direction", 0)) == 2:
-                    extent = geometry.extrude_extent("two_sides", max(ahead, 0.0) + 1.0, max(behind, 0.0) + 1.0)
-                elif ahead > 1e-9 and behind > 1e-9:
-                    # Material on both sides of the profile: only Fusion's own side flag decides.
-                    if hasattr(defn, "isFlipDirection"):
-                        flip = bool(defn.isFlipDirection)
-                    elif int(getattr(defn, "direction", -1)) in (0, 1):
-                        flip = int(defn.direction) == 1
-                    else:
-                        raise Unsupported("a through-all cut with material on both sides and no stated side")
-                    extent = geometry.extrude_extent("one_side", -(behind + 1.0) if flip else ahead + 1.0)
-                elif ahead > 1e-9:
-                    extent = geometry.extrude_extent("one_side", ahead + 1.0)
-                elif behind > 1e-9:
-                    # All the material lies behind the profile: a through-all cut goes there.
-                    extent = geometry.extrude_extent("one_side", -(behind + 1.0))
-                else:
-                    raise Unsupported("a through-all cut whose bodies don't reach past its profile")
+                ahead, behind = extrude_ends.reach(feature, ctx, profiles[0], start_offset, read_only)
+                bare = [way for way, far in ((1, ahead), (-1, behind)) if far <= 1e-9]
+                extent = extrude_ends.through_cut(defn, two, ahead, behind)
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) +
                           (" / " + type_name(feature.extentTwo) if two else "") +
@@ -1608,25 +1573,41 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
 
     taper = taper_degrees("taperAngleOne", "taperAngle")
     taper2 = taper_degrees("taperAngleTwo", "taperAngle") if two else None
-    if sides and min(sides) < 0 and (taper or taper2):
-        raise Unsupported("two-sided extrude: a negative distance together with a taper is not supported yet")
-    if two and extent["type"] != "two_sides" and (taper or taper2):
-        # SolidCraft 0.61 exposes taper2 only for a distance second side;
-        # through_all2 explicitly refuses draft. Do not replace through-all
-        # with a guessed distance or collapse independent angles to one taper.
-        raise Unsupported(
-            "extrude: independent tapers on two through-all sides are unsupported by "
-            "SolidCraft 0.61 (through_all2 does not support taper2)"
-        )
+    walls = None
+    if taper or taper2:
+        through = "ThroughAllExtentDefinition" in (kinds or [type_name(getattr(feature, "extentOne", None)
+                                                                      or feature.extentDefinition)])
+        if extent["type"] == "to_entity" and two:
+            if through:
+                raise Unsupported("extrude with a taper: one side goes through all and the other one ends on a "
+                                  "slanted or curved face")
+            if extent["extend_to_face"]:
+                raise Unsupported("extrude with a taper: SolidCraft can't extend the face it ends at then")
+            if swapped:
+                taper, taper2 = taper2, taper  # SolidCraft's first side is the one that ends at the object
+        elif extent["type"] == "through_all" and not ends_on_model:
+            if two:
+                raise Unsupported("extrude with a taper: SolidCraft takes none on the second side of an "
+                                  "intersect that goes through all both ways")
+        elif through or sides and min(sides) <= 0:
+            if thin or open_curves or texts:
+                raise Unsupported("extrude with a taper: a through-all, or two sides that end on one side of the "
+                                  "sketch, can only be proven for a solid extrude of a sketch region or a face")
+            if suppressed or read_only:
+                raise Unsupported("extrude with a taper: a through-all, or two sides that end on one side of the "
+                                  "sketch, needs the finished step, and it " + (
+                                      "is suppressed" if suppressed else "is in a linked design, whose timeline "
+                                                                         "isn't rolled"))
+            walls = extrude_taper.before(profiles, face_sketch, refs, draft_from, (taper, taper2), bare)
 
     proof = None
     if gone:
         from . import object_end
         if thin or open_curves or texts or taper or taper2:
-            raise Unsupported(object_end.GONE + ", and its end faces only prove the distance of a solid "
+            raise Unsupported(gone[2] + ", and its end faces only prove the distance of a solid "
                               "extrude of a sketch region or a face without taper")
         try:
-            proof = object_end.before(profiles, *gone, start_offset)
+            proof = object_end.before(profiles, *gone[:2], start_offset, gone[2])
         except Unsupported as exc:
             if not two:
                 raise
@@ -1647,9 +1628,15 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         "sketch": sketch_id, "profiles": refs, "operation": operation,
         **({"_path_sketches": [face_sketch]} if face_sketch else {}),
         "extent": extent, "taper_deg": taper, "start_offset_mm": start_offset,
-        **({"taper2_deg": taper2} if extent["type"] == "two_sides" else {}),
+        **({"taper2_deg": taper if taper2 is None else taper2}
+           if extent["type"] == "two_sides" or "distance2_mm" in extent else {}),
         **({"thin": thin} if thin else {}),
         **({"_ends_on_model": _plain_frame(profiles[0])} if ends_on_model else {}),
+        **({"_last_faces": extrude_ends.last_faces(feature, profiles, start_offset)}
+           if ends_on_model and not (suppressed or read_only) else {}),
+        **({"_end_heights": heights} if heights else {}),
+        **({"_either_way": either} if either else {}),
+        **({"_walls": walls} if walls else {}),
         **({"_object_end": proof} if proof else {}),
         "body_name": None,  # the timeline reader fills it in once the feature has made its body
         "targets": [] if read_only else _participants(feature, operation),
@@ -1714,17 +1701,16 @@ def _plain_frame(profile):
     return units.point3_mm(origin), geometry.normalize(units.vector3(normal))
 
 
-def fill_through_all_end(feature, entry, frame):
+def fill_through_all_end(feature, entry, frame, last=None):
     """Added material goes "through all" only as far as the model reaches. Measure that length on
     the finished feature: SolidCraft's through-all runs past the model.
 
     `frame` is the profile's plane, read before the feature: afterwards Fusion refuses to give a
-    profile that is a model face, because the feature has used that face up."""
+    profile that is a model face, because the feature has used that face up. `last` are the last faces
+    of the model that it met then, for an end that isn't flat."""
     both = entry["extent"]["direction"] == "symmetric"
-    if entry["taper_deg"]:
-        raise Unsupported("extrude: a tapered through-all is supported for cuts only")
     origin, normal = frame
-    ends = set()
+    ends, curved = set(), []
     faces = items(getattr(feature, "endFaces", None))
     if both:
         faces += items(getattr(feature, "startFaces", None))
@@ -1732,9 +1718,14 @@ def fill_through_all_end(feature, entry, frame):
         plane = getattr(face, "geometry", None)
         if (type_name(plane) != "Plane" or abs(abs(geometry.dot(
                 geometry.normalize(units.vector3(plane.normal)), normal)) - 1.0) > 1e-8):
-            raise Unsupported("extrude: a through-all that ends on a slanted or curved face is not supported yet")
+            curved.append(face)
+            continue
         ends.add(round(geometry.dot(_sub(units.point3_mm(plane.origin), origin), normal)
                        - entry["start_offset_mm"], 6))
+    if curved:
+        from .extrude_ends import end_on_face
+        entry["extent"] = end_on_face(feature, entry, curved, ends, both, last)
+        return
     extent = None
     if both and len(ends) == 2 and min(ends) < 0 < max(ends):
         extent = geometry.extrude_extent("two_sides", max(ends), -min(ends))

@@ -28,7 +28,8 @@ moves, so the feature is fetched again after each roll, and values that are need
 side, such as the profile's plane, are kept as plain numbers.
 
 A feature costs one roll, or two when it also needs a result: the name of a new body, a
-through-all end, a sheet rule, a flange width, or split bodies. All results share the second roll.
+through-all end, the ends or the taper of an extrude that its settings leave open, a sheet rule, a flange
+width, or split bodies. All results share the second roll.
 An extrude or a revolve that joins, cuts, or intersects makes no body to name, so it costs one.
 
 The marker is reset after a refused roll and once at the end of extraction,
