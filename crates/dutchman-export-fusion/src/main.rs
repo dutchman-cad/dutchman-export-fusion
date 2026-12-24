@@ -8,13 +8,15 @@ mod install;
 mod kept;
 mod surfaces;
 mod validate;
+mod versions;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
-use solidcraft_emit::{part_name, Emitted};
+use solidcraft_emit::{part_name, Emitted, SINGLE_PART};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use versions::{Turn, Versions};
 
 const HOMEPAGE: &str = "https://github.com/dutchman-cad/dutchman-export-fusion";
 
@@ -134,9 +136,11 @@ fn run_emit(
         print!("{text}");
         return Ok(());
     }
-    let mut emitted = solidcraft_emit::emit_with(&model, &forced)?;
+    let mut versions = Versions::default();
+    let mut emitted = emit_parts(&model, &mut versions, &BTreeMap::new(), &forced)?;
+    model = versions.applied(&model);
     write_script(&mut emitted, output)?;
-    save_notes(model_path, &mut model, &emitted)?;
+    save_notes(model_path, &mut model, &emitted, versions.any_in_use())?;
     // Not saved in the model: a later check would leave it standing there.
     if has_steps(&model, &emitted) {
         eprintln!("warning: {NOT_CHECKED}, because no SolidCraft was given.");
@@ -189,8 +193,13 @@ fn write_commands(script: &Value, output: &Path) -> Result<(), String> {
 }
 
 /// Persist emitter diagnostics in the same model the add-in and private report read, and
-/// print them.
-fn save_notes(model_path: &Path, model: &mut Value, emitted: &Emitted) -> Result<(), String> {
+/// print them. `changed` says that the model differs from its file already.
+fn save_notes(
+    model_path: &Path,
+    model: &mut Value,
+    emitted: &Emitted,
+    changed: bool,
+) -> Result<(), String> {
     let mut notes: Vec<Value> = model["warnings"].as_array().cloned().unwrap_or_default();
     for note in emitted.warnings.iter().chain(&emitted.infos) {
         let value = json!(note);
@@ -201,7 +210,7 @@ fn save_notes(model_path: &Path, model: &mut Value, emitted: &Emitted) -> Result
     // Save the notes into the model only when they add something, and replace the
     // file in one step, so a reader never sees a half-written model.
     let unchanged = model["warnings"].as_array().map(Vec::len).unwrap_or(0) == notes.len();
-    if !unchanged {
+    if changed || !unchanged {
         model["warnings"] = Value::Array(notes);
         let mut model_text = serde_json::to_string_pretty(&model).map_err(|e| e.to_string())?;
         model_text.push('\n');
@@ -228,10 +237,36 @@ enum Outcome {
     NotChecked,
 }
 
-/// Emit and validate, switching wrong parts to their stored shape until every body matches or
-/// nothing is left to switch. `forced` holds the parts to store from the start. One build names
-/// every wrong part, so they are all switched together. Gives the outcome and what each part
-/// came to.
+/// Emit the model with the versions in use. A part that the emitter can't write from its steps goes
+/// on to its next version before anything is built.
+fn emit_parts(
+    model: &Value,
+    versions: &mut Versions,
+    history: &BTreeMap<String, String>,
+    forced: &BTreeMap<String, String>,
+) -> Result<Emitted, String> {
+    loop {
+        match solidcraft_emit::emit_with(&with_history(versions.applied(model), history), forced) {
+            Ok(emitted) => {
+                if !versions.next_of_lost(model, &emitted, forced) {
+                    return Ok(emitted);
+                }
+            }
+            Err(reason) => {
+                // An assembly leaves a part empty instead, so this is about the only one.
+                let only = model.get("assembly").is_none() && !forced.contains_key(SINGLE_PART);
+                if !only || versions.next(model, SINGLE_PART, None, "", &reason) == Turn::Nothing {
+                    return Err(reason);
+                }
+            }
+        }
+    }
+}
+
+/// Emit and validate, switching wrong parts to another version of their steps, and then to their
+/// stored shape, until every body matches or nothing is left to switch. `forced` holds the parts to
+/// store from the start. One build names every wrong part, so they are all switched together. Gives
+/// the outcome and what each part came to.
 fn run_complete(
     model_path: &Path,
     output: &Path,
@@ -245,9 +280,13 @@ fn run_complete(
     // The switched parts that keep sketches and steps before their stored shape, each with the
     // name of the step that stopped, or nothing.
     let mut history: BTreeMap<String, String> = BTreeMap::new();
-    // Every round switches at least one more part or gives up a kept history, so this ends.
+    let mut versions = Versions::default();
+    // The step and the reason that stopped a part's own steps, before any version was tried.
+    let mut first: BTreeMap<String, (String, String)> = BTreeMap::new();
+    // Every round tries one more version, switches at least one more part, or gives up a kept
+    // history or the last version, so this ends.
     let (mut emitted, report) = loop {
-        let mut emitted = solidcraft_emit::emit_with(&with_history(&model, &history), &forced)?;
+        let mut emitted = emit_parts(&model, &mut versions, &history, &forced)?;
         let files = write_script(&mut emitted, output)?;
         for old in written {
             if !files.contains(&old) {
@@ -294,8 +333,61 @@ fn run_complete(
         if history.len() < kept {
             continue;
         }
+        let stopped = report.json.get("failed_step").is_some();
+        let command = report.json["failed_step"]
+            .as_u64()
+            .and_then(|step| usize::try_from(step).ok()?.checked_sub(1))
+            .map(|at| &emitted.script["commands"][at]["params"]);
+        let stopped_name = command.and_then(|params| params["name"].as_str());
+        // A command that draws in a sketch names only that.
+        let step = stopped_name.or(command.and_then(|params| params["sketch"].as_str()));
+        let stopped_at = stopped_name.unwrap_or("").to_string();
+        let mut found = validate::differences(&report.json).parts;
+        let mut why = |key: &str| match found.remove(key) {
+            _ if stopped => format!(
+                "SolidCraft stopped at one of its steps: {}",
+                last_problem(&report.json)
+            ),
+            Some(differs) => format!("its steps give another shape: {differs}"),
+            None => format!(
+                "SolidCraft could not build it from its steps: {}",
+                last_problem(&report.json)
+            ),
+        };
+        // First the versions that do without the step, then the steps before it and the stored shape.
+        let mut moved = false;
+        for (key, document) in solidcraft_emit::parts(&model) {
+            let has_versions = !versions::of(document).is_empty();
+            if !has_versions || !is_wrong(key, &emitted, &forced, &report.json) {
+                continue;
+            }
+            let reason = why(key);
+            if !versions.in_use(key) {
+                first
+                    .entry(key.to_string())
+                    .or_insert_with(|| (stopped_at.clone(), reason.clone()));
+            }
+            match versions.next(document, key, step, last_problem(&report.json), &reason) {
+                Turn::Version => moved = true,
+                Turn::Original => {
+                    moved = true;
+                    if let (Some((step, reason)), true) =
+                        (first.get(key), document.get("stored").is_some())
+                    {
+                        history.insert(key.to_string(), step.clone());
+                        forced.insert(key.to_string(), reason.clone());
+                    }
+                }
+                // `switchable` takes it from here.
+                Turn::Nothing => {}
+            }
+        }
         let switch = switchable(&model, &emitted, &forced, &report.json);
-        if switch.is_empty() {
+        let switch: Vec<String> = switch
+            .into_iter()
+            .filter(|key| !versions.in_use(key))
+            .collect();
+        if switch.is_empty() && !moved {
             if history.is_empty() {
                 break (emitted, report);
             }
@@ -303,25 +395,11 @@ fn run_complete(
             history.clear();
             continue;
         }
-        let stopped = report.json.get("failed_step").is_some();
-        let stopped_at = report.json["failed_step"]
-            .as_u64()
-            .and_then(|step| usize::try_from(step).ok()?.checked_sub(1))
-            .and_then(|at| emitted.script["commands"][at]["params"]["name"].as_str())
-            .unwrap_or("")
-            .to_string();
-        let mut found = validate::differences(&report.json).parts;
         for key in switch {
-            let reason = match found.remove(&key) {
-                _ if stopped => format!(
-                    "SolidCraft stopped at one of its steps: {}",
-                    last_problem(&report.json)
-                ),
-                Some(differs) => format!("its steps give another shape: {differs}"),
-                None => format!(
-                    "SolidCraft could not build it from its steps: {}",
-                    last_problem(&report.json)
-                ),
+            // A part that has versions was asked about above.
+            let reason = match first.get(&key) {
+                Some((_, reason)) => reason.clone(),
+                None => why(&key),
             };
             history.insert(key.clone(), stopped_at.clone());
             forced.insert(key, reason);
@@ -334,30 +412,34 @@ fn run_complete(
     } else {
         Outcome::Differs
     };
+    // From here on a version is like the part itself, also in the saved model.
+    model = versions.applied(&model);
     let notes = verdict(&model, &emitted, &report.json, outcome);
     emitted.warnings.extend(notes);
     let text = summary(&model, &emitted, &report.json);
-    save_notes(model_path, &mut model, &emitted)?;
+    save_notes(model_path, &mut model, &emitted, versions.any_in_use())?;
     Ok((outcome, text))
 }
 
 /// `model` with the parts in `history` marked to keep what they can before their stored shape.
-fn with_history(model: &Value, history: &BTreeMap<String, String>) -> Value {
-    let mut model = model.clone();
+fn with_history(mut model: Value, history: &BTreeMap<String, String>) -> Value {
     for (key, step) in history {
-        let document = if model.get("assembly").is_some() {
-            model
-                .get_mut("assembly")
-                .and_then(|assembly| assembly.get_mut("documents"))
-                .and_then(|documents| documents.get_mut(key))
-        } else {
-            Some(&mut model)
-        };
-        if let Some(document) = document.and_then(Value::as_object_mut) {
+        if let Some(document) = document_mut(&mut model, key).and_then(Value::as_object_mut) {
             document.insert(solidcraft_emit::KEEP_BEFORE.into(), json!(step));
         }
     }
     model
+}
+
+/// The document of the part `key`: one of an assembly, or the model itself.
+fn document_mut<'a>(model: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+    if model.get("assembly").is_none() {
+        return Some(model);
+    }
+    model
+        .get_mut("assembly")?
+        .get_mut("documents")?
+        .get_mut(key)
 }
 
 fn last_problem(report: &Value) -> &str {
@@ -412,22 +494,23 @@ fn has_steps(model: &Value, emitted: &Emitted) -> bool {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|step| {
-                    step["suppressed"] != json!(true)
-                        && !matches!(
-                            step["kind"].as_str(),
-                            Some(
-                                "base_step"
-                                    | "base_mesh"
-                                    | "base_wire"
-                                    | "empty_base"
-                                    | "unsupported"
-                                    | "sketch"
-                                    | "construction_plane"
-                            )
-                        )
-                })
+                .any(versions::is_step)
     })
+}
+
+/// Whether the report finds the steps of a part wrong. One that is written as its stored shape has
+/// none.
+fn is_wrong(
+    key: &str,
+    emitted: &Emitted,
+    forced: &BTreeMap<String, String>,
+    report: &Value,
+) -> bool {
+    report["parts"]
+        .as_array()
+        .is_some_and(|wrong| wrong.iter().any(|part| part == key))
+        && !forced.contains_key(key)
+        && !emitted.stored.iter().any(|part| part.key == key)
 }
 
 /// The wrong parts that have a stored shape not tried yet.
@@ -759,5 +842,215 @@ mod tests {
         let (commands, _) = completed("solid.remove");
         assert!(!commands.iter().any(|id| id == "solid.extrude"));
         assert!(!commands.iter().any(|id| id == "solid.remove"));
+    }
+
+    /// A block with two offsets, a fillet behind each, and a version behind each offset.
+    fn offset_block() -> Value {
+        let seed: Value =
+            serde_json::from_str(include_str!("../../../tests/models/base_step.json")).unwrap();
+        let start = |id: &str| {
+            let mut row = seed["timeline"][0].clone();
+            row["id"] = json!(id);
+            row["name"] = json!("start");
+            row
+        };
+        let sketch =
+            json!({"kind":"sketch", "id":"s", "name":"Outline", "plane":{"standard":"XY"}});
+        let cut = json!({"kind":"extrude", "name":"Slot", "sketch":"s", "operation":"cut",
+            "targets":["Seed"], "extent":{"type":"distance", "distance_mm":2}});
+        let offset = |name: &str| json!({"kind":"offset_faces", "name":name, "faces":[[1,1,7]], "distance_mm":1});
+        let round = |name: &str| {
+            json!({"kind":"fillet", "name":name,
+                "edge_sets":[{"radius_mm":2, "edges":[{"point":[0,0,3]}]}]})
+        };
+        let note = |name: &str, gone: usize, left: usize| {
+            format!("Block/{name}: OffsetFacesFeature {name}: this version of the part does without the step; {gone} steps up to and including this one are kept as stored geometry, and the {left} steps after it stay editable")
+        };
+        let steps = json!([sketch.clone(),
+            {"kind":"extrude", "name":"Raise", "sketch":"s", "body_name":"Seed",
+             "extent":{"type":"distance", "distance_mm":7}},
+            offset("Offset1"), round("Round1"), offset("Offset2"), cut.clone(), round("Round2")]);
+        let first = json!({"without": ["Offset1"], "warnings": [note("Offset1", 2, 4)],
+            "timeline": [sketch.clone(), start("t3_start"), round("Round1"), offset("Offset2"),
+                cut.clone(), round("Round2")]});
+        let mut shared = start("t5_start");
+        shared["step_bodies"] =
+            json!([{"name": "Seed", "same_as": {"row": "stored", "body": "Seed"}}]);
+        let second = json!({"without": ["Offset1", "Offset2"], "warnings": [note("Offset2", 4, 2)],
+            "timeline": [sketch, shared, cut, round("Round2")]});
+        json!({"schema": "dutchman-export.model/1", "source": {"document": "Block"},
+            "warnings": ["Info: Block: only the whole part says this"],
+            "bodies": [{"name": "Seed", "volume_mm3": 1000, "area_mm2": 600,
+                "center_of_mass_mm": [5, 5, 5]}],
+            "stored": start("stored"), "timeline": steps, "other": [first, second]})
+    }
+
+    /// Run `complete` with a stand-in SolidCraft that stops at the steps in `refused`, and measures a
+    /// wrong size while a step of `wrong` is there. `places` are where the bodies stand along X.
+    /// Gives the outcome, the names in the script, the saved model, and the number of builds.
+    fn tried(
+        model: &Value,
+        refused: &[&str],
+        wrong: &[&str],
+        places: &[u32],
+    ) -> (Outcome, Vec<String>, Value, usize) {
+        let folder = tempfile::tempdir().unwrap();
+        let cli = folder.path().join("cli");
+        let bodies: Vec<String> = places
+            .iter()
+            .map(|x| {
+                format!(
+                    "{{\"name\":\"Seed (Block)\",\"volume_mm3\":'$v',\"area_mm2\":600,\"center_of_mass\":[{},5,5],\"bbox\":{{\"min\":[{x},0,0],\"max\":[{},10,10]}}}}",
+                    x + 5,
+                    x + 10
+                )
+            })
+            .collect();
+        std::fs::write(
+            &cli,
+            format!(
+                r#"#!/bin/sh
+echo build >> "$(dirname "$0")/builds"
+for step in {}; do
+  n=$(awk -v name="\"name\": \"$step" '/"command": /{{n++}} index($0, name){{print n; exit}}' "$2")
+  if [ -n "$n" ]; then echo "error: step $n (solid.any): no $step" >&2; exit 1; fi
+done
+v=1000
+for step in {}; do
+  grep -q "\"name\": \"$step" "$2" && v=900
+done
+echo '{{"bodies":[{}]}}'
+"#,
+                refused.join(" "),
+                wrong.join(" "),
+                bodies.join(",")
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = folder.path().join("model.json");
+        std::fs::write(&path, model.to_string()).unwrap();
+        let output = folder.path().join("s.json");
+        let (outcome, _) = run_complete(&path, &output, Some(&cli), BTreeMap::new(), None).unwrap();
+        let names = read_json(&output).unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|command| command["params"]["name"].as_str().map(str::to_string))
+            .collect();
+        let builds = std::fs::read_to_string(folder.path().join("builds")).unwrap();
+        (
+            outcome,
+            names,
+            read_json(&path).unwrap(),
+            builds.lines().count(),
+        )
+    }
+
+    fn has(names: &[String], step: &str) -> bool {
+        names.iter().any(|name| name.starts_with(step))
+    }
+
+    #[test]
+    fn a_refused_offset_keeps_the_steps_after_it() {
+        let (outcome, names, model, builds) = tried(&offset_block(), &["Offset1"], &[], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 2);
+        assert!(
+            !has(&names, "Raise") && !has(&names, "Offset1"),
+            "{names:?}"
+        );
+        for step in ["Outline", "Round1", "Offset2", "Slot", "Round2"] {
+            assert!(has(&names, step), "{step}: {names:?}");
+        }
+        // The saved model is the version that was used, with its warnings alone.
+        assert!(model.get("other").is_none());
+        let notes = model["warnings"].to_string();
+        assert!(notes.contains("SolidCraft refused it: "), "{notes}");
+        assert!(notes.contains("no Offset1; 2 steps up to and including this one are kept as stored geometry, and the 4 steps after it stay editable"), "{notes}");
+        assert!(!notes.contains("whole part says"), "{notes}");
+        assert!(!notes.contains("kept as stored shape"), "{notes}");
+    }
+
+    #[test]
+    fn the_last_of_two_refused_offsets_leaves_the_steps_behind_it() {
+        for refused in [&["Offset2"][..], &["Offset1", "Offset2"]] {
+            let (outcome, names, model, builds) = tried(&offset_block(), refused, &[], &[0]);
+            assert!(outcome == Outcome::Matches);
+            assert_eq!(builds, refused.len() + 1);
+            assert!(
+                !has(&names, "Round1") && !has(&names, "Offset"),
+                "{names:?}"
+            );
+            assert!(has(&names, "Slot") && has(&names, "Round2"), "{names:?}");
+            // The sketch from before the cut is still there for the step that uses it.
+            assert!(has(&names, "Outline"), "{names:?}");
+            let text = model["timeline"][1]["step_bodies"][0]["step_text"].as_str();
+            assert!(text.is_some_and(|text| !text.is_empty()));
+        }
+    }
+
+    #[test]
+    fn a_later_step_that_no_version_does_without_goes_the_old_way_at_once() {
+        let (outcome, names, model, builds) = tried(&offset_block(), &["Round2"], &[], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 2);
+        assert!(has(&names, "Raise") && has(&names, "Offset2"), "{names:?}");
+        assert!(!has(&names, "Round2"), "{names:?}");
+        // The versions weren't used, so they say nothing.
+        assert!(model.get("other").is_some());
+        let notes = model["warnings"].to_string();
+        assert!(notes.contains("kept as stored shape"), "{notes}");
+        assert!(!notes.contains("does without the step"), "{notes}");
+    }
+
+    #[test]
+    fn a_version_that_gives_another_shape_is_not_used() {
+        // Only the last version is right: Offset2 spoils the shape.
+        let (outcome, names, _, builds) = tried(&offset_block(), &["Offset1"], &["Offset2"], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 3);
+        assert!(!has(&names, "Offset") && has(&names, "Round2"), "{names:?}");
+    }
+
+    #[test]
+    fn when_every_version_fails_the_part_keeps_what_stands_before_the_step() {
+        let (outcome, names, model, builds) =
+            tried(&offset_block(), &["Offset1"], &["Round2"], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 4);
+        assert!(has(&names, "Raise") && !has(&names, "Offset1"), "{names:?}");
+        assert!(!has(&names, "Round2"), "{names:?}");
+        let notes = model["warnings"].to_string();
+        assert!(notes.contains("these steps: Raise."), "{notes}");
+        // Without a finished shape its own steps come back, and the report says that they failed.
+        let mut bare = offset_block();
+        bare["other"][1]["timeline"][1] = bare["other"][0]["timeline"][1].clone();
+        bare.as_object_mut().unwrap().remove("stored");
+        let (outcome, names, _, _) = tried(&bare, &["Offset1"], &["Round2"], &[0]);
+        assert!(outcome == Outcome::NotChecked);
+        assert!(has(&names, "Raise") && has(&names, "Offset1"), "{names:?}");
+    }
+
+    #[test]
+    fn a_part_placed_twice_is_handled_once() {
+        let place = |number: u32, x: u32| {
+            json!({"name": format!("Block:{number}"), "document": "c1", "suppressed": false,
+                "grounded": false, "visible": true, "matrix_mm": [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0]})
+        };
+        let model = json!({"schema": "dutchman-export.model/1", "source": {"document": "Top"},
+            "timeline": [], "bodies": [], "warnings": [],
+            "assembly": {"documents": {"c1": offset_block()}, "refusals": [],
+                "occurrences": [place(1, 0), place(2, 100)]}});
+        let (outcome, names, model, builds) = tried(&model, &["Offset1"], &[], &[0, 100]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 2);
+        let rounds = names.iter().filter(|name| name.starts_with("Round1"));
+        assert_eq!(rounds.count(), 1, "{names:?}");
+        let part = &model["assembly"]["documents"]["c1"];
+        assert!(part.get("other").is_none());
+        assert_eq!(part["warnings"].as_array().unwrap().len(), 1);
+        let said = model["warnings"].to_string();
+        assert_eq!(said.matches("SolidCraft refused it").count(), 1, "{said}");
     }
 }

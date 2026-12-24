@@ -4,10 +4,18 @@
 //! would cost the complete design. Each stored surface body is tried alone first, and one that
 //! can't be read is left out with a warning.
 
+use crate::versions;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
+
+/// Whether a STEP file holds a surface only. Solids have a keyword of their own.
+fn is_surface(text: &str) -> bool {
+    text.contains("SHELL_BASED_SURFACE_MODEL(")
+        && !text.contains("MANIFOLD_SOLID_BREP(")
+        && !text.contains("BREP_WITH_VOIDS(")
+}
 
 /// Leave out every surface body for which `refused` gives a reason, and say so in the warnings.
 fn drop_refused(model: &mut Value, mut refused: impl FnMut(&str) -> Option<String>) {
@@ -25,11 +33,7 @@ fn drop_refused(model: &mut Value, mut refused: impl FnMut(&str) -> Option<Strin
             let before = bodies.len();
             bodies.retain(|body| {
                 let text = body["step_text"].as_str().unwrap_or("");
-                // Solids have a keyword of their own, so this file holds a surface only.
-                if !text.contains("SHELL_BASED_SURFACE_MODEL(")
-                    || text.contains("MANIFOLD_SOLID_BREP(")
-                    || text.contains("BREP_WITH_VOIDS(")
-                {
+                if !is_surface(text) {
                     return true;
                 }
                 if !known.contains_key(text) {
@@ -51,6 +55,22 @@ fn drop_refused(model: &mut Value, mut refused: impl FnMut(&str) -> Option<Strin
                 step["kind"] = json!("empty_base");
             }
         };
+        // Before the part's own rows, which a version can name in place of a text.
+        let other = document.as_object_mut().and_then(|d| d.remove("other"));
+        if let Some(mut other) = other {
+            for version in versions::of_mut(&mut other) {
+                let Some(timeline) = version.get_mut("timeline") else {
+                    continue;
+                };
+                versions::fill_texts(timeline, document, is_surface);
+                timeline
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .for_each(&mut check_step);
+            }
+            document["other"] = other;
+        }
         for step in document
             .get_mut("timeline")
             .and_then(Value::as_array_mut)
@@ -81,11 +101,23 @@ fn drop_refused(model: &mut Value, mut refused: impl FnMut(&str) -> Option<Strin
     if notes.is_empty() {
         return;
     }
+    // The versions of the only part have all its warnings, as one of them can take its place.
+    let mut versions = match model.get_mut("other") {
+        Some(other) => versions::of_mut(other),
+        None => Vec::new(),
+    };
+    for version in &mut versions {
+        add_notes(version, &notes);
+    }
+    add_notes(model, &notes);
+}
+
+fn add_notes(model: &mut Value, notes: &[String]) {
     if !model["warnings"].is_array() {
         model["warnings"] = json!([]);
     }
     if let Some(warnings) = model["warnings"].as_array_mut() {
-        warnings.extend(notes.into_iter().map(Value::from));
+        warnings.extend(notes.iter().map(|note| json!(note)));
     }
 }
 
@@ -129,6 +161,28 @@ mod tests {
 
     fn body(name: &str, text: &str) -> Value {
         json!({"name": name, "step_text": text})
+    }
+
+    #[test]
+    fn a_surface_that_a_version_shares_with_the_part_is_left_out_of_both() {
+        let bad = "#1=SHELL_BASED_SURFACE_MODEL('Bad',(#2));";
+        let solid = "#1=MANIFOLD_SOLID_BREP('Solid',#2);";
+        let same = |name: &str| json!({"name": name, "same_as": {"row": "t1", "body": name}});
+        let mut model = json!({"source": {"document": "Clip"}, "warnings": [], "timeline": [
+            {"id": "t1", "kind": "base_step", "step_bodies": [body("Bad", bad), body("Solid", solid)]}],
+            "other": {"without": ["Offset1"], "warnings": [], "timeline": [
+                {"id": "t1", "kind": "base_step", "step_bodies": [same("Bad"), same("Solid")]}]}});
+        drop_refused(&mut model, |_| Some("no bodies".to_string()));
+        assert_eq!(
+            model["timeline"][0]["step_bodies"],
+            json!([body("Solid", solid)])
+        );
+        assert_eq!(
+            model["other"]["timeline"][0]["step_bodies"],
+            json!([same("Solid")])
+        );
+        assert_eq!(model["warnings"].as_array().unwrap().len(), 1);
+        assert_eq!(model["other"]["warnings"], model["warnings"]);
     }
 
     #[test]
