@@ -69,16 +69,38 @@ def _fraction(value):
     return float(value)
 
 
-def _look_key(appearance):
+def _owner(appearance):
+    """The design or library that holds the appearance, as text, else None. Never the object itself:
+    one that is freed after its document was closed can end Fusion."""
+    parent = _get(appearance, "parent")
+    document = _get(parent, "parentDocument")
+    for entity in (_get(document, "dataFile"), document, parent):
+        for name in ("id", "name"):
+            value = _get(entity, name)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def _look_key(appearance, overridden=False):
     """What tells an appearance from the others of a design. The ID alone doesn't: the appearances
-    copied from one of the library's keep its ID and get names of their own."""
+    copied from one of the library's keep its ID and get names of their own.
+
+    With `overridden` it was read where an occurrence overrides the appearance. It can then belong to
+    the assembly or to the part's own design, which can both have one with this ID and name, so the
+    key names the owner too. There is no key when Fusion doesn't tell the owner."""
     names = _get(appearance, "id"), _get(appearance, "name")
-    return names if any(names) else None
+    if not any(names):
+        return None
+    if not overridden:
+        return names
+    owner = _owner(appearance)
+    return (owner, *names) if owner else None
 
 
-def _appearance_opacity(appearance, known):
+def _appearance_opacity(appearance, known, overridden=False):
     """The opacity that the material of `appearance` gives, 1 when it states none."""
-    key = _look_key(appearance)
+    key = _look_key(appearance, overridden)
     if key in known:
         return known[key]
     transparency, clear = None, False
@@ -118,9 +140,9 @@ def _is_color(entry):
             or _rgb(_get(entry, "value")) is not None)
 
 
-def _appearance_color(appearance, known):
+def _appearance_color(appearance, known, overridden=False):
     """The base color of `appearance` as (red, green, blue), None when it can't be told."""
-    key = _look_key(appearance)
+    key = _look_key(appearance, overridden)
     if key in known:
         return known[key]
     entries = _list(_get(appearance, "appearanceProperties"))
@@ -141,16 +163,17 @@ def _look_name(look):
     return None if look is None else str(_get(look, "name"))
 
 
-def _faces_look(body, known):
+def _faces_look(body, known, scope=()):
     """The appearance that all or nearly all faces of the body have, and True. Else False, with the
     appearance of the faces sampled when those agree, which still says how see-through they are.
 
     Every face is read once for bodies that look alike in their first faces and as a whole, so
-    that placements don't repeat it. `known` caches that."""
+    that placements don't repeat it. `known` caches that for one body. `scope` tells the overrides
+    of its placement from others with the same names."""
     faces = _as_placed(_get(body, "faces"))
     sample = [_get(face, "appearance") for face in faces[:_FACES_READ]]
     names = [_look_name(look) for look in sample]
-    key = (_look_name(_get(body, "appearance")), len(faces), tuple(names))
+    key = (scope, _look_name(_get(body, "appearance")), len(faces), tuple(names))
     if len(faces) > _FACES_READ and key in known:
         return known[key]
     need = len(faces) - len(faces) // _ODD_FACES
@@ -183,28 +206,46 @@ def _overrides(occurrence):
         occurrence = _get(occurrence, "assemblyContext")
 
 
-def _shown_color(body, view, occurrence, component, faces, known):
-    """The color Fusion shows `view` with: `body` itself, or as the placement `occurrence` has it.
+def _overrides_key(overrides, colors):
+    """Plain values that are the same only for placements with the same overrides."""
+    return tuple(None if look is None else
+                 _look_key(look, True) or (_look_key(look), _appearance_color(look, colors, True))
+                 for look in overrides)
+
+
+def _shown_color(body, view, overrides, component, faces, known):
+    """The color Fusion shows `view` with: `body` itself, or as a placement with `overrides` has it.
 
     What all or nearly all faces have comes first, then the body in the context
     of its placement, the placement, the component, the body, and the material. One that only shows
-    the material's appearance again doesn't override anything, so the next one is asked."""
+    the material's appearance again doesn't override anything, so the next one is asked. An
+    override can have the name of the material's appearance and still be another one, as it can
+    belong to another design. Its color tells."""
     material = _get(_get(body, "material"), "appearance")
     plain = None if material is None else str(_get(material, "name"))
+    overridden = any(look is not None for look in overrides)
 
     def candidates():
         look, complete = faces
         if complete:
-            yield look
-        yield _get(view, "appearance")
-        yield from _overrides(occurrence)
-        yield _get(component, "appearance")
-        yield _get(body, "appearance")
+            yield look, overridden
+        yield _get(view, "appearance"), overridden
+        for look in overrides:
+            yield look, True
+        yield _get(component, "appearance"), False
+        yield _get(body, "appearance"), False
 
-    for look in candidates():
-        if look is not None and str(_get(look, "name")) != plain:
-            return _appearance_color(look, known)
-    return None if material is None else _appearance_color(material, known)
+    def own():
+        return None if material is None else _appearance_color(material, known)
+
+    for look, placed in candidates():
+        if look is None:
+            continue
+        if str(_get(look, "name")) != plain:
+            return _appearance_color(look, known, placed)
+        if placed and _appearance_color(look, known, True) not in (None, own()):
+            return _appearance_color(look, known, True)
+    return own()
 
 
 def colored_faces(body):
@@ -251,8 +292,8 @@ def _placed(body, component, placements=None):
         return []
 
 
-def _shown_opacity(view, look, component, opacities):
-    value = _appearance_opacity(look, opacities) * _display_opacity(view, component)
+def _shown_opacity(view, look, component, opacities, overridden=False):
+    value = _appearance_opacity(look, opacities, overridden) * _display_opacity(view, component)
     return 1.0 if value > 0.999 else round(max(value, MIN_OPACITY), 3)
 
 
@@ -332,8 +373,10 @@ def face_looks(body, component, color, opacity, opacities, colors, placements=No
             looks.setdefault(key, []).append(face)
     if others and alike >= len(faces) - len(faces) // _ODD_FACES:
         view, occurrence = views[0] if views else (body, None)
-        shown = _shown_color(body, view, occurrence, component, (None, False), colors)
-        key = shown, _shown_opacity(view, _get(view, "appearance"), component, opacities)
+        overrides = list(_overrides(occurrence))
+        shown = _shown_color(body, view, overrides, component, (None, False), colors)
+        key = shown, _shown_opacity(view, _get(view, "appearance"), component, opacities,
+                                    any(look is not None for look in overrides))
         if shown is None:
             lost["their color can't be told"] += len(others)
         elif key != stated:
@@ -363,16 +406,19 @@ def face_looks(body, component, color, opacity, opacities, colors, placements=No
 def body_look(body, component, opacities, colors, placements=None):
     """The opacity from 0 to 1 that Fusion shows `body` with, its color as (red, green, blue) or
     None, and whether placements show different colors. `opacities` and `colors` cache each
-    appearance. `placements` are the component's occurrences in the exported assembly.
+    appearance, and serve only bodies of one design. `placements` are the component's occurrences in
+    the exported assembly.
 
     A part has one color for all its placements, so the most frequent one wins."""
     known = {}
 
     def shown(view, occurrence):
-        faces = _faces_look(view, known)
+        overrides = list(_overrides(occurrence))
+        overridden = any(look is not None for look in overrides)
+        faces = _faces_look(view, known, _overrides_key(overrides, colors) if overridden else ())
         look = faces[0] if faces[0] is not None else _get(view, "appearance")
-        opacity = _shown_opacity(view, look, component, opacities)
-        return opacity, _shown_color(body, view, occurrence, component, faces, colors)
+        opacity = _shown_opacity(view, look, component, opacities, overridden)
+        return opacity, _shown_color(body, view, overrides, component, faces, colors)
 
     every = _look_of_every_face(body)
     if every is not None:

@@ -453,3 +453,98 @@ def test_the_note_lists_a_few_of_many_bodies():
     screen._failed = {"why": [f"Part/Body{i}" for i in range(1200)]}
     note, = screen.notes()
     assert "Part/Body9, and 1,190 more (why)" in note and "Body10" not in note
+
+
+def owned(document, color, transparency=None):
+    """An appearance that a design has under the ID and name that other designs use too."""
+    look = paint("Paint", color, transparency)
+    look.parent = NS(parentDocument=NS(name=document, dataFile=NS(id=document)))
+    return look
+
+
+def linked_component(document, look, faces=0):
+    """A component of its own linked design, with a body in that design's appearance."""
+    body = fakes.fake_body("Body1", 1, 6, (0, 0, 0))
+    body.appearance, body.faces = look, [NS(appearance=look) for _ in range(faces)]
+    component = fakes.obj("Component", name=document, token="same", bRepBodies=[body])
+    fakes.component_document([component], document)
+    return component
+
+
+@pytest.mark.parametrize("faces", [0, 61])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_designs_with_the_same_appearance_name_keep_their_own_looks(order, faces):
+    components = [linked_component("first", owned("first", (0, 0, 192)), faces),
+                  linked_component("second", owned("second", (219, 219, 219), 0.7), faces)]
+    rows = extract_bodies(NS(allComponents=[components[i] for i in order]), Context())
+    shown = {i: (row["color"], row.get("opacity", 1)) for i, row in zip(order, rows)}
+    assert shown == {0: ([0, 0, 192], 1), 1: ([219, 219, 219], pytest.approx(0.3))}
+
+
+@pytest.mark.parametrize("has_parent", [True, False])
+@pytest.mark.parametrize("faces", [0, 61])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_an_override_of_the_assembly_is_kept_apart_from_the_parts_own_look(order, faces, has_parent):
+    own, over = owned("part", (0, 0, 192)), owned("assembly", (219, 219, 219), 0.7)
+    if not has_parent:
+        del own.parent, over.parent
+    component = linked_component("part", own, faces)
+    first, second = component.bRepBodies[0], fakes.fake_body("Body2", 1, 6, (0, 0, 0))
+    second.appearance, second.faces = own, first.faces
+    component.bRepBodies.append(second)
+    plain, painted_over = NS(appearance=None, assemblyContext=None), NS(appearance=over, assemblyContext=None)
+    for body in component.bRepBodies:
+        body.createForAssemblyContext = lambda each: NS(
+            appearance=each.appearance or own, faces=[NS(appearance=each.appearance or own)] * faces)
+    placements = [[plain, painted_over][i] for i in order]
+    opacities, colors = {}, {}
+    for body in component.bRepBodies:
+        # Both placements at once: two colors, and the part's own opacity as they differ in it.
+        opacity, color, differs = appearance.body_look(body, component, opacities, colors, placements)
+        assert (opacity, color, differs) == (1, [(0, 0, 192), (219, 219, 219)][order[0]], True)
+        # One at a time, with what the others left in the caches.
+        for i in order:
+            look = appearance.body_look(body, component, opacities, colors, [[plain, painted_over][i]])
+            assert look == [(1, (0, 0, 192), False), (pytest.approx(0.3), (219, 219, 219), False)][i]
+
+
+def test_an_override_named_like_the_material_still_covers_it():
+    own, over = owned("part", (0, 0, 192)), owned("assembly", (219, 219, 219))
+    component = linked_component("part", own)
+    body = component.bRepBodies[0]
+    body.material = NS(appearance=own)
+    body.createForAssemblyContext = lambda _: NS(appearance=own, faces=[])
+    placement = NS(appearance=over, assemblyContext=None)
+    assert appearance.body_look(body, component, {}, {}, [placement])[1] == (219, 219, 219)
+
+
+def test_the_caches_hold_only_plain_values():
+    own, over = owned("part", (0, 0, 192)), owned("assembly", (219, 219, 219), 0.7)
+    component = linked_component("part", own)
+    body = component.bRepBodies[0]
+    body.createForAssemblyContext = lambda each: NS(appearance=each.appearance, faces=[])
+    opacities, colors = {}, {}
+    appearance.body_look(body, component, opacities, colors, [NS(appearance=over, assemblyContext=None)])
+
+    def plain(value):
+        return all(map(plain, value)) if isinstance(value, tuple) else isinstance(value, (str, int, float, type(None)))
+    assert colors and opacities and all(plain(pair) for cache in (opacities, colors) for pair in cache.items())
+
+
+def test_an_overridden_appearance_is_read_once_for_many_bodies_and_placements():
+    reads = []
+
+    class Counted(NS):
+        @property
+        def appearanceProperties(self):
+            reads.append(self.name)
+            return paint("Paint", (219, 219, 219)).appearanceProperties
+
+    over = Counted(id="Paint", name="Paint", parent=owned("assembly", (0, 0, 0)).parent)
+    component = linked_component("part", owned("part", (0, 0, 192)))
+    body = component.bRepBodies[0]
+    body.createForAssemblyContext = lambda each: NS(appearance=over, faces=[NS(appearance=over)] * 61)
+    opacities, colors = {}, {}
+    for _ in range(50):
+        appearance.body_look(body, component, opacities, colors, [NS(appearance=over, assemblyContext=None)] * 200)
+    assert len(reads) == 2  # once for the color, once for the opacity

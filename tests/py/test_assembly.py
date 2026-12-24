@@ -3906,3 +3906,25 @@ def test_each_step_of_a_component_that_is_not_written_is_named(case):
     assert [w for w in model['warnings'] if "isn't exported" in w] == [
         f"Block/{name}: {kind} isn't exported: its component Block isn't written to any part"
         for name, kind in (('Sketch1', 'Sketch'), ('Extrude1', 'ExtrudeFeature'))]
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_two_linked_designs_with_one_appearance_name_keep_their_own_looks(order):
+    """In both orders of reading, with the same ID and name and another color and transparency."""
+    host, first, _ = linked_fixture()
+    second = box_design()[0].allComponents[0]
+    second.name, second.entityToken, second.occurrences = 'Other', 'block', []
+    source = fakes.component_document([second], 'other')
+    source.rootComponent, source.timeline = second, ReadOnlyTimeline(fakes.Timeline([]))
+    leaves = [first, second]
+    for leaf, color, transparency in zip(leaves, (RED, BLUE), (0.0, 0.7)):
+        look = shade(*color)
+        look.id = look.name = 'Paint'
+        look.appearanceProperties.append(NS(id='generic_transparency', name='Transparency', value=transparency))
+        leaf.bRepBodies[0].appearance = look
+    root = host.rootComponent
+    root.occurrences = root.allOccurrences = [occurrence(f'{leaves[i].name}:1', leaves[i], 4 * i) for i in order]
+    parts = extract_design(fakes.fake_app(), host)['assembly']['documents'].values()
+    looks = {part['source']['document']: (part['bodies'][0]['color'], part['bodies'][0].get('opacity', 1))
+             for part in parts}
+    assert looks == {'Block': (RED, 1), 'Other': (BLUE, pytest.approx(0.3))}

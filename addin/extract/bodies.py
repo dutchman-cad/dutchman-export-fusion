@@ -167,7 +167,8 @@ def extract_bodies(design, ctx):
     if len(components) > 1:
         ctx.warn("the design has more than one component; body properties are in each component's own space")
     out = []
-    opacities, colors = {}, {}
+    # Two designs can each have an appearance with the same ID and name, so each gets its own caches.
+    caches = {}
     # A part of an assembly states where the assembly places it, by component key.
     placements = getattr(design, "placements", None)
     # The parts of an assembly share the files that the colors on screen are read from.
@@ -175,6 +176,7 @@ def extract_bodies(design, ctx):
     screen = shared or ScreenColors(design)
     for comp in components:
         here = placements.get(component_key(comp)) if placements else None
+        opacities, colors = caches.setdefault(component_key(comp)[0], ({}, {}))
         uneven = []
         for body in items(comp.bRepBodies):
             if not getattr(body, "isSolid", True):
