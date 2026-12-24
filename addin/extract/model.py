@@ -3,7 +3,8 @@
 import os
 import re
 
-from . import boundary_fill, face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
+from . import (boundary_fill, face_moves, face_split, features, object_end, primitive_operation, surfaces,
+               unpicked_offset)
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -33,7 +34,7 @@ _FEATURES = {
     "CircularPatternFeature": features.extract_circular_pattern,
     "MoveFeature": features.extract_move,
     "SplitBodyFeature": features.extract_split,
-    "SplitFaceFeature": features.extract_split_face,
+    "SplitFaceFeature": face_split.extract_split_face,
     "RemoveFeature": features.extract_remove,
 }
 
@@ -535,7 +536,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_shell" in entry:
                     features.settle_shell(finished("the box of the shelled body"), entry)
                 if "_split_face" in entry:
-                    features.settle_split_face(finished("the pieces it made"), entry)
+                    face_split.settle_split_face(finished("the pieces it made"), entry)
                 if "_split" in entry:
                     features.settle_split(finished("the pieces it made"), entry, ctx)
                 if "_plane" in entry:
