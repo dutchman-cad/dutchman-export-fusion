@@ -38,10 +38,12 @@ pub struct Emitted {
     /// known name. Only these can be addressed by `browser.visibility`.
     pub named_bodies: Vec<String>,
     /// The subset of `named_bodies` that the model records as hidden, and the hidden surface
-    /// bodies that the script knows by name. The script hides them with a trailing `browser.visibility` command.
+    /// bodies that the script knows by name. The script hides them with a trailing
+    /// `browser.visibility` command.
     pub hidden_bodies: Vec<String>,
     /// Names of the sketches, and of the construction planes, axes, and points, that the model
-    /// records as hidden and the script creates. The script of a part hides them; an assembly hides them once for all placements of the part.
+    /// records as hidden and the script creates. The script of a part hides them; an assembly
+    /// hides them once for all placements of the part.
     pub hidden_sketches: Vec<String>,
     /// Whether every solid body of the model is in `named_bodies`.
     pub all_bodies_named: bool,

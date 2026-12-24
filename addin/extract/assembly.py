@@ -1126,6 +1126,7 @@ def extract_assembly(app, design, later=None):
     for key, found in aside.items():
         if key not in written:
             notes.append(design_data.not_placed(None, found, 'the component they are in holds no body and no step'))
+    design_data.note_subassemblies([component for _, component in stands.values()], written, notes)
     note_stored_cost(warnings, stored_costs)
     warnings.extend(screen.notes())
     model = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version),

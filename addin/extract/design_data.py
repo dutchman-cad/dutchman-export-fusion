@@ -9,7 +9,7 @@ import math
 import re
 
 from . import geometry, units
-from .common import collapsed, component_key, is_direct, items, native, no_shape_notes, token, type_name
+from .common import component_key, is_direct, items, native, no_shape_notes, token, type_name
 
 
 def read(obj, name, label=None, warn=None):
@@ -121,6 +121,19 @@ def part_properties(design, warn):
         return {}
 
 
+def note_subassemblies(components, written, notes):
+    """Name the subassemblies whose part number or description has no place. SolidCraft gets the parts
+    in them, and no component for a subassembly without a body of its own."""
+    lost = {}
+    for component in components:
+        key = component_key(component)
+        if key not in written and key not in lost and properties(component, lambda note: None):
+            lost[key] = str(component.name)
+    if lost:
+        notes.append("Info: the part number and the description of these subassemblies are left out, because "
+                     f"SolidCraft gets only the parts in them: {listed(list(lost.values()))}")
+
+
 # --- Parameters -------------------------------------------------------------------------------
 
 def text_parameter(parameter):
@@ -133,11 +146,6 @@ def text_parameter(parameter):
             if not any(c in inner for c in ("'", '"', "\\")) and text(inner) == inner.strip():
                 return stated
     return None
-
-
-def bodies_off(component):
-    """Whether the light bulb of the component's Bodies folder is off, which hides all of them."""
-    return read(component, "isBodiesFolderLightBulbOn") is False
 
 
 def note_parameter(row, parameter):
@@ -237,6 +245,15 @@ def note_construction(ctx, entity, name, after, plane=None):
         return True
 
 
+def note_axis_or_point(ctx, entry, name, after):
+    """`note_construction` for a timeline entry, whose entity is read again: the marker has moved."""
+    try:
+        entity = native(entry.entity)
+    except Exception:
+        return False
+    return note_construction(ctx, entity, name, after)
+
+
 def _note_construction(ctx, entity, name, after, plane):
     kind = CONSTRUCTION[type_name(entity)]
     row = _place(entity, kind, plane)
@@ -262,6 +279,11 @@ def note_fixed(ctx):
     if ctx.construction_fixed:
         ctx.warn("Info: these construction items stand where Fusion shows them, but no longer follow what they were "
                  f"made from: {listed(ctx.construction_fixed)}")
+
+
+def bodies_off(component):
+    """Whether the light bulb of the component's Bodies folder is off, which hides all of them."""
+    return read(component, "isBodiesFolderLightBulbOn") is False
 
 
 def mark_hidden_construction(rows, components):

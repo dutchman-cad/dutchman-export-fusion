@@ -304,8 +304,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 ctx.sketch_entries[tid] = entry
             elif (ftype in ("ConstructionAxis", "ConstructionPoint") and not suppressed
                   and (read_only or _roll(tl, tobj, False, marker))
-                  and design_data.note_construction(ctx, native(tobj.entity), name,
-                                                    timeline[-1]["id"] if timeline else None)):
+                  and design_data.note_axis_or_point(ctx, tobj, name, timeline[-1]["id"] if timeline else None)):
                 n -= 1  # it has a list of its own
                 continue
             elif ftype in ("JointOrigin", "Joint", "AsBuiltJoint", "Snapshot", "ConstructionAxis", "ConstructionPoint"):

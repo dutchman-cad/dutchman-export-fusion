@@ -73,3 +73,13 @@ Shared files to mirror into the Inventor exporter:
 
 SolidCraft 0.70.0 keeps the last 500 files it read. A design made of more files than that reads all of them
 again in every build, so the number of files matters as much as their size.
+
+## Design data
+
+Shared files changed, to mirror into the Inventor exporter:
+
+- crates/solidcraft-emit/src/design_data.rs (new) and crates/solidcraft-emit/src/lib.rs
+- model-schema/model.schema.json: `properties`, `construction`, `design_data`, a body's `material`, a
+  parameter's `favorite` and the quantity `text`, a timeline item's `group`
+
+A model without these fields gives the same script as before, so no golden or model file changed.

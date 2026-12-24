@@ -1,4 +1,5 @@
-//! What belongs to a design besides its shape: part numbers, descriptions, and materials.
+//! What belongs to a design besides its shape: part numbers, descriptions, materials, construction
+//! geometry, timeline groups, units, named views, and selection sets.
 //!
 //! None of these commands changes a shape. The exporter takes one that SolidCraft refuses out of
 //! the script again, see [`is_design_data`].

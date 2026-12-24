@@ -150,6 +150,8 @@ and a note names it and says why. See-through settings still come from the API.
 
 - **Part number and description:** each part gets its own, and the design gets those of its top
   component. A part number that only repeats the component's name is left out.
+- A subassembly without a body of its own has no component in SolidCraft, so its part number and
+  description are left out with a note.
 - **Material:** each solid body gets its physical material with its name and density. A material
   whose density Fusion doesn't state is left out with a note. SolidCraft has a few materials of its
   own. When one of them has the same name and another density, the name gets the density added, as

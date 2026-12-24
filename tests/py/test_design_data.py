@@ -5,7 +5,7 @@ import pytest
 import fakes
 from extract import design_data, extract_design
 from fakes import NS
-from test_assembly import assembly_design
+from test_assembly import assembly_design, occurrence
 from test_extract import box_design, validate
 
 
@@ -330,3 +330,14 @@ def test_images_are_named_without_a_timeline(direct):
     assert model == {"warnings": [
         "Info: Block/Front: the canvas isn't carried over; its image is missing from the export",
         "Info: Block/Logo: the decal isn't carried over; the faces under it come out without its image"] if direct else []}
+
+
+def test_a_subassembly_without_a_body_loses_its_description_with_a_note():
+    design, _ = assembly_design()
+    first, second = design.rootComponent.occurrences
+    group = NS(name="Group", entityToken="group", bRepBodies=[], occurrences=[first], description="Both")
+    design.rootComponent.occurrences = [occurrence("Group:1", group), second]
+    design.allComponents.append(group)
+    assert exported(design)["warnings"] == [
+        "Info: the part number and the description of these subassemblies are left out, because SolidCraft gets only "
+        "the parts in them: Group"]
