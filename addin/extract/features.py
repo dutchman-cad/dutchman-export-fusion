@@ -3221,9 +3221,9 @@ def _makes_bodies(feature):
     return operation is not None and int(operation) in (3, 4)  # new body, new component
 
 
-def _check_one_side(body, plane):
-    """Refuse a body the mirror plane cuts: a mirrored feature could then change the original too,
-    and what Fusion makes of that isn't measured."""
+def _is_cut(body, plane):
+    """Whether a body lies on both sides of the mirror plane, as far as its bounds say: a mirrored
+    feature could then change the original too."""
     import itertools
     box = getattr(body, "boundingBox", None)
     if box is None:
@@ -3233,18 +3233,18 @@ def _check_one_side(body, plane):
     normal = geometry.normalize(units.vector3(plane.normal))
     heights = [geometry.dot([a - b for a, b in zip(corner, origin)], normal) for corner in
                itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint)))]
-    if min(heights) < -1e-3 and max(heights) > 1e-3:  # mm; a body may touch the plane
-        raise Unsupported(f"mirror of bodies and features: the mirror plane cuts through the bounds of {body.name}, "
-                          "so a mirrored feature could change the original body too")
+    return min(heights) < -1e-3 and max(heights) > 1e-3  # mm; a body may touch the plane
 
 
-def extract_mirror(feature, tid, name, suppressed, ctx):
+def extract_mirror(feature, tid, name, suppressed, ctx, seeds=()):
+    """`seeds` are the features that made the selected faces, when the mirror repeats faces."""
+    from . import mirror_proof
     picked = getattr(feature, "mirrorPlane", None)
     plane = getattr(native(picked), "geometry", None)
     if plane is None or not hasattr(plane, "normal"):
         raise Unsupported("mirror plane has no evaluated planar geometry")
     plane = _plane_there(_reference(picked, feature, ctx, "mirror plane", suppressed), plane)
-    entities = items(feature.inputEntities)
+    entities = list(seeds) or items(feature.inputEntities)
     if not entities:
         raise Unsupported("mirror has no readable selections")
     bodies = [e for e in entities if type_name(e) == "BRepBody"]
@@ -3271,18 +3271,22 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
             entry["_mirrored"] = _part_body_names(feature, entry["bodies"])
         return entry
     if not bodies:
-        return mirror(tid, "features", sources)
+        entry = mirror(tid, "features", sources)
+        if seeds:
+            entry["_mirrored_faces"] = mirror_proof.note_faces(feature, ctx)
+        return entry
 
     # A mirror in the model takes one kind of input, so this step becomes two. Measured in Fusion:
     # a plate and its hole, mirrored together, give two plates with one hole each. The bodies go
     # first: their copies are separate bodies, so the originals are unchanged when the features
-    # are mirrored. The other way round, the copies could also hold the mirrored features.
+    # are mirrored. The other way round, the copies could also hold the mirrored features. Where the
+    # copies are joined, or the plane cuts a body, the finished bodies have to show the order.
     if combine is None:
         raise Unsupported("mirror of bodies and features: isCombine is unavailable, so whether the "
                           "mirrored bodies are joined to their originals is unknown")
-    if combine:
-        raise Unsupported("mirror of bodies and features with isCombine: each mirrored body is joined to its "
-                          "original, so the result can depend on which is mirrored first")
+    if combine and suppressed:
+        raise Unsupported("mirror of bodies and features with isCombine: the step is suppressed, so no body shows "
+                          "which is mirrored first")
     names = [getattr(e, "name", None) for e in entities]
     if not all(names):
         raise Unsupported("mirror of bodies and features: every input needs a name")
@@ -3299,19 +3303,28 @@ def extract_mirror(feature, tid, name, suppressed, ctx):
         if getattr(ctx, "read_only", False):
             raise Unsupported("mirror of bodies and features: a linked design's timeline isn't rolled, "
                               "so the bodies it makes can't be told from the others")
-        for body in bodies:
-            _check_one_side(body, plane)
+        cut = [str(body.name) for body in bodies if _is_cut(body, plane)]
         first["_bodies_before"] = _component_body_names(feature)
+        if combine or cut:
+            first["_order"] = mirror_proof.note_bodies(feature, sources, combine, cut)
     return first
 
 
-def record_mixed_mirror(feature, entry, before, ctx):
-    """State what a mirror of bodies and features made, read just after it.
+def record_mixed_mirror(feature, entry, before, ctx, state=None):
+    """State what a mirror of bodies and features made, read just after it. Returns which of its two
+    mirrors comes first, "bodies" or "features", or "joined" when that of the bodies is all it takes.
+    `state` is what mirror_proof.note_bodies read, when only the finished bodies can tell.
 
     When a copy's name can't be told, a later step that names one is refused by
     `check_mirror_links` instead of being sent to a body that may not be there.
     """
     from collections import Counter
+
+    from . import mirror_proof
+    order = mirror_proof.settle_bodies(feature, entry, state) if state else "bodies"
+    if order == "joined":
+        entry["combine"] = True
+        return order
     after = _component_body_names(feature)
     made = list((Counter(after) - Counter(before)).elements())
     if len(after) != len(before) + len(entry["bodies"]) or len(made) != len(entry["bodies"]):
@@ -3320,11 +3333,13 @@ def record_mixed_mirror(feature, entry, before, ctx):
     if len(set(after)) != len(after):
         raise Unsupported("mirror of bodies and features: two bodies have the same name after it, "
                           "so later steps can't tell them apart")
-    _name_mirror_copies(feature, entry, before)
+    if "body_names" not in entry:
+        _name_mirror_copies(feature, entry, before)
     if "body_names" not in entry:
         for body in made:
             ctx.mirrored_bodies[body] = entry["name"]
     ctx.split_mirrors.add(entry["name"])
+    return order
 
 
 # The fields of a model entry that name an existing body.
@@ -3455,11 +3470,8 @@ def settle_mirror(feature, entry, before, read_only):
 
 def _name_mirror_copies(feature, entry, before):
     """State the names Fusion gave the mirrored bodies, when where they stand tells them apart."""
-    normal = entry["plane"]["normal"]
-    twice = 2 * geometry.dot(normal, [v / 10 for v in entry["plane"]["origin"]])
-    image = [[(i == j) - 2 * normal[i] * normal[j] for j in range(3)] + [twice * normal[i]]
-             for i in range(3)]
-    names = _copy_names(feature, before, entry["bodies"], [image])
+    from .mirror_proof import image
+    names = _copy_names(feature, before, entry["bodies"], [image(entry["plane"])])
     if names:
         entry["body_names"] = names
 
@@ -4616,9 +4628,10 @@ def _same_entity(a, b):
     return a is b or token(a) == token(b) or bool(a == b)
 
 
-def face_makers(faces, earlier):
+def face_makers(faces, earlier, what="pattern"):
     """The earlier steps that made exactly the selected faces, as (step, faces as they are now).
-    `earlier` holds (timeline object, feature, exported entry); the marker is just before the pattern."""
+    `earlier` holds (timeline object, feature, exported entry); the marker is just before
+    the step, and `what` names its kind."""
     owners = [[] for _ in faces]
     makers, unread = [], []
     for step in earlier:
@@ -4636,39 +4649,39 @@ def face_makers(faces, earlier):
         makers.append((step, own, sum(map(bool, hits))))
     for names in owners:
         if len(names) > 1:
-            raise Unsupported('pattern of faces: ' + ' and '.join(names) + ' both made or changed a selected face')
+            raise Unsupported(f'{what} of faces: ' + ' and '.join(names) + ' both made or changed a selected face')
     for (_, feature, entry), own, selected in makers:
         name = entry['name']
         if selected < len(own):
-            raise Unsupported(f'pattern of faces: only some of the faces of {name} are selected '
+            raise Unsupported(f'{what} of faces: only some of the faces of {name} are selected '
                               f'({selected} of {len(own)})')
         if entry.get('kind') == 'unsupported':
-            raise Unsupported(f"pattern of faces: {name} made them, and it can't be exported itself")
+            raise Unsupported(f"{what} of faces: {name} made them, and it can't be exported itself")
         if entry.get('kind') != _FACE_MAKERS.get(type_name(feature), ''):
-            raise Unsupported(f'pattern of faces: {name} made them, and a {type_name(feature)} '
+            raise Unsupported(f'{what} of faces: {name} made them, and a {type_name(feature)} '
                               "can't be repeated as a feature")
         if entry['kind'] != 'hole' and entry.get('operation') not in ('join', 'cut'):
-            raise Unsupported(f"pattern of faces: {name} doesn't add to or cut a body")
+            raise Unsupported(f"{what} of faces: {name} doesn't add to or cut a body")
     if not all(owners):
         missing = [_surface_name(face) for face, names in zip(faces, owners) if not names]
-        raise Unsupported('pattern of faces: no earlier feature in this component made all the selected faces, '
+        raise Unsupported(f'{what} of faces: no earlier feature in this component made all the selected faces, '
                           "and released SolidCraft versions can't repeat faces on their own; pattern face selections require proven makers"
                           f'; without a maker: {len(missing)} of {len(faces)} ({", ".join(sorted(set(missing)))})'
                           + (f"; Fusion doesn't give the faces of {', '.join(unread)}" if unread else ''))
     try:
         return [(step, _pattern_faces(own)) for step, own, _ in makers]
     except (AttributeError, RuntimeError, TypeError):
-        raise Unsupported("pattern of faces: Fusion doesn't give the shape of the selected faces") from None
+        raise Unsupported(f"{what} of faces: Fusion doesn't give the shape of the selected faces") from None
 
 
-def check_faces_unchanged(feature, name, now):
+def check_faces_unchanged(feature, name, now, what="pattern"):
     """Compare a feature's faces just after it, where the marker is, with those before the pattern."""
     try:
         made = _pattern_faces(_feature_faces(feature))
     except (AttributeError, RuntimeError, TypeError):
         made = []
     if len(made) != len(now) or not _faces_fit(made, now, [_pattern_shift([0, 0, 0])]):
-        raise Unsupported(f'pattern of faces: a later step changed the faces of {name}')
+        raise Unsupported(f'{what} of faces: a later step changed the faces of {name}')
 
 
 def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allow_suppressed=False):
@@ -5052,6 +5065,8 @@ def settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
     # Never read patternElements with the marker before the pattern: that ends Fusion 2707.
+    if check.get('settle'):
+        return check['settle'](feature, entry, check)
     if check.get('turns'):
         return _settle_turns(feature, entry, check)
     try:
@@ -5124,8 +5139,6 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
             continue
         label = 'rectangular pattern symmetric direction ' + suffix
         both_ways = count > 1 and bool(getattr(feature, 'isSymmetricInDirection' + suffix, False))
-        if both_ways and other > 1:
-            raise Unsupported(label + ': with a second direction, its two halves would repeat instances')
         axis, why = _read_pattern_axis(feature, f'direction{suffix}Entity', ctx, suppressed)
         if axis is None and count == 1 and other > 1:
             continue  # a direction with one instance does nothing, so direction two is the only one
@@ -5150,7 +5163,7 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
             symmetric = label + (': an even count' if count % 2 == 0 else '')
         else:
             stated = stated and (known or count == 1)
-        steps, ways = _pattern_ways(len(directions) + 1, count, abs(distance), distance_type, both_ways)
+        steps, ways = _pattern_ways(len(directions) + 1, count, abs(distance), distance_type, both_ways, other > 1)
         directions.append((direction, steps, ways))
 
     def candidates(placed=()):
@@ -5188,9 +5201,10 @@ def _adds_nothing_twice(feature, seeds):
                and getattr(e, 'operation', None) in (0, 1) for e in entities)
 
 
-def _pattern_ways(index, count, distance, distance_type, symmetric):
+def _pattern_ways(index, count, distance, distance_type, symmetric, grid=False):
     """The lengths that a step of direction `index` can have, and a function that gives the ways to
-    run along a unit vector: that way first, and then the opposite one."""
+    run along a unit vector: that way first, and then the opposite one. `grid` says that the
+    pattern has another direction too."""
     spacing = distance_type == _PATTERN_SPACING
     if not symmetric:
         step = distance if spacing else distance / max(count - 1, 1)
@@ -5218,7 +5232,16 @@ def _pattern_ways(index, count, distance, distance_type, symmetric):
                               for d, n in ((direction, ahead), (opposite, behind)) if n],
                              [[i * step * v for v in direction] for i in range(-behind, ahead + 1)]))
         return ways
-    return steps, two_sided
+
+    def centered(direction):
+        # In a grid the two halves would repeat instances, so SolidCraft's own `center` alignment
+        # is used: one step ahead, one behind, two ahead, and so on, or the other way when reversed.
+        key = '' if index == 1 else str(index)
+        return [([{f'dir{index}': direction, f'count{index}': count, f'distance{index}': 'count_spacing',
+                   f'spacing{index}': units.cm_to_mm(step), 'alignment' + key: 'center', 'reversed' + key: way < 0}],
+                 [[way * ((i + 1) // 2 if i % 2 else -(i // 2)) * step * v for v in direction] for i in range(count)])
+                for step in dict.fromkeys(steps) for way in ((1, -1) if count % 2 == 0 else (1,))]
+    return steps, centered if grid else two_sided
 
 
 def _pattern_turns(count, angle, symmetric):
@@ -5295,11 +5318,7 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
 
 def extract_path_pattern(feature, tid, name, suppressed, ctx):
     """A pattern along one straight line is a rectangular pattern, when its instances show that.
-
-    Do not flatten a chain or sample a curve: those change instance placement.
-    """
-    if bool(getattr(feature, 'isSymmetric', False)):
-        raise Unsupported('PathPatternFeature symmetric distribution')
+    `path_patterns.extract` reads every other path, and calls this for a straight one."""
     path = items(getattr(feature, 'path', None))
     if len(path) != 1:
         raise Unsupported('PathPatternFeature path placement: requires one straight path entity')
@@ -5324,6 +5343,7 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     if distance is None or not math.isfinite(distance):
         raise Unsupported('PathPatternFeature distance: missing or non-finite')
     count = _pattern_count(feature.quantity)
+    symmetric = count > 1 and bool(getattr(feature, 'isSymmetric', False))
     extent = abs(distance) * (count - 1) if mode == _PATTERN_SPACING else abs(distance)
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
@@ -5337,12 +5357,14 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
     if relative:
         from .joints import turned
         direction = turned(relative, direction)
-    _, ways = _pattern_ways(1, count, abs(distance), mode, False)
-    candidates = [(owns, [_pattern_shift(v) for v in offsets])
-                  for owns, offsets in ways(direction)]
     if not distance:
         raise Unsupported('PathPatternFeature distance: zero')
-    check = _pattern_check(feature, params, candidates, False, symmetric='PathPatternFeature placement')
+    _, ways = _pattern_ways(1, count, abs(distance), mode, symmetric)
+    candidates = [([own if i == 0 else {**own, 'name': name + ' (opposite)'} for i, own in enumerate(owns)],
+                   [_pattern_shift(v) for v in offsets])
+                  for owns, offsets in ways(direction)]
+    check = _pattern_check(feature, params, candidates, False, symmetric=(
+        'PathPatternFeature symmetric placement' if symmetric else 'PathPatternFeature placement'))
     return {'id': tid, 'name': name, 'kind': 'rectangular_pattern', 'suppressed': suppressed,
             'parameters': check['candidates'][0][0][0], '_pattern': check}
 
@@ -5583,7 +5605,7 @@ def settle_copied_bodies(feature, entry, ctx):
     parameters = entry.get("parameters", {})
     if kind in ("split_face", "boundary_fill"):
         return  # it names its bodies
-    if kind in ("mirror", "rectangular_pattern", "circular_pattern", "scale") and (entry.get("bodies") or parameters.get("bodies")):
+    if kind in ("mirror", "rectangular_pattern", "circular_pattern", "path_pattern", "scale") and (entry.get("bodies") or parameters.get("bodies")):
         return
     if kind in _TAKES_TARGETS | _TAKES_NONE:
         if entry.get("extent", {}).get("type") in ("to", "to_entity") or "to_point_mm" in entry:
