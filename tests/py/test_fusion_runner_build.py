@@ -649,3 +649,19 @@ def test_offset_and_deleted_faces(fusion, tmp_path):
 def test_what_the_surface_steps_refuse(fusion, tmp_path, step, why):
     with pytest.raises(build.Refused, match=why):
         drawn(fusion, tmp_path, step)
+
+
+@pytest.mark.parametrize("step, why", [
+    ({"do": "base-flange", "sketch": "s1"}, "makes a base flange isn't confirmed yet"),
+    ({"do": "base-flange", "sketch": "s1", "side": "both"}, "side has to be one of: one, two"),
+    ({"do": "edge-flange", "edges": [[20, 0, 10]], "height": 15}, "makes an edge flange isn't confirmed yet"),
+    ({"do": "edge-flange", "edges": [[20, 0, 10]]}, "height has to be a number"),
+    ({"do": "bend", "face": [20, 10, 10], "line": on_sketch(0, 5, 0)}, "makes a bend isn't confirmed yet"),
+    ({"do": "unfold", "face": [20, 10, 10], "bends": [[20, 0, 5]]}, "round faces of bends"),
+    ({"do": "refold", "of": "u1"}, "no unfold 'u1'"),
+])
+def test_sheet_metal_is_checked_and_then_refused(fusion, tmp_path, step, why):
+    with_curves(fusion, (0, 5, 0))
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, step)
+    assert not list(tmp_path.rglob("*.f3d"))

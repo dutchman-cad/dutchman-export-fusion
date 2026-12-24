@@ -162,6 +162,16 @@ One example of each:
 {"do": "loft", "sections": [{"face": [20, 10, 10], "end": "tangent", "weight": 1}, {"sketch": "s3"}], "rails": [[{"sketch": "s4", "at": [0, 10, 20]}], [{"sketch": "s5", "at": [40, 10, 20]}]]}
 ```
 
+Sheet metal can't be drawn yet: which calls of Fusion make these steps isn't confirmed. Their fields are read and checked, and then the step is refused with that reason.
+
+| `do` | Fields | Example |
+|---|---|---|
+| `base-flange` | `sketch`, `profile`, `side`: `one` (default) or `two` | `{"do": "base-flange", "sketch": "s1"}` |
+| `edge-flange` | `edges`, `height`, `angle` (default 90), `position` of the bend: `inside` (default), `outside`, `start-edge`, or `tangent`; `flip` | `{"do": "edge-flange", "edges": [[20, 0, 2]], "height": 15}` |
+| `bend` | `face`, `line`: a sketch line; `angle` (default 90), `flip` | `{"do": "bend", "face": [20, 10, 2], "line": {"sketch": "s2", "at": [20, 5, 2]}}` |
+| `unfold` | `face`: a point on the flat face that stays; `bends`: a point on each bend | `{"do": "unfold", "id": "u1", "face": [20, 10, 2], "bends": [[20, -1, 1]]}` |
+| `refold` | `of`: the id of an `unfold` | `{"do": "refold", "of": "u1"}` |
+
 What a sketch's `draw` can hold. Each curve can also have `"construction": true`:
 
 | Entry | Example |

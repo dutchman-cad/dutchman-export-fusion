@@ -983,6 +983,47 @@ class Builder:
         faces = self.collection(self.faces(component, step))
         self.made(True, component.features.deleteFaceFeatures, faces, step, component)
 
+    # Sheet metal. The repository shows what Fusion states about these steps once they are there, but
+    # not the calls that make them. So the fields are read and checked, and then the step is refused.
+
+    @staticmethod
+    def unproven(what):
+        raise Refused(f"the fields are fine, but the call with which an add-in makes {what} isn't confirmed yet, "
+                      "so it can't be drawn here; draw it by hand")
+
+    def do_base_flange(self, step):
+        self.area(self.component(step), step)
+        choice(step.get("side", "one"), {"one": 0, "two": 1}, "side")
+        self.unproven("a base flange")
+
+    def do_edge_flange(self, step):
+        self.edges(self.component(step), step)
+        size(step.get("height"), "height")
+        number(step.get("angle", 90), "angle", 1, 179)
+        choice(step.get("position", "inside"), {"outside": 1, "inside": 2, "start-edge": 3, "tangent": 4}, "position")
+        flag(step.get("flip", False), "flip")
+        self.unproven("an edge flange")
+
+    def do_bend(self, step):
+        component = self.component(step)
+        self.flat_face(component, point(step.get("face"), "face"))
+        self.sketch_curve(component, step.get("line"))
+        number(step.get("angle", 90), "angle", 1, 179)
+        flag(step.get("flip", False), "flip")
+        self.unproven("a bend")
+
+    def do_unfold(self, step):
+        component = self.component(step)
+        self.flat_face(component, point(step.get("face"), "face"))
+        if any(face.geometry.surfaceType != self.core.SurfaceTypes.CylinderSurfaceType
+               for face in self.faces(component, step, "bends")):
+            raise Refused("bends has to have points on the round faces of bends")
+        self.unproven("an unfold")
+
+    def do_refold(self, step):
+        self.own(self.features, step.get("of"), "unfold", self.component(step))
+        self.unproven("a refold")
+
     def matrix(self, turn, by):
         """A turn about x, y, or z through a point, then a shift by `by` cm: (Fusion's matrix, its rows)."""
         rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
@@ -1076,6 +1117,11 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "thicken": (Builder.do_thicken, {"faces", "bodies", "thickness", "symmetric", "operation"}),
     "offset-face": (Builder.do_offset_face, {"faces", "distance"}),
     "delete-face": (Builder.do_delete_face, {"faces"}),
+    "base-flange": (Builder.do_base_flange, {"sketch", "profile", "side"}),
+    "edge-flange": (Builder.do_edge_flange, {"edges", "height", "angle", "position", "flip"}),
+    "bend": (Builder.do_bend, {"face", "line", "angle", "flip"}),
+    "unfold": (Builder.do_unfold, {"face", "bends"}),
+    "refold": (Builder.do_refold, {"of"}),
 }
 
 
