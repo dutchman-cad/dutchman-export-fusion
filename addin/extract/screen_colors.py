@@ -25,7 +25,7 @@ from collections import Counter
 from . import units
 from .appearance import (MAX_FACE_COLORS, _ODD_FACES, _PLACEMENTS_READ, _appearance_color, _as_placed,
                          _base_and_shown, _face_point, _get, _list, _overrides)
-from .common import component_key, items
+from .common import component_key, items, placed_occurrences
 
 # No further file is written after this long. One that Fusion has written is always read: for a large
 # assembly it can take longer than this, and stopping there would lose all of its colors.
@@ -378,14 +378,14 @@ class ScreenColors:
         if document == component_key(root)[0]:
             self._single += 1
             if self._single > _SINGLE_FILES:
-                return self._file(("",), root, _as_placed(root.allOccurrences))
+                return self._file(("",), root, _as_placed(placed_occurrences(root)))
         else:
             for each in chain[1:]:
                 if component_key(each.component)[0] != document:
                     break
                 top = each
         path = top.fullPathName
-        inside = [each for each in _as_placed(root.allOccurrences)
+        inside = [each for each in _as_placed(placed_occurrences(root))
                   if each.fullPathName == path or each.fullPathName.startswith(path + "+")]
         return self._file((path,), top, inside)
 

@@ -7,7 +7,7 @@ read. Opened as a document of its own it reads like any other design.
 import sys
 
 from .bodies import _properties
-from .common import component_key, is_direct, items, timeline_of
+from .common import component_key, is_direct, items, lost_component, timeline_of
 from .features import named_bodies
 from .runner import (LINKED_CHECK, LINKED_MODIFIED, LINKED_UNDO, LINKED_UNRESTORED, RECOMPUTED, UNRESTORED,
                      _same_bodies, changed_bodies, design_bodies, extract_preserving_design, let_go)
@@ -271,7 +271,7 @@ def made_above(design, timeline, owned, component, read=None):
     key = component_key(component)
     above = [parent for parent in items(design.allComponents)
              for occurrence in items(getattr(parent, 'occurrences', None))
-             if component_key(occurrence.component) == key]
+             if not lost_component(occurrence) and component_key(occurrence.component) == key]
     if len(above) != 1 or component_key(above[0])[0] != key[0]:
         return None
     parent = above[0]

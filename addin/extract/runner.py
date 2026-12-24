@@ -459,10 +459,10 @@ def restore_joint_poses(poses):
 
 def placements(design):
     """Where every occurrence stands, including a move that was never captured in the timeline."""
-    from .common import items
+    from .common import placed_occurrences
     found = []
     root = getattr(design, "rootComponent", None)
-    for occurrence in items(getattr(root, "allOccurrences", None)):
+    for occurrence in placed_occurrences(root):
         try:
             matrix = occurrence.transform2
             found.append((occurrence, matrix, list(matrix.asArray())))
@@ -579,10 +579,10 @@ LINKED_QUESTION = ("Open linked designs to read their editable steps?\n\n"
 
 def has_linked(design):
     """Whether any part of the design comes from another design."""
-    from .common import items
+    from .common import placed_occurrences
     root = getattr(design, "rootComponent", None)
     return any(getattr(occurrence, "isReferencedComponent", False)
-               for occurrence in items(getattr(root, "allOccurrences", None)))
+               for occurrence in placed_occurrences(root))
 
 
 def _changed_by_linked(design, named, marker, count, places, poses, was_modified):

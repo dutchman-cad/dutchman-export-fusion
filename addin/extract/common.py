@@ -150,6 +150,34 @@ def items(collection):
     return [native(entry) for entry in found]
 
 
+def lost_component(occurrence):
+    """Whether a placement has lost its component, as after a link that Fusion can't follow any more.
+
+    Its name can still be read, its component and position can't."""
+    try:
+        return occurrence.component is None
+    except RuntimeError:
+        return True
+
+
+def placed_occurrences(root):
+    """Every placement at every level of the design, but those that have lost their component.
+
+    One such placement makes Fusion refuse the whole list. The others are then read level by level."""
+    try:
+        return items(getattr(root, "allOccurrences", None))
+    except RuntimeError:
+        pass
+    found, waiting = [], items(root.occurrences)
+    while waiting:
+        occurrence = waiting.pop(0)
+        if lost_component(occurrence):
+            continue  # named where its component's placements are read
+        found.append(occurrence)
+        waiting[:0] = items(getattr(occurrence, "childOccurrences", None))
+    return found
+
+
 def param_value(p, default=None):
     """The value of a ModelParameter, or of a plain number."""
     if p is None:

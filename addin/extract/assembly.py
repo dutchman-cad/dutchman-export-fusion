@@ -3,8 +3,8 @@ import math
 import re
 from types import SimpleNamespace
 
-from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, native, no_shape_notes,
-                     refuse_collapsed, timeline_entries, timeline_of, type_name)
+from .common import (DIRECT, NOT_CARRIED_OVER, component_key, is_direct, items, lost_component, native,
+                     no_shape_notes, placed_occurrences, refuse_collapsed, timeline_entries, timeline_of, type_name)
 from .start_shape import _NO_BODY
 
 CONSTRUCTION_KINDS = ('ConstructionPlane', 'ConstructionAxis', 'ConstructionPoint')
@@ -591,7 +591,7 @@ def extract_assembly(app, design, later=None):
     from .joints import inverse, occurrence_path
     listed = {}  # occurrence names from the top -> matrix to the top, or None if two entries differ
     shown = {}   # occurrence names from the top -> shown there; a design can hide a part of a placed component
-    for occurrence in items(getattr(root, 'allOccurrences', None)):
+    for occurrence in placed_occurrences(root):
         try:
             placements_of.setdefault(component_key(occurrence.component), []).append(occurrence)
         except Exception:
@@ -682,6 +682,11 @@ def extract_assembly(app, design, later=None):
             placements.append((key, path, world))
         rows = []
         for occurrence in items(getattr(component, 'occurrences', None)):
+            if lost_component(occurrence):
+                refusals.append(f"{component.name}/Occurrence {occurrence.name}: it has lost its component in "
+                                "Fusion, and with it its position; left out")
+                placed[path + (str(occurrence.name),)] = (None, 'placement has lost its component')
+                continue
             row = dict(name=str(occurrence.name),
                        suppressed=_suppressed(occurrence),
                        visible=shown.get(path + (str(occurrence.name),), bool(occurrence.isLightBulbOn)),

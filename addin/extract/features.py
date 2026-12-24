@@ -11,7 +11,8 @@ from types import SimpleNamespace
 from . import combine_across, geometry, places, scratch, stray, units
 from . import region as outline_check
 from .bodies import _properties
-from .common import component_key, is_direct, items, native, param_value, token, type_name
+from .common import (component_key, is_direct, items, native, param_value, placed_occurrences, token,
+                     type_name)
 
 
 class Unsupported(Exception):
@@ -3675,7 +3676,7 @@ _MOVE_REFERENCES = ("linearEntity", "axisEntity", "originPoint", "targetPoint")
 
 def _has_occurrences(feature):
     try:
-        return bool(items(feature.parentComponent.parentDesign.rootComponent.allOccurrences))
+        return bool(placed_occurrences(feature.parentComponent.parentDesign.rootComponent))
     except (AttributeError, RuntimeError):
         return False
 
