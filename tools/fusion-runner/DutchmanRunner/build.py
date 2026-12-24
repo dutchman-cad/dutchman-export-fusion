@@ -144,7 +144,7 @@ class Builder:
             return
         if not isinstance(name, str) or any(name in one for one in self.named):
             raise Refused(f"the id {name!r} is not a text, or another step has it")
-        if table in (self.planes, self.axes) and (name in PLANES or name in AXES):
+        if (table is self.planes or table is self.axes) and (name in PLANES or name in AXES):
             raise Refused(f"every design has {name!r} already; give the step another id")
         table[name] = item if component is None else (item, component)
 
@@ -336,10 +336,17 @@ class Builder:
     def mm(xyz):
         return "[" + ", ".join(f"{part * 10:g}" for part in xyz) + "]"
 
-    def profiles(self, step):
-        """(what to extrude or revolve, the component it's in)."""
-        component = self.component(step)
-        return self.area(component, step), component
+    def shape(self, step):
+        """(what to extrude, revolve, or sweep, the component it's in, whether that makes a surface)."""
+        component, surface = self.component(step), flag(step.get("surface", False), "surface")
+        if "curves" not in step:
+            return self.area(component, step), component, surface
+        if "sketch" in step or "profile" in step:
+            raise Refused("give either curves, or a sketch and its profile")
+        if not surface:
+            raise Refused("curves can only make a surface; that needs \"surface\": true")
+        picked = self.curves(component, step["curves"], "curves")
+        return component.createOpenProfile(picked[0] if len(picked) == 1 else self.collection(picked), False), component, True
 
     def area(self, component, given):
         """The areas or the text that the fields sketch and profile name."""
@@ -532,11 +539,13 @@ class Builder:
         return getattr(self.fusion.FeatureOperations, choice(step.get("operation", "new"), OPERATIONS, "operation"))
 
     def do_extrude(self, step):
-        profile, component = self.profiles(step)
+        profile, component, surface = self.shape(step)
         distance = number(step.get("distance"), "distance")
         if not distance:
             raise Refused("distance has to be other than 0")
         make = component.features.extrudeFeatures.createInput(profile, self.operation(step))
+        if surface:
+            self.put(make, "isSolid", False)
         taper = self.angle(number(step.get("taper", 0), "taper", -89, 89))
         ways = self.fusion.ExtentDirections
         way = ways.PositiveExtentDirection if distance > 0 else ways.NegativeExtentDirection
@@ -548,9 +557,11 @@ class Builder:
         self.made(ok, component.features.extrudeFeatures, make, step, component)
 
     def do_revolve(self, step):
-        profile, component = self.profiles(step)
+        profile, component, surface = self.shape(step)
         features = component.features.revolveFeatures
         make = features.createInput(profile, self.axis(component, step.get("axis"), "axis"), self.operation(step))
+        if surface:
+            self.put(make, "isSolid", False)
         turn = number(step.get("angle", 360), "angle", -360, 360)
         if not turn:
             raise Refused("angle has to be other than 0")
@@ -727,7 +738,8 @@ class Builder:
         elif way == "between":
             how, by = "setByTwoPlanes", self.pair(step["between"], "between", lambda one: self.plane(component, one, "between"))
         elif way == "points":
-            how, by = "setByThreePoints", self.pair(step["points"], "points", lambda one: self.anchor(component, point(one, "points")), 3)
+            corner = lambda one: self.anchor(component, point(one, "points"))
+            how, by = "setByThreePoints", self.pair(step["points"], "points", corner, 3)
         elif way == "edges":
             how, by = "setByTwoEdges", self.pair(step["edges"], "edges", lambda one: self.edge(component, point(one, "edges")))
         else:
@@ -742,7 +754,8 @@ class Builder:
         if way == "edge":
             how, by = "setByEdge", [self.edge(component, point(step["edge"], "edge"))]
         elif way == "points":
-            how, by = "setByTwoPoints", self.pair(step["points"], "points", lambda one: self.anchor(component, point(one, "points")))
+            corner = lambda one: self.anchor(component, point(one, "points"))
+            how, by = "setByTwoPoints", self.pair(step["points"], "points", corner)
         elif way == "between":
             how, by = "setByTwoPlanes", self.pair(step["between"], "between", lambda one: self.plane(component, one, "between"))
         elif way == "round":
@@ -824,11 +837,13 @@ class Builder:
         self.made(len(each) == 1 or make.setToNonUniform(*each), features, make, step, component)
 
     def do_sweep(self, step):
-        profile, component = self.profiles(step)
+        profile, component, surface = self.shape(step)
         path = self.path(component, step.get("path"))
         rail = self.path(component, step["rail"], "rail") if "rail" in step else None
         features, ways = component.features.sweepFeatures, self.fusion.SweepOrientationTypes
         make = features.createInput(profile, path, self.operation(step))
+        if surface:
+            self.put(make, "isSolid", False)
         for key, option in (("twist", "twistAngle"), ("taper", "taperAngle")):
             if key in step:
                 self.put(make, option, self.angle(number(step[key], key)))
@@ -847,6 +862,8 @@ class Builder:
             raise Refused("a loft can have either rails or a center line")
         features = component.features.loftFeatures
         make = features.createInput(self.operation(step))
+        if flag(step.get("surface", False), "surface"):
+            self.put(make, "isSolid", False)
         for place, given in enumerate(sections, 1):
             self.section(component, make, given, place, place in (1, len(sections)))
         guides = make.centerLineOrRails
@@ -888,6 +905,83 @@ class Builder:
             raise Refused(f"{what}: the end {end!r} has no weight")
         if outer and (values or "end" in given) and getattr(added, how)(*values) is False:
             raise Refused(f"Fusion refused the end of {what}")
+
+    def do_patch(self, step):
+        component = self.component(step)
+        picked = self.curves(component, step.get("curves"), "curves")
+        features = component.features.patchFeatures
+        make = features.createInput(picked[0] if len(picked) == 1 else self.collection(picked), self.operation(step))
+        names = {"connected": "ConnectedSurfaceContinuityType", "tangent": "TangentSurfaceContinuityType",
+                 "curvature": "CurvatureSurfaceContinuityType"}
+        if "meets" in step:
+            self.put(make, "continuity", getattr(self.fusion.SurfaceContinuityTypes, choice(step["meets"], names, "meets")))
+        self.made(True, features, make, step, component)
+
+    def do_trim(self, step):
+        component = self.component(step)
+        spots = [point(given, "a point on a piece") for given in entries(step.get("remove"), "remove")]
+        tool, features = self.tool(component, step.get("tool")), component.features.trimFeatures
+        make = features.createInput(tool)
+        try:
+            cells = [make.bRepCells.item(n) for n in range(make.bRepCells.count)]
+            taken = []
+            for xyz in spots:
+                here = [cell for cell in cells if any(self.on_surface(face, self.at(xyz)) for face in cell.cellBody.faces)]
+                if len(here) != 1:
+                    raise Refused(f"{len(here)} pieces are at {self.mm(xyz)}; give a point on exactly one")
+                taken.append(here[0])
+            for cell in cells:
+                cell.isSelected = cell in taken  # Fusion takes the selected ones away
+            if all(cell in taken for cell in cells):
+                raise Refused("this would take every piece away")
+        except BaseException:
+            make.cancel()  # Fusion holds the design until the trim is made or given up
+            raise
+        self.made(True, features, make, step, component)
+
+    def do_stitch(self, step):
+        component = self.component(step)
+        bodies = self.bodies(component, step)
+        if any(body.isSolid for body in bodies):
+            raise Refused("only surface bodies can be stitched")
+        near = self.real(size(step.get("tolerance", 0.1), "tolerance") / 10.0)
+        features = component.features.stitchFeatures
+        self.made(True, features, features.createInput(self.collection(bodies), near, self.operation(step)), step, component)
+
+    def do_thicken(self, step):
+        component = self.component(step)
+        if ("faces" in step) == ("bodies" in step):
+            raise Refused("a thicken needs either faces or whole surface bodies")
+        picked = self.faces(component, step) if "faces" in step else self.bodies(component, step)
+        if "bodies" in step and any(body.isSolid for body in picked):
+            raise Refused("only a surface body can be thickened whole; give the faces of a solid one by one")
+        thick = number(step.get("thickness"), "thickness")
+        if not thick:
+            raise Refused("thickness has to be other than 0")
+        features = component.features.thickenFeatures
+        make = features.createInput(self.collection(picked), self.real(thick / 10.0),
+                                    flag(step.get("symmetric", False), "symmetric"), self.operation(step), False)
+        self.made(True, features, make, step, component)
+
+    @staticmethod
+    def sizes(component):
+        return [(body.volume, body.area) for body in component.bRepBodies]
+
+    def do_offset_face(self, step):
+        component = self.component(step)
+        faces, distance = self.faces(component, step), number(step.get("distance"), "distance")
+        if not distance:
+            raise Refused("distance has to be other than 0")
+        features, before = component.features.offsetFacesFeatures, self.sizes(component)
+        make = features.createInput(self.collection(faces), self.real(distance / 10.0))
+        self.made(True, features, make, step, component)
+        if self.sizes(component) == before:
+            raise Refused("the step moves no face")
+
+    def do_delete_face(self, step):
+        component = self.component(step)
+        faces = self.collection(self.faces(component, step))
+        self.made(True, component.features.deleteFaceFeatures, faces, step, component)
 
     def matrix(self, turn, by):
         """A turn about x, y, or z through a point, then a shift by `by` cm: (Fusion's matrix, its rows)."""
@@ -954,8 +1048,8 @@ class Builder:
 STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "component": (Builder.do_component, {"at"}),
     "sketch": (Builder.do_sketch, {"on", "draw"}),
-    "extrude": (Builder.do_extrude, {"sketch", "distance", "operation", "taper", "symmetric", "profile"}),
-    "revolve": (Builder.do_revolve, {"sketch", "axis", "angle", "operation", "profile"}),
+    "extrude": (Builder.do_extrude, {"sketch", "distance", "operation", "taper", "symmetric", "profile", "curves", "surface"}),
+    "revolve": (Builder.do_revolve, {"sketch", "axis", "angle", "operation", "profile", "curves", "surface"}),
     "fillet": (Builder.do_fillet, {"edges", "radius"}),
     "chamfer": (Builder.do_chamfer, {"edges", "distance", "distance2"}),
     "hole": (Builder.do_hole, {"at", "diameter", "depth", "through", "to", "tip", "counterbore", "countersink"}),
@@ -973,8 +1067,15 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "combine": (Builder.do_combine, {"target", "tools", "operation", "keep_tools"}),
     "scale": (Builder.do_scale, {"bodies", "at", "factor"}),
     "move": (Builder.do_move, {"bodies", "by", "turn", "copy"}),
-    "sweep": (Builder.do_sweep, {"sketch", "profile", "path", "rail", "operation", "twist", "taper", "orientation"}),
-    "loft": (Builder.do_loft, {"sections", "rails", "center_line", "operation"}),
+    "sweep": (Builder.do_sweep, {"sketch", "profile", "path", "rail", "operation", "twist", "taper", "orientation", "curves",
+                                   "surface"}),
+    "loft": (Builder.do_loft, {"sections", "rails", "center_line", "operation", "surface"}),
+    "patch": (Builder.do_patch, {"curves", "meets", "operation"}),
+    "trim": (Builder.do_trim, {"tool", "remove"}),
+    "stitch": (Builder.do_stitch, {"bodies", "tolerance", "operation"}),
+    "thicken": (Builder.do_thicken, {"faces", "bodies", "thickness", "symmetric", "operation"}),
+    "offset-face": (Builder.do_offset_face, {"faces", "distance"}),
+    "delete-face": (Builder.do_delete_face, {"faces"}),
 }
 
 

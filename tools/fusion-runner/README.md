@@ -119,12 +119,20 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `move` | `bodies`; `by`: `[x, y, z]`; `turn`: `{"axis": "z", "angle": 30, "at": [x, y, z]}` (`at` is a point on the axis, default `[0, 0, 0]`); `copy` (default false). It turns first and then moves. With `copy`, the copies move, and the bodies stay. |
 | `sweep` | `sketch`, `profile`, `operation`; `path`: a list of curves; optional: `rail` (a list of curves that guides the profile), `twist`, `taper`, `orientation`: `perpendicular` or `parallel` |
 | `loft` | `sections`: 2 or more, each `{"sketch": "s1", "profile": 0}`, `{"face": [x, y, z]}`, or `{"point": [x, y, z]}` (first or last only); `rails`: a list of paths, or `center_line`: one path; `operation` |
+| `patch` | `curves`: the closed boundary, as a path; `meets`: `connected`, `tangent`, or `curvature` (how it meets the faces beside its edges); `operation` |
+| `trim` | `tool`, `remove`: a point on each piece of the surface to take away |
+| `stitch` | `bodies`: surface bodies; `tolerance` (default 0.1), `operation` |
+| `thicken` | `faces`, or `bodies` for whole surface bodies; `thickness` (negative: the other way), `symmetric`, `operation` |
+| `offset-face` | `faces`, `distance` (positive: outward) |
+| `delete-face` | `faces`; Fusion closes the gap |
 
 Faces, bodies, and edges are picked by a list with one point for each, such as `"faces": [[10, 10, 5]]`. The point has to be inside exactly one face, in or on exactly one solid, or on exactly one surface body. When a step needs a point where the design has none, `build` adds a sketch with that point to the timeline.
 
 **Planes, axes, and tools.** Where a step needs a plane, it can be `"xy"`, `"xz"`, `"yz"`, the id of a `plane` step, or `{"face": [x, y, z]}`, a flat face by a point on it. An axis can be `"x"`, `"y"`, `"z"`, the id of an `axis` step, `{"edge": [x, y, z]}`, or a straight sketch line, `{"sketch": "s2", "at": [x, y, z]}`. A `tool` can be a plane, `{"body": [x, y, z]}`, or a sketch curve, `{"sketch": "s2", "at": [x, y, z]}`, by a point on it.
 
 **Paths.** A path is a list with a point on each of its curves: `{"sketch": "s2", "at": [x, y, z]}` for a sketch curve, or `{"edge": [x, y, z]}`. The curves have to meet end to end.
+
+**Surfaces.** `extrude`, `revolve`, `sweep`, and `loft` make a surface with `"surface": true`. The first three can then have `curves` (written like a path) in place of `sketch` and `profile`, also open ones.
 
 **Ends of a loft.** The first and the last section can have `end`: `"free"` (default), `"direction"` with an `angle` (a sketch), `"tangent"` or `"smooth"` (a face), `"sharp"` (default) or `"tangent"` (a point). All but `free` and `sharp` have a `weight` (default 1).
 
@@ -138,6 +146,13 @@ One example of each:
 {"do": "combine", "target": [5, 5, 5], "tools": [[30, 5, 5]], "operation": "cut", "keep_tools": true}
 {"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]}
 {"do": "move", "bodies": [[20, 10, 5]], "by": [50, 0, 0], "turn": {"axis": "z", "angle": 90}, "copy": true}
+{"do": "extrude", "curves": [{"sketch": "s2", "at": [10, 0, 0]}], "surface": true, "distance": 20}
+{"do": "patch", "curves": [{"sketch": "s1", "at": [20, 0, 0]}, {"sketch": "s1", "at": [40, 10, 0]}, {"sketch": "s1", "at": [20, 20, 0]}, {"sketch": "s1", "at": [0, 10, 0]}]}
+{"do": "trim", "tool": "yz", "remove": [[-5, 10, 0]]}
+{"do": "stitch", "bodies": [[20, 10, 0], [20, 0, 5]]}
+{"do": "thicken", "bodies": [[20, 10, 0]], "thickness": 2, "symmetric": true}
+{"do": "offset-face", "faces": [[20, 10, 10]], "distance": 3}
+{"do": "delete-face", "faces": [[10, 7.5, 5]]}
 {"do": "plane", "id": "p1", "from": "xy", "axis": {"edge": [20, 0, 0]}, "angle": 30}
 {"do": "axis", "id": "a1", "points": [[0, 0, 0], [40, 20, 0]]}
 {"do": "path-pattern", "of": ["h1"], "path": [{"edge": [20, 0, 10]}], "count": 4, "spacing": 8}

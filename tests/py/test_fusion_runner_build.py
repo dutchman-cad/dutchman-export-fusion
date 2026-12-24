@@ -35,7 +35,7 @@ def fusion(monkeypatch):
         setattr(core, name, MagicMock())
     for name in ("FeatureOperations", "ExtentDirections", "PatternDistanceType", "DesignTypes", "DistanceExtentDefinition",
                  "PointContainment", "CalculationAccuracy", "SweepOrientationTypes",
-                 "ThreadLocations"):
+                 "ThreadLocations", "SurfaceContinuityTypes"):
         setattr(api, name, MagicMock())
     api.FeatureHealthStates = Thing(ErrorFeatureHealthState=2)
     root = MagicMock()
@@ -567,5 +567,85 @@ def test_a_pattern_along_a_path(fusion, tmp_path):
     ({"do": "path-pattern", "of": ["s1"], "path": [], "count": 3, "spacing": 5}, "no step with the id 's1'"),
 ])
 def test_what_planes_and_axes_refuse(fusion, tmp_path, step, why):
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, step)
+
+
+def sheet(name="Sheet1", y=50):
+    """A stand-in for a flat surface body around [0, y, 0]."""
+    face = picked(lambda *spot: spot[1:] == (y, 0))
+    face.geometry = Thing(surfaceType=sys.modules["adsk.core"].SurfaceTypes.PlaneSurfaceType)
+    return Thing(name=name, isSolid=False, volume=0.0, area=4.0, faces=[face], edges=[], vertices=[])
+
+
+def test_open_curves_make_a_surface(fusion, tmp_path):
+    curve, = with_curves(fusion, (0, 5, 0))
+    open_one = {"curves": [on_sketch(0, 5, 0)], "surface": True}
+    features = drawn(fusion, tmp_path, {"do": "extrude", "distance": 5, **open_one}, {"do": "revolve", "axis": "x", **open_one},
+                     {"do": "loft", "sections": [{"sketch": "s1"}, {"sketch": "s1"}], "surface": True})
+    assert fusion.root.createOpenProfile.call_args.args == (curve, False)
+    for kind in (features.extrudeFeatures, features.revolveFeatures, features.loftFeatures):
+        assert kind.createInput.return_value.isSolid is False
+
+
+def test_patch_stitch_and_thicken(fusion, tmp_path):
+    curves = with_curves(fusion, (0, 5, 0), (0, 9, 0))
+    fusion.more = [sheet(), sheet("Sheet2", 60)]
+    features = drawn(fusion, tmp_path,
+                     {"do": "patch", "curves": [on_sketch(0, 5, 0), on_sketch(0, 9, 0)], "meets": "tangent"},
+                     {"do": "stitch", "bodies": [[3, 50, 0], [3, 60, 0]], "operation": "join"},
+                     {"do": "thicken", "bodies": [[3, 50, 0]], "thickness": -2, "symmetric": False})
+    assert collected() == [*curves, *fusion.more, fusion.more[0]]
+    assert (features.patchFeatures.createInput.return_value.continuity
+            is sys.modules["adsk.fusion"].SurfaceContinuityTypes.TangentSurfaceContinuityType)
+    assert features.stitchFeatures.createInput.call_args.args[1] == ("cm", 0.01)
+    assert features.thickenFeatures.createInput.call_args.args[1:3] == (("cm", -0.2), False)
+
+
+def pieces(fusion):
+    cells = [Thing(cellBody=sheet(y=y), isSelected=True) for y in (50, 60)]
+    make = fusion.root.features.trimFeatures.createInput.return_value
+    make.bRepCells.count, make.bRepCells.item.side_effect = 2, cells.__getitem__
+    return make, cells
+
+
+def test_a_trim_takes_away_only_the_piece_it_names(fusion, tmp_path):
+    make, cells = pieces(fusion)
+    features = drawn(fusion, tmp_path, {"do": "trim", "tool": "yz", "remove": [[3, 60, 0]]})
+    assert [cell.isSelected for cell in cells] == [False, True]
+    features.trimFeatures.add.assert_called_once_with(make)
+    make.cancel.assert_not_called()
+
+
+@pytest.mark.parametrize("remove, why", [([[3, 55, 0]], "0 pieces are at"), ([[3, 50, 0], [3, 60, 0]], "every piece away")])
+def test_a_refused_trim_lets_the_design_go(fusion, tmp_path, remove, why):
+    make, _ = pieces(fusion)
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, {"do": "trim", "tool": "yz", "remove": remove})
+    make.cancel.assert_called_once_with()
+
+
+def test_offset_and_deleted_faces(fusion, tmp_path):
+    step = {"do": "offset-face", "faces": [[20, 10, 10]], "distance": 3}
+    with pytest.raises(build.Refused, match="moves no face"):
+        drawn(fusion, tmp_path, step)
+
+    def grow(make):
+        fusion.root.bRepBodies[0].volume += 1
+        return MagicMock()
+    fusion.root.features.offsetFacesFeatures.add.side_effect = grow
+    features = drawn(fusion, tmp_path, step, {"do": "delete-face", "faces": [[20, 10, 10]]})
+    features.deleteFaceFeatures.add.assert_called_once()
+
+
+@pytest.mark.parametrize("step, why", [
+    ({"do": "extrude", "distance": 5, "curves": [on_sketch(0, 5, 0)]}, "needs .surface.: true"),
+    ({"do": "extrude", "distance": 5, "surface": True, "sketch": "s1", "curves": []}, "either curves, or a sketch"),
+    ({"do": "stitch", "bodies": [[20, 10, 5]]}, "only surface bodies"),
+    ({"do": "thicken", "bodies": [[20, 10, 5]], "thickness": 2}, "only a surface body"),
+    ({"do": "thicken", "faces": [[20, 10, 10]], "thickness": 0}, "other than 0"),
+    ({"do": "patch"}, "curves has to be a list"),
+])
+def test_what_the_surface_steps_refuse(fusion, tmp_path, step, why):
     with pytest.raises(build.Refused, match=why):
         drawn(fusion, tmp_path, step)
