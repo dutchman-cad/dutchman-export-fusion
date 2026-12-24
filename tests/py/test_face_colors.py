@@ -245,6 +245,34 @@ SIDES = [(0, 1, 3), (0, 3, 2), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
          (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 3, 7), (1, 7, 5)]
 
 
+def lit(base, glow, level, on=True):
+    color = lambda c: NS(red=c[0], green=c[1], blue=c[2])
+    return NS(id="Lit", name="Lit", appearanceProperties=[
+        NS(id="opaque_albedo", name="Color", value=color(base)), NS(id="opaque_emission", value=on),
+        NS(id="opaque_luminance", value=level), NS(id="opaque_luminance_modifier", value=color(glow))])
+
+
+def test_a_lit_display_gets_the_color_of_its_light():
+    # The white display of a printer whose base color is nearly black.
+    color = appearance._appearance_color(lit((25, 25, 25), (141, 144, 147), 1100.0), {})
+    assert min(color) >= 250
+    # A red box that glows green is olive at a low level and green at a high one, as Fusion shows it.
+    dim, bright = (appearance._appearance_color(lit((180, 30, 30), (30, 180, 30), level), {})
+                   for level in (200.0, 3000.0))
+    assert dim[0] > dim[1] > 100 > dim[2]
+    assert bright[1] == 255 > bright[0]
+
+
+@pytest.mark.parametrize("look", [
+    lit((25, 25, 25), (141, 144, 147), 1100.0, on=False),
+    lit((25, 25, 25), (141, 144, 147), 0.0),
+    lit((25, 25, 25), (141, 144, 147), None),
+    lit((25, 25, 25), (0, 0, 0), 1100.0),
+])
+def test_an_unlit_look_keeps_its_base_color(look):
+    assert appearance._appearance_color(look, {}) == (25, 25, 25)
+
+
 def corners(size, at=(0, 0, 0)):
     return [tuple(at[i] + size[i] * bit[i] for i in range(3))
             for bit in ((x, y, z) for z in (0, 1) for y in (0, 1) for x in (0, 1))]

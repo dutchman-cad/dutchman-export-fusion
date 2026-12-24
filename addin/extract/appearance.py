@@ -13,6 +13,10 @@ from collections import Counter
 from . import units
 from .common import items
 
+# The luminance in cd/m2 at which a glow adds as much as a base color of the same value. Measured on
+# flat boxes in Fusion 2707, for three pairs of colors and levels from 0 to 3000.
+_FULL_GLOW = 300.0
+
 # A clear plastic or glass material states how it tints light, not how much of it passes.
 CLEAR_OPACITY = 0.3
 # A see-through panel must still show.
@@ -140,6 +144,31 @@ def _is_color(entry):
             or _rgb(_get(entry, "value")) is not None)
 
 
+def _linear(channel):
+    """The amount of light of a color channel from 0 to 255."""
+    value = channel / 255
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def _channel(light):
+    value = 12.92 * light if light <= 0.0031308 else 1.055 * min(light, 1.0) ** (1 / 2.4) - 0.055
+    return round(255 * value)
+
+
+def _with_glow(color, by_id):
+    """`color` with the light that the appearance gives off by itself, like a lit display. SolidCraft
+    has no such setting for a body, so without this a white display would be as dark as its base."""
+    if color is None or _get(by_id.get("opaque_emission"), "value") is not True:
+        return color
+    level = _get(by_id.get("opaque_luminance"), "value")
+    glow = by_id.get("opaque_luminance_modifier")
+    glow = None if glow is None else _property_color(glow)
+    if type(level) not in (int, float) or not 0 < level < float("inf") or glow is None:
+        return color
+    return tuple(_channel(_linear(base) + _linear(light) * level / _FULL_GLOW)
+                 for base, light in zip(color, glow))
+
+
 def _appearance_color(appearance, known, overridden=False):
     """The base color of `appearance` as (red, green, blue), None when it can't be told."""
     key = _look_key(appearance, overridden)
@@ -153,7 +182,7 @@ def _appearance_color(appearance, known, overridden=False):
         named = [entry for entry in colored if str(_get(entry, "name")) == "Color"]
         picks = named or colored
         chosen = picks[0] if len(picks) == 1 else None
-    color = None if chosen is None else _property_color(chosen)
+    color = _with_glow(None if chosen is None else _property_color(chosen), by_id)
     if key:
         known[key] = color
     return color

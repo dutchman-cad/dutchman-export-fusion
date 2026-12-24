@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Give a body with a glowing appearance, such as a lit display, about the color Fusion shows. Only the base color was read before, so a white display came over as black.
 - Export a body copied where it stands so that SolidCraft 0.71 takes it. That version refuses a pattern without a distance, so such a copy lost its step or was stored as a shape. It's a copying move now, which every supported version builds. Models that were already exported only need to be written again.
 - Keep the steps after an Offset Face or a moved face editable when SolidCraft refuses that step, or when it gives another shape. The part then goes on from its shape just after the step, and the report names the step with SolidCraft's reason. Before, the part became its finished shape, and only the steps before the refused one were kept. Such a part takes longer to export, because its timeline is read up to three more times.
 - Export a fillet, chamfer, or shell when Fusion doesn't give its picked edges or faces, if the bodies on either side of it in the timeline prove them. Each new face has to fit one edge or opened face, with a size that agrees with any that Fusion still states, and a note says that the picks were worked out from the shape. A shell that opens no face is exported as a closed hollow body. Such steps were refused. They still are when a face is gone, when an edge is gone without a face of its own, or when a linked design wasn't opened.
