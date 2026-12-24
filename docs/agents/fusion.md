@@ -45,16 +45,18 @@ First check what you can find out yourself: whether Fusion, SolidCraft, Python, 
 5. Which commands may I run without asking each time? Show me the short list for this folder's
    `.claude/settings.local.json` and why you need each one. On Windows, name the PowerShell tool in it if that is what you use.
 
-After my answers, only come back to me for a sign-in (Fusion or GitHub), a message in Fusion that you can't get past, or
-something these rules forbid.
+After my answers, only come back to me for a sign-in (Fusion or GitHub), a message in Fusion that you can't get past, lines
+that I have to read before you publish them, or something these rules forbid.
 
 ## Rules
 
 - My designs are private. Their files, names, pictures, dimensions, and folder paths never leave this computer. Only three
   things may be public: the kind of feature, the reason, and a small made-up part with round numbers.
 - Copy reasons and numbers for GitHub only from what the made-up part produced, never from one of my designs. Before you
-  publish a text, a change, or a file, check it with `check.py words`. If it refuses, or couldn't check, don't publish.
-  It also names the words it didn't look for. Read the text for those names yourself before you publish.
+  publish a text, a change, or a file, check it with `check.py words`. Publish only when it exits with 0. With 1 it refuses,
+  and with 2 it couldn't check: don't publish. With 3 it prints every place that has a name of mine which is also an
+  ordinary word, very short, or like one of Fusion's. Use other words there and check again. Where that isn't possible, show
+  me those lines, and publish only after I have read them and said yes.
 - Never save into my designs, and never overwrite an export.
 - Never guess in a fix. When the exporter can't know something for certain, it has to say so. A wrong shape without a
   warning is the worst fault there is.

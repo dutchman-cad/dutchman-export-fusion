@@ -6,6 +6,7 @@ panel, and nothing is ever saved into a design. The README says how to write a j
 """
 
 import contextlib
+import errno
 import importlib
 import importlib.util
 import json
@@ -19,6 +20,11 @@ import time
 import traceback
 
 import adsk.core
+
+try:
+    import fcntl
+except ImportError:  # Windows has none
+    fcntl = None
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 EVENT = "dutchmanRunnerTick"
@@ -49,6 +55,20 @@ def write_json(path, value):
         except PermissionError:
             continue
     os.replace(fresh, path)
+
+
+def to_disk(f):
+    """Have a file written out, and come back when the system says that it is. On a Mac, os.fsync leaves the data in the
+    drive's own cache. F_FULLFSYNC empties that too; a file system without it, such as a network folder, gets os.fsync."""
+    f.flush()
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
+            return
+        except OSError as why:  # any other error means that the file may not be on the disk
+            if why.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS):
+                raise
+    os.fsync(f.fileno())
 
 
 def listed(collection):
@@ -523,8 +543,7 @@ def _export(runner, job, answer):
             line["project"] = job["project"]
         with open(record, "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+            to_disk(f)
         last[line["key"]] = line
 
     for line in list(last.values()):
@@ -604,22 +623,34 @@ def _end_last_line(record):
                 f.truncate(start)
 
 
-def _on_disk(folder, stem):
+def _on_disk(folder, stem, named=()):
     """Wait until every file of an export is on the disk. Only then may its line say `exported`: when the computer
-    itself stops, the system can lose what it hadn't written yet, and the line would stand beside half a file."""
+    itself stops, the system can lose what it hadn't written yet, and the line would stand beside half a file.
+    `named` are the files that the line will name. Without them, or without any file at all, nothing was exported."""
+    for name in named:
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path) or not os.path.getsize(path):
+            raise RuntimeError("the export left no file %s, or an empty one" % name)
     with os.scandir(folder) as entries:
         found = [entry.path for entry in entries if entry.name == stem or entry.name.startswith(stem + ".")]
+
+    def unreadable(why):  # os.walk would leave the folder out without a word
+        raise why
+    files = []
     for path in found:
-        inner = [os.path.join(at, name) for at, _, names in os.walk(path) for name in names] if os.path.isdir(path) else [path]
-        for name in inner:
-            for wait in (0, 0.2, 1, 3):  # a virus scanner can hold a new file for a moment
-                time.sleep(wait)
-                with contextlib.suppress(PermissionError):
-                    with open(name, "rb+") as f:  # Windows writes out only a file that is open for writing
-                        os.fsync(f.fileno())
-                    break
-            else:
-                raise RuntimeError("another program keeps %s open" % os.path.basename(name))
+        files += ([os.path.join(at, name) for at, _, names in os.walk(path, onerror=unreadable) for name in names]
+                  if os.path.isdir(path) else [path])
+    if not files:
+        raise RuntimeError("the export left no file")
+    for name in files:
+        for wait in (0, 0.2, 1, 3):  # a virus scanner can hold a new file for a moment
+            time.sleep(wait)
+            with contextlib.suppress(PermissionError):
+                with open(name, "rb+") as f:  # Windows writes out only a file that is open for writing
+                    to_disk(f)
+                break
+        else:
+            raise RuntimeError("another program keeps %s open" % os.path.basename(name))
 
 
 def _export_one(runner, tools, name, open_it, output, most, minutes, line):
@@ -654,7 +685,7 @@ def _export_one(runner, tools, name, open_it, output, most, minutes, line):
             raise RuntimeError(model["error"])
         if not made["emitted"]:
             raise RuntimeError("; ".join(made["messages"]) or "no script was made")
-        _on_disk(output, line["model"][:-len(".model.json")])
+        _on_disk(output, line["model"][:-len(".model.json")], [name for name in (line["model"], line["sc"]) if name])
         line.update(state="exported", why=None if saved else said)
     finally:
         design = None

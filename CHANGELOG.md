@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Show every place where a text you want to publish has a name from your designs that is also an ordinary word. `check.py words` said that the text could be sent and listed only some of these names. It now prints each place and exits with 3, because a person has to read them first. The runner notes a design as exported only when its files are there and written to the disk, on a Mac also out of the drive's own cache.
 - A linked design that Fusion had already loaded is no longer closed by the export, and when the export moved its timeline it now says that Fusion may ask to save it, and advises "Don't save" only for designs that had no unsaved changes before.
 - In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.
 - Export designs with many stored solids in much less time. Each solid was copied into new components of the open design, which takes Fusion seconds in a big design. The copies are now made in one unsaved document, which the add-in closes without saving.
