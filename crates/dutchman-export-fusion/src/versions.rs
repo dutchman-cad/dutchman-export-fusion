@@ -151,8 +151,8 @@ impl Versions {
     /// The steps of a part didn't work: go on to its next version. `stopped_at` is the name of the
     /// command that SolidCraft refused, if it is known, and `problem` its words about it. `why` is
     /// the full reason, for a failure that no step can be named for. A version is tried once. One
-    /// that still has a refused step comes after the others: from another start the step often
-    /// works. A step that was refused twice is not tried again.
+    /// that still has a refused step comes after the others: from another start the step can
+    /// work. A step that was refused twice is not tried again.
     pub fn next(
         &mut self,
         document: &Value,
