@@ -219,23 +219,24 @@ distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), an
 named features or bodies. Patterns along straight edges and around round edges run the way
 Fusion's own instances do, and a symmetric direction becomes two patterns. When the direction or
 axis can't be read, the instances must prove it. Circular patterns are proven by the faces of their copies. This
-covers symmetric patterns. It covers suppressed copies too. Symmetric grids, suppressed elements of rectangular
-patterns, and instances whose positions can't be matched are refused by name. A pattern of faces repeats the features that made exactly
+covers symmetric patterns. It covers suppressed copies too. A rectangular pattern can be symmetric in both
+directions. Patterns on a path follow lines, arcs, circles, ellipses, and splines by their true length
+([how](docs/fusion-patterns.md)). Rectangular patterns with suppressed elements are refused by name, and so
+are instances whose positions can't be matched. A pattern of faces repeats the features that made exactly
 those faces, and is refused when no features did; occurrences and mixed seed kinds retain named
 refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape
 approximation.
 
-A mirror takes bodies, features, or both. One of both is written as two mirrors: first
-the bodies, then the features, so the copies don't also get the mirrored features. It is
-refused by name when it also joins the mirrored bodies to their originals (`isCombine`),
-when that setting can't be read, when it doesn't make exactly one new body for each
-selected body, when body names repeat, when a selected feature creates bodies, when the
-plane cuts through a selected body's bounds, or when it is in a linked design. A later
-step that selects the mirror itself is refused by name too. So is one that names a body it
-made, when where that body stands doesn't tell its name.
-Mirrors of faces are refused, and so are mirrors that mix occurrences with bodies or
-features.
+A mirror takes bodies, features, both, or all the faces of earlier features. A mirror of bodies
+and features together is written as two mirrors: first the bodies, then the features, so the copies
+don't also get the mirrored features. When the plane cuts through a selected body's bounds,
+or the copies are joined to their originals (`isCombine`), the finished bodies have to show
+the order ([how](docs/fusion-patterns.md#mirrors)). It is refused by name when they don't,
+when that setting can't be read, when body names repeat, when a selected feature creates
+bodies, or when it is in a linked design. A later step that selects the mirror itself is
+refused by name too. So is one that names a body it made, when where that body stands
+doesn't tell its name. Mirrors that mix occurrences with bodies or features are refused.
 
 Every kind of hem is refused by name: it isn't proven yet how Fusion's size and bend position map
 onto SolidCraft's hem. See [the hem notes](docs/fusion-hem.md).
