@@ -86,3 +86,10 @@ Shared files to mirror into the Inventor exporter:
 
 SolidCraft 0.62.0 and 0.70.0 have the same rules here: the second side can't end on a slanted or curved face, a
 second side through all or to an object takes no taper, and two sides that end on one side of the start take none.
+
+## Variable radius along a chain
+
+Shared files to mirror into the Inventor exporter:
+
+- `model-schema/model.schema.json`: what `tangent_chain: true` means with a variable radius. No field changed.
+- `crates/solidcraft-emit/tests/golden.rs`: a test for the chain. The emitter itself didn't change.
