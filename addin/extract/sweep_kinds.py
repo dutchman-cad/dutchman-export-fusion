@@ -14,7 +14,7 @@ step is refused.
 import math
 from types import SimpleNamespace
 
-from . import geometry, object_end, units
+from . import geometry, object_end, region, units
 from .common import items, native, param_value, type_name
 from .features import Unsupported, _in_feature_space
 from .sweep_path import JOINT, Path, add, sub, turned, world
@@ -120,18 +120,18 @@ def _check(feature, entry, asked, ctx, made, known):
         if not known:
             raise Unsupported("its profile can't be measured") from None
         regions = []
-    corners, sides, circles = _outline(entry, sketches[entry["sketch"]])
+    corners, sides, circles = _outline(feature, entry, sketches[entry["sketch"]])
     check = SimpleNamespace(
         asked=asked, path=path, at=at, known=known, own=own, regions=regions, corners=corners, sides=sides,
         parallel=entry["orientation"] == "parallel", across=None,
         straight=path.straight() and _square(path, normal), round=False)
     start = path.point(0.0)
     if asked.twist or asked.taper or asked.rail:
-        if len(path.pieces) == 1 and any(math.dist(region.middle, start) >= math.dist(region.middle, path.point(path.length))
-                                         for region in regions):
+        if len(path.pieces) == 1 and any(
+                math.dist(part.middle, start) >= math.dist(part.middle, path.point(path.length)) for part in regions):
             raise Unsupported("the far end of its path is as near to its profile as the near one, so SolidCraft "
                               "could start at the wrong end")
-        check.round = not corners and bool(circles) and all(
+        check.round = not sides and bool(circles) and all(
             math.dist(center, start) <= JOINT for center, _radius in circles)
     if asked.taper:
         check.candidates = _tapers(check, entry, circles)
@@ -185,25 +185,41 @@ def _region(profile, feature, ctx):
     return SimpleNamespace(area=float(area) * units.CM2_TO_MM2, middle=[units.cm_to_mm(v) for v in middle])
 
 
-def _outline(entry, sketch):
+def _outline(feature, entry, sketch):
     """The corners of the profile, its sides as (from, to) with None for one that isn't straight, and
     its whole circles as (center, radius), all in the part."""
-    rows = {row["id"]: (kind, row) for kind in ("lines", "arcs", "circles", "splines") for row in sketch.get(kind, [])}
     corners, sides, circles = [], [], []
-    for ref in entry["profiles"]:
-        for loop in ref["loops"]:
-            for eid in loop["curves"]:
-                kind, row = rows[eid]
-                if kind == "circles":
-                    circles.append((world(sketch["plane"], row["center"]), row["radius_mm"]))
-                    continue
-                ends = (row["points"][0], row["points"][-1]) if kind == "splines" else (row["start"], row["end"])
-                ends = [world(sketch["plane"], point) for point in ends]
-                sides.append(ends if kind == "lines" else None)
-                for point in ends:
-                    if all(math.dist(point, other) > JOINT for other in corners):
-                        corners.append(point)
+    for straight, ends, circle in _pieces(feature, entry, sketch):
+        if circle:
+            circles.append((world(sketch["plane"], circle["center"]), circle["radius_mm"]))
+            continue
+        ends = [world(sketch["plane"], point) for point in ends]
+        sides.append(ends if straight else None)
+        for point in ends:
+            if all(math.dist(point, other) > JOINT for other in corners):
+                corners.append(point)
     return corners, sides, circles
+
+
+def _pieces(feature, entry, sketch):
+    """(whether it is straight, its ends in the sketch in mm, the row of a whole circle or None) for
+    every curve around the profile."""
+    rows = {row["id"]: (kind, row) for kind in ("lines", "arcs", "circles", "splines") for row in sketch.get(kind, [])}
+    drawn = [rows[eid] for ref in entry["profiles"] for loop in ref["loops"] for eid in loop["curves"]]
+    try:
+        # Where curves cross, Fusion's pieces are the parts of them that bound the profile.
+        shapes = [piece.geometry for profile in items(feature.profile) for loop in items(profile.profileLoops)
+                  for piece in items(loop.profileCurves)]
+        ends = [region._ends(shape) for shape in shapes]
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        shapes, ends = [], []
+    if len(shapes) == len(drawn) and None not in ends:
+        # A whole ellipse has no ends and no radius: a side that isn't straight.
+        return [(type_name(shape) == "Line3D", pair, row if type_name(shape) == "Circle3D" else None)
+                for shape, pair, (_kind, row) in zip(shapes, ends, drawn)]
+    return [(kind == "lines", () if kind == "circles" else
+             (row["points"][0], row["points"][-1]) if kind == "splines" else (row["start"], row["end"]),
+             row if kind == "circles" else None) for kind, row in drawn]
 
 
 def _candidate(low, high, twist=0.0, scale=1.0, fit=None):
@@ -248,9 +264,9 @@ def _tapers(check, entry, circles):
                           "straight sides that are all equally far from it")
     if len(loops) != 1:
         raise refusal
-    if circles:
+    if circles and not check.sides:
         center, reach = circles[0]
-        if len(circles) != 1 or check.corners or math.dist(center, start) > JOINT:
+        if len(circles) != 1 or math.dist(center, start) > JOINT:
             raise refusal
     else:
         reach = _inner_radius(check, start, way)
@@ -393,8 +409,8 @@ def _is_there(check, candidate, faces, station):
     grown = _grown_area(candidate) if station == candidate.high else 1.0
     corners = [_image(check, candidate, corner, station) for corner in check.corners]
     ends = []
-    for region in check.regions:
-        middle, area = _image(check, candidate, region.middle, station), region.area * grown
+    for part in check.regions:
+        middle, area = _image(check, candidate, part.middle, station), part.area * grown
         face = next((f for f in faces if abs(f[0] - area) <= _AREA * area and math.dist(f[1], middle) <= _NEAR), None)
         if face is None:
             return False
@@ -485,8 +501,8 @@ def _unproven(entry, check, ctx, faces, fits):
 
 def _elsewhere(check, faces):
     """Whether a whole end face that isn't the start of the sweep was found."""
-    return any(abs(area - region.area) <= _AREA * region.area and math.dist(middle, region.middle) > _NEAR
-               for area, middle, _corners in faces for region in check.regions)
+    return any(abs(area - part.area) <= _AREA * part.area and math.dist(middle, part.middle) > _NEAR
+               for area, middle, _corners in faces for part in check.regions)
 
 
 def _kind(asked):

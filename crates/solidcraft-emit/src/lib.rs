@@ -1907,7 +1907,7 @@ fn emit_sweep(
             // SolidCraft's rail sets the turn and the size of the profile itself.
             if twist != 0.0 || end_scale != 1.0 || orientation != "perpendicular" {
                 return Err(format!(
-                    "{name}: a sweep's guide_rail takes no twist, end scale, or parallel orientation"
+                    "{name}: a sweep's guide_rail takes no twist, end scale, or orientation"
                 ));
             }
             let sid = need_str(rail, "sketch", name)?;

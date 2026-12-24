@@ -22,7 +22,7 @@ SQUARE = [(10, 10), (-10, 10), (-10, -10), (10, -10)]
 
 
 def _edge(a, b):
-    """A straight or slightly bent edge through these points in mm: its ends, and points between."""
+    """An edge by its two ends in mm."""
     at = lambda p: pt(*(v / 10 for v in p))
     return NS(startVertex=NS(geometry=at(a)), endVertex=NS(geometry=at(b)))
 
