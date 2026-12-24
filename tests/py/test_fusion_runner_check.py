@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -232,6 +233,22 @@ def test_not_checked_is_never_a_yes(loop):
     assert loop.capsys.readouterr().err.count("don't send anything") == 3
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="every folder can be read here")
+def test_a_folder_of_exports_that_can_not_be_read_is_not_left_out(loop):
+    text = loop.folder / "issue.md"
+    text.write_text("fine", encoding="utf-8")
+    loop.export("a", model())
+    closed = loop.folder / "exports" / "closed"
+    closed.mkdir()
+    closed.chmod(0)
+    try:
+        assert check.main(["words", str(loop.folder / "exports"), str(text)]) == 2
+    finally:
+        closed.chmod(0o700)
+    assert "don't send anything" in loop.capsys.readouterr().err
+    assert check.main(["words", str(loop.folder / "exports"), str(text)]) == 0
+
+
 HUNK = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-frobWidth = 1\n+size = 1\n"
 
 
@@ -281,17 +298,84 @@ def test_an_ordinary_text_is_not_refused(named, name, text):
     assert not named(name, text)
 
 
-def test_names_that_nothing_can_tell_apart_are_listed(named, loop):
-    assert not named("Plate", "The plate fails.")
-    assert "Not looked for" in (said := loop.capsys.readouterr().out) and "plate" in said
+def words(loop, names, text, file="issue.md"):
+    """The exit code and the printed lines when the private designs have these names."""
+    for number, name in enumerate(names):
+        loop.export("part", model(name)).rename(loop.folder / "exports" / f"part{number}.model.json")
+    path, clone = loop.folder / file, loop.folder / "clone"
+    path.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
+    clone.mkdir(exist_ok=True)
+    (clone / "README.md").write_text("A plate, a lever, a shell, an M10 thread, two parts, a design.", encoding="utf-8")
+    code = check.main(["words", str(loop.folder / "exports"), str(path), "--repo", str(clone)])
+    return code, loop.capsys.readouterr().out.replace(str(path), file).splitlines()
+
+
+def test_a_person_reads_each_place_with_a_name_that_nothing_can_tell_apart(loop):
+    code, said = words(loop, ["Plate", "Lever", "Shell 200"], "It fails.\nThe PLATE does, and a lever.\n\nThe plate again: shell\n200.")
+    assert code == 3
+    assert said[:-1] == [
+        'Read issue.md, line 2: "lever" is also a name in a private design: The PLATE does, and a lever.',
+        'Read issue.md, line 2: "plate" is also a name in a private design: The PLATE does, and a lever.',
+        'Read issue.md, line 4: "plate" is also a name in a private design: The plate again: shell',
+        'Read issue.md, line 4: "shell 200" is also a name in a private design: The plate again: shell 200.']
+    assert "a person has to read the 4 place(s) above first" in said[-1] and "can be sent" not in "".join(said)
+
+
+def test_a_text_without_these_names_may_be_sent_and_names_none(loop):
+    code, said = words(loop, ["Plate", "Lever", "Shell 200"], "Two plates and a platelet, 200 shells, Shell1.")
+    assert (code, said) == (0, ["Nothing private found in 1 file(s). They can be sent."])
+
+
+def test_no_place_is_left_out_or_cut(loop):
+    names = [f"Shell {number}" for number in range(100, 130)]
+    long = "x " * 300 + "end"
+    code, said = words(loop, names, "".join(f"{name} {long}\n" for name in names))
+    assert code == 3 and len(said) == 31
+    assert all(f'"{name.lower()}"' in line and line.endswith("end") for name, line in zip(names, said))
+
+
+def test_a_private_name_is_refused_also_beside_an_ordinary_one(loop):
+    code, said = words(loop, ["Plate", "Zorblax"], "The plate of zorblax.")
+    assert code == 1 and "zorblax" in said[0] and '"plate"' in said[1]
+
+
+@pytest.mark.parametrize("name, text, found", [
+    ("Plate", "plate_width = 4", True), ("Plate", "plate2", True), ("Plate", "这个plate不行", True), ("Plate", "Ｐｌａｔｅ", True),
+    ("Shell 200", "SHELL-200", True), ("Shell 200", "shell200", True), ("Shell 200", "shell 2000", False), ("M10", "M10x1", True),
+    ("M10", "M100", False), ("12", "It is 12 wide.", True), ("12", "Extrude12 is 112 wide.", False), ("AB", "ab, c", True),
+    ("AB", "a b, cab", False),
+    ("Plate v3", "The plate fails.", True), ("Shell v3", "The shell fails.", True), ("Shell v3", "See shell V3.", True),
+    ("Part v12", "See part v12.", True), ("Plate_v3", "The plate fails.", True), ("Shell (200)", "The shell 200 fails.", True),
+    ("Part (12)", "See part 12.", True), ("Shell 200.", "The shell 200 fails.", True), ("Shell (200)", "The shell fails.", False),
+])
+def test_what_is_a_whole_word(loop, name, text, found):
+    assert words(loop, [name], text)[0] == (3 if found else 0)
+
+
+def test_the_places_in_a_diff_and_in_a_json_file(loop):
+    diff = "Fix\n--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,2 @@\n the plate\n-plate = 1\n+{} = 1\n"
+    assert words(loop, ["Plate"], diff.format("size"), "fix.diff")[0] == 0
+    code, said = words(loop, ["Plate"], diff.format("plate"), "fix.diff")
+    assert code == 3 and said[0] == 'Read fix.diff, line 7: "plate" is also a name in a private design: plate = 1'
+    code, said = words(loop, ["Plate"], {"parameters": [{"name": "Plate"}]}, "part.json")
+    assert code == 3 and said[0] == 'Read part.json: "plate" is also a name in a private design: Plate'
+
+
+def test_a_console_without_a_letter_still_gets_every_place(loop):
+    words(loop, ["Plate"], "The plate \u652f.")
+    done = subprocess.run([sys.executable, str(TOOL), "words", str(loop.folder / "exports"), str(loop.folder / "issue.md"),
+                           "--repo", str(loop.folder / "clone")], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONIOENCODING": "ascii"})
+    assert done.returncode == 3 and "The plate \\u652f." in done.stdout, done.stderr
 
 
 @pytest.mark.parametrize("name, listed", [
     ("Shell 200", True), ("Hole Pattern 40", True), ("Part 40", True), ("Shell_200", True),
     ("Shell1", False), ("R-Pattern1", False), ("Base Flange2", False), ("Body1", False), ("Body1 (2)", False),
+    ("Shell (200)", True), ("Part (12)", True), ("Part", False), ("Component1:2", False),
 ])
 def test_a_name_like_a_step_of_fusions_with_a_number_apart_is_listed(named, loop, name, listed):
-    assert not named(name, "A plain text.")
+    assert not named(name, f"It is {name} here.")
     said = loop.capsys.readouterr().out
     assert (check.plain(name) in said) == listed
 
@@ -308,6 +392,8 @@ def test_a_design_that_was_not_exported_is_private_too(loop):
     text.write_text("A plain plate.", encoding="utf-8")
     assert check.main(["words", str(exports), str(text)]) == 0
     (exports / "designs.jsonl").write_text('{"key": \n' + json.dumps(lines[0]) + "\n", encoding="utf-8")
+    assert check.main(["words", str(exports), str(text)]) == 2
+    (exports / "designs.jsonl").write_bytes(b'{"design": "Gr\xf6\xdfe"}\n' + json.dumps(lines[0]).encode() + b"\n")
     assert check.main(["words", str(exports), str(text)]) == 2
     (exports / "designs.jsonl").write_text("", encoding="utf-8")
     assert check.main(["words", str(exports), str(text)]) == 2
