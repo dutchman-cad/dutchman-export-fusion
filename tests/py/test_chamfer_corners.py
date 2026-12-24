@@ -13,9 +13,11 @@ FRONT, SIDE, BACK = [((0, 0, 1), (4, 0, 1)), ((4, 0, 1), (4, 3, 1)), ((0, 3, 1),
 UPRIGHT = ((4, 0, 0), (4, 0, 1))
 
 
-def chamfered(corner, *edges, warnings=None):
-    edge_set = obj("EqualDistanceChamferEdgeSet", distance=fakes.param(.2), isTangentChain=False,
+def chamfered(corner, *edges, warnings=None, distance=.2, loose=False):
+    edge_set = obj("EqualDistanceChamferEdgeSet", distance=fakes.param(distance), isTangentChain=False,
                    edges=[_chamfer_box_edge(*edge) for edge in edges])
+    if loose:
+        edge_set.edges[0].endVertex = None
     feature = obj("ChamferFeature", edgeSets=[edge_set], cornerType=corner)
     model = extract_design(fakes.fake_app(), fakes.fake_design([fakes.timeline_object(feature, "Chamfer1")]))
     if warnings is not None:
@@ -48,3 +50,15 @@ def test_a_corner_without_readable_vertices_is_refused():
     feature = obj("ChamferFeature", edgeSets=[edge_set], cornerType=2)
     model = extract_design(fakes.fake_app(), fakes.fake_design([fakes.timeline_object(feature, "Chamfer1")]))
     assert "the vertices of its edges can't be read" in model["timeline"][-1]["reason"]
+
+
+def test_an_edge_without_a_vertex_does_not_hide_the_corner_of_the_others():
+    warnings = []
+    assert chamfered(0, BACK, FRONT, SIDE, UPRIGHT, warnings=warnings, loose=True)["kind"] == "chamfer"
+    assert len(warnings) == 1
+
+
+def test_a_refused_step_has_no_note_about_its_corner():
+    warnings = []
+    assert chamfered(0, FRONT, SIDE, UPRIGHT, warnings=warnings, distance=0)["kind"] == "unsupported"
+    assert not warnings
