@@ -174,7 +174,13 @@ def solidcraft_bodies(design, cli):
         box = body.get("bbox")
         return {"name": body.get("name", "?"), "volume": body.get("volume_mm3"), "area": body.get("area_mm2"),
                 "center": body.get("center_of_mass"), "box": [box["min"], box["max"]] if box else None}
-    return [[row(body) for body in result.get(kind) or []] for kind in ("bodies", "surface_bodies")]
+
+    def is_surface(body):
+        # SolidCraft lists every body in one place. An open one has an area and no volume. A mesh isn't a surface
+        # body in Fusion either, and a body that couldn't be measured has no area.
+        return body.get("volume_mm3") is None and body.get("area_mm2") is not None and body.get("measured_by") != "mesh"
+    bodies = result.get("bodies") or []
+    return [[row(body) for body in bodies if is_surface(body) == surfaces] for surfaces in (False, True)]
 
 
 # Side by side
