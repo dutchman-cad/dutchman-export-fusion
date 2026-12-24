@@ -24,6 +24,22 @@ LOFT_ENDS = {"sketch": {"free": "setFreeEndCondition", "direction": "setDirectio
              "face": {"free": "setFreeEndCondition", "tangent": "setTangentEndCondition", "smooth": "setSmoothEndCondition"},
              "point": {"sharp": "setPointSharpEndCondition", "tangent": "setPointTangentEndCondition"}}
 
+# Joints: what sets the motion, the fields for its directions with their defaults, and the limits it can have.
+JOINTS = {
+    "rigid": ("setAsRigidJointMotion", {}, {}),
+    "revolute": ("setAsRevoluteJointMotion", {"axis": "z"}, {"rotation": "rotationLimits"}),
+    "slider": ("setAsSliderJointMotion", {"axis": "z"}, {"slide": "slideLimits"}),
+    "cylindrical": ("setAsCylindricalJointMotion", {"axis": "z"}, {"rotation": "rotationLimits", "slide": "slideLimits"}),
+    "pin-slot": ("setAsPinSlotJointMotion", {"axis": "z", "slide": "x"},
+                 {"rotation": "rotationLimits", "slide": "slideLimits"}),
+    "planar": ("setAsPlanarJointMotion", {"axis": "z"},
+               {"rotation": "rotationLimits", "primary": "primarySlideLimits", "secondary": "secondarySlideLimits"}),
+    "ball": ("setAsBallJointMotion", {"pitch": "z", "yaw": "x"},
+             {"roll": "rollLimits", "pitch": "pitchLimits", "yaw": "yawLimits"}),
+}
+DIRECTIONS = {"x": "XAxisJointDirection", "y": "YAxisJointDirection", "z": "ZAxisJointDirection"}
+SLIDES = ("slide", "primary", "secondary")  # limits in mm; the others are angles
+
 
 class Refused(Exception):
     """Why the job isn't done."""
@@ -117,7 +133,8 @@ class Builder:
         self.core, self.fusion, self.design = core, fusion, design
         self.components = {None: design.rootComponent}
         self.sketches, self.features, self.planes, self.axes = {}, {}, {}, {}
-        self.named = [self.components, self.sketches, self.features, self.planes, self.axes]
+        self.placed, self.joints = {}, {}  # placed: (the placement, its component) by id
+        self.named = [self.components, self.sketches, self.features, self.planes, self.axes, self.placed, self.joints]
 
     # What a step points at
 
@@ -401,12 +418,27 @@ class Builder:
     # The steps
 
     def do_component(self, step):
-        x, y, z = point(step.get("at", [0, 0, 0]), "at")
-        where = self.core.Matrix3D.create()
-        where.translation = self.core.Vector3D.create(x, y, z)
+        self.on_top(step)
+        where, _ = self.matrix(step.get("turn"), point(step.get("at", [0, 0, 0]), "at"))
+        made = self.design.rootComponent.occurrences.addNewComponent(where)
+        self.keep(step, self.components, made.component, None)
+        if "id" in step:
+            self.placed[step["id"]] = (made, made.component)
+
+    def do_place(self, step):
+        """Another placement of a component that is there already."""
+        self.on_top(step)
+        component = self.known(self.components, step.get("component"), "component")
+        where, _ = self.matrix(step.get("turn"), point(step.get("at", [0, 0, 0]), "at"))
+        made = self.design.rootComponent.occurrences.addExistingComponent(component, where)
+        if made is None:
+            raise Refused("Fusion didn't place the component")
+        self.keep(step, self.placed, made, component)
+
+    @staticmethod
+    def on_top(step):
         if step.get("in") is not None:
-            raise Refused("a component can only be made in the top design")
-        self.keep(step, self.components, self.design.rootComponent.occurrences.addNewComponent(where).component, None)
+            raise Refused("this step can only be in the top design")
 
     def do_sketch(self, step):
         component, on = self.component(step), step.get("on")
@@ -983,6 +1015,109 @@ class Builder:
         faces = self.collection(self.faces(component, step))
         self.made(True, component.features.deleteFaceFeatures, faces, step, component)
 
+    def side(self, given, what):
+        """(the placement, where the joint holds it): a flat face's center, an edge, or a point of a placed component."""
+        kinds = [kind for kind in ("face", "edge", "point") if isinstance(given, dict) and kind in given]
+        if len(kinds) != 1:
+            raise Refused(f"{what} has to have of, and exactly one of face, edge, and point")
+        fields(given, what, ("of", kinds[0]))
+        placement, component = self.known(self.placed, given["of"], "placed component")
+        spot = point(given[kinds[0]], what)
+        geometry, keys = self.fusion.JointGeometry, self.fusion.JointKeyPointTypes
+        if kinds[0] == "face":
+            face = self.flat_face(component, spot).createForAssemblyContext(placement)
+            made = geometry.createByPlanarFace(face, None, keys.CenterKeyPoint)
+        elif kinds[0] == "edge":
+            edge, curves = self.edge(component, spot), self.core.Curve3DTypes
+            straight = edge.geometry.curveType == curves.Line3DCurveType
+            made = geometry.createByCurve(edge.createForAssemblyContext(placement),
+                                          keys.MiddleKeyPoint if straight else keys.CenterKeyPoint)
+        else:
+            made = geometry.createByPoint(self.anchor(component, spot).createForAssemblyContext(placement))
+        if made is None:
+            raise Refused(f"Fusion can't put a joint at {what}")
+        return placement, made
+
+    def motion(self, make, step):
+        """Set how the parts can move. Gives the limits to set once the joint is there."""
+        kind = step.get("kind", "rigid")
+        choice(kind, JOINTS, "kind")
+        how, needed, channels = JOINTS[kind]
+        strange = {"axis", "slide", "pitch", "yaw"} & set(step) - set(needed)
+        if strange:
+            raise Refused(f"a {kind} joint has no {', '.join(sorted(strange))}")
+        ways = [choice(step.get(key, usual), DIRECTIONS, key) for key, usual in needed.items()]
+        if len(set(ways)) != len(ways):
+            raise Refused(f"{' and '.join(needed)} have to be different directions")
+        limits, wanted = step.get("limits", {}), []
+        fields(limits, "limits", (), tuple(channels))
+        for channel, ends in limits.items():
+            if not isinstance(ends, list) or len(ends) != 2 or ends == [None, None]:
+                raise Refused(f"the limits of {channel} have to be [lowest, highest]; one of them can be null")
+            low, high = [None if end is None else number(end, channel) for end in ends]
+            if None not in (low, high) and low >= high:
+                raise Refused(f"the lowest {channel} has to be below the highest")
+            wanted.append((channels[channel], [None if end is None else end / 10.0 if channel in SLIDES else math.radians(end)
+                                               for end in (low, high)]))
+        if getattr(make, how)(*[getattr(self.fusion.JointDirections, way) for way in ways]) is False:
+            raise Refused("Fusion refused that motion")
+        return wanted
+
+    def limit(self, joint, wanted):
+        for channel, ends in wanted:
+            limits = getattr(joint.jointMotion, channel)
+            for name, end in zip(("Minimum", "Maximum"), ends):
+                if end is None:
+                    continue
+                value = name.lower() + "Value"
+                self.put(limits, f"is{name}ValueEnabled", True)
+                self.put(limits, value, end)
+                if getattr(limits, f"is{name}ValueEnabled") is not True or abs(getattr(limits, value) - end) > 1e-9:
+                    raise Refused(f"Fusion didn't take the {name.lower()} of {channel}")
+
+    def do_joint(self, step):
+        """The first side moves to the second one, as in Fusion's own dialog."""
+        self.on_top(step)
+        (one, first), (two, second) = self.side(step.get("one"), "one"), self.side(step.get("two"), "two")
+        if one == two:
+            raise Refused("one and two are the same placed component")
+        joints = self.design.rootComponent.joints
+        make = joints.createInput(first, second)
+        wanted = self.motion(make, step)
+        self.put(make, "isFlipped", flag(step.get("flip", False), "flip"))
+        self.put(make, "offset", self.real(number(step.get("offset", 0), "offset") / 10.0))
+        self.put(make, "angle", self.angle(number(step.get("angle", 0), "angle", -360, 360)))
+        self.limit(self.made(True, joints, make, step, self.design.rootComponent, table=self.joints), wanted)
+
+    def do_as_built_joint(self, step):
+        """A joint that leaves the parts where they are."""
+        self.on_top(step)
+        rigid = step.get("kind", "rigid") == "rigid"
+        one, _ = self.known(self.placed, step.get("one"), "placed component")
+        if rigid == ("at" in step):
+            raise Refused("an as-built joint needs at, but not when it's rigid")
+        two, _ = self.known(self.placed, step.get("two"), "placed component")
+        if one == two:
+            raise Refused("one and two are the same placed component")
+        where = None if rigid else self.side(step["at"], "at")[1]
+        joints = self.design.rootComponent.asBuiltJoints
+        make = joints.createInput(one, two, where)
+        wanted = self.motion(make, step)
+        self.limit(self.made(True, joints, make, step, self.design.rootComponent, table=self.joints), wanted)
+
+    def do_rigid_group(self, step):
+        self.on_top(step)
+        found = []
+        for name in entries(step.get("of"), "of"):
+            placement, _ = self.known(self.placed, name, "placed component")
+            if placement in found:
+                raise Refused("a placed component is in the group twice")
+            found.append(placement)
+        if len(found) < 2:
+            raise Refused("a rigid group needs at least two placed components")
+        if self.design.rootComponent.rigidGroups.add(self.collection(found), True) is None:
+            raise Refused("Fusion made nothing of it")
+
     # Sheet metal. The repository shows what Fusion states about these steps once they are there, but
     # not the calls that make them. So the fields are read and checked, and then the step is refused.
 
@@ -1087,7 +1222,8 @@ class Builder:
 
 
 STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
-    "component": (Builder.do_component, {"at"}),
+    "component": (Builder.do_component, {"at", "turn"}),
+    "place": (Builder.do_place, {"component", "at", "turn"}),
     "sketch": (Builder.do_sketch, {"on", "draw"}),
     "extrude": (Builder.do_extrude, {"sketch", "distance", "operation", "taper", "symmetric", "profile", "curves", "surface"}),
     "revolve": (Builder.do_revolve, {"sketch", "axis", "angle", "operation", "profile", "curves", "surface"}),
@@ -1117,6 +1253,9 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "thicken": (Builder.do_thicken, {"faces", "bodies", "thickness", "symmetric", "operation"}),
     "offset-face": (Builder.do_offset_face, {"faces", "distance"}),
     "delete-face": (Builder.do_delete_face, {"faces"}),
+    "joint": (Builder.do_joint, {"one", "two", "kind", "axis", "slide", "pitch", "yaw", "limits", "flip", "offset", "angle"}),
+    "as-built-joint": (Builder.do_as_built_joint, {"one", "two", "at", "kind", "axis", "slide", "pitch", "yaw", "limits"}),
+    "rigid-group": (Builder.do_rigid_group, {"of"}),
     "base-flange": (Builder.do_base_flange, {"sketch", "profile", "side"}),
     "edge-flange": (Builder.do_edge_flange, {"edges", "height", "angle", "position", "flip"}),
     "bend": (Builder.do_bend, {"face", "line", "angle", "flip"}),

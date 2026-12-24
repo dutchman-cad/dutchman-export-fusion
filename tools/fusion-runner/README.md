@@ -96,7 +96,8 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 
 | `do` | Fields |
 |---|---|
-| `component` | `id`, `at` (default `[0, 0, 0]`). Later steps with `"in": "<id>"` go into it, and use its own space. |
+| `component` | `id`, `at` (default `[0, 0, 0]`), `turn`: `{"axis": "z", "angle": 90}`. Later steps with `"in": "<id>"` go into it, and use its own space. |
+| `place` | Another placement of a component: `id`, `component`: the id of a `component` step; `at`, `turn` |
 | `sketch` | `id`, `on`: a plane (see "Planes, axes, and tools") or `{"plane": "xy", "offset": 5}`; `draw`: a list of what is in the next table |
 | `extrude` | `sketch`, `distance` (negative: the other way), `operation`: `new` (default), `join`, `cut`, `intersect`; `taper`; `symmetric`; `profile`: a number, `"all"`, a point inside it, or `"text"` for the texts of the sketch (default 0) |
 | `revolve` | `sketch`, `axis`; `angle` (default 360), `operation`, `profile` |
@@ -125,6 +126,21 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `thicken` | `faces`, or `bodies` for whole surface bodies; `thickness` (negative: the other way), `symmetric`, `operation` |
 | `offset-face` | `faces`, `distance` (positive: outward) |
 | `delete-face` | `faces`; Fusion closes the gap |
+| `joint` | `one` (this part moves) and `two`: `{"of": "lid", "face": [x, y, z]}` (the center of a flat face), `{"of": ..., "edge": ...}` (the center of a round edge, the middle of a straight one), or `{"of": ..., "point": ...}`; `flip`, `offset`, `angle`, and what the next table shows |
+| `as-built-joint` | The parts stay where they are. `one`, `two`: ids of placed components; `at`: where the joint is, written like `one` of a `joint` (not for `rigid`); and what the next table shows |
+| `rigid-group` | `of`: the ids of two or more placed components |
+
+A placed component is named by the id of its `component` or `place` step, and a point on it is in the component's own space. Joints and groups are always in the top design. `kind` of a joint, `rigid` by default, says which directions and `limits` it can have. A direction is `"x"`, `"y"`, or `"z"` of the joint itself. A limit is `[lowest, highest]`, and one of the two can be null:
+
+| `kind` | Directions (default) | `limits` |
+|---|---|---|
+| `rigid` | none | none |
+| `revolute` | `axis` (`z`) | `rotation` |
+| `slider` | `axis` (`z`) | `slide` |
+| `cylindrical` | `axis` (`z`) | `rotation`, `slide` |
+| `pin-slot` | `axis` (`z`), `slide` (`x`) | `rotation`, `slide` |
+| `planar` | `axis` (`z`) | `rotation`, `primary`, `secondary` |
+| `ball` | `pitch` (`z`), `yaw` (`x`) | `roll`, `pitch`, `yaw` |
 
 Faces, bodies, and edges are picked by a list with one point for each, such as `"faces": [[10, 10, 5]]`. The point has to be inside exactly one face, in or on exactly one solid, or on exactly one surface body. When a step needs a point where the design has none, `build` adds a sketch with that point to the timeline.
 
@@ -153,6 +169,11 @@ One example of each:
 {"do": "thicken", "bodies": [[20, 10, 0]], "thickness": 2, "symmetric": true}
 {"do": "offset-face", "faces": [[20, 10, 10]], "distance": 3}
 {"do": "delete-face", "faces": [[10, 7.5, 5]]}
+{"do": "component", "id": "lid", "at": [0, 0, 20], "turn": {"axis": "z", "angle": 90}}
+{"do": "place", "id": "lid2", "component": "lid", "at": [100, 0, 0]}
+{"do": "joint", "one": {"of": "lid2", "face": [20, 10, 0]}, "two": {"of": "lid", "face": [20, 10, 10]}, "kind": "revolute", "limits": {"rotation": [0, 90]}}
+{"do": "as-built-joint", "one": "lid", "two": "lid2", "kind": "slider", "at": {"of": "lid", "edge": [20, 0, 10]}, "limits": {"slide": [null, 30]}}
+{"do": "rigid-group", "of": ["lid", "lid2"]}
 {"do": "plane", "id": "p1", "from": "xy", "axis": {"edge": [20, 0, 0]}, "angle": 30}
 {"do": "axis", "id": "a1", "points": [[0, 0, 0], [40, 20, 0]]}
 {"do": "path-pattern", "of": ["h1"], "path": [{"edge": [20, 0, 10]}], "count": 4, "spacing": 8}

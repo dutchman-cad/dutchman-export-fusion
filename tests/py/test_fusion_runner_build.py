@@ -31,11 +31,11 @@ def fusion(monkeypatch):
     core.Point3D = Thing(create=Point)
     core.ValueInput = Thing(createByReal=lambda v: ("cm", v), createByString=lambda v: v)
     for name in ("ObjectCollection", "Matrix3D", "Vector3D", "DocumentTypes", "SurfaceTypes", "HorizontalAlignments",
-                 "VerticalAlignments"):
+                 "VerticalAlignments", "Curve3DTypes"):
         setattr(core, name, MagicMock())
     for name in ("FeatureOperations", "ExtentDirections", "PatternDistanceType", "DesignTypes", "DistanceExtentDefinition",
                  "PointContainment", "CalculationAccuracy", "SweepOrientationTypes",
-                 "ThreadLocations", "SurfaceContinuityTypes"):
+                 "ThreadLocations", "SurfaceContinuityTypes", "JointGeometry", "JointKeyPointTypes", "JointDirections"):
         setattr(api, name, MagicMock())
     api.FeatureHealthStates = Thing(ErrorFeatureHealthState=2)
     root = MagicMock()
@@ -665,3 +665,88 @@ def test_sheet_metal_is_checked_and_then_refused(fusion, tmp_path, step, why):
     with pytest.raises(build.Refused, match=why):
         drawn(fusion, tmp_path, step)
     assert not list(tmp_path.rglob("*.f3d"))
+
+
+LID = {"do": "component", "id": "lid"}
+AGAIN = {"do": "place", "id": "lid2", "component": "lid", "at": [100, 0, 0]}
+ONE, TWO = {"of": "lid2", "edge": [20, 0, 10]}, {"of": "lid", "face": [20, 10, 10]}
+
+
+def assembled(fusion, tmp_path, *steps):
+    """Draw these steps on a component with one block that stands twice. Gives the top design and the two placements."""
+    top, one = fusion.root, block()
+    for part in (*one.faces, *one.edges):
+        part.createForAssemblyContext = lambda where, part=part: (part, where)
+    one.edges[0].geometry = Thing(curveType="circle")
+    first, second = MagicMock(), MagicMock()
+    first.component.bRepBodies = [one]
+    top.occurrences.addNewComponent.return_value, top.occurrences.addExistingComponent.return_value = first, second
+    build.build(fusion.app, job(LID, AGAIN, *steps), str(tmp_path))
+    assert top.occurrences.addExistingComponent.call_args.args[0] is first.component
+    return top, first, second
+
+
+def test_a_component_stands_twice_and_turns_on_a_joint(fusion, tmp_path):
+    top, first, second = assembled(fusion, tmp_path, {"do": "joint", "one": ONE, "two": TWO, "kind": "revolute", "flip": True,
+                                                      "offset": 5, "limits": {"rotation": [0, 90]}})
+    api, one = sys.modules["adsk.fusion"], first.component.bRepBodies[0]
+    api.JointGeometry.createByCurve.assert_called_once_with((one.edges[0], second), api.JointKeyPointTypes.CenterKeyPoint)
+    api.JointGeometry.createByPlanarFace.assert_called_once_with((one.faces[0], first), None, api.JointKeyPointTypes.CenterKeyPoint)
+    make, limits = top.joints.createInput.return_value, top.joints.add.return_value.jointMotion.rotationLimits
+    make.setAsRevoluteJointMotion.assert_called_once_with(api.JointDirections.ZAxisJointDirection)
+    assert (make.isFlipped, make.offset) == (True, ("cm", 0.5))
+    assert (limits.isMinimumValueEnabled, limits.minimumValue) == (True, 0.0)
+    assert limits.maximumValue == pytest.approx(math.pi / 2)
+
+
+@pytest.mark.parametrize("kind, more, call, ways", [
+    ("rigid", {}, "setAsRigidJointMotion", ""), ("slider", {"axis": "x"}, "setAsSliderJointMotion", "X"),
+    ("cylindrical", {}, "setAsCylindricalJointMotion", "Z"), ("pin-slot", {"slide": "y"}, "setAsPinSlotJointMotion", "ZY"),
+    ("planar", {}, "setAsPlanarJointMotion", "Z"), ("ball", {}, "setAsBallJointMotion", "ZX"),
+])
+def test_each_kind_of_joint(fusion, tmp_path, kind, more, call, ways):
+    top, _, _ = assembled(fusion, tmp_path, {"do": "joint", "one": ONE, "two": TWO, "kind": kind, **more})
+    directions = sys.modules["adsk.fusion"].JointDirections
+    getattr(top.joints.createInput.return_value, call).assert_called_once_with(
+        *[getattr(directions, f"{way}AxisJointDirection") for way in ways])
+
+
+def test_as_built_joints_and_a_rigid_group(fusion, tmp_path):
+    top, first, second = assembled(
+        fusion, tmp_path, {"do": "as-built-joint", "one": "lid", "two": "lid2"},
+        {"do": "as-built-joint", "one": "lid", "two": "lid2", "kind": "slider", "at": TWO, "limits": {"slide": [None, 30]}},
+        {"do": "rigid-group", "of": ["lid", "lid2"]})
+    rigid, slides = top.asBuiltJoints.createInput.call_args_list
+    assert rigid.args == (first, second, None) and slides.args[2] is not None
+    assert top.asBuiltJoints.add.return_value.jointMotion.slideLimits.maximumValue == 3.0
+    assert collected() == [first, second]
+
+
+def test_a_limit_that_fusion_changes_is_refused(fusion, tmp_path):
+    class Stuck:
+        minimumValue = property(lambda self: 0.0, lambda self, value: None)
+    fusion.root.joints.add.return_value.jointMotion.slideLimits = Stuck()
+    with pytest.raises(build.Refused, match="doesn't let an add-in set isMinimumValueEnabled"):
+        assembled(fusion, tmp_path, {"do": "joint", "one": ONE, "two": TWO, "kind": "slider", "limits": {"slide": [1, 2]}})
+    Stuck.isMinimumValueEnabled = False
+    with pytest.raises(build.Refused, match="didn't take the minimum of slideLimits"):
+        assembled(fusion, tmp_path, {"do": "joint", "one": ONE, "two": TWO, "kind": "slider", "limits": {"slide": [1, 2]}})
+
+
+@pytest.mark.parametrize("step, why", [
+    ({"do": "place", "component": "box"}, "no component 'box'"),
+    ({"do": "joint", "one": ONE, "two": {**TWO, "of": "lid2"}}, "the same placed component"),
+    ({"do": "joint", "one": ONE, "two": {"of": "lid"}}, "exactly one of face, edge, and point"),
+    ({"do": "joint", "one": ONE, "two": TWO, "kind": "screw"}, "kind has to be one of: rigid"),
+    ({"do": "joint", "one": ONE, "two": TWO, "axis": "x"}, "a rigid joint has no axis"),
+    ({"do": "joint", "one": ONE, "two": TWO, "kind": "pin-slot", "slide": "z"}, "different directions"),
+    ({"do": "joint", "one": ONE, "two": TWO, "kind": "slider", "limits": {"rotation": [0, 1]}}, "limits has to be an object"),
+    ({"do": "joint", "one": ONE, "two": TWO, "kind": "slider", "limits": {"slide": [5, 5]}}, "below the highest"),
+    ({"do": "joint", "one": ONE, "two": TWO, "kind": "slider", "limits": {"slide": [None, None]}}, "one of them can be null"),
+    ({"do": "joint", "one": ONE, "two": TWO, "in": "lid"}, "only be in the top design"),
+    ({"do": "as-built-joint", "one": "lid", "two": "lid2", "kind": "slider"}, "needs at"),
+    ({"do": "rigid-group", "of": ["lid"]}, "at least two"),
+])
+def test_what_an_assembly_refuses(fusion, tmp_path, step, why):
+    with pytest.raises(build.Refused, match=why):
+        assembled(fusion, tmp_path, step)
