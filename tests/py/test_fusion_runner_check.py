@@ -578,3 +578,48 @@ def test_surface_bodies_are_compared_with_surface_bodies(loop):
     assert loop.run()[0] == 0
     assert {row["design"]: row["matches"] for row in loop.table("results.csv")} == {
         "same.model.json": "yes", "smaller.model.json": "no", "unlisted.model.json": "yes"}
+
+
+def body(name, x=0, **more):
+    return {"name": name, "volume_mm3": 1000.0, "area_mm2": 600.0, "center_of_mass_mm": [x + 5, 5, 5],
+            "bounds_mm": [[x, 0, 0], [x + 10, 10, 10]], **more}
+
+
+def one_part(bodies, names, **more):
+    """A design with one part, and SolidCraft's answers, whose bodies have these names."""
+    says = solidcraft(bodies=[(name, name) for name in names], **more)
+    says["component.list"]["components"][0]["bodies"] = list(names)
+    return model("Bracket", bodies=bodies), says
+
+
+@pytest.mark.parametrize("wanted, built, wrong", [
+    (["Plate", "Pin"], ["Plate", "Pin"], []),
+    (["Plate", "Pin"], ["Plate", "Body2"], ["body Pin is called Body2"]),
+    (["Plate", "Plate"], ["Plate", "Plate (2)"], []),
+    (["Plate", "Pin"], ["Plate (2)", "Pin"], ["body Plate is called Plate (2)"]),
+    (["Plate", "Pin"], ["plate", "Pin"], ["body Plate is called plate"]),
+])
+def test_the_names_of_bodies(compared, wanted, built, wrong):
+    kind = compared(*one_part([body(name, 20 * n) for n, name in enumerate(wanted)], built))["names"]
+    assert (kind.wrong, kind.right) == (wrong, len(wanted) - len(wrong))
+
+
+def test_the_names_of_components_and_the_bodies_in_them(compared):
+    parts = {"a": {**empty("Lid"), "bodies": [body("Body1")]}, "b": {**empty("lid"), "bodies": [body("Body1")]},
+             "c": {**empty("Cap"), "bodies": [body("Body1")]}}
+    value = model("Box", bodies=[], assembly=assembly(parts, [
+        ("Lid:1", "a", at()), ("Lid:2", "a", at(20)), ("lid:1", "b", at(40)), ("Cap:1", "c", at(60))]))
+    says = solidcraft([(1, "Lid", ["Body1 (Lid)"], [(11, "Lid:1", at()), (12, "Lid:2", at(20))]),
+                       (2, "lid (2)", ["Body1 (lid (2))"], [(13, "lid (2):1", at(40))]),
+                       (3, "Cover", ["Body1 (Cover)"], [(14, "Cover:1", at(60))])],
+                      [("Body1 (Lid)", "Body1 (Lid)"), ("Body1 (Lid) (Lid:2)", "Body1 (Lid)"),
+                       ("Body1 (lid (2))", "Body1 (lid (2))"), ("Body1 (Cover)", "Body1 (Cover)")])
+    kinds = compared(value, says)
+    assert kinds["places"].state == "yes", "the body in it says which component it is, whatever its name"
+    assert kinds["names"].wrong == ["component Cap is called Cover"]
+    assert kinds["names"].right == 5
+
+
+def test_the_name_of_a_body_that_was_not_found_is_not_compared(compared):
+    kind = compared(*one_part([body("Plate"), body("Pin", 20)], ["Plate"]))["names"]
+    assert (kind.state, kind.right) == ("not compared", 1)

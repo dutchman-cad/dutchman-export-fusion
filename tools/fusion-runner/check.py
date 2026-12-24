@@ -524,8 +524,64 @@ def compare_places(sides, kind):
         kind.notes.append(f"{sides.helpers} empty components named __base_... are left over from reading finished shapes")
 
 
+def label(row):
+    """A body's name, with its place when it has one."""
+    return f"{row['where']}/{row['name']}" if row["where"] else row["name"]
+
+
+def own_name(name, wanted, taken):
+    """Whether `name` is `wanted`, also with the number that SolidCraft and the exporter add when `taken` has that
+    name already: "Lid (2)". Without another one of that name, the number is wrong."""
+    if name == wanted:
+        return True
+    return called(name, wanted) and (wanted.casefold() in taken or wanted.casefold() == "root")
+
+
+def compare_names(sides, kind):
+    parts = sides.answer("parts")["components"]
+    taken = {part["name"].casefold() for part in parts if part["id"]}  # 0 is the design itself
+    done = set()
+    for place in sides.places:
+        # A part has one component for all its placements, and another one for the mirrored ones.
+        part = place["key"], mirrored(place["at"])
+        if part in done or place["built"] is None or not place["key"]:
+            continue
+        done.add(part)
+        name, wanted = place["built"]["part"]["name"], component_name(place, sides.documents)
+        if own_name(name, wanted, taken):
+            kind.right += 1
+        else:
+            kind.wrong.append(f"component {wanted} is called {name}")
+    sides.answer("names")
+    everybody = {name.casefold() for name in sides.definition.values()}
+    done, unmatched = set(), 0
+    for row in sides.rows:
+        if row["state"] != "right":
+            unmatched += 1  # which body it is was only guessed
+            continue
+        wanted = row["name"].strip()
+        for number, name in enumerate(sides.built_names(row)):
+            if name in done:
+                continue
+            done.add(name)
+            component = sides.components.get(sides.owner.get(name), {}).get("name", "")
+            # In an assembly the exporter adds the component, "Body1 (Lid)", or a number of its own when a parameter
+            # has the name of the body. The further lumps of one body always get a number.
+            full = f"{wanted} ({component})"
+            if (any(own_name(name, each, everybody) for each in (wanted, full))
+                    or re.fullmatch(re.escape(wanted) + r" \(\d+\) " + re.escape(f"({component})"), name)
+                    and (number or f"{wanted} ({component})".casefold() in everybody)
+                    or number and called(name, wanted)
+                    or re.fullmatch(re.escape(wanted) + r"__component_\d+", name)):
+                kind.right += 1
+            else:
+                kind.wrong.append(f"body {label(row)} is called {name}")
+    if unmatched:
+        kind.unknown.append(f"{unmatched} bodies of Fusion have no body of the same shape in the same place, so their names aren't compared")
+
+
 # The columns of results.csv after the bodies, in this order, with how each is compared.
-KINDS = {"places": compare_places}
+KINDS = {"places": compare_places, "names": compare_names}
 
 
 def compare_kinds(model, design, cli, rows):
