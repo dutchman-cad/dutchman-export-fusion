@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Count a part that goes on after a step SolidCraft refused as stored geometry in the result window. It was counted as skipped.
 - Count a part that the comparison with Fusion brought over as finished shape in the result window. The window said "0 kept as stored geometry" for it. A note about a chamfer corner is no longer counted as a skipped step, because the step is exported.
 - Keep the steps of a part whose sketch holds a spline or an ellipse together with a free point. SolidCraft refused such a sketch because of a name used twice, and the whole part came over as a finished shape. A Patch over one closed sketch curve can be read now too.
 - Export more surface steps as editable steps: a Boundary Fill that joins or cuts, or has slanted planes; a Trim by a surface body or a sketch curve; a Split Face on cylinders, on several bodies, or along the curves of a sketch; an Extend of edges that meet or that is tangent; a Patch that is tangent or has inner curves but stays flat; and a Split Body by an extended sphere, torus, or spline face that cuts no farther than its edge. Each one is compared with what Fusion left, and refused with the reason when that doesn't show the same cut.
