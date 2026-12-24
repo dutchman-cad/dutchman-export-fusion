@@ -56,6 +56,23 @@ def test_shared_assembly_reuses_component_part_path():
     assert design.timeline.markerPosition == original_marker
 
 
+def test_a_sketch_of_a_component_placed_twice_keeps_its_relations_once():
+    design, _ = assembly_design()
+    sketch = design.timeline.item(0).entity
+    lines = sketch.sketchCurves.sketchLines
+    sketch.geometricConstraints = [fakes.obj('HorizontalConstraint', line=lines[0])]
+    sketch.sketchDimensions = [fakes.obj(
+        'SketchLinearDimension', entityOne=lines[0].startSketchPoint, entityTwo=lines[0].endSketchPoint,
+        orientation=1, isDriving=True, parameter=NS(name='Width', value=4, expression='40 mm'))]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part, = model['assembly']['documents'].values()
+    assert part['timeline'][0]['relations'] == [
+        {'type': 'horizontal', 'refs': ['l1']},
+        {'type': 'distance', 'refs': ['l1.start', 'l1.end'], 'value': 40, 'expression': '40 mm',
+         'parameter': 'Width', 'orientation': 'horizontal'}]
+
+
 def test_captured_positions_skipped_without_changing_model():
     design, _ = assembly_design()
     expected = extract_design(fakes.fake_app(), design)

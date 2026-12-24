@@ -2,7 +2,7 @@
 
 import math
 
-from . import geometry, region, units
+from . import curve_forms, geometry, region, relations, units
 from .common import component_key, curve_weights, items, token, type_name
 
 _CONSTRAINT_REFS = (
@@ -57,8 +57,6 @@ def _exact_spline(curve, eid):
         g = getattr(g, "asNurbsCurve", None)
     if g is None:
         return no("Fusion gives no NURBS curve for it")
-    if bool(curve.isConstruction):
-        return no("it is construction geometry")
     if g.isPeriodic:
         return no(f"it is periodic, and {takes} only a clamped knot vector")
     points = list(items(g.controlPoints))
@@ -91,6 +89,8 @@ def _exact_spline(curve, eid):
         elif any(w != weights[0] for w in weights):
             # Equal weights say the same curve as none.
             return no(f"its weights differ at degree {degree}, and {takes} unequal weights only at degree 2")
+    if bool(curve.isConstruction):
+        result["construction"] = True
     return result, None
 
 
@@ -172,6 +172,77 @@ def _left_out(curve, why, name, ctx):
              f"{'construction curve' if built else 'curve'} {label} isn't written: {why}")
 
 
+def _plain_form(curve, spline, drawn):
+    """State how people draw this exact spline, where SolidCraft draws the same curve that way.
+
+    SolidCraft names an ellipse, a conic, and a spline itself, with a letter and a number each. The
+    id has to be the one it gives, so each kind is numbered in the order it is written in.
+    """
+    found = curve_forms.ellipse(curve, spline)
+    if found:
+        drawn["e"] += 1
+        spline.update(id=f"e{drawn['e']}", ellipse=found)
+        return
+    found = curve_forms.conic(curve, spline)
+    if found:
+        drawn["n"] += 1
+        spline.update(id=f"n{drawn['n']}", conic=found)
+        return
+    drawn["s"] += 1
+    spline["id"] = f"s{drawn['s']}"
+    points = curve_forms.fit_points(curve, spline)
+    if points:
+        spline["fit_points"] = points
+
+
+def _spline_places(curve, spline):
+    """The sketch points at the ends of a spline, or at the center of an ellipse, with their names."""
+    if "ellipse" in spline:
+        return [(getattr(curve, "centerSketchPoint", None), "center", spline["ellipse"]["center"])]
+    places = []
+    for name in ("startSketchPoint", "endSketchPoint"):
+        point = getattr(curve, name, None)
+        if point is None:
+            continue
+        at = units.point2_mm(point.geometry)
+        for end, place in (("start", spline["points"][0]), ("end", spline["points"][-1])):
+            if math.dist(at, place) <= curve_forms.SAME_MM and all(end != known[1] for known in places):
+                places.append((point, end, place))
+                break
+    fitted = items(getattr(curve, "fitPoints", None)) if len(places) < 2 else []
+    for point, end, place in ((fitted[0], "start", spline["points"][0]),
+                              (fitted[-1], "end", spline["points"][-1])) if fitted else ():
+        if (all(end != known[1] for known in places)
+                and math.dist(units.point2_mm(point.geometry), place) <= curve_forms.SAME_MM):
+            places.append((point, end, place))
+    return places
+
+
+def _note_exact_splines(name, splines, ctx):
+    exact = sum("fitted" in spline for spline in splines)
+    for spline in splines:
+        spline.pop("fitted", None)
+    if exact:
+        ctx.warn(f"Info: sketch {name}: {exact} fit point spline{'' if exact == 1 else 's'} "
+                 f"come{'s' if exact == 1 else ''} over with control points instead of fit points and handles, "
+                 "because SolidCraft would draw another curve through the fit points")
+
+
+def _mark_center_lines(sketch, name, center, ctx):
+    """Mark the center lines. SolidCraft never bounds a region by one, so a line that does stays plain."""
+    solid = [(row["id"], line) for row, line in center if not row["construction"]]
+    used = region.lines_of_profiles(sketch, solid, ctx) if solid else set()
+    kept = 0
+    for row, _line in center:
+        if row["construction"] or (used is not None and row["id"] not in used):
+            row["centerline"] = True
+        else:
+            kept += 1
+    if kept:
+        ctx.warn(f"Info: sketch {name}: {kept} center line{'' if kept == 1 else 's'} may bound a region, which a "
+                 "center line can't in SolidCraft, so a plain line stands there")
+
+
 def _note_tiny_lines(sketch, tiny, ends, tid, ctx):
     """Keep what drop_tiny_lines needs to know about the lines that are next to nothing."""
     if not tiny:
@@ -198,6 +269,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             raise Unsupported("a 3D sketch (a curve leaves the sketch plane) is not supported yet")
 
     lines, arcs, circles, points = [], [], [], []
+    places, center_lines = relations.Places(), []
     occupied = []
     # (curve id, point) for every end and center, and the lines that are next to nothing.
     ends, tiny = [(None, [0.0, 0.0])], []
@@ -209,6 +281,9 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         eid = f"l{i}"
         ids[token(ln)] = eid
         lines.append({"id": eid, "start": a, "end": b, "construction": bool(ln.isConstruction)})
+        places.curve(ln, lines[-1], [(ln.startSketchPoint, "start", a), (ln.endSketchPoint, "end", b)])
+        if relations.flag(ln, "isCenterLine"):
+            center_lines.append((lines[-1], ln))
         occupied += [a, b]
         ends += [(eid, a), (eid, b)]
         if math.dist(a, b) < region.JOIN_MM:
@@ -233,6 +308,8 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             "sweep_deg": geometry.arc_sweep_deg(center, a, b, normal_z),
             "construction": bool(arc.isConstruction),
         })
+        places.curve(arc, arcs[-1], [(arc.startSketchPoint, "start", a), (arc.endSketchPoint, "end", b),
+                                     (arc.centerSketchPoint, "center", center)])
         occupied += [center, a, b]
         ends += [(eid, a), (eid, b), (eid, center)]
 
@@ -246,39 +323,52 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             "radius_mm": units.cm_to_mm(circ.radius),
             "construction": bool(circ.isConstruction),
         })
+        places.curve(circ, circles[-1], [(circ.centerSketchPoint, "center", center)])
         occupied.append(center)
         ends.append((eid, center))
 
-    splines = []
+    splines, drawn = [], {"e": 0, "n": 0, "s": 0}
     for collection in _SPLINE_KINDS:
         for curve in items(getattr(sketch.sketchCurves, collection, None)):
-            eid = f"s{len(splines)+1}"
-            spline, why = _exact_spline(curve, eid)
+            spline, why = _exact_spline(curve, None)
             if spline is None:
                 ctx.curve_refusals[token(curve)] = why
                 _left_out(curve, why, name, ctx)
                 continue
+            _plain_form(curve, spline, drawn)
+            eid = spline["id"]
             splines.append(spline)
             ids[token(curve)] = eid
+            places.curve(curve, spline, _spline_places(curve, spline))
+            if collection == "sketchFittedSplines" and "fit_points" not in spline:
+                spline["fitted"] = True
             # A fixed spline's inner control points are no sketch points, so one there is free.
             points_of = spline["points"]
+            if "ellipse" in spline:
+                occupied.append(spline["ellipse"]["center"])
             occupied.extend([points_of[0], points_of[-1]] if collection == "sketchFixedSplines" else points_of)
             ends += [(eid, points_of[0]), (eid, points_of[-1])]
+
+    _note_exact_splines(name, splines, ctx)
 
     for curve in _other_curves(sketch, ids, ctx):
         why = "the exporter doesn't know this kind of curve"
         ctx.curve_refusals[token(curve)] = why
         _left_out(curve, why, name, ctx)
 
-    candidates = []
+    candidates, free = [], {}
     origin_pt = getattr(sketch, "originPoint", None)
     for i, pt in enumerate(items(sketch.sketchPoints), 1):
         if origin_pt is not None and token(pt) == token(origin_pt):
             continue
         candidates.append((f"p{i}", units.point2_mm(pt.geometry)))
+        free[f"p{i}"] = pt
+    if origin_pt is not None and math.dist(units.point2_mm(origin_pt.geometry), [0.0, 0.0]) <= relations.SAME_MM:
+        places.origin(origin_pt)
     for pid, pos in geometry.free_points(candidates, occupied):
         points.append({"id": pid, "position": pos})
         ends.append((pid, pos))
+        places.point(free[pid], pid, pos)
     _note_tiny_lines(sketch, tiny, ends, tid, ctx)
 
     constraints = []
@@ -299,6 +389,9 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             entry["expression"] = str(param.expression)
         dimensions.append(entry)
 
+    _mark_center_lines(sketch, name, center_lines, ctx)
+    held = relations.read(sketch, name, places, ctx)
+
     ctx.entity_ids.update(ids)
     ctx.sketch_ids[token(sketch)] = tid
     ctx.sketch_owners[tid] = getattr(sketch, "parentComponent", None)
@@ -308,4 +401,5 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         "lines": lines, "arcs": arcs, "circles": circles, "points": points,
         "constraints": constraints, "dimensions": dimensions,
         **({"splines": splines} if splines else {}),
+        **({"relations": held} if held else {}),
     }

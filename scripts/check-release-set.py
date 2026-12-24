@@ -43,6 +43,8 @@ STEP = {
     # sketches and planes
     "plane", "origin", "x_dir", "y_dir", "normal", "standard", "offset_mm", "lines", "arcs", "circles", "points",
     "constraints", "dimensions", "start", "end", "construction", "center", "radius_mm", "sweep_deg", "position",
+    "splines", "degree", "knots", "weights", "fit_points", "ellipse", "major", "minor_radius", "conic", "apex", "rho",
+    "centerline", "relations", "refs", "part", "why", "value", "expression", "parameter", "driven",
     # extrude, revolve, and sweep
     "sketch", "profiles", "loops", "outer", "curves", "point", "extent", "type", "distance_mm", "distance2_mm",
     "direction", "taper_deg", "taper2_deg", "start_offset_mm", "thin", "thickness_mm", "side", "axis", "entity",

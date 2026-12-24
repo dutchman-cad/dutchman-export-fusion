@@ -866,6 +866,9 @@
               "end": {
                 "$ref": "#/$defs/point2"
               },
+              "centerline": {
+                "type": "boolean"
+              },
               "construction": {
                 "type": "boolean"
               }
@@ -955,7 +958,7 @@
         },
         "constraints": {
           "type": "array",
-          "description": "Recorded as read; not yet used when emitting.",
+          "description": "Recorded as read. The emitter uses `relations`.",
           "items": {
             "type": "object",
             "required": [
@@ -977,7 +980,7 @@
         },
         "dimensions": {
           "type": "array",
-          "description": "Recorded as read; not yet used when emitting.",
+          "description": "Recorded as read. The emitter uses `relations`.",
           "items": {
             "type": "object",
             "required": [
@@ -1042,6 +1045,142 @@
                   "type": "number",
                   "exclusiveMinimum": 0
                 }
+              },
+              "construction": {
+                "type": "boolean"
+              },
+              "fit_points": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "$ref": "#/$defs/point2"
+                },
+                "description": "SolidCraft draws this same curve through these points."
+              },
+              "ellipse": {
+                "type": "object",
+                "description": "This same curve as a whole ellipse; major is an end of its major axis.",
+                "required": [
+                  "center",
+                  "major",
+                  "minor_radius"
+                ],
+                "properties": {
+                  "center": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "major": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "minor_radius": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                }
+              },
+              "conic": {
+                "type": "object",
+                "description": "This same curve as a conic.",
+                "required": [
+                  "start",
+                  "end",
+                  "apex",
+                  "rho"
+                ],
+                "properties": {
+                  "start": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "end": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "apex": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "rho": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "relations": {
+          "type": "array",
+          "description": "What holds the sketch: constraints, dimensions, and fixed curves between exported curves and points.",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "refs"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "coincident",
+                  "horizontal",
+                  "vertical",
+                  "parallel",
+                  "perpendicular",
+                  "collinear",
+                  "concentric",
+                  "midpoint",
+                  "tangent",
+                  "equal",
+                  "symmetry",
+                  "curvature",
+                  "polygon",
+                  "fix",
+                  "distance",
+                  "radius",
+                  "diameter",
+                  "angle",
+                  "major_radius",
+                  "minor_radius",
+                  "linear_diameter"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Curve ids, or points: l1.start, a1.center, a point's own id, or origin."
+              },
+              "part": {
+                "type": "boolean",
+                "description": "One of several relations that state one of the source's, so it isn't named when the others already give it."
+              },
+              "why": {
+                "enum": [
+                  "fixed",
+                  "projected"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "description": "Millimeters or degrees."
+              },
+              "expression": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string",
+                "description": "The name of the dimension's own parameter."
+              },
+              "driven": {
+                "type": "boolean",
+                "description": "It measures and holds nothing."
+              },
+              "orientation": {
+                "enum": [
+                  "aligned",
+                  "horizontal",
+                  "vertical"
+                ]
               }
             }
           }
