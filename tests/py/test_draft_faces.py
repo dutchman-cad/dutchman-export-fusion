@@ -87,7 +87,7 @@ def walls(low=0.0, high=2.0, lean=0.0, hinge=0.0, only=SIDES):
 
 
 def tube(lean=0.0, low=0.0, high=2.0, hinge=0.0, radius=1.0, sense=1, middle=(0.0, 0.0), turn=(0, 360), grow=0.0):
-    """A round face about z with that radius at the height `hinge`; `sense` is 1 for a pin and -1 for a hole."""
+    """A round face about z with that radius at the height `hinge`. `sense` is 1 for a pin, -1 for a hole."""
     slope = math.tan(math.radians(lean))
     first, last = map(math.radians, turn)
 
@@ -99,8 +99,10 @@ def tube(lean=0.0, low=0.0, high=2.0, hinge=0.0, radius=1.0, sense=1, middle=(0.
         out = unit((p[0] - middle[0], p[1] - middle[1], 0))
         return (*(sense * math.cos(math.radians(lean)) * v for v in out[:2]), math.sin(math.radians(lean)))
     rims = [an_edge([place(first + (last - first) * i / 24, z) for i in range(25)], 'Circle3D') for z in (low, high)]
-    return a_face('Cone' if lean else 'Cylinder', lambda u, v: place(first + (last - first) * u, low + (high - low) * v),
-                  normal, rims, [], origin=pt(*middle, 0), axis=pt(0, 0, 1))
+
+    def at(u, v):
+        return place(first + (last - first) * u, low + (high - low) * v)
+    return a_face('Cone' if lean else 'Cylinder', at, normal, rims, [], origin=pt(*middle, 0), axis=pt(0, 0, 1))
 
 
 def draft(before, made, angles=(5,), named=True, **change):
