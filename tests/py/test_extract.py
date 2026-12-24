@@ -1164,13 +1164,101 @@ def test_boundary_fill_of_two_cells_names_a_point_only_one_of_them_holds(monkeyp
 @pytest.mark.parametrize('change, reason', [
     ({'volume': 5.0}, 'not its selected cells'),
     ({'inside': 2}, 'no point is proven inside a selected cell (in cm: center of mass [1.0, 1.5, 0.5] has containment 2'),
-    ({'operation': 0}, 'new body'),
+    ({'operation': 2}, 'new body, joins, or cuts'),
     ({'tools': [obj('BRepBody', name='Elsewhere')]}, 'no exported step names'),
+    ({'tools': [obj('BRepBody', name='Body1', isSolid=False)]}, 'surface body'),
 ])
 def test_boundary_fill_that_is_not_proven_is_refused(monkeypatch, change, reason):
     _, entry = _fill(monkeypatch, **change)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _solid(name, *boxes, lumps=1):
+    # A body made of boxes, each two corners in cm, that touch but don't overlap.
+    def containment(point):
+        at = point.x, point.y, point.z
+        return 0 if any(all(a < v < b for a, v, b in zip(low, at, high)) for low, high in boxes) else 2
+    return obj('BRepBody', name=name, isSolid=True, lumps=NS(count=lumps), pointContainment=containment,
+               volume=sum(math.prod(b - a for a, b in zip(low, high)) for low, high in boxes),
+               boundingBox=NS(minPoint=pt(*(min(low[i] for low, _ in boxes) for i in range(3))),
+                              maxPoint=pt(*(max(high[i] for _, high in boxes) for i in range(3)))))
+
+
+def _changing_fill(monkeypatch, operation, cell, before, after, tools=('Body1',), remove=False, slope=(1, 0, 0)):
+    adsk = types.ModuleType('adsk')
+    adsk.core = NS(Point3D=NS(create=pt))
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', adsk.core)
+
+    class Owner:
+        name = 'Part'
+
+        @property
+        def bRepBodies(self):
+            return after if design.timeline.markerPosition > 2 else before
+    body = _solid('', cell)
+    body.physicalProperties = NS(centerOfMass=pt(*((a + b) / 2 for a, b in zip(*cell))))
+    plane = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(1, 0, 0), normal=pt(*slope)))
+    feature = obj('BoundaryFillFeature', operation=operation, isRemoveTools=remove, parentComponent=Owner(),
+                  tools=[*(obj('BRepBody', name=name, isSolid=True) for name in tools), plane],
+                  bRepCells=[NS(isSelected=True, cellBody=body)], bodies=after[:1])
+    design, _ = box_design([fakes.timeline_object(feature, 'Fill1')])
+    design.timeline.item(1).entity.bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))]
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+_BLOCK = (0, 0, 0), (4, 3, 1)
+_ON_TOP = (0, 0, 1), (1, 1, 2)
+
+
+def test_boundary_fill_that_joins_a_body(monkeypatch):
+    model, entry = _changing_fill(monkeypatch, 0, _ON_TOP, [_solid('Body1', _BLOCK)],
+                                  [_solid('Body1', _BLOCK, _ON_TOP)], slope=(.6, 0, .8))
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['parameters'] == {
+        'tools': ['Body1'], 'planes': [{'origin': [10, 0, 0], 'normal': [.6, 0, .8]}], 'cells': [[5, 5, 15]],
+        'remove_tools': False, 'operation': 'join', 'participants': ['Body1']}
+    assert 'body_name' not in entry and '_fill' not in entry
+    validate(model)
+
+
+def test_boundary_fill_that_cuts_its_tool(monkeypatch):
+    model, entry = _changing_fill(monkeypatch, 1, ((0, 0, 0), (1, 3, 1)), [_solid('Body1', _BLOCK)],
+                                  [_solid('Body1', ((1, 0, 0), (4, 3, 1)))])
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert (entry['parameters']['operation'], entry['parameters']['participants']) == ('cut', ['Body1'])
+    assert entry['parameters']['cells'] == [[5, 15, 5]]
+    validate(model)
+
+
+def test_boundary_fill_that_joins_nothing_makes_a_body(monkeypatch):
+    _, entry = _changing_fill(monkeypatch, 0, _ON_TOP, [_solid('Body1', _BLOCK)],
+                              [_solid('Body1', _BLOCK), _solid('Body2', _ON_TOP)])
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['body_name'] == 'Body2' and 'operation' not in entry['parameters']
+
+
+@pytest.mark.parametrize('operation, cell, after, reason', [
+    (0, _ON_TOP, [_solid('Body1', _BLOCK, ((0, 0, 1), (1, 2, 2)))], 'is not that body with its selected cells'),
+    (0, _ON_TOP, [_solid('Body1', _BLOCK, _ON_TOP, lumps=2)], "isn't one connected piece"),
+    (0, _ON_TOP, [_solid('Body1', _BLOCK)], '0 bodies changed'),
+    (1, ((0, 0, 0), (1, 3, 1)), [_solid('Body1', ((2, 0, 0), (4, 3, 1)))], 'without its selected cells'),
+    (1, ((0, 0, 0), (1, 3, 1)), [], 'no body that is left changed'),
+])
+def test_boundary_fill_that_changes_a_body_in_another_way_is_refused(monkeypatch, operation, cell, after, reason):
+    _, entry = _changing_fill(monkeypatch, operation, cell, [_solid('Body1', _BLOCK)], after)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_boundary_fill_names_the_body_that_a_join_takes_in():
+    fill = {'kind': 'boundary_fill', 'suppressed': False, 'parameters': {
+        'tools': ['A'], 'planes': [], 'cells': [[0, 0, 0]], 'remove_tools': False, 'operation': 'join',
+        'participants': ['A', 'B']}}
+    made = [{'kind': 'extrude', 'body_name': name} for name in ('A', 'B', 'C')]
+    assert features.named_bodies([*made, fill]) == {'A', 'C'}
 
 
 def _two_sided_shell(inside, outside, after):
@@ -1690,6 +1778,105 @@ def test_split_face_that_is_not_proven_is_refused(pieces, reason):
     _, entry = _split_face(tool, pieces)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _round_band(low, high, body=None):
+    # A cylinder of radius 1 cm around the z axis.
+    def ring(z):
+        points = [pt(math.cos(math.radians(n)), math.sin(math.radians(n)), z) for n in range(361)]
+        return NS(geometry=obj('Circle3D', evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                                        getStrokes=lambda a, b, near: (True, points))))
+    face = obj('BRepFace', geometry=obj('Cylinder', origin=pt(0, 0, 0), axis=pt(0, 0, 1), radius=1.0),
+               area=2 * math.pi * (high - low), pointOnFace=pt(-1, 0, (low + high) / 2), edges=[ring(low), ring(high)])
+    face.body = body
+    return face
+
+
+@pytest.mark.parametrize('pieces, reason', [
+    ([(0, 1), (1, 3)], None),
+    ([(0, 3)], 'not the pieces'),
+    ([(0, 2), (2, 3)], 'not cut along the whole plane'),
+])
+def test_split_face_of_a_cylinder(pieces, reason):
+    body = NS(name='Body1')
+    body.faces = [_round_band(0, 3, body)]
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(0, 0, 1), normal=pt(0, 0, 1)))
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=body.faces,
+                  bodies=[NS(name='Body1', faces=[_round_band(*span) for span in pieces])])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    if reason:
+        assert entry['kind'] == 'unsupported' and reason in entry['reason']
+        return
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['faces'] == [[-10, 0, 15]]
+    validate(model)
+
+
+def test_split_face_on_two_bodies_is_a_step_for_each():
+    bodies = [NS(name='Body1'), NS(name='Body2')]
+    for body in bodies:
+        body.faces = [_rectangle(0, 4, body)]
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=[body.faces[0] for body in bodies],
+                  bodies=[NS(name=body.name, faces=[_rectangle(0, 2), _rectangle(2, 4)]) for body in bodies])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    rows = extract_design(fakes.fake_app(), design)['timeline'][-2:]
+    assert [(row['kind'], row['name'], row['body']) for row in rows] == [
+        ('split_face', 'Division_b1', 'Body1'), ('split_face', 'Division_b2', 'Body2')]
+    assert not any('_split_face' in row for row in rows)
+
+
+def _ring_split(cut=1.0, others=0):
+    # A circle of radius 1 cm in the middle of the 4 x 3 cm top, drawn on the floor below it.
+    def ring(radius, z):
+        points = [pt(2 + radius * math.cos(math.radians(n)), 1.5 + radius * math.sin(math.radians(n)), z)
+                  for n in range(361)]
+        points[-1] = points[0]
+        return obj('Circle3D', evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                            getStrokes=lambda a, b, near: (True, points)))
+
+    def flat(area, *edges):
+        return obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 1), normal=pt(0, 0, 1)), area=area,
+                   pointOnFace=pt(.2, .2, 1), evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))),
+                   edges=[NS(geometry=edge) for edge in edges])
+    corners = [(0, 0, 1), (4, 0, 1), (4, 3, 1), (0, 3, 1)]
+    rim = [fakes.straight(a, b) for a, b in zip(corners, corners[1:] + corners[:1])]
+    circles = [obj('SketchCircle', isConstruction=False, radius=1.0, geometry=ring(1.0, 0.0),
+                   centerSketchPoint=fakes.sketch_point(2, 1.5, 'middle'))]
+    circles += [obj('SketchCircle', isConstruction=False, radius=.1, centerSketchPoint=fakes.sketch_point(n, 9, f'o{n}'))
+                for n in range(others)]
+    sketch = fakes.fake_sketch('rings', circles=circles)
+    for circle in circles:
+        circle.parentSketch = sketch
+    body = NS(name='Body1')
+    body.faces = [flat(12.0, *rim)]
+    body.faces[0].body = body
+    inner = math.pi * cut ** 2
+    pieces = [flat(12.0 - inner, *rim, ring(cut, 1.0)), flat(inner, ring(cut, 1.0))]
+    feature = obj('SplitFaceFeature', splittingTool=circles[:1], facesToSplit=body.faces,
+                  bodies=[NS(name='Body1', faces=pieces)])
+    design, _ = box_design([fakes.timeline_object(sketch, 'Rings'), fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_split_face_along_a_circle():
+    model, entry = _ring_split()
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['sketch'] == model['timeline'][2]['id'] and entry['loops'] is True
+    assert 'plane' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'cut': .8}, "isn't where its curves cut"),
+    ({'others': 1}, '1 of the 2 curves of sketch Rings'),
+])
+def test_split_face_along_a_circle_that_is_not_proven_is_refused(change, reason):
+    _, entry = _ring_split(**change)
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
 def _boxed(name, high, volume):

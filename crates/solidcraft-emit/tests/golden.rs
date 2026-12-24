@@ -2782,6 +2782,102 @@ fn a_trim_by_sketch_curves_names_its_sketch() {
     assert!(trims[0].get("plane").is_none());
 }
 
+#[test]
+fn a_trim_by_a_surface_body_names_it() {
+    let mut model = read(repo_root().join("tests/models/surface_trim.json"));
+    let mut tool = model["timeline"][1].clone();
+    tool["id"] = json!("t9");
+    tool["name"] = json!("Extrude2");
+    tool["body_name"] = json!("Tool");
+    model["timeline"].as_array_mut().unwrap().insert(2, tool);
+    let step = &mut model["timeline"][3];
+    step.as_object_mut().unwrap().remove("plane");
+    step["tool"] = json!({"body": "Tool"});
+    let emitted = emit(&model).unwrap();
+    let trims = commands_named(&emitted.script, "surface.trim");
+    assert_eq!(trims.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(trims[0]["tool"], json!({"body": "Tool"}));
+    model["timeline"][3]["tool"] = json!({"body": "Elsewhere"});
+    let emitted = emit(&model).unwrap();
+    assert!(commands_named(&emitted.script, "surface.trim").is_empty());
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|note| note.contains("no exported step names its tool Elsewhere")));
+}
+
+#[test]
+fn a_tangent_extension_is_a_strip_square_to_its_edge() {
+    let mut model = read(repo_root().join("tests/models/surface_extend.json"));
+    let step = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    step["mode"] = json!("tangent");
+    let emitted = emit(&model).unwrap();
+    let steps = commands_named(&emitted.script, "surface.extend");
+    assert_eq!(steps.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(steps[0]["mode"], json!("law"));
+    assert_eq!(steps[0]["angle"].as_f64(), Some(0.0));
+    assert!(steps[0].get("neighbours").is_none());
+}
+
+/// A box named Body1, and a step on it.
+fn box_with(step: Value) -> Value {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let steps = model["timeline"].as_array_mut().unwrap();
+    steps[1]["body_name"] = json!("Body1");
+    steps.push(step);
+    model
+}
+
+#[test]
+fn a_boundary_fill_joins_the_bodies_it_names() {
+    let step = json!({"id": "t3", "name": "Fill1", "kind": "boundary_fill", "suppressed": false,
+        "parameters": {"tools": ["Body1"], "planes": [{"origin": [10, 0, 0], "normal": [0.6, 0, 0.8]}],
+            "cells": [[5, 5, 15]], "remove_tools": false, "operation": "join",
+            "participants": ["Body1"]}});
+    let model = box_with(step);
+    let emitted = emit(&model).unwrap();
+    let fills = commands_named(&emitted.script, "solid.boundary_fill");
+    assert_eq!(fills.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(fills[0]["operation"], "join");
+    assert_eq!(fills[0]["participants"], json!(["Body1"]));
+    assert_eq!(fills[0]["planes"], json!(["Fill1 plane 1"]));
+    assert!(fills[0].get("body_name").is_none());
+    let planes = commands_named(&emitted.script, "construct.plane.offset");
+    assert_eq!(planes.len(), 1);
+    assert_eq!(planes[0]["name"], "Fill1 plane 1");
+    assert_eq!(planes[0]["base"]["normal"][2].as_f64(), Some(0.8));
+}
+
+#[test]
+fn a_boundary_fill_that_joins_no_named_body_is_refused() {
+    let step = json!({"id": "t3", "name": "Fill1", "kind": "boundary_fill", "suppressed": false,
+        "parameters": {"tools": ["Body1"], "planes": [], "cells": [[5, 5, 5]], "remove_tools": false,
+            "operation": "cut", "participants": []}});
+    let model = box_with(step);
+    let emitted = emit(&model).unwrap();
+    assert!(commands_named(&emitted.script, "solid.boundary_fill").is_empty());
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|note| note.contains("names the bodies it joins or cuts")));
+}
+
+#[test]
+fn a_face_split_along_a_sketch_joins_the_curves_that_meet() {
+    let step = json!({"id": "t3", "name": "Division", "kind": "split_face", "suppressed": false,
+        "body": "Body1", "faces": [[20, 15, 10]], "sketch": "t1", "loops": true});
+    let model = box_with(step);
+    let emitted = emit(&model).unwrap();
+    let splits = commands_named(&emitted.script, "solid.split_face");
+    assert_eq!(splits.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(splits[0]["loops"], true);
+    assert_eq!(splits[0]["sketch"], "Sketch1");
+}
+
 fn hidden_sketch_box() -> Value {
     let mut part = read(repo_root().join("tests/models/box.json"));
     part["timeline"][0]["visible"] = json!(false);
