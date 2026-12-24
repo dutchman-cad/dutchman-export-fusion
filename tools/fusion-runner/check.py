@@ -174,7 +174,10 @@ def solidcraft_bodies(design, cli):
         box = body.get("bbox")
         return {"name": body.get("name", "?"), "volume": body.get("volume_mm3"), "area": body.get("area_mm2"),
                 "center": body.get("center_of_mass"), "box": [box["min"], box["max"]] if box else None}
-    return [[row(body) for body in result.get(kind) or []] for kind in ("bodies", "surface_bodies")]
+    solids, surfaces = ([row(body) for body in result.get(kind) or []] for kind in ("bodies", "surface_bodies"))
+    # SolidCraft lists some open surfaces among the solids, without a volume.
+    return [[body for body in solids if body["volume"] is not None],
+            surfaces + [body for body in solids if body["volume"] is None]]
 
 
 # Side by side

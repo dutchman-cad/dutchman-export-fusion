@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -420,3 +421,15 @@ def test_one_word_names_are_left_out_of_the_reasons_too(loop):
     loop.export("a", value)
     loop.run()
     assert loop.table("gaps.csv")[0]["reason"] == "the edge of NAME is on another body"
+
+
+def test_an_open_surface_that_solidcraft_lists_among_the_solids(tmp_path, monkeypatch):
+    box = {"min": [0, 0, 0], "max": [4, 3, 0]}
+    told = {"bodies": [{"name": "Lid", "volume_mm3": None, "area_mm2": 12.0, "center_of_mass": None, "bbox": box}]}
+
+    def run(args, **_options):
+        Path(args[args.index("--json-out") + 1]).write_text(json.dumps(told), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(check.subprocess, "run", run)
+    solids, surfaces = check.solidcraft_bodies(tmp_path / "lid.sc", "solidcraft-cli")
+    assert solids == [] and [body["name"] for body in surfaces] == ["Lid"]
