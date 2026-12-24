@@ -13,7 +13,7 @@ from . import cuts, geometry, units
 from .common import component_key, items, native, param_value, token, type_name
 from .cuts import curve_points as _curve_points
 from .features import (Unsupported, _box, _carried_point, _operation, _reference, _required,
-                       _split_tool_plane, _xyz, inner_point)
+                       _split_tool_plane, inner_point)
 
 NEAR = 1e-4  # cm: two places that count as one
 AREA = 1e-4  # relative
