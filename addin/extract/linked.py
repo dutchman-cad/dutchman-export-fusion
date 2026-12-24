@@ -9,8 +9,8 @@ import sys
 from .bodies import _properties
 from .common import component_key, is_direct, items, timeline_of
 from .features import named_bodies
-from .runner import (LINKED_MODIFIED, LINKED_UNRESTORED, RECOMPUTED, UNRESTORED, _same_bodies, changed_bodies,
-                     design_bodies, extract_preserving_design, let_go)
+from .runner import (LINKED_CHECK, LINKED_MODIFIED, LINKED_UNDO, LINKED_UNRESTORED, RECOMPUTED, UNRESTORED,
+                     _same_bodies, changed_bodies, design_bodies, extract_preserving_design, let_go)
 
 
 class Unusable(Exception):
@@ -499,12 +499,14 @@ def _marker(design):
 def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
     """Open one linked design, read its parts, and close it again if the export opened it.
 
-    A design whose timeline was moved and that stays loaded is noted in `rolled`, by name, with
-    whether it couldn't be left as it was.
+    `loaded` says, for each file loaded before, whether it had unsaved changes then. A design whose
+    timeline was moved and that stays loaded is noted in `rolled`, by name, as (couldn't be left as
+    it was, had unsaved changes before).
     """
     document, theirs, preloaded = _open(app, reference, warnings, loaded)
     moved = left = False
     name = str(getattr(document, 'name', 'unnamed'))
+    had_changes = loaded.get(_file_key(document), False)
     try:
         design = _design_of(document)
         if is_direct(design):
@@ -516,7 +518,7 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
         before = own_bodies()
         marker = _marker(design)
         model = failure = None
-        moved = True
+        moved = left = True
         try:
             model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader))
         except Exception as exc:
@@ -528,9 +530,9 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
                     or any(note.startswith(UNRESTORED) for note in notes))
         if changed:
             # Steps read from a recomputed design may not give the shape that the assembly shows.
-            closing = ("Close it without saving." if theirs else
-                       "Close the assembly and choose \"Don't save\"." if preloaded else
-                       "It was closed without saving.")
+            closing = ("It was closed without saving." if not theirs and not preloaded else
+                       "It had unsaved changes before the export, so check it yourself and use Undo in Fusion."
+                       if had_changes else "Choose \"Don't save\" when Fusion asks about it.")
             warnings.append(f"{RECOMPUTED} the linked design {name} while it was read: {changed}. "
                             f"Its parts are not taken from it. {closing}")
             raise Unusable("Fusion recomputed it while it was read")
@@ -559,7 +561,23 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
             let_go(sys.exc_info()[1])
             closed = _close(document, warnings, name)
         if moved and not closed:
-            rolled[name] = rolled.get(name, False) or left
+            before_it = rolled.get(name, (False, False))
+            rolled[name] = before_it[0] or left, before_it[1] or had_changes
+
+
+def _save_notes(rolled):
+    """What to do when Fusion asks to save the linked designs in `rolled`. Discarding is only
+    advised for those that had no unsaved changes before the export."""
+    named = {}
+    for name, state in rolled.items():
+        named.setdefault(state, []).append(name)
+    notes = [text.format(", ".join(named[state])) for state, text in (
+        ((False, False), LINKED_MODIFIED), ((True, False), LINKED_UNRESTORED)) if state in named]
+    changed = named.get((False, True), []) + named.get((True, True), [])
+    if changed:
+        undo = LINKED_UNDO.format(", ".join(named[True, True])) if (True, True) in named else ""
+        notes.append(LINKED_CHECK.format(", ".join(changed)) + undo)
+    return notes
 
 
 def read_linked(app, rows, reader, warnings):
@@ -591,7 +609,10 @@ def read_linked(app, rows, reader, warnings):
             unusable(row, row['design'], why)
     assembly = app.activeDocument if designs else None
     # What Fusion had loaded before any of them was opened: none of it is closed at the end.
-    loaded = {_file_key(document) for document in items(app.documents)} if designs else set()
+    loaded = {}
+    for document in items(app.documents) if designs else []:
+        key = _file_key(document)
+        loaded[key] = loaded.get(key, False) or _modified_document(document)
     rolled = {}
     for (file_id, _), wanted in designs.items():
         try:
@@ -609,9 +630,7 @@ def read_linked(app, rows, reader, warnings):
                         "switch back to it in Fusion")
                 if note not in warnings:
                     warnings.append(note)
-    left = [name for name, unrestored in rolled.items() if unrestored]
-    if rolled:
-        warnings.append(LINKED_UNRESTORED.format(", ".join(left)) if left else LINKED_MODIFIED)
+    warnings.extend(_save_notes(rolled))
     for (name, why), parts in closed.items():
         info = '' if any(row['warning'] for row in parts) else 'Info: '
         warnings.append(f"{info}The linked design {name} could not be used: {why}. These parts keep "

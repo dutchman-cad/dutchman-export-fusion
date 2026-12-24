@@ -14,7 +14,7 @@ from fakes import NS
 from extract import extract_design, features
 from extract import model as model_module
 from extract.assembly import matrix_mm
-from extract.runner import (LINKED_MODIFIED, MODIFIED, RECOMPUTED, extract_preserving_design,
+from extract.runner import (LINKED_ASKS, LINKED_MODIFIED, LINKED_UNRESTORED, MODIFIED, RECOMPUTED, extract_preserving_design,
                             has_linked)
 from test_extract import _base_flange, box_design, validate
 
@@ -2459,7 +2459,7 @@ def test_a_document_fusion_loaded_before_the_export_stays_loaded_with_a_note(mon
     loaded = preloaded(app, own)
     model = guarded(app, host)
     assert app.log == [] and not loaded.closed
-    assert model['warnings'] == [LINKED_MODIFIED]
+    assert model['warnings'] == [LINKED_MODIFIED.format('Block v3')]
 
 
 def test_a_document_the_export_opened_is_closed_without_a_note(monkeypatch):
@@ -2491,7 +2491,37 @@ def test_an_error_halfway_puts_the_marker_of_a_loaded_design_back(monkeypatch):
     own.timeline._items[1].rollTo = broken
     model = guarded(app, host)
     assert own.timeline.markerPosition == own.timeline.count
-    assert LINKED_MODIFIED in model['warnings']
+    assert LINKED_MODIFIED.format('Block v3') in model['warnings']
+
+
+@pytest.mark.parametrize('visible', [True, False])
+@pytest.mark.parametrize('recomputed', [False, True])
+def test_a_design_with_unsaved_changes_is_never_to_be_discarded(monkeypatch, visible, recomputed):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    loaded = preloaded(app, own)
+    loaded.isVisible, loaded.isModified = visible, True
+    if recomputed:
+        recomputes(own, own.rootComponent.bRepBodies[0])
+    model = guarded(app, host)
+    assert not loaded.closed
+    assert not any("Don't save" in w or 'without saving' in w for w in model['warnings'])
+    asks = [w for w in model['warnings'] if w.startswith(LINKED_ASKS)]
+    assert len(asks) == 1 and 'had unsaved changes' in asks[0] and 'Block v3' in asks[0]
+    assert ('Use Undo in Fusion' in asks[0]) is recomputed
+
+
+def test_a_check_that_fails_after_the_roll_says_the_design_was_not_left_as_it_was(monkeypatch):
+    from extract import linked
+    app, host, leaf, own, _ = openable(monkeypatch)
+    preloaded(app, own)
+    real, calls = linked.changed_bodies, []
+
+    def fails(before, after):
+        calls.append(1)
+        raise RuntimeError('unreadable')
+    monkeypatch.setattr(linked, 'changed_bodies', fails)
+    model = guarded(app, host)
+    assert calls and LINKED_UNRESTORED.format('Block v3') in model['warnings']
 
 
 class FromFusion:
@@ -2738,7 +2768,7 @@ def test_one_note_says_that_linked_designs_are_marked_as_modified(monkeypatch):
         design.parentDocument = users
         app.documents.opened_now.append(users)
     model = guarded(app, host)
-    assert model['warnings'] == [LINKED_MODIFIED]
+    assert model['warnings'] == [LINKED_MODIFIED.format('Deep v7, Block v3')]
     assert app.log == []
 
 
@@ -2750,7 +2780,7 @@ def test_a_recomputed_design_that_stays_open_says_to_close_it(monkeypatch):
     recomputes(own, own.rootComponent.bRepBodies[0])
     model = guarded(app, host)
     assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
-    assert any(w.startswith(RECOMPUTED) and w.endswith('Close it without saving.') for w in model['warnings'])
+    assert any(w.startswith(RECOMPUTED) and w.endswith('when Fusion asks about it.') for w in model['warnings'])
     assert LINKED_MODIFIED not in model['warnings'] and not users.closed
 
 

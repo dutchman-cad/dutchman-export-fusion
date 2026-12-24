@@ -161,7 +161,7 @@ Linked components from other designs export with their own features. Nested
 linked components and repeated placements are supported. When a linked part's steps can't be
 read from inside the assembly, the part keeps its finished shape. The add-in offers to open the
 linked designs and read the steps there. This is off unless you choose it, because Fusion may
-recompute designs in memory. Close them without saving afterwards.
+recompute designs in memory. Save your own changes first.
 See [assemblies](docs/fusion-assemblies.md).
 
 ## Assembly construction geometry

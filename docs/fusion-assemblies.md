@@ -15,12 +15,16 @@ Yes. Then, when a linked part would keep only its finished shape, or be left emp
 opens the linked design in Fusion and reads the part's steps in it, as in any other design.
 
 Fusion may recompute a linked design in memory while its timeline is rolled, and the assembly
-with it. After such an export, close the designs without saving.
+with it. Save your own changes first.
 
-Fusion may ask to save linked designs. The export changes nothing in them, it only moves their
-timelines back and forward. Choose "Don't save". To get rid of the mark without saving, close
-the assembly and quit Fusion, choosing "Don't save" each time it asks. When the export couldn't
-leave a design as it was, its message names that design instead.
+Fusion may ask to save linked designs after such an export. The export changes nothing in them,
+it only moves their timelines back and forward. The message at the end names the designs:
+
+- **No unsaved changes before the export:** choose "Don't save" for the designs it names.
+- **Unsaved changes before the export:** check those designs yourself, as saving or discarding
+  also decides about your own changes.
+- **Not left as it was:** the message says so, and for a design with your own changes it says to
+  use Undo in Fusion.
 
 - **Assembly first:** everything of the assembly is read and checked before any linked design
   is opened. If the assembly differs afterwards, the export is kept, and a warning names the

@@ -526,21 +526,22 @@ def restore_marker(design, marker, count):
     now = at()
     where = "Its position can't be read now" if now is None else f"It's now at position {now}"
     return (f"{UNRESTORED_MARKER} {where}; it was at position {marker} of {count}. "
-            "Drag the marker back to where it was, or close the design without saving.")
+            "Drag the marker back to where it was.")
 
 
 RECOMPUTED = "Fusion recomputed"
 
 LINKED_ASKS = "Fusion may ask to save linked designs."
-_DISCARD = "close the assembly and quit Fusion, choosing \"Don't save\" each time it asks."
-LINKED_MODIFIED = (f"{LINKED_ASKS} The export changed nothing in them, it only moved their timelines back and "
-                   f"forward. Choose \"Don't save\". To get rid of the mark without saving, {_DISCARD}")
-LINKED_UNRESTORED = (LINKED_ASKS + " The export couldn't leave these as they were: {}. To discard the changes, "
-                     + _DISCARD)
+LINKED_MODIFIED = (LINKED_ASKS + " The export changed nothing in them, it only moved their timelines back and "
+                   "forward. Choose \"Don't save\" for these: {}.")
+LINKED_UNRESTORED = LINKED_ASKS + " The export couldn't leave these as they were: {}. Choose \"Don't save\" for them."
+LINKED_CHECK = LINKED_ASKS + " These already had unsaved changes before the export, so check them yourself: {}."
+LINKED_UNDO = " The export couldn't leave these as they were: {}. Use Undo in Fusion."
 
 LINKED_QUESTION = ("Open linked designs to read their editable steps?\n\n"
-                   "Fusion may recompute the linked designs in memory, and this design with them. After the export, "
-                   "close them all without saving.\n\n"
+                   "Fusion may recompute the linked designs in memory, and this design with them. Save your own "
+                   "changes first. The message at the end of the export says what to do if Fusion asks to "
+                   "save.\n\n"
                    "Choose No to export without opening them.")
 
 
@@ -552,7 +553,7 @@ def has_linked(design):
                for occurrence in items(getattr(root, "allOccurrences", None)))
 
 
-def _changed_by_linked(design, named, marker, count, places, poses):
+def _changed_by_linked(design, named, marker, count, places, poses, was_modified):
     """The warning when reading the linked designs left the assembly different, else None."""
     from .common import timeline_of
     try:
@@ -568,8 +569,9 @@ def _changed_by_linked(design, named, marker, count, places, poses):
         what = f"it can't be checked: {exc}"
     if not what:
         return None
-    return (f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before "
-            "that. Close this design without saving.")
+    advice = ("Close this design without saving." if was_modified is False else
+              "It had unsaved changes before the export, so check it yourself and use Undo in Fusion.")
+    return f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. {advice}"
 
 
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
@@ -828,7 +830,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         named = design_bodies(design)
         for finish in later:
             finish(model)
-        recomputed = _changed_by_linked(design, named, marker, count, places, poses)
+        recomputed = _changed_by_linked(design, named, marker, count, places, poses, was_modified)
         if recomputed:
             model["warnings"].append(recomputed)
     if stuck and isinstance(model, dict):
