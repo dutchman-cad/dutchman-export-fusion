@@ -27,8 +27,11 @@ from .appearance import (MAX_FACE_COLORS, _ODD_FACES, _PLACEMENTS_READ, _appeara
                          _base_and_shown, _face_point, _get, _list, _overrides)
 from .common import component_key, items
 
-# No further file is written after this long, and reading one stops there.
-MAX_SECONDS = 180
+# No further file is written after this long. One that Fusion has written is always read: for a large
+# assembly it can take longer than this, and stopping there would lose all of its colors.
+MAX_SECONDS = 600
+# Reading one file stops after this long.
+MAX_READ_SECONDS = 180
 # The largest model text that is read from one file.
 MAX_BYTES = 500_000_000
 _CHUNK = 1 << 20
@@ -393,7 +396,7 @@ class ScreenColors:
             try:
                 if self._spent > MAX_SECONDS:
                     raise Unknown("reading the colors took too long")
-                self._files[key] = self._write(key, geometry, inside, started + MAX_SECONDS - self._spent)
+                self._files[key] = self._write(key, geometry, inside)
             except Unknown as why:
                 self._files[key] = why
             except Exception as why:
@@ -404,7 +407,7 @@ class ScreenColors:
             raise Unknown(str(found))
         return found
 
-    def _write(self, key, geometry, inside, deadline):
+    def _write(self, key, geometry, inside):
         from .assembly import matrix_mm
         from .joints import inverse
         manager = self._design.exportManager
@@ -435,7 +438,7 @@ class ScreenColors:
                 pass  # a finer mesh has the same colors
             if not manager.execute(options) or not os.path.exists(path):
                 raise Unknown("Fusion couldn't write its file")
-            return _File(read_shapes(path, deadline), places)
+            return _File(read_shapes(path, time.monotonic() + MAX_READ_SECONDS), places)
 
     @staticmethod
     def _match(body, file, occurrence):

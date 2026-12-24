@@ -467,11 +467,26 @@ def test_without_a_sure_color_the_material_is_used_and_said(writer, reason):
 
 
 @pytest.mark.parametrize("limit, reason", [("MAX_BYTES", "its file is too large"),
-                                           ("MAX_SECONDS", "reading the colors took too long")])
+                                           ("MAX_SECONDS", "reading the colors took too long"),
+                                           ("MAX_READ_SECONDS", "reading the colors took too long")])
 def test_the_file_is_limited(monkeypatch, limit, reason):
     monkeypatch.setattr(screen_colors, limit, -1)
     row, notes = alone(shaped(SIZE, ORANGE), Writer(mesh(corners(SIZE), [BLACK_3MF])))
     assert row["color"] == [160, 160, 160] and reason in notes[0]
+
+
+def test_a_file_that_took_fusion_long_is_still_read(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(screen_colors, "time", NS(monotonic=lambda: now[0]))
+    writer = Writer(mesh(corners(SIZE), [BLACK_3MF]))
+    write = writer.execute
+
+    def slowly(options):
+        now[0] += screen_colors.MAX_SECONDS + 1
+        return write(options)
+    writer.execute = slowly
+    row, notes = alone(shaped(SIZE, ORANGE), writer)
+    assert row["color"] == [25, 25, 25] and notes == []
 
 
 def test_a_mesh_without_some_round_corners_still_fits():
