@@ -257,7 +257,6 @@ def settle(feature, entry, check):
         elements, hidden = [], False
     if hidden:
         raise Unsupported("pattern suppressed elements")
-    ways = check["ways"]
     fits, shown = (_fit_faces if check["along"] else _fit_transforms)(feature, elements, check)
     if not fits:
         raise Unsupported(check["what"] + (
@@ -266,7 +265,6 @@ def settle(feature, entry, check):
     if not all(features._same_placements(way["places"], fits[0]["places"]) for way in fits[1:]):
         raise Unsupported(check["what"] + ": the copies' faces fit more than one way along the path, so it "
                           "can't be told")
-    del ways[:]
     way, params = fits[0], entry["parameters"]
     copies = way["places"][1:]
     names = (features._copy_names(feature, check["before"], params["bodies"], copies)

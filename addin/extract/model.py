@@ -3,8 +3,8 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
-from . import places, region, unread
+from . import face_moves, features, mirror_proof, object_end, path_patterns, primitive_operation, surfaces
+from . import unpicked_offset, places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)

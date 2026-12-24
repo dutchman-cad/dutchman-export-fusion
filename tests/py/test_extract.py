@@ -4370,6 +4370,86 @@ def test_circular_pattern_of_a_holes_faces_repeats_the_hole():
     assert entry['parameters']['features'] == ['Hole1'] and entry['parameters']['reversed'] is False
 
 
+@pytest.mark.parametrize('gained, reason', [
+    ([_hole_wall(3)], None),
+    ([], "didn't gain the image of every picked face"),
+    ([_hole_wall(2.5)], "didn't gain the image of every picked face"),
+    ([_hole_wall(3), _hole_wall(3.5)], "didn't gain the image of every picked face"),
+])
+def test_mirror_of_a_holes_faces_mirrors_the_hole(gained, reason):
+    wall = _hole_wall(1)
+
+    class Component:
+        entityToken = 'here'
+
+        @property
+        def bRepBodies(self):
+            past = design.timeline.markerPosition == design.timeline.count
+            return [NS(name='Body1', faces=[wall] + (gained if past else []))]
+    mirror = obj('MirrorFeature', inputEntities=[wall], parentComponent=Component(),
+                 mirrorPlane=obj('ConstructionPlane', geometry=NS(origin=pt(2, 0, 0), normal=pt(1, 0, 0))))
+    design, _ = box_design([fakes.timeline_object(_made_hole([wall]), 'Hole1'), fakes.timeline_object(mirror, 'Mirror1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    entry = model['timeline'][-1]
+    if reason:
+        assert entry['kind'] == 'unsupported' and reason in entry['reason'], entry
+    else:
+        assert (entry['kind'], entry['features']) == ('mirror', ['Hole1']), entry
+        assert '_mirrored_faces' not in entry
+
+
+def _solid(name, xs, volume=1.0, center=(1, 0, 0)):
+    """A body with a round wall at each of `xs`."""
+    return NS(name=name, faces=[_hole_wall(x) for x in xs],
+              physicalProperties=NS(volume=volume, centerOfMass=pt(*center)))
+
+
+def _order(before, after, operations=(1,), combine=False, cut=('Plate',)):
+    from extract import mirror_proof
+    part = NS(bRepBodies=before)
+    feature = NS(parentComponent=part)
+    sources = [obj('ExtrudeFeature', name=f'Step{i}', operation=op) for i, op in enumerate(operations)]
+    state = mirror_proof.note_bodies(feature, sources, combine, list(cut))
+    part.bRepBodies = after
+    entry = {'bodies': ['Plate'], 'plane': {'origin': [20, 0, 0], 'normal': [1, 0, 0]}}
+    return mirror_proof.settle_bodies(feature, entry, state), entry.get('body_names')
+
+
+def test_the_copies_show_whether_bodies_or_features_are_mirrored_first():
+    # The hole at x = 1 cm of a plate across the plane x = 2 cm has its image at 3 cm.
+    before, both = [_solid('Plate', [1])], _solid('Plate', [1, 3])
+    assert _order(before, [both, _solid('Copy', [1, 3])]) == ('features', ['Copy'])
+    assert _order(before, [both, _solid('Copy', [3])]) == ('bodies', ['Copy'])
+
+
+@pytest.mark.parametrize('copy, operations, reason', [
+    ([2.5], (1,), 'neither the images'),
+    ([3], (0,), 'a mirrored join would touch both'),
+    ([3], (2,), 'neither joins nor cuts'),
+])
+def test_an_order_that_the_copies_do_not_show_is_refused(copy, operations, reason):
+    with pytest.raises(features.Unsupported, match=reason):
+        _order([_solid('Plate', [1])], [_solid('Plate', [1, 3]), _solid('Copy', copy)], operations)
+
+
+@pytest.mark.parametrize('volume, center, operations, cut, reason', [
+    (2.0, (2, 0, 0), (1,), (), None),
+    (2.0, (2, 0, 0), (0, 0), (), None),
+    (1.9, (2, 0, 0), (1,), (), 'not just itself and its image'),
+    (2.0, (2.1, 0, 0), (1,), (), 'not just itself and its image'),
+    (2.0, (2, 0, 0), (0, 1), (), "don't all join or all cut"),
+    (2.0, (2, 0, 0), (1,), ('Plate',), 'lies in its original'),
+])
+def test_joined_copies_need_a_body_of_just_two_halves(volume, center, operations, cut, reason):
+    before, after = [_solid('Plate', [1])], [_solid('Plate', [1, 3], volume, center)]
+    if reason:
+        with pytest.raises(features.Unsupported, match=reason):
+            _order(before, after, operations, True, cut)
+    else:
+        assert _order(before, after, operations, True, cut) == ('joined', None)
+
+
 def test_pattern_of_part_of_a_features_faces_is_refused():
     faces = _pocket_faces(0.5)
     entry = _face_pattern([_made_pocket(faces)], faces[1:])
@@ -4607,7 +4687,7 @@ def test_symmetric_pattern_is_two_patterns_that_share_the_seed(mode, distance, s
 
 @pytest.mark.parametrize('changes, reason', [
     ({'quantityOne': fakes.param(4)}, 'symmetric direction One: an even count'),
-    ({'quantityTwo': fakes.param(2)}, 'symmetric direction One: with a second direction'),
+    ({'quantityTwo': fakes.param(2)}, 'missing distance Two'),
     ({'patternElements': None}, "doesn't give the positions"),
     ({}, "aren't where"),  # the instances are all on one side
 ])

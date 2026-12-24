@@ -537,7 +537,7 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
     match command["command"].as_str().unwrap_or("") {
         "solid.split_body" => Makes::Copies(Some(1)),
         "solid.mirror" if sources > 0 && !is_true("combine") => Makes::Copies(Some(sources)),
-        "solid.pattern.rectangular" | "solid.pattern.circular"
+        "solid.pattern.rectangular" | "solid.pattern.circular" | "solid.pattern.path"
             if sources > 0 && !is_true("join") =>
         {
             let placed = if params.get("count").is_some() {
@@ -549,7 +549,10 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
             };
             Makes::Copies(placed.and_then(|n| n.checked_sub(1)?.checked_mul(sources)))
         }
-        "solid.mirror" | "solid.pattern.rectangular" | "solid.pattern.circular"
+        "solid.mirror"
+        | "solid.pattern.rectangular"
+        | "solid.pattern.circular"
+        | "solid.pattern.path"
             if repeats_maker && !is_true("join") =>
         {
             Makes::Copies(None)
@@ -1856,6 +1859,35 @@ fn emit_coil(
     }
     out.push(cmd(&format!("solid.{kind}"), Value::Object(p)));
     Ok(())
+}
+
+/// A pattern along curves of one sketch. SolidCraft measures it from `start`, so its copies don't
+/// depend on where it finds the original on the path.
+fn path_pattern(
+    item: &Value,
+    name: &str,
+    sketches: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(id)
+        .ok_or_else(|| format!("{name}: unknown path sketch {id}"))?;
+    let path = arr_of(item, "path");
+    if path.is_empty() || !path.iter().all(Value::is_string) {
+        return Err(format!("{name}: the path needs the ids of its curves"));
+    }
+    let mut params = need_val(item, "parameters", name)?
+        .as_object()
+        .ok_or_else(|| format!("pattern {name}: parameters must be an object"))?
+        .clone();
+    for key in ["count", "spacing", "start", "flip", "orientation"] {
+        if !params.contains_key(key) {
+            return Err(format!("{name}: missing {key}"));
+        }
+    }
+    params.insert("path_sketch".into(), json!(sketch));
+    params.insert("path".into(), json!(path));
+    Ok(cmd("solid.pattern.path", Value::Object(params)))
 }
 
 fn emit_sweep(
@@ -4144,6 +4176,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         params.clone(),
                     ));
                 }
+                "path_pattern" => commands.push(path_pattern(item, name, &sketches)?),
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
                         "bodies"
@@ -6141,6 +6174,31 @@ mod body_name_tests {
             assert_eq!(alone[0]["target"], "Block (1)");
             assert_eq!(inside[0]["target"], "Block (1) (Part)");
         }
+    }
+
+    #[test]
+    fn a_path_pattern_names_its_sketch_and_its_copies() {
+        let row = json!({"id": "t9", "name": "Along", "kind": "path_pattern", "suppressed": false,
+            "sketch": "s", "path": ["l1"], "parameters": {
+            "name": "Along", "bodies": ["Block"], "count": 3, "spacing": 12.5, "start": 2.0,
+            "flip": true, "orientation": "path", "body_names": ["Block (1)", "Block (2)"]}});
+        let steps = [
+            block("e", Some("Block")),
+            row,
+            cut_with("Block (2)", "Block"),
+        ];
+        let [alone, inside] = both_ways(&steps, "solid.pattern.path");
+        assert_eq!(alone[0]["path"], json!(["l1"]));
+        assert_eq!(inside[0]["path"], json!(["l1"]));
+        assert_eq!(alone[0]["count"], 3);
+        assert_eq!(alone[0]["start"], 2.0);
+        assert_eq!(alone[0]["flip"], true);
+        assert_eq!(alone[0]["orientation"], "path");
+        assert!(alone[0]["path_sketch"].is_string());
+        assert_eq!(
+            inside[0]["body_names"],
+            json!(["Block (1) (Part)", "Block (2) (Part)"])
+        );
     }
 
     #[test]

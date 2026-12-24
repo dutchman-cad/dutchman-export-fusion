@@ -211,7 +211,6 @@ def test_a_symmetric_pair_is_one_pattern(way):
     (shifts((-3, 0), (-1, 0), (1, 0), (3, 0)), {}, "an even count: the pattern's instances aren't where"),  # none at the seed
     (shifts((0, 0), (2, 0), (4, 0), (6, 0)), {}, "an even count: the pattern's instances aren't where"),    # one side only
     (None, {}, "an even count: Fusion doesn't give the positions"),
-    (None, {'quantityTwo': fakes.param(2)}, 'with a second direction'),
 ])
 def test_an_unproven_symmetric_even_count_is_refused(elements, changes, reason):
     why = refusal(row_of(elements, directionOneEntity=X_EDGE, quantityOne=fakes.param(4),
@@ -681,3 +680,182 @@ def test_a_body_pattern_names_its_copies_around_the_suppressed_ones(hidden, name
     row, = extract_timeline(design, Context())
     assert row['parameters']['body_names'] == names, row
     assert row['parameters'].get('skip', []) == [i + 1 for i in hidden]
+
+
+def turned(angle, about=(0, 0)):
+    """The rows of a turn about z through `about`, in degrees and cm."""
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    x, y = about
+    return [[c, -s, 0, x - c * x + s * y], [s, c, 0, y - s * x - c * y], [0, 0, 1, 0]]
+
+
+def slid(x, y=0, z=0):
+    return [[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z]]
+
+
+SEED_FACES = (('Plane', 1.0, (2, 0, 1)), ('Plane', 0.5, (2.4, 0.3, 0.5)))
+
+
+def instances(places):
+    """Fusion's instances at these placements, with the faces of the seed there."""
+    made = []
+    for rows in places:
+        at = fakes.matrix(rows)
+        made.append(NS(isSuppressed=False, transform=at,
+                       faces=[fakes.face(kind, area, moved(at, center)) for kind, area, center in SEED_FACES]))
+    return made
+
+
+def on_path(curves, places, sketch=None, **changes):
+    """The rows of a pattern along `curves` whose instances stand at `places`."""
+    seed = obj('ExtrudeFeature', name='Seed', faces=[fakes.face(*face) for face in SEED_FACES])
+    values = dict(inputEntities=[seed], path=[obj('PathEntity', entity=c) for c in curves], startPoint=fakes.param(0),
+                  isOrientationAlongPath=False, isSymmetric=False, suppressedElementsIds=[], patternDistanceType=1,
+                  quantity=fakes.param(len(places)), patternElements=instances(places))
+    feature = obj('PathPatternFeature', **{**values, **changes})
+    steps = [fakes.timeline_object(sketch, 'Path')] if sketch else []
+    context = Context()
+    rows = extract_timeline(fakes.fake_design([*steps, fakes.timeline_object(feature, 'Copies')]), context)
+    jsonschema = pytest.importorskip('jsonschema')
+    for row in rows:
+        jsonschema.validate(row, {'$ref': '#/$defs/timelineItem', '$defs': SCHEMA['$defs']})
+    return rows[len(steps):], context.warnings
+
+
+def circle_sketch(radius=2.0):
+    circle = obj('SketchCircle', token='ring', centerSketchPoint=fakes.sketch_point(0, 0, 'middle'), radius=radius,
+                 isConstruction=False, worldGeometry=obj('Circle3D', center=pt(0, 0, 0), normal=pt(0, 0, 1), radius=radius))
+    sketch = fakes.fake_sketch('path', circles=[circle])
+    circle.parentSketch = sketch
+    return sketch, circle
+
+
+def corner_sketch():
+    """A line of 3 cm along x, and then a quarter turn of 2 cm to the left."""
+    ends = [fakes.sketch_point(*at, token) for at, token in (((0, 0), 'a'), ((3, 0), 'b'), ((5, 2), 'c'))]
+    line = obj('SketchLine', token='line', startSketchPoint=ends[0], endSketchPoint=ends[1], isConstruction=False,
+               worldGeometry=obj('Line3D', startPoint=pt(0, 0, 0), endPoint=pt(3, 0, 0)))
+    arc = obj('SketchArc', token='arc', centerSketchPoint=fakes.sketch_point(3, 2, 'm'), startSketchPoint=ends[1],
+              endSketchPoint=ends[2], radius=2.0, isConstruction=False, geometry=NS(normal=pt(0, 0, 1)),
+              worldGeometry=obj('Arc3D', center=pt(3, 2, 0), normal=pt(0, 0, 1), startPoint=pt(3, 0, 0),
+                                endPoint=pt(5, 2, 0)))
+    sketch = fakes.fake_sketch('path', lines=[line], arcs=[arc])
+    line.parentSketch = arc.parentSketch = sketch
+    return sketch, [line, arc]
+
+
+@pytest.mark.parametrize('way', [1, -1])
+def test_copies_along_a_circle_are_solidcrafts_own_path_pattern(way):
+    sketch, circle = circle_sketch()
+    places = [slid(2 * math.cos(way * i * math.pi / 2) - 2, 2 * math.sin(way * i * math.pi / 2)) for i in range(3)]
+    (row,), warnings = on_path([circle], places, sketch, distance=fakes.param(math.pi))
+    assert (row['kind'], row['sketch'], row['path'], warnings) == ('path_pattern', 't1', ['c1'], [])
+    params = row['parameters']
+    assert params['spacing'] == pytest.approx(10 * math.pi)
+    assert (params['count'], params['start'], params['orientation']) == (
+        3, pytest.approx(0 if way > 0 else 40 * math.pi), 'identical')
+    assert params['flip'] is (way < 0)
+    assert 'join' not in params
+
+
+@pytest.mark.parametrize('distance, gaps', [(4 * math.pi, 4), (3 * math.pi, 3)], ids=['whole circle', 'part of it'])
+def test_an_extent_around_a_circle_follows_the_instances(distance, gaps):
+    sketch, circle = circle_sketch()
+    step = distance / gaps
+    places = [slid(2 * math.cos(i * step / 2) - 2, 2 * math.sin(i * step / 2)) for i in range(4)]
+    (row,), _ = on_path([circle], places, sketch, distance=fakes.param(distance), patternDistanceType=0)
+    assert row['parameters']['spacing'] == pytest.approx(10 * step)
+
+
+def test_copies_that_turn_with_the_path_are_placed_by_their_faces():
+    sketch, circle = circle_sketch()
+    elements = instances([turned(90 * i) for i in range(4)])
+    for element in elements:  # Fusion's transform of a turned instance isn't where the copy is.
+        element.transform = fakes.shift(7)
+    (row,), _ = on_path([circle], [turned(90 * i) for i in range(4)], sketch, patternElements=elements,
+                        distance=fakes.param(math.pi), isOrientationAlongPath=True)
+    assert (row['kind'], row['parameters']['orientation']) == ('path_pattern', 'path')
+
+
+def test_a_path_of_two_pieces_is_measured_through_both():
+    sketch, curves = corner_sketch()
+    # 2 cm and 4 cm along: the first copy is on the line, the second one 1 cm into the arc.
+    places = [slid(0), slid(2), slid(3 + 2 * math.sin(0.5), 2 - 2 * math.cos(0.5))]
+    (row,), _ = on_path(curves, places, sketch, distance=fakes.param(2))
+    assert (row['path'], row['parameters']['spacing'], row['parameters']['start']) == (['l1', 'a1'], 20, 0)
+
+
+def test_a_symmetric_path_pattern_is_one_each_way():
+    sketch, curves = corner_sketch()
+    places = [slid(0), slid(1), slid(-1)]
+    part = 2 / (3 + math.pi)
+    rows, _ = on_path(curves, places, sketch, distance=fakes.param(1), isSymmetric=True, startPoint=fakes.param(part))
+    ahead, behind = [row['parameters'] for row in rows]
+    assert [p['name'] for p in (ahead, behind)] == ['Copies', 'Copies (opposite)']
+    assert [p['count'] for p in (ahead, behind)] == [2, 2]
+    assert ahead['flip'] is not behind['flip']
+    assert ahead['start'] + behind['start'] == pytest.approx(10 * (3 + math.pi))
+
+
+def quarter_edge():
+    """A model edge that is an exact quarter circle about the origin, as a rational curve."""
+    return obj('BRepEdge', geometry=fakes.nurbs(
+        controlPoints=[pt(2, 0, 0), pt(2, 2, 0), pt(0, 2, 0)], degree=2, knots=[0, 0, 0, 1, 1, 1], isRational=True,
+        isPeriodic=False, weights=[1, math.sqrt(0.5), 1]))
+
+
+def test_each_copy_along_another_curve_is_a_step_of_its_own():
+    angles = [0, 30, 60]
+    places = [slid(*(b - a for a, b in zip(about_z(0), about_z(angle)))) for angle in angles]
+    (one, two), warnings = on_path([quarter_edge()], places, distance=fakes.param(math.pi / 3))
+    assert [one['kind'], two['kind']] == ['rectangular_pattern'] * 2
+    assert [one['name'], two['name']] == ['Copies', 'Copies (copy 2)']
+    for row, place in zip((one, two), places[1:]):
+        params = row['parameters']
+        assert params['count1'] == 2
+        assert [params['spacing1'] * v for v in params['dir1']] == pytest.approx([10 * r[3] for r in place], abs=1e-6)
+    assert any('a step of its own' in warning for warning in warnings)
+
+
+def test_each_turned_copy_along_another_curve_is_a_turn():
+    rows, _ = on_path([quarter_edge()], [turned(a) for a in (0, 30, 60)], distance=fakes.param(math.pi / 3),
+                      isOrientationAlongPath=True)
+    assert [row['kind'] for row in rows] == ['circular_pattern'] * 2
+    assert [row['parameters']['angle'] for row in rows] == pytest.approx([30, 60])
+    for row in rows:
+        axis, z = row['parameters']['axis'], row['parameters']['axis']['dir'][2]
+        assert abs(z) == pytest.approx(1) and axis['origin'] == pytest.approx([0, 0, 0], abs=1e-6)
+
+
+@pytest.mark.parametrize('changes, places, reason', [
+    ({}, [slid(0), slid(2), slid(4)], "aren't where the length along the path puts them"),
+    ({'distance': fakes.param(4)}, None, 'run past the end of the path'),
+    ({'startPoint': None}, None, "doesn't give where on the path"),
+    ({'startPoint': fakes.param(3)}, None, "isn't a part of the path's length"),
+    ({'isOrientationAlongPath': None}, None, "doesn't say whether the copies turn"),
+    ({'patternElements': None}, None, "doesn't give the positions"),
+    ({'suppressedElementsIds': ['1']}, None, 'suppressed elements'),
+])
+def test_an_unproven_path_pattern_is_refused(changes, places, reason):
+    sketch, curves = corner_sketch()
+    right = [slid(0), slid(2), slid(3 + 2 * math.sin(0.5), 2 - 2 * math.cos(0.5))]
+    (row,), _ = on_path(curves, places or right, sketch, **{'distance': fakes.param(2), **changes})
+    assert row['kind'] == 'unsupported' and reason in row['reason'], row
+
+
+def test_a_turned_copy_on_a_corner_of_the_path_is_refused():
+    lines = [edge((0, 0, 0), (2, 0, 0)), edge((2, 0, 0), (2, 4, 0))]
+    (row,), _ = on_path(lines, [slid(0), slid(2), turned(90, (0, 2))], distance=fakes.param(2),
+                        isOrientationAlongPath=True)
+    assert 'on a corner of the path' in row['reason']
+
+
+def test_a_grid_that_is_symmetric_both_ways_is_one_centered_pattern():
+    grid = [(3 * i, 2 * j) for i in (0, 1, -1) for j in (0, 1, -1, 2)]
+    row, = export(row_of(shifts(*grid), directionOneEntity=X_EDGE, distanceOne=fakes.param(3), quantityTwo=fakes.param(4),
+                         directionTwoEntity=edge((0, 0, 0), (0, 5, 0)), distanceTwo=fakes.param(2),
+                         isSymmetricInDirectionOne=True, isSymmetricInDirectionTwo=True))
+    params = row['parameters']
+    assert (params['alignment'], params['alignment2']) == ('center', 'center')
+    assert (params['count1'], params['spacing1'], params['count2'], params['spacing2']) == (3, 30, 4, 20)
+    assert (params['reversed'], params['reversed2']) == (False, False)
