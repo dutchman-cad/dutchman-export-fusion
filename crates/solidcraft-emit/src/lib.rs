@@ -812,6 +812,7 @@ fn parameter_command(p: &Value, name: &str, expression: &str) -> Value {
     } else if STATED_UNITS.contains(&unit) {
         params.insert("unit".into(), json!(unit));
     }
+    design_data::note_parameter(p, &mut params);
     cmd("parameters.add", Value::Object(params))
 }
 
@@ -825,6 +826,7 @@ fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Ve
         .collect();
     let mut written: HashSet<&str> = HashSet::new();
     let mut waiting: Vec<(&Value, &str)> = Vec::new();
+    let first = out.len();
     for p in parameters {
         match str_of(p, "name") {
             Some(name) if !name.is_empty() && str_of(p, "kind") == Some("user") => {
@@ -844,7 +846,10 @@ fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Ve
         let mut later = Vec::new();
         for (p, name) in waiting {
             let expr = str_of(p, "expression").unwrap_or("");
-            if has_known_unit(p) && is_portable_expression(expr, &listed) {
+            if str_of(p, "quantity") == Some("text") {
+                out.push(design_data::text_parameter(p, name, expr));
+                written.insert(name);
+            } else if has_known_unit(p) && is_portable_expression(expr, &listed) {
                 if expression_names(expr).all(|n| written.contains(n) || !listed.contains_key(n)) {
                     out.push(parameter_command(p, name, expr));
                     written.insert(name);
@@ -870,6 +875,7 @@ fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Ve
             }
         }
     }
+    design_data::restore_order(parameters, first, out);
 }
 
 /// Write a parameter as the number its expression gave. False if the source states no number.
@@ -2558,7 +2564,12 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
         .iter()
         .cloned()
         .map(|mut command| {
-            if command["command"] == "material.create" {
+            if design_data::holds_text(&command) {
+                // Its expression is a text, in which a word can look like a parameter's name.
+                let name = command["params"]["name"].as_str().unwrap_or("");
+                if let Some(name) = parameters.get(name) {
+                    command["params"]["name"] = json!(name);
+                }
                 return command;
             }
             let mut known = names.clone();

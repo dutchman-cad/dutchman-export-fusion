@@ -16,17 +16,38 @@ class Text(NS):
         raise RuntimeError("3 : the parameter is a text parameter")
 
 
-def exported(*user):
+def rows(*user):
     design, _ = box_design()
     design.userParameters = list(design.userParameters) + list(user)
     design.allParameters = list(design.allParameters) + list(user)
     model = extract_design(fakes.fake_app(), design)
     validate(model)
-    return [row["name"] for row in model["parameters"]], model["warnings"]
+    return model["parameters"], model["warnings"]
 
 
-def test_a_text_parameter_leaves_the_others():
-    names, notes = exported(Text(name="Label", expression="'left'", unit="", comment=""),
+def exported(*user):
+    found, notes = rows(*user)
+    return [row["name"] for row in found], notes
+
+
+@pytest.mark.parametrize("stated", ["'left'", '"left side"'])
+def test_a_text_parameter_is_exported_with_its_text(stated):
+    found, notes = rows(Text(name="Label", expression=stated, unit="", comment="which side"))
+    assert found[1:] == [{"name": "Label", "kind": "user", "expression": stated, "unit": "", "quantity": "text",
+                          "comment": "which side"}]
+    assert notes == []
+
+
+def test_a_favorite_is_marked():
+    found, _ = rows(NS(name="Count", expression="3", unit="", value=3.0, comment="how many", isFavorite=True),
+                    NS(name="Other", expression="3", unit="", value=3.0, comment="", isFavorite=False))
+    assert [(row.get("comment"), row.get("favorite")) for row in found] == [
+        (None, None), ("how many", True), (None, None)]
+
+
+@pytest.mark.parametrize("stated", ["'left' + Side", "'it''s'", "Side", ""])
+def test_a_text_parameter_leaves_the_others(stated):
+    names, notes = exported(Text(name="Label", expression=stated, unit="", comment=""),
                             NS(name="Count", expression="3", unit="", value=3.0, comment=""))
     assert names == ["L", "Count"]
     assert notes == ["Info: parameter Label: it holds no number, such as a text parameter; left out"]

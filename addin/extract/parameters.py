@@ -1,12 +1,13 @@
 """Reads the design's parameters."""
 
-from . import units
+from . import design_data, units
 from .common import items
 
 
 def extract_parameters(design, warn=lambda text: None):
     """The parameters as rows. A user parameter that can't be stated is left out and named; it must
     not take the others along."""
+    # Fusion lists the user parameters in the order of its Change Parameters window.
     user_names = {p.name for p in items(design.userParameters)}
     out = []
     for p in items(design.allParameters):
@@ -21,7 +22,11 @@ def extract_parameters(design, warn=lambda text: None):
         try:
             value = units.internal_to_model(p.value, quantity)
         except (RuntimeError, TypeError, ValueError):  # Fusion raises for the value of a text parameter
-            if user:
+            stated = design_data.text_parameter(p) if user else None
+            if stated is not None:
+                out.append(design_data.note_parameter(
+                    {"name": name, "kind": "user", "expression": stated, "unit": "", "quantity": "text"}, p))
+            elif user:
                 warn(f"Info: parameter {name}: it holds no number, such as a text parameter; left out")
             continue
         entry = {
@@ -32,8 +37,5 @@ def extract_parameters(design, warn=lambda text: None):
             "quantity": quantity,
             "value": value,
         }
-        comment = getattr(p, "comment", "")
-        if comment:
-            entry["comment"] = str(comment)
-        out.append(entry)
+        out.append(design_data.note_parameter(entry, p))
     return out

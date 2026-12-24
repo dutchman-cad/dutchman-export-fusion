@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 
 /// The commands that only carry design data, each with what to call it. Leaving one out changes
 /// no shape.
-const COMMANDS: [(&str, &str); 4] = [
+const COMMANDS: [(&str, &str); 5] = [
     (
         "component.metadata.set",
         "the part number and the description of",
@@ -20,6 +20,7 @@ const COMMANDS: [(&str, &str); 4] = [
     ),
     ("material.assign", "the assignment of the material"),
     ("material.create", "the material"),
+    ("parameters.move", "the place in the list of the parameter"),
 ];
 
 fn label(command: &Value) -> Option<&'static str> {
@@ -44,6 +45,13 @@ pub fn design_data_label(command: &Value) -> &'static str {
 /// wrote it, also in an assembly, where the names of steps and bodies get their part's name.
 pub(crate) fn keeps_name(command: &Value) -> bool {
     command["command"] == "material.create"
+}
+
+/// Whether a command holds what a person wrote, in which no name of a step, body, or parameter
+/// may be replaced.
+pub(crate) fn holds_text(command: &Value) -> bool {
+    keeps_name(command)
+        || command["command"] == "parameters.add" && command["params"]["unit"] == "text"
 }
 
 /// The materials that every SolidCraft design has, with their density in g/cm3. A design can't
@@ -189,6 +197,56 @@ pub(crate) fn assign_materials(
     }
 }
 
+/// Add a parameter's comment, and whether it is a favorite.
+pub(crate) fn note_parameter(p: &Value, params: &mut Map<String, Value>) {
+    if let Some(comment) = str_of(p, "comment").filter(|comment| !comment.is_empty()) {
+        params.insert("comment".into(), json!(comment));
+    }
+    if p["favorite"] == true {
+        params.insert("favorite".into(), json!(true));
+    }
+}
+
+/// The command for a text parameter. `text` is in quotes.
+pub(crate) fn text_parameter(p: &Value, name: &str, text: &str) -> Value {
+    let mut params = Map::new();
+    params.insert("name".into(), json!(name));
+    params.insert("expression".into(), json!(text));
+    params.insert("unit".into(), json!("text"));
+    note_parameter(p, &mut params);
+    cmd("parameters.add", Value::Object(params))
+}
+
+/// Give the parameters written from `first` on the order that the design lists them in. Each is
+/// written after the ones its formula uses, and an older one can use a newer one.
+pub(crate) fn restore_order(parameters: &[Value], first: usize, out: &mut Vec<Value>) {
+    let mut now: Vec<String> = out[first..]
+        .iter()
+        .filter_map(|command| str_of(&command["params"], "name"))
+        .map(str::to_string)
+        .collect();
+    let mut wanted: Vec<&str> = Vec::new();
+    for name in parameters.iter().filter_map(|p| str_of(p, "name")) {
+        if !wanted.contains(&name) && now.iter().any(|written| written == name) {
+            wanted.push(name);
+        }
+    }
+    for (at, name) in wanted.iter().enumerate() {
+        if now[at] == *name {
+            continue;
+        }
+        let Some(from) = now.iter().position(|written| written == name) else {
+            continue;
+        };
+        out.push(cmd(
+            "parameters.move",
+            json!({"name": name, "before": now[at]}),
+        ));
+        let moved = now.remove(from);
+        now.insert(at, moved);
+    }
+}
+
 /// The part number and the description in `model`, for a metadata command. None without either.
 fn properties(model: &Value) -> Option<Map<String, Value>> {
     let mut found = Map::new();
@@ -320,6 +378,50 @@ mod tests {
             .map(|params| params["material"].clone())
             .collect();
         assert_eq!(assigned, ["Oak, Red", "Oak, Red", "Oak, Red (0.9 g/cm3)"]);
+    }
+
+    fn parameter(name: &str, expression: &str) -> Value {
+        json!({"name": name, "kind": "user", "expression": expression, "unit": "mm",
+            "quantity": "length", "value": 1})
+    }
+
+    #[test]
+    fn parameters_keep_their_order_comment_and_mark() {
+        let mut width = parameter("Width", "Height * 2");
+        width["comment"] = json!("twice the Height");
+        width["favorite"] = json!(true);
+        let label = json!({"name": "Label", "kind": "user", "expression": "'Width A'", "unit": "",
+            "quantity": "text"});
+        let mut block = part(json!([{"name": "A"}]));
+        block["parameters"] = json!([width, label, parameter("Height", "5 mm")]);
+        assert_eq!(
+            params(&block, "parameters.add"),
+            [
+                json!({"name": "Label", "expression": "'Width A'", "unit": "text"}),
+                json!({"name": "Height", "expression": "5 mm"}),
+                json!({"name": "Width", "expression": "Height * 2",
+                    "comment": "twice the Height", "favorite": true}),
+            ]
+        );
+        assert_eq!(
+            params(&block, "parameters.move"),
+            [json!({"name": "Width", "before": "Label"})]
+        );
+        // In an assembly the names change, and what a person wrote doesn't.
+        let model = assembly(json!({ "c1": block }), json!([placed("Block:1", "c1")]));
+        assert_eq!(
+            params(&model, "parameters.add"),
+            [
+                json!({"name": "Label__component_1", "expression": "'Width A'", "unit": "text"}),
+                json!({"name": "Height__component_1", "expression": "5 mm"}),
+                json!({"name": "Width__component_1", "expression": "Height__component_1 * 2",
+                    "comment": "twice the Height", "favorite": true}),
+            ]
+        );
+        assert_eq!(
+            params(&model, "parameters.move"),
+            [json!({"name": "Width__component_1", "before": "Label__component_1"})]
+        );
     }
 
     #[test]

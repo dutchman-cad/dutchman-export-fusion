@@ -107,3 +107,29 @@ def part_properties(design, warn):
     except Exception as exc:
         warn(f"Info: part number and description: {exc}; left out")
         return {}
+
+
+# --- Parameters -------------------------------------------------------------------------------
+
+def text_parameter(parameter):
+    """The text of a text parameter in quotes, as it is written in Fusion, or None. Only one plain
+    text: how Fusion writes a quote inside one, and how it joins several, isn't known."""
+    stated = str(read(parameter, "expression") or "").strip()
+    for quote in ("'", '"'):
+        if len(stated) >= 2 and stated[0] == stated[-1] == quote:
+            inner = stated[1:-1]
+            if not any(c in inner for c in ("'", '"', "\\")) and text(inner) == inner.strip():
+                return stated
+    return None
+
+
+def note_parameter(row, parameter):
+    """Add a parameter's comment to its row, and whether it is a favorite."""
+    comment = text(read(parameter, "comment"))
+    if len(comment.encode("utf-8")) > MAX_TEXT:
+        comment = comment.encode("utf-8")[:MAX_TEXT - 4].decode("utf-8", "ignore") + " ..."
+    if comment:
+        row["comment"] = comment
+    if row["kind"] == "user" and read(parameter, "isFavorite") is True:
+        row["favorite"] = True
+    return row

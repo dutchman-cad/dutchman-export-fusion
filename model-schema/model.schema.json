@@ -302,9 +302,10 @@
         "kind",
         "expression",
         "unit",
-        "quantity",
-        "value"
+        "quantity"
       ],
+      "if": {"properties": {"quantity": {"const": "text"}}},
+      "else": {"required": ["value"]},
       "properties": {
         "name": {
           "type": "string"
@@ -327,8 +328,10 @@
           "enum": [
             "length",
             "angle",
-            "unitless"
-          ]
+            "unitless",
+            "text"
+          ],
+          "description": "A text parameter has its text as the expression, in quotes, and no value."
         },
         "value": {
           "type": "number",
@@ -336,6 +339,10 @@
         },
         "comment": {
           "type": "string"
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "Whether the person marked the parameter as a favorite."
         }
       }
     },

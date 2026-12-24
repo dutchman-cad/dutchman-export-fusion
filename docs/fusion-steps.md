@@ -165,8 +165,10 @@ one, it stays visible, and a note names it.
   plane. A sketch doesn't follow the face it was drawn on.
 - **Constraints and dimensions:** they don't come over. The curves arrive where Fusion has them,
   and nothing holds them.
-- **Parameters:** they come over with their formulas. The steps use plain numbers, so changing a
-  parameter doesn't change the shape.
+- **Parameters:** they come over with their formulas, comments, favorite marks, and order. The steps
+  use plain numbers, so changing a parameter doesn't change the shape. A text parameter comes over
+  when it's one plain text in quotes. One that joins texts, and one for an area, a volume, a mass,
+  or a speed, is left out with a note.
 - **Splines, ellipses, and conics:** they come over as exact splines. One that SolidCraft can't
   hold, such as a closed (periodic) spline, is left out of the sketch, and a step that uses it stays
   finished shape.
