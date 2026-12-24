@@ -698,7 +698,7 @@ fn body_differences(body: &Value) -> Vec<String> {
             .is_some_and(|volume| volume.abs() >= NO_VOLUME_MM3);
     if unmeasured {
         found.push(format!(
-            "Fusion gives no volume for {kind} {name}, so its volume and center of mass can't be compared"
+            "Fusion gives no volume and no usable center of mass for {kind} {name}"
         ));
     }
     let off = |value: &Value| {
@@ -1335,7 +1335,7 @@ mod tests {
         let said = &differences(&report.json).parts[SINGLE_PART];
         assert_eq!(
             said,
-            "Fusion gives no volume for body Body1, so its volume and center of mass can't be compared"
+            "Fusion gives no volume and no usable center of mass for body Body1"
         );
     }
 
