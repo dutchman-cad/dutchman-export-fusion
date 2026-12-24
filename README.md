@@ -26,7 +26,7 @@ It asks you everything once, and then works alone. Your designs stay on your com
 
 ## Sweep paths
 
-Full-length sweep paths can chain curves from multiple exported sketches. Missing
+Sweep paths can chain curves from multiple exported sketches. Missing
 path sketches are captured before the sweep. Model edges with exact line, circular
 arc, or supported planar clamped spline geometry are captured as auxiliary sketch
 curves; these snapshots do not modify the source body. Spatial spline edges,
@@ -38,10 +38,13 @@ direct spatial spline or helix input. Base wire snapshots do not create a body
 whose edges could be picked.
 
 SolidCraft 0.61 supports perpendicular and parallel orientation and twist through
-±1440 degrees. The exporter preserves these options. Fusion taper angles are
-refused because SolidCraft's linear end scale is a different operation. Guide
-rails, guide surfaces, partial paths, two-sided paths, and other orientations
-retain named refusals. Synthetic command scripts validate the supported path forms;
+±1440 degrees. The exporter preserves these options. A sweep over a part of its
+path, or both ways from its profile, gets a path of exactly that length. A taper
+angle becomes SolidCraft's end scale where the two are the same shape: along a
+straight path, for one circle around it or straight sides all equally far from it.
+One straight guide rail works beside a straight path. Fusion's end faces have to
+confirm each of these ([the limits](docs/fusion-steps.md#sweep)). Guide surfaces and
+other orientations retain named refusals. Synthetic command scripts validate the supported path forms;
 real Fusion fixture reruns are still needed to confirm the affected designs.
 
 ## Sheet metal
@@ -252,7 +255,9 @@ one wholly outside. Pieces with faces other than flat faces and round faces alon
 cylinder are refused by name.
 
 A split face is exported when one plane, flat face, or straight sketch line cuts right across
-flat faces of one body. Other splitting tools are refused by name, with the tool's Fusion type.
+flat or cylindrical faces, or when all the curves of one sketch cut flat, cylindrical, or spherical
+faces along the sketch's normal. Faces of several bodies take one step for each body. Other splitting
+tools are refused by name, with the tool's Fusion type.
 
 Loft end conditions export exactly only when every section reports free continuity.
 Missing condition state and non-free conditions produce a named refusal identifying

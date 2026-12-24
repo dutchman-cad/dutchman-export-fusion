@@ -7,7 +7,7 @@ import math
 import pytest
 
 import fakes
-from extract import extract_design, features, formulas
+from extract import extract_design, features, flange_options, formulas
 from extract.common import Context
 from fakes import NS
 from test_extract import box_design, validate
@@ -212,3 +212,21 @@ def test_a_sketch_stays_where_a_step_measures_from_it():
         "Plane", origin=fakes.pt(0, 0, 1.0), normal=fakes.pt(0, 0, 1)))
     row = raised_box(2.0, "L / 2", startExtent=fakes.obj("FromEntityStartDefinition", entity=base))
     assert row["formulas"] == {"plane.offset_mm": ""}
+
+
+def test_a_sketch_put_elsewhere_no_longer_follows():
+    row = {"id": "s1", "kind": "sketch", "plane": {"offset_mm": formulas.read(sized(4.0, "L"), 4.0)}}
+    formulas.fix_plane(row, {"origin": [0, 0, 7]})
+    assert formulas.state([row]) == [
+        {"id": "s1", "kind": "sketch", "plane": {"origin": [0, 0, 7]}, "formulas": {"plane.offset_mm": ""}}]
+
+
+def test_a_shifted_flange_keeps_its_angle_and_radius_as_numbers():
+    angle, radius = formulas.read(sized(1.0, "lean"), 1.0), formulas.read(sized(2.0, "bend"), 2.0)
+    entry = {"kind": "sheet_flange", "_width": {"radius": 2.0, "thickness": 1.0},
+             "parameters": {"angle": angle, "radius": radius, "height": formulas.read(sized(9.0, "L"), 9.0)}}
+    flange_options.place("Flange1", flange_options.TANGENT_TO_SIDE, 1.0, entry)
+    del entry["_width"]
+    assert entry["parameters"]["offset"] != 0  # it only fits this angle and this radius
+    assert formulas.state([entry])[0]["formulas"] == {
+        "parameters.angle": "", "parameters.radius": "", "parameters.height": "L"}
