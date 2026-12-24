@@ -5760,7 +5760,7 @@ def test_no_interior_point_is_given_where_it_would_be_doubtful(shape):
     assert features._interior_point(shape) is None
 
 
-def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True):
+def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=True, shape=None):
     """A part with `count` solids in one component, and a Fusion that counts the components added to
     the open design and the documents opened."""
     import sys
@@ -5774,7 +5774,7 @@ def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True):
             return body
 
     def body(name, holder):
-        made = NS(name=name)
+        made = NS(name=name, isSolid=is_solid)
         made.deleteMe = lambda: holder.remove(made)
         made.copyToComponent = lambda target: target.bRepBodies.add(body(name, target.bRepBodies))
         return made
@@ -5786,6 +5786,9 @@ def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True):
         def execute(self, options):
             path, component = options
             with open(path, 'w') as stream:
+                if shape:
+                    stream.write(shape)
+                    return True
                 for each in component.bRepBodies:
                     stream.write("#1=MANIFOLD_SOLID_BREP('%s',#2);\n" % each.name)
             return True
@@ -5833,6 +5836,7 @@ def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True):
 
     def run():
         return extract_base(NS(bodies=list(bodies), parentComponent=component), 't1', 'Stored', False, ctx)
+    run.bodies = bodies
     return app, run, seen
 
 
@@ -5870,3 +5874,92 @@ def test_the_scratch_document_is_closed_after_an_error(tmp_path, monkeypatch):
             run()
             raise KeyboardInterrupt
     assert seen['closed'] == [(False, 0)] and scratch.current() is None
+
+
+def test_a_failed_activation_leaves_the_users_design_active(tmp_path, monkeypatch):
+    # The first activation fails, and closing the scratch document makes a third one active.
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    users, other, tries = app.activeDocument, NS(name='other'), []
+    real = app.documents.add
+
+    def add(kind):
+        document = real(kind)
+        close = document.close
+        document.close = lambda save: close(save) and (setattr(app, 'activeDocument', other) or True)
+        return document
+
+    def activate():
+        tries.append(1)
+        if len(tries) > 1:
+            app.activeDocument = users
+
+    app.documents.add, users.activate = add, activate
+    with scratch.Session(app) as session:
+        result = run()
+    assert app.activeDocument is users and len(result['step_bodies']) == 2
+    assert seen['closed'] == [(False, 0)] and "couldn't be made active" in session.notes[0]
+
+
+def test_the_export_stops_when_the_users_design_cannot_be_made_active(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    app.activeDocument.activate = lambda: None
+    with pytest.raises(scratch.Lost, match='active document again'):
+        with scratch.Session(app):
+            run()
+
+
+def test_no_scratch_document_opens_once_sealed(tmp_path, monkeypatch):
+    from extract import scratch
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2)
+    with scratch.Session(app) as session:
+        session.seal()
+        run()
+    assert (seen['documents'], seen['components'], session.notes) == (0, 4, [])
+
+
+@pytest.mark.parametrize('solid', [True, False])
+def test_a_solid_that_comes_back_without_one_is_refused(tmp_path, monkeypatch, solid):
+    from extract.features import Unsupported
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2, is_solid=solid, shape='SHELL')
+    if solid:
+        with pytest.raises(Unsupported, match='Solid0'):
+            run()
+    else:
+        assert [e['step_text'] for e in run()['step_bodies']] == ['SHELL', 'SHELL']
+
+
+def test_one_body_that_cannot_be_copied_does_not_take_the_others_color(tmp_path, monkeypatch):
+    from extract import scratch, features
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 3)
+    asked = []
+    monkeypatch.setattr(features, 'component_key', lambda component: 'part')
+    monkeypatch.setattr(features, '_colored_step_text', lambda *a: asked.append(a) and None)
+    monkeypatch.setattr(features, '_with_color', lambda text, colored: text + 'colored')
+
+    def refuse(target):
+        raise RuntimeError('no')
+
+    bodies = run.bodies
+    bodies[0].copyToComponent = bodies[1].copyToComponent = refuse
+    for body in bodies:
+        body.parentComponent = NS(name='Plate')
+    with scratch.Session(app) as session:
+        result = run()
+    assert [e['step_text'].endswith('colored') for e in result['step_bodies']] == [False, False, True]
+    assert len(asked) == 1 and len(session.notes) == 1 and 'Solid0' in session.notes[0]
+
+
+def test_the_notes_of_the_scratch_document_are_in_the_error(tmp_path, monkeypatch):
+    from extract import runner
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, 2, scratch_opens=False)
+    design, _ = box_design()
+
+    def extractor(app_, design_):
+        raise ValueError('boom')
+
+    monkeypatch.setattr(runner, '_modified', lambda _: False)
+    with pytest.raises(runner.ExportStopped) as stopped:
+        runner.extract_preserving_design(app, design, extractor)
+    assert 'boom' in str(stopped.value) and 'too many editable documents' in str(stopped.value)

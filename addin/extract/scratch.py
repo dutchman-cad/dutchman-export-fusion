@@ -6,10 +6,26 @@ opened once, the user's document is made active again at once, and it is closed 
 export ends. Without it, a body is copied in the open design as before."""
 
 import gc
+import traceback
 
 from .common import items
 
 _current = None
+
+
+class Lost(BaseException):
+    """The user's design couldn't be made the active document again. Not an Exception: the export
+    reads names and links from the active document, so no reader may catch this and go on."""
+
+
+def _drop(error):
+    """Free what the frames behind `error` hold. Fusion ends when an object of a closed document is
+    freed later (see runner.let_go)."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        traceback.clear_frames(error.__traceback__)
+        error = error.__cause__ or error.__context__
 
 
 def current():
@@ -23,11 +39,13 @@ class Session:
     def __init__(self, app):
         self.app = app
         self.notes = []
-        # Components whose bodies Fusion can't copy to learn their color, such as linked ones.
+        # Components where Fusion couldn't copy a body in the open design either to learn its color.
         self.uncopyable = set()
         self._document = None
         self._design = None
         self._unusable = False
+        self._sealed = False
+        self._users = None  # the document the user had active when the scratch document opened
         self._before = None
 
     def __enter__(self):
@@ -38,24 +56,32 @@ class Session:
     def __exit__(self, *_):
         global _current
         _current = self._before
-        self.close()
+        self.close(final=True)
         return False
+
+    def seal(self):
+        """Open no document from here on. Opening one while a timeline is rolled back isn't measured."""
+        self._sealed = True
 
     def open(self):
         """The scratch design, or None when there is none to use."""
-        if self._design is None and not self._unusable:
+        if self._design is None and not self._unusable and not self._sealed:
+            why = None
             try:
                 self._open()
             except ImportError:
                 self._unusable = True  # outside Fusion there are no documents to open
-            except Exception as why:
-                self._give_up(str(why) or type(why).__name__)
+            except Exception as exc:
+                why = str(exc) or type(exc).__name__
+                _drop(exc)
+            if why is not None:
+                self._give_up(why)  # outside the handler, so the error holds nothing any more
         return self._design
 
     def _open(self):
         import adsk.core
         import adsk.fusion
-        users = self.app.activeDocument
+        self._users = self.app.activeDocument
         document = None
         try:
             document = self.app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
@@ -66,22 +92,17 @@ class Session:
             design.designType = adsk.fusion.DesignTypes.DirectDesignType
         finally:
             # Everything else reads the active document.
-            if users is not None and self.app.activeDocument != users:
-                self._activate(users)
+            if self._users is not None and self.app.activeDocument != self._users:
+                if not self._activate(self._users):
+                    raise RuntimeError("the design couldn't be made active again")
         self._design = design
 
     def _activate(self, document):
         try:
             document.activate()
-            if self.app.activeDocument == document:
-                return
+            return self.app.activeDocument == document
         except RuntimeError:
-            pass
-        note = ("The export could not make your design the active document again; "
-                "switch back to it in Fusion")
-        if note not in self.notes:
-            self.notes.append(note)
-        raise RuntimeError("the design couldn't be made active again")
+            return False
 
     def _give_up(self, why):
         self._unusable = True
@@ -105,7 +126,8 @@ class Session:
             # A copy of a hidden body is hidden too, and a STEP file leaves such a body out.
             bodies[0].isLightBulbOn = True
             return export(design.exportManager, root, path)
-        except Exception:
+        except Exception as exc:
+            _drop(exc)
             return None
         finally:
             bodies = None
@@ -124,26 +146,30 @@ class Session:
         except Exception:
             return False
 
-    def close(self):
-        """Close the scratch document without saving it."""
+    def close(self, final=False):
+        """Close the scratch document without saving it, and make sure of the active document: the
+        user's, or during the export the one that was active just before, as a linked design is while
+        its parts are read. Raises Lost when that can't be done."""
         document, self._document, self._design = self._document, None, None
-        if document is None:
-            return
-        # Fusion ends when an object of a closed document is freed later (see runner.let_go).
-        gc.collect()
-        try:
-            users = self.app.activeDocument
-            if users == document:
-                users = None
-            closed = document.close(False) is not False
-        except RuntimeError:
-            users, closed = None, False
-        if not closed:
-            self.notes.append("Info: the export opened an unsaved scratch document and could not close it; "
-                              "close it without saving")
-        elif users is not None:
+        if document is not None:
+            gc.collect()  # nothing of the document may be left (see _drop)
+            back = self._users
             try:
-                if self.app.activeDocument != users:
-                    self._activate(users)
-            except RuntimeError:
-                pass  # said in the notes
+                active = self.app.activeDocument
+                if not final and active is not None and active != document:
+                    back = active
+                closed = document.close(False) is not False
+            except RuntimeError as exc:
+                closed = False
+                _drop(exc)
+            if not closed:
+                self.notes.append("Info: the export opened an unsaved scratch document and could not close "
+                                  "it; close it without saving")
+        elif final:
+            back = self._users
+        else:
+            return
+        if back is not None and self.app.activeDocument != back and not self._activate(back):
+            raise Lost("the export could not make your design the active document again after it used a "
+                       "scratch document. Switch back to your design in Fusion, close the unsaved document "
+                       "without saving, and export again")

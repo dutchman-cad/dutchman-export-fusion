@@ -627,9 +627,16 @@ def _extract_part(app, design, *, read_only=False, host=None):
             timeline = stored
     elif is_direct(design):
         from types import SimpleNamespace
-        timeline = [features.extract_base(SimpleNamespace(bodies=component.bRepBodies, parentComponent=component),
-                                          "stored", str(component.name), False, ctx)
-                    for component in items(design.allComponents) if items(component.bRepBodies)]
+        timeline = []
+        for component in items(design.allComponents):
+            if not items(component.bRepBodies):
+                continue
+            try:
+                timeline.append(features.extract_base(SimpleNamespace(
+                    bodies=component.bRepBodies, parentComponent=component),
+                    "stored", str(component.name), False, ctx))
+            except features.Unsupported as exc:
+                ctx.warn(f"{getattr(component, 'name', 'Component')}: its shape could not be exported: {exc}")
         ctx.warn(f"Info: {DIRECT}")
     else:
         timeline += ctx.starts.leftovers()
