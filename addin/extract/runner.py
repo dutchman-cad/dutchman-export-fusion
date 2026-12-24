@@ -570,7 +570,7 @@ def _changed_by_linked(design, named, marker, count, places, poses, was_modified
     if not what:
         return None
     advice = ("Close this design without saving." if was_modified is False else
-              "It had unsaved changes before the export, so check it yourself and use Undo in Fusion.")
+              "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
     return f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. {advice}"
 
 

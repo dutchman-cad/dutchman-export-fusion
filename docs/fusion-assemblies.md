@@ -17,11 +17,11 @@ opens the linked design in Fusion and reads the part's steps in it, as in any ot
 Fusion may recompute a linked design in memory while its timeline is rolled, and the assembly
 with it. Save your own changes first.
 
-Fusion may ask to save linked designs after such an export. The export changes nothing in them,
+Fusion may ask to save linked designs after such an export. The export changes nothing in them:
 it only moves their timelines back and forward. The message at the end names the designs:
 
 - **No unsaved changes before the export:** choose "Don't save" for the designs it names.
-- **Unsaved changes before the export:** check those designs yourself, as saving or discarding
+- **Unsaved changes before the export:** check those designs yourself. Saving or discarding
   also decides about your own changes.
 - **Not left as it was:** the message says so, and for a design with your own changes it says to
   use Undo in Fusion.

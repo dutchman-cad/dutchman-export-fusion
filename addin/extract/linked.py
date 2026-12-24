@@ -531,7 +531,7 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
         if changed:
             # Steps read from a recomputed design may not give the shape that the assembly shows.
             closing = ("It was closed without saving." if not theirs and not preloaded else
-                       "It had unsaved changes before the export, so check it yourself and use Undo in Fusion."
+                       "It had unsaved changes before the export. Check it yourself and use Undo in Fusion."
                        if had_changes else "Choose \"Don't save\" when Fusion asks about it.")
             warnings.append(f"{RECOMPUTED} the linked design {name} while it was read: {changed}. "
                             f"Its parts are not taken from it. {closing}")
