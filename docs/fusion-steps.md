@@ -128,8 +128,8 @@ is refused.
 
 A linked part is read at the end of its own design's timeline. When that isn't enough for a step,
 the part keeps its finished shape. The add-in offers to open the linked designs and read them like
-any other. That is off unless you say Yes, because Fusion may recompute designs in memory. Close
-them without saving afterwards. [Details](fusion-assemblies.md#opening-a-linked-design).
+any other. That is off unless you say Yes, because Fusion may recompute designs in memory. Save
+your own changes first. [Details](fusion-assemblies.md#opening-a-linked-design).
 
 ## Colors
 

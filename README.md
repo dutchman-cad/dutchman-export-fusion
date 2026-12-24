@@ -8,6 +8,22 @@ This add-in reads that history, writes it as a small neutral JSON model, and the
 program turns the model into a SolidCraft script (`{"commands":[...]}`). The result is a
 parametric rebuild in SolidCraft, not a mesh.
 
+## Improve it with an AI agent
+
+Does one of your designs lose a step, or come over as a finished shape? Your own AI agent can find out why, and often fix it.
+It installs the exporter, exports your designs, compares them with Fusion, and works through what is missing. It also
+opens public issues and pull requests here in your name, from your GitHub account, but only if you allow it.
+
+You need Fusion and [Claude Code](https://code.claude.com/docs/en/overview) on the same Windows computer or Mac. Make an empty
+folder (`C:\fusion-round-1`, or `fusion-round-1` in your home folder on a Mac), start Claude Code in it, and paste this:
+
+```text
+Clone https://github.com/dutchman-cad/dutchman-export-fusion into the folder repo here. Without git, use the repository's ZIP instead. Then read repo/docs/agents/fusion.md and do what it says. A NOTES.md in this folder comes first: read it and go on from there.
+```
+
+It asks you everything once, and then works alone. Your designs stay on your computer.
+[The guide](docs/agents/fusion.md) says what happens.
+
 ## Sweep paths
 
 Full-length sweep paths can chain curves from multiple exported sketches. Missing
@@ -145,7 +161,7 @@ Linked components from other designs export with their own features. Nested
 linked components and repeated placements are supported. When a linked part's steps can't be
 read from inside the assembly, the part keeps its finished shape. The add-in offers to open the
 linked designs and read the steps there. This is off unless you choose it, because Fusion may
-recompute designs in memory. Close them without saving afterwards.
+recompute designs in memory. Save your own changes first.
 See [assemblies](docs/fusion-assemblies.md).
 
 ## Assembly construction geometry

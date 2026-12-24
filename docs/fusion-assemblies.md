@@ -15,7 +15,16 @@ Yes. Then, when a linked part would keep only its finished shape, or be left emp
 opens the linked design in Fusion and reads the part's steps in it, as in any other design.
 
 Fusion may recompute a linked design in memory while its timeline is rolled, and the assembly
-with it. After such an export, close the designs without saving.
+with it. Save your own changes first.
+
+Fusion may ask to save linked designs after such an export. The export changes nothing in them:
+it only moves their timelines back and forward. The message at the end names the designs:
+
+- **No unsaved changes before the export:** choose "Don't save" for the designs it names.
+- **Unsaved changes before the export:** check those designs yourself. Saving or discarding
+  also decides about your own changes.
+- **Not left as it was:** the message says so, and for a design with your own changes it says to
+  use Undo in Fusion.
 
 - **Assembly first:** everything of the assembly is read and checked before any linked design
   is opened. If the assembly differs afterwards, the export is kept, and a warning names the
@@ -24,8 +33,9 @@ with it. After such an export, close the designs without saving.
   keep their finished shape, and a warning names the design.
 
 - **Once:** each linked design is opened once, however many of its parts need it. A design
-  you already have open is used as it is and stays open. A design the export opened is closed
-  without saving, and the assembly becomes the active document again.
+  you already have open is used as it is and stays open, and so does one Fusion had already
+  loaded for the assembly. A design the export opened is closed without saving, and the
+  assembly becomes the active document again.
 - **Same version:** the export opens the version the assembly uses, also when a newer one
   exists. The part is matched by its component id, and its bodies must have the same count,
   volume, area, and center of mass as in the assembly.
