@@ -6,6 +6,7 @@ read. Opened as a document of its own it reads like any other design.
 
 import sys
 
+from . import progress
 from .bodies import _properties
 from .common import component_key, is_direct, items, timeline_of
 from .features import named_bodies
@@ -466,6 +467,7 @@ def _read_parts(app, design, wanted, reader):
     components = items(design.allComponents)
     read, said = reader(design)
     for row in wanted:
+        progress.current().part()
         did = row['did']
         try:
             matches = [c for c in components
@@ -521,7 +523,7 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
         moved = left = True
         try:
             model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader))
-        except Exception as exc:
+        except (Exception, progress.Canceled) as exc:
             failure = exc
         changed = changed_bodies(before, own_bodies())
         notes = model['warnings'] if model else []
@@ -535,7 +537,11 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
                        if had_changes else "Choose \"Don't save\" when Fusion asks about it.")
             warnings.append(f"{RECOMPUTED} the linked design {name} while it was read: {changed}. "
                             f"Its parts are not taken from it. {closing}")
-            raise Unusable("Fusion recomputed it while it was read")
+            if not isinstance(failure, progress.Canceled):
+                raise Unusable("Fusion recomputed it while it was read")
+        if isinstance(failure, progress.Canceled):
+            failure.notes.clear()  # they are about this design, and `warnings` says what matters
+            raise failure
         if failure is not None:
             if theirs:
                 warnings.append(f"Linked design {name}: {failure}")
@@ -614,8 +620,10 @@ def read_linked(app, rows, reader, warnings):
         key = _file_key(document)
         loaded[key] = loaded.get(key, False) or _modified_document(document)
     rolled = {}
+    progress.current().parts(sum(map(len, designs.values())), "linked part")
     for (file_id, _), wanted in designs.items():
         try:
+            progress.current().stage(progress.STEPS)
             model = _read_design(app, wanted[0]['reference'], wanted, reader, warnings, loaded, rolled)
             results.update(model['results'])
             taken.extend((file_id, above, did) for did, above in model['taken'].items())
@@ -624,6 +632,9 @@ def read_linked(app, rows, reader, warnings):
         except Unusable as why:
             for row in wanted:
                 unusable(row, wanted[0]['design'], why)
+        except progress.Canceled:
+            warnings.extend(_save_notes(rolled))
+            raise
         finally:
             if app.activeDocument != assembly and not _activate(app, assembly):
                 note = ("The export could not make the assembly the active document again; "

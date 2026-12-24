@@ -180,7 +180,9 @@ class Runner:
 
     def tick(self):
         self.beat["answered"] = time.time()
-        if self.busy:
+        # The button's export lets events in while it shows its dialog. A job waits until it is done.
+        button = sys.modules.get("extract.progress")
+        if self.busy or (button and button.busy()):
             return
         self.busy = True
         try:
@@ -653,6 +655,13 @@ def _on_disk(folder, stem, named=()):
             raise RuntimeError("another program keeps %s open" % os.path.basename(name))
 
 
+def _told(runner, tools):
+    """Writes what the export is doing to the log, with the seconds of each stage. No dialog is shown. An
+    older exporter can't tell."""
+    progress = getattr(tools, "progress", None)
+    return progress.reporting(progress.Log(runner.log)) if progress else contextlib.nullcontext()
+
+
 def _export_one(runner, tools, name, open_it, output, most, minutes, line):
     document, fresh = _open_document(runner, open_it)
     own = not fresh and runner.is_mine(document) and not runner.changed(document)
@@ -662,7 +671,8 @@ def _export_one(runner, tools, name, open_it, output, most, minutes, line):
         if (line["steps"] or 0) > most:
             line["too_large"] = True
             raise Refused("it has more than %g steps" % most)
-        model = tools.extract_preserving_design(runner.app, design)
+        with _told(runner, tools):
+            model = tools.extract_preserving_design(runner.app, design)
         design = None
         base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(". ")[:100] or "design"
         script = tools.free_script_path(os.path.join(output, base + ".sc"))
@@ -675,9 +685,10 @@ def _export_one(runner, tools, name, open_it, output, most, minutes, line):
                                   for item in part.get("timeline") or [])
         line["model"] = os.path.basename(tools.model_path_for(script))
         try:
-            made = tools.export_files(model, script, runner=run)
-            line["matches"] = made["validated"]
-            saved, said = tools.save_design(script, runner=run) if made["emitted"] else (None, None)
+            with _told(runner, tools):
+                made = tools.export_files(model, script, runner=run)
+                line["matches"] = made["validated"]
+                saved, said = tools.save_design(script, runner=run) if made["emitted"] else (None, None)
         except subprocess.TimeoutExpired:
             raise RuntimeError("SolidCraft took longer than %g minutes" % minutes) from None
         line["sc"] = os.path.basename(saved) if saved else None

@@ -144,7 +144,7 @@ class ComponentTimeline:
 def extract_assembly(app, design, later=None):
     """With a list as `later`, linked designs may be opened: what does that is put in the list, to be
     called with the model once everything of the assembly has been read and checked."""
-    from . import versions
+    from . import progress, versions
     from .features import Unsupported
     from .linked import References, Unusable, identity, made_above, moved_out, read_linked, steps_above
     from .shared_steps import share_steps
@@ -154,6 +154,7 @@ def extract_assembly(app, design, later=None):
     from .features import named_bodies
     from .model import STORED_ONLY, _extract_part, _roll, attach_stored, note_stored_cost, MODEL_SCHEMA
     from .runner import joint_poses, placements as standing_now, restore_joint_poses, restore_placements
+    progress.current().stage(progress.STEPS)
     root = design.rootComponent
     # Rolling the timeline undoes a move that was never captured and puts joints to rest. What is
     # read first may roll it, so where everything stands on screen is noted before.
@@ -430,6 +431,7 @@ def extract_assembly(app, design, later=None):
             return definitions[key]
         did = f"c{len(definitions) + 1}"
         definitions[key] = did
+        progress.current().part()
         source, source_timeline, read_only = source_design(component)
         documented[(key[0][1], str(getattr(component, 'id', None)))] = did
         def read_part(steps, above=None, reading=None):
@@ -1101,12 +1103,15 @@ def extract_assembly(app, design, later=None):
     marker = timeline.markerPosition
     shared = share_steps(design, timeline, entries, owned, given,
                          lambda item, before: _roll(timeline, item, before, marker), warnings.append)
+    root_is_part = bool(owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None))
+                        or items(getattr(root, 'meshBodies', None)))
+    progress.current().parts(len({component_key(child) for _, _, child in parts}) + root_is_part)
     for occurrence, row, child in parts:
         try:
             row['document'] = definition(child)
         except Exception as exc:
             refusals.append(f"Occurrence {occurrence.name}: {exc}")
-    if owned.get(component_key(root)) or items(getattr(root, 'bRepBodies', None)) or items(getattr(root, 'meshBodies', None)):
+    if root_is_part:
         occurrences.insert(0, dict(name=str(root.name), document=definition(root),
             matrix_mm=IDENTITY.copy(), suppressed=False, visible=True, grounded=False))
     # A component whose bodies were moved into another one has no shape of its own, so what was

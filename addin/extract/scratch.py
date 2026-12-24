@@ -12,6 +12,9 @@ from .common import items
 
 _current = None
 
+LEFT_OPEN = ("Info: the export opened an unsaved scratch document and could not close it; "
+             "close it without saving")
+
 
 class Lost(BaseException):
     """The user's design couldn't be made the active document again. Not an Exception: the export
@@ -179,8 +182,7 @@ class Session:
                 closed = False
                 _drop(exc)
             if not closed:
-                self.notes.append("Info: the export opened an unsaved scratch document and could not close "
-                                  "it; close it without saving")
+                self.notes.append(LEFT_OPEN)
         elif final:
             back = self._users
         else:

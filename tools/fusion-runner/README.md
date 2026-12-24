@@ -14,7 +14,7 @@ running\NAME.json       the runner has taken it (don't touch)
 set-aside\...           what was in jobs\ under a job's name but is no plain file, such as a folder
 results\NAME.json       the answer; "state" is running, done, or failed
 heartbeat.json          written every 2 seconds
-runner.log              one line per start, job, and error
+runner.log              one line per start, job, and error, and what an export is doing
 exports\...             what an export writes; any folder name below the base folder works
 ```
 
@@ -56,6 +56,8 @@ There is no reload action, because none is needed: each `export` loads the expor
 - `output`: below the base folder. `max_steps`: larger designs are skipped. `count`: at most so many exports in this job.
 - `again: true` also takes designs that are already in this `output`. After a change to the exporter, use a new `output` instead, so that both results stay.
 - `solidcraft_minutes` (default 20): time limit for each SolidCraft run.
+
+No dialog is shown. `runner.log` gets a line when each stage of an export starts, such as `Reading steps: part 3 of 41`, and one with its seconds when it ends: `Reading steps: part 3 of 41: took 12.3 s`. The last line without its seconds is what Fusion is doing now, or was doing when it ended. While someone exports with the button in Fusion, a job waits until that is done.
 
 The answer, also while it runs:
 

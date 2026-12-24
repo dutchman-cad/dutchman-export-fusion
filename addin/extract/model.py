@@ -4,7 +4,7 @@ import os
 import re
 
 from . import combine_across, extrude_ends, extrude_taper, face_moves, features, loft_ends, object_end, places
-from . import primitive_operation, region, surfaces, unpicked_blend, unpicked_offset, unread, versions
+from . import primitive_operation, progress, region, surfaces, unpicked_blend, unpicked_offset, unread, versions
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -227,6 +227,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
     starts = ctx.starts = StartShapes(design, ctx, tl, lambda obj, before: _roll(tl, obj, before, marker), read_only)
     refused = False  # the part is kept as finished shape, so it needs no starting shapes
     troubles = _troubles(tl, marker)
+    progress.current().stage(progress.STEPS)
 
     def refuse(tobj, entry):
         """Add a step that can't be exported. The steps after it go on from the shape it leaves."""
@@ -241,6 +242,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             refused = False
 
     for i in range(tl.count):
+        progress.current().step(i, tl.count)
         tobj = tl.item(i)
         # A group is a folder in the timeline; its features are listed as items of their own.
         if bool(getattr(tobj, "isGroup", False)):
@@ -772,6 +774,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None):
     timeline = (_extract_timeline(design, ctx, timeline_of(design).count, read_only=True)
                 if read_only else extract_timeline(design, ctx))
     of_steps = ctx.warnings[said:]
+    progress.current().stage(progress.SHAPES)
     bodies = extract_bodies(design, ctx)
     said = len(ctx.warnings)
     refused = [item for item in timeline if item.get("kind") == "unsupported"

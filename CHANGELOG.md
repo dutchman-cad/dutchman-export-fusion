@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Show what an export is doing in a dialog that counts the parts and steps and says when Fusion will take minutes to write the colors. Fusion showed nothing before, so a long export looked like a crash. Cancel stops between two steps, puts the timeline back, and deletes unfinished files. The runner shows no dialog and writes the same lines to its log, with the seconds of each stage.
 - Export a chamfer with a mitered corner where its edges meet. It was refused, although SolidCraft makes the same shape. Where three or more edges meet at a default corner, Fusion cuts a small flat that SolidCraft leaves out, and the report now names it.
 - Use the colors on screen also when Fusion takes minutes to write their file, as for a large assembly of linked designs. The finished file was thrown away after three minutes, so most parts got the gray of their material.
 - Name the right difference when bodies of several parts differ from Fusion. A body could be compared with the one of another part, so the note gave a size that was far off. When Fusion itself gives no volume for a body, the note now says that instead of a percentage.

@@ -941,3 +941,269 @@ def test_parts_are_hidden_in_the_design_that_was_compared(tmp_path):
     _, runs = _checked_export(tmp_path, [part, hide], [part], visibility)
     # Only the saved design is opened, to hide the placement the compared build reported.
     assert len(runs) == 1 and runs[0][1].endswith(".visibility.json")
+
+
+class Window:
+    """Like adsk.core.ProgressDialog. `cancel_at` is a text that makes the person click Cancel."""
+
+    def __init__(self, told, cancel_at=None, fails=None):
+        self.__dict__.update(told=told, cancel_at=cancel_at, fails=fails, wasCancelled=False)
+
+    def __setattr__(self, name, value):
+        if name == self.fails:
+            raise RuntimeError("3 : the dialog failed")
+        self.__dict__[name] = value
+        if name == "message":
+            if self.told[-1:] != [value]:
+                self.told.append(value)
+            if self.cancel_at and self.cancel_at in value:
+                self.__dict__["wasCancelled"] = True
+
+    def show(self, title, message, least, most, delay):
+        if self.fails == "show":
+            raise RuntimeError("3 : no dialog")
+        self.told.append("show")
+        return True
+
+    def hide(self):
+        self.told.append("hide")
+
+
+def _dialog(monkeypatch, **how):
+    """A Dialog that redraws for each step, and what it shows."""
+    from extract import progress
+    monkeypatch.setattr(progress, "_REDRAW", 0)
+    monkeypatch.setattr(progress, "MANY_STEPS", 1)
+    told = []
+    return progress.Dialog(NS(createProgressDialog=lambda: Window(told, **how))), told
+
+
+def _two_parts():
+    """An assembly whose two parts have a sketch and an extrude each."""
+    import fakes
+    from test_assembly import assembly_design, occurrence
+    from test_extract import box_design
+    design, leaf = assembly_design()
+    other, _ = box_design()
+    second = other.allComponents[0]
+    second.name, second.entityToken, second.occurrences = "Lid", "lid", []
+    entries = [design.timeline.item(i) for i in range(2)] + [other.timeline.item(i) for i in range(2)]
+    for entry in entries[2:]:
+        # The stand-in of an extrude is tied to its own timeline, so the plain feature goes into the new one.
+        entry.entity = getattr(entry.entity, "_feature", entry.entity)
+        entry.entity.parentComponent = second
+    for entry in entries[:2]:
+        entry.entity = getattr(entry.entity, "_feature", entry.entity)
+    design.timeline = fakes.Timeline(entries)
+    design.rootComponent.occurrences.append(occurrence("Lid:1", second, 9))
+    design.allComponents.append(second)
+    return design
+
+
+def test_the_dialog_counts_parts_and_steps_in_order(monkeypatch):
+    import fakes
+    from extract import progress
+    dialog, told = _dialog(monkeypatch)
+    with progress.reporting(dialog):
+        assert progress.busy()
+        model = runner.extract_preserving_design(fakes.fake_app(), _two_parts())
+    assert not progress.busy() and len(model["assembly"]["documents"]) == 2
+    assert told[0] == "show" and told[-1] == "hide" and told.count("show") == 1
+    first = told.index("Reading steps: part 1 of 2")
+    assert told[first:-1] == [
+        "Reading steps: part 1 of 2", "Reading steps: part 1 of 2, step 1 of 2",
+        "Reading steps: part 1 of 2, step 2 of 2", "Reading shapes: part 1 of 2",
+        "Reading steps: part 2 of 2", "Reading steps: part 2 of 2, step 1 of 2",
+        "Reading steps: part 2 of 2, step 2 of 2", "Reading shapes: part 2 of 2"]
+
+
+@pytest.mark.parametrize("at", ["Reading steps: step 1 of 2", "part 1 of 2, step 2 of 2", "part 2 of 2", "part 2 of 2, step 2 of 2",
+                                "Reading shapes: part 2 of 2"])
+def test_cancel_puts_the_marker_back_and_exports_nothing(monkeypatch, at):
+    import fakes
+    from extract import progress
+    design = _two_parts()
+    dialog, told = _dialog(monkeypatch, cancel_at=at)
+    app = NS(version="2", activeDocument=NS(name="box", isModified=False))
+    with pytest.raises(progress.Canceled) as canceled:
+        with progress.reporting(dialog):
+            runner.extract_preserving_design(app, design)
+    assert design.timeline.markerPosition == 4
+    assert at in told[-2] and told[-1] == "hide"  # nothing more was read
+    assert canceled.value.message() == ("The export was canceled. Nothing was exported. "
+                                        "Your design is as it was before.")
+    assert isinstance(progress.current(), progress.Progress) and not progress.busy()
+
+
+def test_a_canceled_export_names_what_it_could_not_put_back():
+    from extract import progress
+
+    def cancel(motion):
+        motion.rotationValue = 0.0
+        motion.jammed = True
+        raise progress.Canceled()
+
+    class Motion(NS):
+        def __setattr__(self, name, value):
+            if not getattr(self, "jammed", False):
+                super().__setattr__(name, value)
+
+    with pytest.raises(runner.ExportStopped) as stopped:
+        _guarded(NS(isModified=False, name="Saved"), cancel, Motion(rotationValue=0.5))
+    assert "it was canceled, and nothing was exported" in str(stopped.value)
+    assert str(stopped.value).endswith(runner.UNRESTORED + "Hinge")
+
+
+def test_a_canceled_export_says_that_fusion_marks_the_design_as_modified():
+    from extract import progress
+
+    def cancel(motion):
+        raise progress.Canceled()
+    with pytest.raises(progress.Canceled) as canceled:
+        _guarded(NS(isModified=False, name="Saved"), cancel)
+    assert canceled.value.notes == [runner.MODIFIED]
+
+
+def test_cancel_in_a_linked_design_closes_it_and_activates_the_assembly(monkeypatch):
+    from extract import progress
+    from test_assembly import openable
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.allComponents = [host.rootComponent]
+    assembly, marker = app.activeDocument, own.timeline.markerPosition
+    dialog = _dialog(monkeypatch)[0]
+    read = dialog.parts
+
+    def parts(total, word="part"):
+        read(total, word)
+        if word == "linked part":
+            dialog._window.cancel_at = "step 2 of"
+    monkeypatch.setattr(dialog, "parts", parts)
+    with pytest.raises(progress.Canceled):
+        with progress.reporting(dialog):
+            runner.extract_preserving_design(app, host, open_linked=True)
+    assert own.timeline.markerPosition == marker
+    assert app.log[-1][0] == "close" and app.activeDocument is assembly
+    assert app.documents.opened_now == [assembly]
+
+
+@pytest.mark.parametrize("fails", ["show", "message", "progressValue", "cancelButtonText"])
+def test_a_dialog_that_fails_does_not_stop_the_export(monkeypatch, fails):
+    import fakes
+    from extract import progress
+    plain = runner.extract_preserving_design(fakes.fake_app(), _two_parts())
+    dialog, told = _dialog(monkeypatch, fails=fails)
+    with progress.reporting(dialog):
+        assert runner.extract_preserving_design(fakes.fake_app(), _two_parts()) == plain
+    assert told[-1] == "hide" and told.count("hide") == 1
+
+
+def test_a_program_gets_the_lines_with_their_seconds_and_no_dialog(monkeypatch):
+    import fakes
+    from extract import progress
+    now = iter(range(1000))
+    monkeypatch.setattr(progress, "time", NS(monotonic=lambda: float(next(now))))
+    lines = []
+    with progress.reporting(progress.Log(lines.append)):
+        assert not progress.busy()
+        runner.extract_preserving_design(fakes.fake_app(), _two_parts())
+    assert lines[-8:] == [text for line in ("Reading steps: part 1 of 2", "Reading shapes: part 1 of 2",
+                                            "Reading steps: part 2 of 2", "Reading shapes: part 2 of 2")
+                          for text in (line, line + ": took 1.0 s")]
+
+    def full(text):
+        raise OSError("the disk is full")
+    with progress.reporting(progress.Log(full)):
+        runner.extract_preserving_design(fakes.fake_app(), _two_parts())
+
+
+def test_the_colors_are_announced_just_before_fusion_writes_them():
+    from extract import progress
+    from test_face_colors import BLACK_3MF, ORANGE, SIZE, Writer, alone, corners, mesh, shaped
+    lines, writer = [], Writer(mesh(corners(SIZE), [BLACK_3MF]))
+    write, last = writer.execute, []
+
+    def execute(options):
+        last.append(lines[-1])
+        return write(options)
+    writer.execute = execute
+    with progress.reporting(progress.Log(lines.append)):
+        alone(shaped(SIZE, ORANGE), writer)
+    assert last == ["Fusion is writing the colors (this can take several minutes)"]
+    assert "Reading shapes" in lines[lines.index(last[0]):]
+
+
+def test_a_canceled_export_deletes_only_its_own_files(tmp_path):
+    script = str(tmp_path / "part.solidcraft.json")
+    for name in ("part.step", "part.solidcraft.old.txt", "partner.model.json"):
+        (tmp_path / name).write_text("theirs")
+    before = runner.written_files(script)
+    (tmp_path / "part.model.json").write_text("{}")
+    (tmp_path / "part.solidcraft.json").write_text("{}")
+    (tmp_path / "part.solidcraft.json.checked").mkdir()
+    (tmp_path / "part.solidcraft.json.checked" / "part.sc").write_text("built")
+    assert runner.remove_unfinished(script, before) == []
+    assert sorted(os.listdir(tmp_path)) == ["part.solidcraft.old.txt", "part.step", "partner.model.json"]
+
+
+@pytest.fixture
+def button(monkeypatch):
+    """The add-in with the button, with stand-ins for Fusion's modules."""
+    import importlib.util
+    from types import ModuleType
+    core, fusion, adsk = ModuleType("adsk.core"), ModuleType("adsk.fusion"), ModuleType("adsk")
+    core.CommandEventHandler = core.CommandCreatedEventHandler = type("Handler", (), {})
+    core.DialogResults = NS(DialogOK=0, DialogYes=2)
+    core.MessageBoxButtonTypes = NS(YesNoButtonType=3)
+    fusion.Design = NS(cast=lambda design: design)
+    adsk.core, adsk.fusion, adsk.doEvents = core, fusion, lambda: None
+    for name, module in (("adsk", adsk), ("adsk.core", core), ("adsk.fusion", fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "addin", "DutchmanExport.py")
+    spec = importlib.util.spec_from_file_location("dutchman_export_button", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("cancel_at", ["Reading steps", "Writing"])
+def test_the_button_says_that_a_canceled_export_left_nothing(button, monkeypatch, tmp_path, cancel_at):
+    from extract import progress
+    said, told = [], []
+
+    def extract(app, design, open_linked):
+        progress.current().stage(progress.STEPS)
+        return {"warnings": [], "source": {"document": "part"}}
+
+    def export_files(model, path, runner):
+        with open(str(tmp_path / "part.model.json"), "w") as f:
+            f.write("{}")
+        progress.current().stage(progress.WRITING)
+        raise AssertionError("the export went on after Cancel")
+    monkeypatch.setattr(button, "extract_preserving_design", extract)
+    monkeypatch.setattr(button, "export_files", export_files)
+    monkeypatch.setattr(button, "has_linked", lambda design: False)
+    monkeypatch.setattr(button, "_ask_for_path", lambda ui, name: str(tmp_path / "part.solidcraft.json"))
+    ui = NS(messageBox=lambda text, *more: said.append((text, told[-1])),
+            createProgressDialog=lambda: Window(told, cancel_at=cancel_at))
+    button.adsk.core.Application = NS(get=lambda: NS(userInterface=ui, activeProduct=NS()))
+    button._ExecuteHandler().notify(None)
+    # The dialog is gone before the message comes.
+    assert said == [("The export was canceled. Nothing was exported. Your design is as it was before.", "hide")]
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_program_runs_beside_the_dialog_and_gives_its_result_or_its_error():
+    from extract import progress
+    dialog = progress.Dialog(None)
+    done = dialog.run([sys.executable, "-c", "print('built')"], capture_output=True, encoding="utf-8")
+    assert (done.returncode, done.stdout.strip()) == (0, "built")
+    with pytest.raises(OSError):
+        dialog.run([os.path.join("no", "such", "program")])
+
+
+def test_the_button_starts_no_second_export(button):
+    from extract import progress
+    said = []
+    with progress.reporting(progress.Dialog(None)):
+        button._export(NS(), NS(messageBox=said.append))
+    assert said == ["An export is running already."]

@@ -9,7 +9,7 @@ timeline. Each part whose body a step changed gets the step too.
 import math
 from types import SimpleNamespace
 
-from . import places, stray
+from . import places, progress, stray
 from .common import component_key, items, native, type_name
 
 # Items that make and change no shape of a body that is already there.
@@ -232,7 +232,8 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
             warn(f"{steps[0][1].name}: Fusion couldn't roll its timeline to just before it, so a change it "
                  "makes to another component's bodies can't be seen")
         gap = []  # steps that haven't been compared yet
-        for index, entry, owner in steps:
+        for number, (index, entry, owner) in enumerate(steps):
+            progress.current().step(number, len(steps))
             gap.append(entry)
             if not roll(entry, False):
                 continue

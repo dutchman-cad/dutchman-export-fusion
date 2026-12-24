@@ -162,9 +162,24 @@ An imported STEP file can give a design many appearances with the same internal 
 copies of one library appearance. Fusion's API can then name the wrong one for a part of a linked
 design. For the bodies with such an appearance, the add-in has Fusion write a 3MF file into a
 temporary folder, reads the colors on screen from it, and deletes it. That makes the export of such
-a design longer. For a large assembly it can take many minutes, and Fusion doesn't respond
-meanwhile. A body that can't be found in that file with certainty gets its material's color,
-and a note names it and says why. See-through settings still come from the API.
+a design longer. For a large assembly, writing that file can take many minutes. The progress dialog
+says so just before, but it stands still until Fusion is done, and a click on **Cancel** takes effect
+only then. A body that can't be found in that file with certainty gets its material's color, and a
+note names it and says why. See-through settings still come from the API.
+
+## While an export runs
+
+A dialog says what the export is doing, such as "Reading steps: part 3 of 41". In a part with many
+steps, it counts those too. The count stands still while Fusion works on one long step.
+
+**Cancel** stops the export before the next step or part. The timeline marker, joints, and components
+go back to where they were, unfinished files are deleted, and a message says that nothing was
+exported. If something couldn't be put back, the message names it. While SolidCraft checks the
+steps, Cancel takes effect when the check is done. After that, the design is only saved, and Cancel
+does nothing more.
+
+An export that a program starts, such as the [runner](../tools/fusion-runner/README.md), shows no
+dialog. The runner writes the same lines to its log, with the seconds that each stage took.
 
 ## Hidden things
 

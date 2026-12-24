@@ -12,6 +12,8 @@ import subprocess
 import sys
 import traceback
 
+from . import progress
+
 PROGRAM = "dutchman-export-fusion"
 SCRIPT_SUFFIX = ".solidcraft.json"
 
@@ -111,6 +113,33 @@ def free_script_path(chosen):
     while any(os.path.lexists(free + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json")):
         free, number = "%s (%d)" % (base, number), number + 1
     return free + SCRIPT_SUFFIX
+
+
+def written_files(script_path):
+    """The names of the files that an export to `script_path` writes and that are there now, apart
+    from the finished .sc design."""
+    folder, name = os.path.split(os.path.abspath(script_path))
+    base = os.path.basename(model_path_for(name))[: -len(".model.json")]
+    try:
+        return {each for each in os.listdir(folder) if each.startswith((base + ".model.json", base + ".solidcraft."))}
+    except OSError:
+        return set()
+
+
+def remove_unfinished(script_path, before):
+    """Delete what a canceled export wrote. `before` is `written_files` from just before it: none of
+    those is touched. Returns the names of those that couldn't be deleted."""
+    folder = os.path.dirname(os.path.abspath(script_path))
+    for name in written_files(script_path) - before:
+        path = os.path.join(folder, name)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError:
+            continue  # named below
+    return sorted(written_files(script_path) - before)
 
 
 def design_path_for(script_path):
@@ -282,6 +311,7 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     Returns a dict: model_path, script_path, emitted, validated (True, False or
     None when nothing was compared), messages (sentences for the person).
     """
+    progress.current().stage(progress.WRITING)
     script_path = os.path.abspath(script_path)
     folder = os.path.dirname(script_path)
     model_path = model_path_for(script_path)
@@ -725,6 +755,8 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         if outer is not None:
             raise  # nothing inside the export may take this for one design's failure
         failed = ExportStopped(str(lost), [])
+    except progress.Canceled as canceled:
+        failed = canceled
     finally:
         stuck = collapse_groups(opened)
         if opened:
@@ -738,6 +770,9 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         model.setdefault("warnings", []).extend(notes)
     if failed is not None:
         try:
+            if isinstance(failed, progress.Canceled) and not elsewhere:
+                failed.notes += [note for note in notes if note == scratch.LEFT_OPEN]
+                raise failed
             if not elsewhere and not notes:
                 raise failed
             # No model comes back to hold these names and notes, so the error has to say them.
@@ -789,6 +824,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         unmoved = sorted(set(restore_joint_poses(poses) + restore_placements(places)))
         before = (marker,) + design_state(design)[1:]
         model = extractor(app, design, later=later) if open_linked else extractor(app, design)
+        progress.current().check()  # a click during the last step counts too
         if unmoved:
             model["warnings"].append(f"Fusion moved these back when it recomputed, and they couldn't be "
                                      f"put back: {', '.join(unmoved)}. Check where they stand.")
@@ -813,7 +849,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
     if before is None:
         # The recompute itself failed: only the marker can be compared, and the error is raised below.
         before = (marker,) + after[1:]
-    if error is not None and stuck and isinstance(error, Exception):
+    if error is not None and stuck and isinstance(error, (Exception, progress.Canceled)):
         raise ExportStopped(error, stuck) from error
     if stuck or after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
@@ -842,6 +878,8 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
                 details.append(f"body[{i}] {label}: before={old!r} after={new!r} abs={delta!r} "
                                f"rel={relative}; exceeded {kind} (allowed_abs={tolerance!r})")
         message = "Export changed the design. Undo in Fusion before exporting again: " + ", ".join(changed) + "; " + "; ".join(details)
+        if isinstance(error, progress.Canceled):
+            raise ExportStopped(error, [], message) from error
         if error is not None:
             message += f"; the export had also stopped: {error}"
         # Return a serializable failure, so callers that open model.json before
@@ -855,14 +893,28 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         if stuck and isinstance(error, Exception):
             # The user must learn what stayed moved, not only why the export failed.
             raise ExportStopped(error, stuck) from error
+        if isinstance(error, progress.Canceled) and was_modified is False and _modified(app):
+            error.notes.append(MODIFIED)
         raise error.with_traceback(error.__traceback__)
     recomputed = None
     if later:
         # Everything of the assembly is in the model by now, and it was found unchanged.
-        named = design_bodies(design)
-        for finish in later:
-            finish(model)
+        named, said, canceled = design_bodies(design), set(model["warnings"]), None
+        try:
+            for finish in later:
+                finish(model)
+            progress.current().check()
+        except progress.Canceled as exc:
+            canceled = exc
         recomputed = _changed_by_linked(design, named, marker, count, places, poses, was_modified)
+        if canceled is not None:
+            canceled.unchanged = not recomputed
+            canceled.notes += [note for note in model["warnings"] if note not in said]
+            if recomputed:
+                canceled.notes.append(recomputed.replace(" The export was read before that.", ""))
+            elif was_modified is False and _modified(app):
+                canceled.notes.append(MODIFIED)
+            raise canceled
         if recomputed:
             model["warnings"].append(recomputed)
     if stuck and isinstance(model, dict):
