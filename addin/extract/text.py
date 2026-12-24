@@ -298,19 +298,25 @@ def _numbered(curves, start=0):
     return [(kind, dict(curve, id=f"x{start + n}")) for n, (kind, curve) in enumerate(curves, 1)]
 
 
+def inner_spots(polygons):
+    """Points (mm) strictly inside a region, on three lines across its outer loop, which comes first."""
+    low, high = (f(p[1] for p in polygons[0]) for f in (min, max))
+    for part in (0.5, 0.27, 0.77):
+        y = low + (high - low) * part
+        cuts = sorted((b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
+                      for polygon in polygons
+                      for a, b in zip(polygon, polygon[1:] + polygon[:1]) if (a[1] > y) != (b[1] > y))
+        width, x = max((right - left, (left + right) / 2) for left, right in zip(cuts[::2], cuts[1::2]))
+        if width > _JOIN:
+            yield [x, y]
+
+
 def interior_points(text):
     """Points strictly inside the letters, in the sketch's axes in cm, one letter after another."""
     curves, what = _read(text)
     for region in _regions(_loops(_numbered(curves), what)):
-        low, high = (f(p[1] for p in region[0][1]) for f in (min, max))
-        for part in (0.5, 0.27, 0.77):
-            y = low + (high - low) * part
-            cuts = sorted((b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
-                          for _ids, polygon in region
-                          for a, b in zip(polygon, polygon[1:] + polygon[:1]) if (a[1] > y) != (b[1] > y))
-            width, x = max((right - left, (left + right) / 2) for left, right in zip(cuts[::2], cuts[1::2]))
-            if width > _JOIN:
-                yield SimpleNamespace(x=x / 10, y=y / 10)
+        for x, y in inner_spots([polygon for _ids, polygon in region]):
+            yield SimpleNamespace(x=x / 10, y=y / 10)
 
 
 def text_profiles(profiles, tid, name, ctx, profile_refs):
@@ -446,9 +452,10 @@ def _integrals(kind, curve):
     return total
 
 
-def _loop_integrals(curves):
-    """Area and first moments of a closed chain given in order, the area taken as positive."""
-    total, end = [0.0, 0.0, 0.0], None
+def _loop_integrals(curves, of=_integrals):
+    """Area and first moments of a closed chain given in order, the area taken as positive. `of`
+    gives a curve's share of them and of whatever else it adds behind them."""
+    total, end = None, None
     for kind, curve in curves:
         sign = 1
         if kind != "circles":
@@ -456,7 +463,8 @@ def _loop_integrals(curves):
             if end is not None and not _near(first, end):
                 sign, last = -1, first
             end = last
-        total = [t + sign * v for t, v in zip(total, _integrals(kind, curve))]
+        values = [sign * v for v in of(kind, curve)]
+        total = values if total is None else [t + v for t, v in zip(total, values)]
     return total if total[0] > 0 else [-v for v in total]
 
 

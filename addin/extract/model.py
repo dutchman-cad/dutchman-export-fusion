@@ -3,10 +3,10 @@
 import os
 import re
 
-from . import (boundary_fill, draft_faces, face_moves, face_split, features, mirror_proof, object_end,
+from . import (boundary_fill, draft_faces, emboss, face_moves, face_split, features, mirror_proof, object_end,
                path_patterns, placed_copies, primitive_operation, surfaces, sweep_kinds, thickening,
                unpicked_offset)
-from . import places, region, unread
+from . import places, region, unread, walls
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -563,6 +563,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_emboss" in entry:
                     for note in features.settle_emboss(finished("where the emboss landed"), entry):
                         ctx.warn(note)
+                if "_laid" in entry:
+                    laid, notes = emboss.settle(finished("where the emboss landed"), entry, ctx)
+                    timeline.extend(laid)
+                    for note in notes:
+                        ctx.warn(note)
+                if "_walls" in entry:
+                    timeline.extend(walls.settle(lambda: finished("the walls it made"), entry, ctx))
                 if "_shell" in entry:
                     features.settle_shell(finished("the box of the shelled body"), entry)
                 if "_split_face" in entry:

@@ -6319,8 +6319,14 @@ def extract_coil(feature, tid, name, suppressed, ctx):
 
 
 def extract_emboss(feature, tid, name, suppressed, ctx):
-    """An emboss or deboss on one flat face. settle_emboss proves where it landed from the result."""
-    profiles = items(_required(feature, 'profiles'))
+    """An emboss or deboss on one flat face. settle_emboss proves where it landed from the result.
+    emboss.py reads one that lies on a cylinder, on several faces, or moved or turned on its face."""
+    profiles, faces = items(_required(feature, 'profiles')), items(_required(feature, 'inputFaces'))
+    if (len(faces) != 1 or type_name(faces[0].geometry) != 'Plane'
+            or any(abs(float(param_value(_required(feature, key)))) > 1e-9
+                   for key in ('horizontalDistance', 'verticalDistance', 'rotationAngle'))):
+        from . import emboss
+        return emboss.read(feature, tid, name, suppressed, ctx)
     outlines, texts = None, []
     if any(type_name(p) == 'SketchText' for p in profiles):
         from .text import outline_regions, text_profiles
@@ -6332,19 +6338,9 @@ def extract_emboss(feature, tid, name, suppressed, ctx):
     else:
         sketch, refs = _profile_refs(profiles, ctx)
     # `faces` would be the faces the emboss made; `inputFaces` are the ones it wraps onto.
-    faces = items(_required(feature, 'inputFaces'))
-    if len(faces) != 1:
-        raise Unsupported(f'EmbossFeature {name}: it wraps onto {len(faces)} faces, and '
-                          "SolidCraft's emboss takes one")
     face = faces[0]
-    if type_name(face.geometry) != 'Plane':
-        raise Unsupported(f'EmbossFeature {name}: curved surface wrapping alignment unverified')
     if suppressed:
         raise Unsupported(f'EmbossFeature {name}: a suppressed emboss has no result to check')
-    for key in ('horizontalDistance', 'verticalDistance', 'rotationAngle'):
-        if abs(float(param_value(_required(feature, key)))) > 1e-9:
-            raise Unsupported(f'EmbossFeature {name}: {key} is set, and which way Fusion measures it '
-                              "isn't stated")
     depth = float(param_value(_required(feature, 'depth')))
     if not math.isfinite(depth) or not depth:
         raise Unsupported(f'EmbossFeature {name}: depth must not be zero')
@@ -6574,30 +6570,31 @@ def extract_loft(feature, tid, name, suppressed, ctx):
 
 
 def _extract_wall(feature, tid, name, suppressed, ctx, kind):
+    from . import walls
     required = ('profile', 'thickness', 'isSymmetric', 'isDirectionFlipped',
                 'isNormalDirection', 'isExtendProfile')
     if any(not hasattr(feature, key) for key in required):
         raise Unsupported(name + ': ' + type_name(feature) + ' profile extension and thickness direction state unavailable')
-    curves = []
-    sid = None
+    groups = {}
     for curve in items(feature.profile):
         parent = getattr(curve, 'parentSketch', None)
         current = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
         eid = ctx.resolve(ctx.entity_ids, curve)
-        if current is None or eid is None or (sid is not None and current != sid):
-            raise Unsupported(type_name(feature) + ' profile must contain exported curves from one sketch')
-        sid = current
-        curves.append(eid)
-    if not curves:
+        if current is None or eid is None:
+            raise Unsupported(type_name(feature) + ' profile must contain only curves of exported sketches')
+        groups.setdefault(current, []).append(eid)
+    if not groups:
         raise Unsupported(type_name(feature) + ' empty open profile')
     thickness = units.cm_to_mm(param_value(feature.thickness))
     if thickness <= 0:
         raise Unsupported(type_name(feature) + ' nonpositive thickness')
-    return {'id': tid, 'name': name, 'kind': kind, 'suppressed': suppressed,
-            'sketch': sid, 'curves': curves, 'thickness_mm': thickness,
-            'direction': 'normal' if feature.isNormalDirection else 'in_plane',
-            'symmetric': bool(feature.isSymmetric), 'flip': bool(feature.isDirectionFlipped),
-            'extend': bool(feature.isExtendProfile)}
+    sid, curves = next(iter(groups.items()))
+    entry = {'id': tid, 'name': name, 'kind': kind, 'suppressed': suppressed,
+             'sketch': sid, 'curves': curves, 'thickness_mm': thickness,
+             'direction': 'normal' if feature.isNormalDirection else 'in_plane',
+             'symmetric': bool(feature.isSymmetric), 'flip': bool(feature.isDirectionFlipped),
+             'extend': bool(feature.isExtendProfile)}
+    return walls.watch(feature, entry, groups, ctx)
 
 
 def extract_rib(feature, tid, name, suppressed, ctx):

@@ -1,5 +1,6 @@
 """Reads a Fusion Sketch."""
 
+import copy
 import math
 
 from . import geometry, region, units
@@ -181,6 +182,19 @@ def _note_tiny_lines(sketch, tiny, ends, tid, ctx):
         on_point = any(math.dist(point, a) <= region.JOIN_MM and math.dist(point, b) <= region.JOIN_MM
                        for owner, point in ends if owner != eid)
         ctx.tiny_lines[tid, eid] = (math.dist(a, b), on_point, used is None or eid in used)
+
+
+def copied_row(ctx, sid, new_id, step):
+    """A second row of an exported sketch, for one step that needs it somewhere else. Its curves keep
+    their ids, so a step picks the same regions and curves in it."""
+    row = copy.deepcopy(ctx.sketch_entries[sid])
+    row.update(id=new_id, name=f"{step} sketch from {row['name']}", suppressed=False)
+    ctx.sketch_entries[new_id] = row
+    ctx.sketch_owners[new_id] = ctx.sketch_owners.get(sid)
+    for (owner, eid), found in list(ctx.tiny_lines.items()):
+        if owner == sid:
+            ctx.tiny_lines[new_id, eid] = found
+    return row
 
 
 def extract_sketch(sketch, tid, name, suppressed, ctx):
