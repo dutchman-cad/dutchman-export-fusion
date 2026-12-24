@@ -1646,6 +1646,22 @@ fn loft_guides_resolve_timeline_sketch_ids() {
 }
 
 #[test]
+fn a_variable_fillet_along_a_chain_keeps_its_radii_and_follows_the_chain() {
+    let result = emit(&json!({"schema": "dutchman-export.model/1", "timeline": [
+    {"kind":"fillet", "name":"Round", "fillet_type":"variable", "tangent_chain":true,
+     "start":[60,0,10], "radius2_mm":0, "mid":[[0.25,2.0]], "smooth":true,
+     "edge_sets":[{"radius_mm":3, "edges":[{"point":[5,0,10]}]}]}]}))
+    .unwrap();
+    assert_eq!(
+        commands_named(&result.script, "solid.fillet")[0],
+        normalize_numbers(&json!({
+            "name":"Round", "type":"variable", "tangent_chain":true, "start":[60,0,10],
+            "radius":3, "radius2":0, "mid":[[0.25,2]], "smooth":true, "edges":[[5,0,10]]
+        }))
+    );
+}
+
+#[test]
 fn variable_and_setback_fillet_goldens() {
     check("fillet_variable");
     check("fillet_setback");

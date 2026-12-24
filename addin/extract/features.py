@@ -2091,8 +2091,6 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     for number, (edge_set, fields) in enumerate(sets, 1):
         label = f"{type_name(edge_set)} {number}"
         edges = _fillet_set_edges(edge_set, feature, label, ctx)
-        if fields.get("fillet_type") == "variable" and len(edges) != 1:
-            raise Unsupported(f"{label}: one oriented open edge required")
         ends = []
         for edge in edges:
             for key in ("startVertex", "endVertex"):
@@ -2106,6 +2104,9 @@ def _split_fillet_sets(feature, sets, entry, ctx):
                 raise Unsupported(f"fillet edge sets {other} and {number} share a vertex; "
                                   "their corner depends on both being made together")
         corners.append(ends)
+        if fields.get("fillet_type") == "variable":
+            steps.append((f"s{number}", fields))  # already read with its whole chain
+            continue
         radius = fields["edge_sets"][0]["radius_mm"]
         steps.append((f"s{number}", {**fields, "tangent_chain": False, "edge_sets": [
             {"radius_mm": radius, "edges": [{"point": units.point3_mm(e.pointOnEdge)} for e in edges]}]}))
@@ -2471,6 +2472,217 @@ def settle_rounding(entry, bodies):
         entry["edges"] = points
 
 
+_VARIABLE = "variable radius fillet: "
+
+
+def _variable_radii(edge_set):
+    """The radii of a variable set as [(position, radius in mm)], from its start (0) to its end (1).
+    One radius all along comes back as that radius alone: [(0, radius)]."""
+    if getattr(edge_set, "startRadius", None) is None or getattr(edge_set, "endRadius", None) is None:
+        raise Unsupported(_VARIABLE + "Fusion doesn't give the radius at both ends")
+    first, last = (units.cm_to_mm(param_value(r)) for r in (edge_set.startRadius, edge_set.endRadius))
+    between = [units.cm_to_mm(param_value(r)) for r in items(getattr(edge_set, "midRadii", None))]
+    positions = [param_value(p) for p in items(getattr(edge_set, "midPositions", None))]
+    if len(positions) != len(between):
+        raise Unsupported(f"{_VARIABLE}Fusion doesn't give one position for each radius between the ends "
+                          f"(radii: {len(between)}, positions: {len(positions)})")
+    if min(first, last, *between) < 0 or max(first, last) <= 0:
+        raise Unsupported(_VARIABLE + "at least one of its ends needs a radius above 0")
+    if all(abs(r - first) <= 1e-9 for r in (last, *between)):
+        return [(0.0, first)]
+    if any(r <= 0 for r in between):
+        raise Unsupported(_VARIABLE + "a radius of 0 between the ends isn't supported, only one at an end")
+    radii = [(0.0, first), *sorted(zip(positions, between)), (1.0, last)]
+    if len(radii) > 100 or any(b[0] - a[0] <= 1e-9 for a, b in zip(radii, radii[1:])):
+        raise Unsupported(_VARIABLE + "the positions of the radii between the ends aren't separate shares of "
+                          "the length from 0 to 1")
+    return radii
+
+
+def _open_chain(edges):
+    """The two ends (mm) of a chain of edges, and the edges in their order between them, each as
+    (edge, its end that comes first, its other end)."""
+    left = []
+    for edge in edges:
+        ends = [getattr(edge, key, None) for key in ("startVertex", "endVertex")]
+        if None in ends or geometry.close(*(units.point3_mm(vertex.geometry) for vertex in ends)):
+            raise Unsupported(_VARIABLE + "a closed edge has no end that the radii could start from")
+        left.append((edge, *(units.point3_mm(vertex.geometry) for vertex in ends)))
+    vertices = []  # [point, how many edges end there]
+    for _, *ends in left:
+        for point in ends:
+            known = next((v for v in vertices if geometry.close(v[0], point)), None)
+            if known is None:
+                vertices.append([point, 1])
+            else:
+                known[1] += 1
+    if any(count > 2 for _, count in vertices):
+        raise Unsupported(_VARIABLE + "its edges branch, so they have no single length that the radii run along")
+    loose = [point for point, count in vertices if count == 1]
+    if not loose:
+        raise Unsupported(_VARIABLE + "its edges close on themselves, so they have no end that the radii could "
+                          "start from")
+    # Begin where the first pick begins, if that is an end of the chain.
+    at = next((point for point in loose if geometry.close(point, left[0][1])), loose[0])
+    ends, chain = [at], []
+    while left:
+        found = next((row for row in left if any(geometry.close(at, end) for end in row[1:])), None)
+        if found is None:
+            raise Unsupported(_VARIABLE + "it has separate edges in one set, and it isn't known how the radii "
+                              "are shared between them")
+        left = [row for row in left if row is not found]
+        edge, start, end = found
+        if not geometry.close(at, start):
+            start, end = end, start  # the edge runs against the chain
+        chain.append((edge, start, end))
+        at = end
+    return ends[0], at, chain
+
+
+def _law_fields(radii, start, end):
+    """The fields of a variable fillet whose radii run from the point `start` to `end`."""
+    if radii[0][1] <= 0:
+        # The schema has the 0 at the far end. Read from there, the radii are the same.
+        radii, start = [(1.0 - position, radius) for position, radius in reversed(radii)], end
+    return radii[0][1], {"radius2_mm": radii[-1][1], "start": start,
+                         **({"mid": [list(row) for row in radii[1:-1]]} if len(radii) > 2 else {})}
+
+
+def _flat_sides(edges):
+    """The outward normals of the two flat faces that lie beside every one of these edges."""
+    sides = None
+    for edge in edges:
+        faces = items(getattr(edge, "faces", None))
+        if len(faces) != 2 or any(type_name(getattr(face, "geometry", None)) != "Plane" for face in faces):
+            raise Unsupported(_VARIABLE + "where its radii are can only be proven between two flat faces")
+        normals = [_outward(face, edge.pointOnEdge) for face in faces]
+        sides = sides or normals
+        if math.dist(*normals) < _SMOOTH or not any(
+                math.dist(sides[0], a) <= _SMOOTH and math.dist(sides[1], b) <= _SMOOTH
+                for a, b in (normals, normals[::-1])):
+            raise Unsupported(_VARIABLE + "the two sides of its edges aren't the same two flat faces all along")
+    return sides
+
+
+def _variable_fillet(edge_set, picks, radii, feature, suppressed, ctx):
+    """The start radius and the fields of a set with a changing radius.
+
+    SolidCraft runs the radii along an edge, or along its whole open tangent chain. In a chain, each
+    edge gets a share by the parameter of its curve. For straight edges that is their length. For an
+    arc or a spline it isn't, so a radius there would be in another place.
+
+    Fusion states no end that a chain starts from, and not what it measures a position along.
+    `settle_variable_fillets` proves both from the finished round. A single edge without radii
+    between its ends is taken to run from its start vertex, unless its round shows the other end.
+    """
+    if len(picks) == 1 and getattr(picks[0], "tangentiallyConnectedEdges", None) is None:
+        edges = picks
+    else:
+        edges = _fillet_set_edges(edge_set, feature, _VARIABLE[:-2], ctx)
+    start, end, chain = _open_chain(edges)
+    fields = {"fillet_type": "variable", "tangent_chain": len(edges) > 1}
+    radius, law = _law_fields(radii, start, end)
+    straight = all(type_name(getattr(edge, "geometry", None)) == "Line3D" for edge in edges)
+    if len(edges) == 1 and len(radii) == 2:
+        if straight and not suppressed and not getattr(ctx, "read_only", False):
+            try:
+                law["_law"] = (radii, start, end, _flat_sides(edges), False)
+            except (AttributeError, RuntimeError, TypeError, Unsupported):
+                pass  # its round can't show the start
+        return radius, {**fields, **law}
+    if not straight:
+        raise Unsupported(_VARIABLE + ("a chain of edges" if len(edges) > 1 else "an edge with radii between its ends")
+                          + " can only be exported when it is straight, because SolidCraft doesn't place the radii "
+                          "by length along a curved edge")
+    way = geometry.normalize(_sub(end, start))
+    if any(math.dist(geometry.normalize(_sub(b, a)), way) > _SMOOTH for _, a, b in chain):
+        raise Unsupported(_VARIABLE + "its edges meet at a corner, and SolidCraft runs the radii only along edges "
+                          "that continue each other smoothly")
+    if len(edges) > 1:
+        # SolidCraft follows the whole chain, so the step has to as well.
+        points = [units.point3_mm(edge.pointOnEdge) for edge in edges]
+        for edge in edges:
+            connected = getattr(edge, "tangentiallyConnectedEdges", None)
+            if connected is None:
+                raise Unsupported(_VARIABLE + "its tangent chain can't be read")
+            if not all(any(geometry.close(units.point3_mm(other.pointOnEdge), known) for known in points)
+                       for other in items(connected)):
+                raise Unsupported(_VARIABLE + "its edges are only a part of their tangent chain, and SolidCraft "
+                                  "runs the radii along the whole one")
+    if suppressed or getattr(ctx, "read_only", False):
+        raise Unsupported(_VARIABLE + "only the finished round shows where its radii are, and "
+                          + ("the step is suppressed" if suppressed else "in a linked design the edges can't be read "
+                             "together with it"))
+    return radius, {**fields, **law, "_law": (radii, start, end, _flat_sides(edges), True)}
+
+
+def _radius_at(radii, position, smooth):
+    """The radius that SolidCraft gives a position between 0 and 1: straight between the radii, or
+    `smooth`, as cubic pieces that take their slope at each radius from its two neighbors."""
+    i = next(i for i in range(len(radii) - 1) if position <= radii[i + 1][0])
+    (t0, r0), (t1, r1) = radii[i], radii[i + 1]
+    length = t1 - t0
+    u = (position - t0) / length
+    if not smooth:
+        return r0 + (r1 - r0) * u
+
+    def slope(k):
+        (a, low), (b, high) = radii[max(k - 1, 0)], radii[min(k + 1, len(radii) - 1)]
+        return (high - low) / (b - a) * length
+    return ((1 + 2 * u) * (1 - u) ** 2 * r0 + u * (1 - u) ** 2 * slope(i)
+            + u * u * (3 - 2 * u) * r1 + u * u * (u - 1) * slope(i + 1))
+
+
+def _round_borders(at, sides, radius, way):
+    """Where a round of this radius meets the two flat faces beside the edge, at the point `at` of
+    the edge. `way` is 1 for an edge that sticks out and -1 for one that goes in.
+
+    The ball touches both faces from C = P -/+ r (a + b) / (1 + a.b), so it meets them at C +/- r a
+    and C +/- r b. This also holds while the radius changes.
+    """
+    a, b = sides
+    deep = 1 + geometry.dot(a, b)
+    return [[p + way * radius * (n - (u + v) / deep) for p, n, u, v in zip(at, side, a, b)] for side in sides]
+
+
+def settle_variable_fillets(feature, entry):
+    """Prove from the finished round where the radii of each variable set in `entry` are, and from
+    which end they run. The marker is just after the step. Where the proof isn't needed, a round
+    that shows nothing leaves the set as it is.
+
+    On a flat face, the distance from the edge to the border of the round shows the radius there. So
+    the borders are compared at three places between any two radii.
+    """
+    steps = [(step, step.pop("_law")) for step in (entry, *entry.get("_more_steps", [])) if "_law" in step]
+    borders = []
+    try:
+        borders = [_edge_line(edge)[0] for face in _feature_faces(feature) or [] for edge in items(face.edges)]
+    except (AttributeError, RuntimeError, TypeError, Unsupported) as exc:
+        if any(needed for _, (*_, needed) in steps):
+            raise Unsupported(f"{_VARIABLE}the borders of the finished round can't be read: {exc}") from exc
+    for step, (radii, start, end, sides, needed) in steps:
+        places = [a + (b - a) * share for (a, _), (b, _) in zip(radii, radii[1:]) for share in (.25, .5, .75)]
+
+        def shown(first, last, smooth, way):
+            return all(any(_on_line(point, line) for line in borders)
+                       for place in places
+                       for point in _round_borders([p + place * (q - p) for p, q in zip(first, last)], sides,
+                                                   _radius_at(radii, place, smooth), way))
+        proven = next(((first, last, smooth) for smooth in ((False, True) if len(radii) > 2 else (False,))
+                       for first, last in ((start, end), (end, start)) for way in (1, -1)
+                       if shown(first, last, smooth, way)), None)
+        if proven is None and not needed:
+            continue
+        if proven is None:
+            raise Unsupported(_VARIABLE + "the borders of the finished round don't show its radii at their shares "
+                              "of the length, counted from either end")
+        first, last, smooth = proven
+        for key in ("mid", "smooth"):
+            step.pop(key, None)
+        step["edge_sets"][0]["radius_mm"], law = _law_fields(radii, first, last)
+        step.update(law, **({"smooth": True} if smooth else {}))
+
+
 _OTHER_FILLETS = {
     "AsymmetricFilletEdgeSet": "fillet with a different radius on each side: only one radius is supported",
     "ChordLengthFilletEdgeSet": "chord length fillet: it has a width instead of a radius, which isn't supported",
@@ -2513,7 +2725,7 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         raise Unsupported("setback fillet with several radius sets: only one set can be exported")
     sets, separate, picked_faces = [], [], False
     for es in items(feature.edgeSets):
-        fields = {}
+        fields, radii = {}, None
         weight = param_value(getattr(es, "tangencyWeight", None))
         if weight is not None and abs(weight - 1) > 1e-9:
             raise Unsupported(f"fillet with a tangency weight of {weight:g}: only a weight of 1 gives a round of the radius")
@@ -2523,17 +2735,11 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if variable:
             if options:
                 raise Unsupported("variable radius fillet with setback corners: not supported yet")
-            selected = own_picks(items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx)
-            if not selected and getattr(ctx, "own_part", None) is not None:
+            if getattr(ctx, "own_part", None) is not None and not own_picks(
+                    items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx):
                 continue  # the set is on another part
-            if len(selected) != 1 or not getattr(selected[0], "startVertex", None):
-                raise Unsupported("variable radius fillet: only one edge with two ends can be exported")
-            if items(getattr(es, "midPositions", None)) or items(getattr(es, "midRadii", None)):
-                raise Unsupported("variable radius fillet with radius points between the ends: not supported yet")
-            if getattr(es, "startRadius", None) is None or getattr(es, "endRadius", None) is None:
-                raise Unsupported("variable radius fillet: Fusion doesn't give the radius at both ends")
-            fields.update(fillet_type="variable", radius2_mm=units.cm_to_mm(param_value(es.endRadius)),
-                          start=units.point3_mm(selected[0].startVertex.geometry), tangent_chain=False)
+            radii = _variable_radii(es)
+            variable = len(radii) > 1  # one radius all along is a constant round
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
@@ -2559,7 +2765,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             if why:
                 raise Unsupported("a fillet with no readable edges: " + why)
             raise LostInput("a fillet with no readable edges")
-        sets.append({"radius_mm": units.cm_to_mm(param_value(es.startRadius if variable else es.radius)), "edges": edges})
+        if variable:
+            radius, fields = _variable_fillet(es, picked, radii, feature, suppressed, ctx)
+            edges = edges[:1]  # the first pick stands for its whole chain
+        else:
+            radius = radii[0][1] if radii else units.cm_to_mm(param_value(es.radius))
+        sets.append({"radius_mm": radius, "edges": edges})
         separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
     if not sets:
         if getattr(ctx, "own_part", None) is not None and items(feature.edgeSets):

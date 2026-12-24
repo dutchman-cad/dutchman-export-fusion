@@ -73,3 +73,10 @@ Shared files to mirror into the Inventor exporter:
 
 SolidCraft 0.70.0 keeps the last 500 files it read. A design made of more files than that reads all of them
 again in every build, so the number of files matters as much as their size.
+
+## Variable radius along a chain
+
+Shared files to mirror into the Inventor exporter:
+
+- `model-schema/model.schema.json`: what `tangent_chain: true` means with a variable radius. No field changed.
+- `crates/solidcraft-emit/tests/golden.rs`: a test for the chain. The emitter itself didn't change.

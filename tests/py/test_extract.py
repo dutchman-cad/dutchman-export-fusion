@@ -1861,7 +1861,8 @@ def test_wall_curve_and_options(kind):
 
 def test_variable_fillet_evaluated_endpoints():
     from extract.features import extract_fillet
-    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), startVertex=NS(geometry=pt(0, 0, 1)))
+    edge = obj('BRepEdge', pointOnEdge=pt(2, 0, 1), startVertex=NS(geometry=pt(0, 0, 1)),
+               endVertex=NS(geometry=pt(4, 0, 1)))
     feature = obj('FilletFeature', edgeSets=[obj('VariableRadiusFilletEdgeSet',
         edges=[edge], startRadius=0.1, endRadius=0.2)])
     result = extract_fillet(feature, 'v', 'Variable', False, None)
@@ -1956,7 +1957,7 @@ def _refused_fillets():
          'fillet edge sets 1 and 2 share a vertex'),
         ('variable chain', [_variable_set(_straight_edge(*upright, [_straight_edge(*top)]), .1, .2),
                             _constant_set([_straight_edge(*far)], .3)], dict(isTangentChain=True),
-         'VariableRadiusFilletEdgeSet 1: one oriented open edge required'),
+         'a chain of edges can only be exported when it is straight'),
         ('unread chain', [_constant_set([unread], .3), _variable_set(_straight_edge(*far), .1, .2)],
          dict(isTangentChain=True), "ConstantRadiusFilletEdgeSet 1: its tangent chain can't be read"),
         ('unknown chain', [_constant_set([_straight_edge(*upright, [_straight_edge(*top)])], .3),
@@ -1970,7 +1971,7 @@ def _refused_fillets():
                                _constant_set([_straight_edge(*far)], .3)], setback,
          'setback fillet with several radius sets'),
         ('middle radius', [_variable_set(_straight_edge(*upright), .1, .2, midRadii=[fakes.param(.3)])], {},
-         'radius points between the ends'),
+         'radii: 1, positions: 0'),
         ('chord', [_constant_set([_straight_edge(*upright)], .3, isChordLength=True),
                    _constant_set([_straight_edge(*far)], .3)], {},
          'chord-length fillet multiple edge sets'),
@@ -1983,6 +1984,210 @@ def test_fillet_sets_that_stay_refused(sets, options, message):
     assert entry['kind'] == 'unsupported'
     assert entry['reason'].startswith('FilletFeature Round: ')
     assert message in entry['reason']
+
+
+def _on_top_front(a, b, flip=False):
+    """A straight edge at the top front of a block, from x = `a` to `b` in cm, between two flat faces.
+    A flipped one runs the other way in Fusion."""
+    ends = [(a, 0, 1), (b, 0, 1)]
+    edge = _straight_edge(*(ends[::-1] if flip else ends))
+    edge.geometry = obj('Line3D')
+    edge.faces = [obj('BRepFace', geometry=obj('Plane'), evaluator=NS(
+        getNormalAtPoint=lambda _p, n=normal: (True, pt(*n)))) for normal in ((0, 0, 1), (0, -1, 0))]
+    return edge
+
+
+def _in_one_chain(*edges):
+    for edge in edges:
+        edge.tangentiallyConnectedEdges = list(edges)
+    return list(edges)
+
+
+def _six_long(flips=()):
+    """Three edges of 1, 2, and 3 cm in one line."""
+    return _in_one_chain(*(_on_top_front(a, b, i in flips) for i, (a, b) in enumerate(((0, 1), (1, 3), (3, 6)))))
+
+
+def _finished_round(radius, length=6):
+    """The face of a round at the top front whose radius at the share s of the length is radius(s)."""
+    def border(at):
+        def strokes(_low, _high, _tolerance):
+            return True, [pt(*at(i / 240)) for i in range(241)]
+        return obj('BRepEdge', evaluator=NS(getParameterExtents=lambda: (True, 0, 1), getStrokes=strokes,
+                                            getPointAtParameter=lambda s: (True, pt(*at(s)))))
+    return obj('BRepFace', edges=[border(lambda s: (s * length, radius(s), 1)),
+                                  border(lambda s: (s * length, 0, 1 - radius(s)))])
+
+
+def _variable_round(picks, start, end, radius=None, *, chain=True, suppressed=False, ctx=None, **kw):
+    """The entry of a variable fillet, proven from a finished round when `radius` gives one."""
+    from extract.features import extract_fillet, settle_variable_fillets
+    edge_set = obj('VariableRadiusFilletEdgeSet', edges=picks, startRadius=fakes.param(start),
+                   endRadius=fakes.param(end), isTangentChain=chain, **kw)
+    feature = obj('FilletFeature', edgeSets=[edge_set], faces=[_finished_round(radius)] if radius else [])
+    entry = extract_fillet(feature, 'v', 'Round', suppressed, ctx)
+    if '_law' in entry:
+        settle_variable_fillets(feature, entry)
+    return entry
+
+
+def _between(**radii):
+    return dict(midPositions=[fakes.param(v) for v in radii['at']], midRadii=[fakes.param(v) for v in radii['radii']])
+
+
+FLIPS = [(), (0,), (1,), (2,), (0, 1, 2)]
+
+
+@pytest.mark.parametrize('pick', [0, 1, 2])
+@pytest.mark.parametrize('flips', FLIPS)
+def test_a_changing_radius_runs_along_a_whole_straight_chain(flips, pick):
+    # Which way Fusion runs one of the edges doesn't change where the radii are.
+    edges = _six_long(flips)
+    entry = _variable_round([edges[pick]], .1, .3, lambda s: .1 + .2 * s)
+    assert entry['fillet_type'] == 'variable' and entry['tangent_chain'] is True
+    assert entry['start'] == pytest.approx([0, 0, 10])
+    assert entry['edge_sets'][0]['radius_mm'] == pytest.approx(1)
+    assert entry['radius2_mm'] == pytest.approx(3)
+    assert len(entry['edge_sets'][0]['edges']) == 1
+    assert not {'mid', 'smooth', '_law'} & entry.keys()
+
+
+@pytest.mark.parametrize('flips', FLIPS)
+def test_the_radii_of_a_chain_start_from_the_end_that_the_round_shows(flips):
+    entry = _variable_round(_six_long(flips), .1, .3, lambda s: .3 - .2 * s)
+    assert entry['start'] == pytest.approx([60, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+
+
+def _peak(s):
+    return .1 + .3 * s / .25 if s <= .25 else .4 - .2 * (s - .25) / .75
+
+
+@pytest.mark.parametrize('backward', [False, True])
+def test_radii_between_the_ends_keep_their_share_of_the_length(backward):
+    entry = _variable_round(_six_long(), .1, .2, lambda s: _peak(1 - s if backward else s),
+                            **_between(at=[.25], radii=[.4]))
+    assert entry['start'] == pytest.approx([60 if backward else 0, 0, 10])
+    assert entry['mid'] == [pytest.approx([.25, 4])]
+    assert 'smooth' not in entry
+
+
+def test_radii_between_the_ends_of_one_straight_edge():
+    entry = _variable_round([_in_one_chain(_on_top_front(0, 6))[0]], .1, .2, _peak, **_between(at=[.25], radii=[.4]))
+    assert entry['tangent_chain'] is False
+    assert entry['mid'] == [pytest.approx([.25, 4])]
+
+
+@pytest.mark.parametrize('flip', [False, True])
+@pytest.mark.parametrize('radius,start', [
+    (lambda s: .1 + .2 * s, 0), (lambda s: .3 - .2 * s, 60), (None, None)])
+def test_the_round_of_a_single_edge_shows_its_start(flip, radius, start):
+    entry = _variable_round([_in_one_chain(_on_top_front(0, 6, flip))[0]], .1, .3, radius)
+    if start is None:  # no round shows it: the start vertex of the edge
+        start = 60 if flip else 0
+    assert entry['start'] == pytest.approx([start, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+    assert entry['tangent_chain'] is False and '_law' not in entry
+
+
+def test_a_smooth_change_between_the_radii_is_told_from_a_straight_one():
+    # Through 1, 4, and 1 mm at 0, 1/2, and 1: the slope is 0 in the middle, 6 and -6 mm at the ends.
+    def smooth(s):
+        u = min(s, 1 - s) * 2
+        return .1 + .3 * (u + u * u - u ** 3)
+    entry = _variable_round(_six_long(), .1, .1, smooth, **_between(at=[.5], radii=[.4]))
+    assert entry['smooth'] is True
+    assert entry['mid'] == [pytest.approx([.5, 4])]
+
+
+def test_a_radius_of_0_goes_to_the_far_end():
+    entry = _variable_round(_six_long(), 0, .3, lambda s: .1 * s / .25 if s <= .25 else .1 + .2 * (s - .25) / .75,
+                            **_between(at=[.25], radii=[.1]))
+    assert entry['start'] == pytest.approx([60, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((3, 0))
+    assert entry['mid'] == [pytest.approx([.75, 1])]
+
+
+def _ring():
+    corners = [(0, 0, 1), (4, 0, 1), (4, 3, 1), (0, 3, 1)]
+    return _in_one_chain(*(_straight_edge(a, b) for a, b in zip(corners, corners[1:] + corners[:1])))
+
+
+def test_one_radius_all_along_is_a_constant_round_on_any_edges():
+    entry = _variable_round(_ring(), .2, .2, **_between(at=[.5], radii=[.2]))
+    assert entry['edge_sets'][0]['radius_mm'] == 2 and len(entry['edge_sets'][0]['edges']) == 4
+    assert not {'fillet_type', 'radius2_mm', 'start', 'mid'} & entry.keys()
+
+
+def _refused_chains():
+    def bent():
+        edges = _six_long()
+        edges[1].geometry = obj('Arc3D')
+        return edges
+
+    def curved_side():
+        edges = _six_long()
+        edges[1].faces[0].geometry = obj('Cylinder')
+        return edges
+    branch = _in_one_chain(_on_top_front(0, 1), _on_top_front(1, 3), _straight_edge((1, 0, 1), (1, 2, 1)))
+    corner = [_on_top_front(0, 1), _straight_edge((1, 0, 1), (1, 2, 1))]
+    corner[1].geometry = obj('Line3D')
+    return [
+        ('closed', _ring(), {}, 'close on themselves'),
+        ('branch', branch, {}, 'branch'),
+        ('separate', [_on_top_front(0, 1), _on_top_front(3, 6)], dict(chain=False), 'separate edges in one set'),
+        ('arc', bent(), {}, "doesn't place the radii by length along a curved edge"),
+        ('corner', corner, dict(chain=False), 'meet at a corner'),
+        ('part of a chain', _six_long()[:2], dict(chain=False), 'only a part of their tangent chain'),
+        ('curved side', curved_side(), {}, 'between two flat faces'),
+        ('suppressed', _six_long(), dict(suppressed=True), 'the step is suppressed'),
+        ('linked', _six_long(), dict(ctx=NS(read_only=True)), 'in a linked design'),
+        ('no round', _six_long(), {}, "don't show its radii"),
+        ('another round', _six_long(), dict(radius=lambda s: .1 + .2 * s * s), "don't show its radii"),
+        ('no position', _six_long(), _between(at=[], radii=[.3]), 'radii: 1, positions: 0'),
+        ('position as a length', _six_long(), _between(at=[2.5], radii=[.3]), 'shares of the length'),
+        ('0 between', _six_long(), _between(at=[.5], radii=[0]), 'a radius of 0 between the ends'),
+    ]
+
+
+@pytest.mark.parametrize('picks,options,message', [pytest.param(*case[1:], id=case[0]) for case in _refused_chains()])
+def test_chains_that_stay_refused(picks, options, message):
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported, match=message):
+        _variable_round(picks, .1, .2, **options)
+
+
+def test_a_chain_beside_a_constant_set_is_a_step_of_its_own():
+    from extract.common import Context
+    from extract.features import extract_fillet, settle_variable_fillets
+    feature = obj('FilletFeature', faces=[_finished_round(lambda s: .3 - .2 * s)], edgeSets=[
+        _constant_set([_straight_edge((0, 3, 0), (0, 3, 1))], .3, isTangentChain=False),
+        obj('VariableRadiusFilletEdgeSet', edges=_six_long((1,))[:1], startRadius=fakes.param(.1),
+            endRadius=fakes.param(.3), isTangentChain=True)])
+    entry = extract_fillet(feature, 'v', 'Round', False, Context())
+    settle_variable_fillets(feature, entry)
+    [chain] = entry['_more_steps']
+    assert entry['tangent_chain'] is False and 'fillet_type' not in entry
+    assert chain['tangent_chain'] is True and chain['start'] == pytest.approx([60, 0, 10])
+    assert '_law' not in chain
+
+
+def test_the_timeline_reader_proves_a_chain_after_its_step():
+    holder = []
+
+    class Fillet(NS):
+        @property
+        def faces(self):
+            return [_finished_round(lambda s: .3 - .2 * s)] if holder[0].timeline.markerPosition == 3 else []
+    fillet = Fillet(objectType='adsk::fusion::FilletFeature', entityToken='round', name='Round', edgeSets=[
+        obj('VariableRadiusFilletEdgeSet', edges=_six_long(), startRadius=fakes.param(.1), endRadius=fakes.param(.3),
+            isTangentChain=True)])
+    holder.append(box_design([fakes.timeline_object(fillet, 'Round')])[0])
+    model = extract_design(fakes.fake_app(), holder[0])
+    validate(model)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == 'fillet' and entry['start'] == pytest.approx([60, 0, 10])
+    assert not [key for key in entry if key.startswith('_')]
 
 
 def _chamfer_edge_set(kind, attrs, order, flipped=None):

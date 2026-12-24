@@ -1379,7 +1379,7 @@
         },
         "tangent_chain": {
           "type": "boolean",
-          "description": "False selects exactly the evaluated edges, without expanding tangent chains."
+          "description": "False selects exactly the evaluated edges, without expanding tangent chains. True with a variable radius runs its radii along the whole open tangent chain of the edge."
         },
         "kind": {
           "const": "fillet"
