@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Compare more than the bodies with Fusion: `check.py` now also compares the place of every component, names, colors, joints, and which bodies, sketches, and construction planes are shown. `results.csv` has a column for each, which says "not compared" where a program doesn't give the value. Surface bodies are no longer reported as extra or missing.
 - Show every place where a text you want to publish has a name from your designs that is also an ordinary word. `check.py words` said that the text could be sent and listed only some of these names. It now prints each place and exits with 3, because a person has to read them first. The runner notes a design as exported only when its files are there and written to the disk, on a Mac also out of the drive's own cache.
 - A linked design that Fusion had already loaded is no longer closed by the export, and when the export moved its timeline it now says that Fusion may ask to save it, and advises "Don't save" only for designs that had no unsaved changes before.
 - In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.

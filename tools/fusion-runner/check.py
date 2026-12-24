@@ -3,15 +3,18 @@
 
   check.py run EXPORTS WORK FOUND --exporter PROGRAM --solidcraft-cli PROGRAM [--before OLD.csv]
       Rebuild every .model.json below EXPORTS in SolidCraft and compare each body with Fusion's own
-      numbers: volume, area, and place. Writes results.csv (one row for each design) and gaps.csv
-      (one row for each thing that is missing, the most frequent first) into FOUND. The exports are
-      never changed: WORK gets a copy of each, its script, its .sc design, and a log. A design is
-      built again only when its export or a program changed. With --before, names what got worse.
+      numbers: volume, area, and place. Also compares the places of all components, the names, the
+      colors, the joints, and what is shown or hidden. Writes results.csv (one row for each design)
+      and gaps.csv (one row for each thing that is missing, the most frequent first) into FOUND. The
+      exports are never changed: WORK gets a copy of each, its script, its .sc design, and a log. A
+      design is built again only when its export or a program changed. With --before, names what got
+      worse; the table can be one without the newer columns. A linked folder inside EXPORTS isn't
+      followed.
 
-  check.py one MODEL DESIGN [--solidcraft-cli PROGRAM] [--report REPORT]
-      Compare one .sc design with one .model.json and say which body is wrong, and which step of
-      each part didn't come over first. DESIGN can also come from `dutchman convert`; REPORT is
-      what `dutchman convert --json` printed.
+  check.py one MODEL DESIGN [--solidcraft-cli PROGRAM] [--report REPORT] [--all]
+      Compare one .sc design with one .model.json and say which body is wrong, what else differs, and
+      which step of each part didn't come over first. DESIGN can also come from `dutchman convert`;
+      REPORT is what `dutchman convert --json` printed. --all prints every line, not only the first.
 
   check.py words EXPORTS FILE [FILE ...] [--repo CLONE]
       Refuse a text, a `git diff`, or a .model.json that holds a name from the designs in EXPORTS, a
@@ -293,13 +296,13 @@ def match(wanted, built):
     return rows, list(left.values())
 
 
-# What else a person sees: places, and so on. Each kind is compared by itself, and what one of the programs doesn't
-# say is "not compared", never right.
+# What else a person sees: places, names, colors, joints, and what is shown or hidden. Each kind is compared by itself,
+# and what one of the programs doesn't say is "not compared", never right.
 
 # What SolidCraft is asked, with the command for it and its settings. None of them changes the design.
 QUESTIONS = (("names", "inspect.measure", {"names_only": True}), ("parts", "component.list", {}),
              ("looks", "appearance.list", {}),
-             ("joints", "joint.list", {}))
+             ("joints", "joint.list", {}), ("design", "document.inspect", {"timeline": False}))
 
 
 def solidcraft_says(design, cli):
@@ -829,8 +832,154 @@ def axis_differences(joint, side, built):
     return found
 
 
+def sketch_items(document):
+    """(name, whether Fusion shows it, or None when the item says nothing) of the sketches in a part's steps."""
+    for item in document.get("timeline") or []:
+        if item.get("suppressed"):
+            continue
+        if item.get("kind") == "sketch":
+            yield item["name"], item.get("visible")
+        elif item.get("kind") == "base_wire":
+            for sketch in item.get("sketches") or []:
+                if sketch.get("name"):
+                    yield sketch["name"], sketch.get("visible", item.get("visible"))
+
+
+def find_sketch(name, component, free, wanted):
+    """SolidCraft's name for a sketch: its own, or with the component behind it, or with the number it gets when the
+    name is taken, "Sketch1 2" from the exporter and "Sketch1 (2)" from SolidCraft."""
+    tail = f" ({component})" if component else ""
+    exact = next((each for each in (name, name + tail) if each in free), None)
+    if exact:
+        return exact
+    numbered = re.compile(re.escape(name) + r"(?: \d+| \(\d+\))" + (f"(?:{re.escape(tail)})?" if tail else ""))
+    return next((each for each in free if numbered.fullmatch(each)
+                 and (each[: -len(tail)] if tail and each.endswith(tail) else each) not in wanted), None)
+
+
+def compare_shown(sides, kind):
+    design = sides.answer("design")
+    sides.answer("parts")
+    compare_shown_bodies(sides, kind, {body["name"]: body["visible"] for body in design["bodies"]})
+    there = defaultdict(list)
+    for sketch in design["sketches"]:
+        there[sketch["name"]].append(sketch["visible"])
+    # The export only marks the sketches that Fusion hides. Without any mark, it can be too old to know.
+    marks = any(shown is False for part in sides.documents.values() for _, shown in sketch_items(part))
+    refused = {step["key"] for step in blocked_steps(sides.model)}
+    assembled = "assembly" in sides.model
+    groups = defaultdict(lambda: ([], set()))  # part, and whether mirrored -> its placements' visibility and components
+    for place in sides.places:
+        seen, components = groups[place["key"], mirrored(place["at"])]
+        seen.append(place["shown"])
+        if place["built"]:
+            components.add(place["built"]["part"]["id"])
+    if not assembled:
+        groups["part", False] = [True], {0}
+    compared_parts = set()
+    for (key, _), (seen, components) in groups.items():
+        document = sides.documents.get(key) or {}
+        wanted = list(sketch_items(document))
+        if wanted and not components:
+            kind.unknown.append(f"{len(wanted)} sketches of {part_name(key, document)}, because SolidCraft has no component for it")
+        for number in components:
+            part = sides.components.get(number) or {}
+            compared_parts.add(number)
+            compare_sketches(sides, kind, key, wanted, seen, part, there, marks, key in refused)
+            compare_planes(kind, part, document, design.get("hidden_origin") or [], any(seen))
+    for number, part in sides.components.items():
+        if number not in compared_parts:
+            kind.wrong += [f"sketch {name}: SolidCraft shows it, and it isn't in Fusion" for name in part.get("sketches") or []
+                           if True in there.get(name, ())]
+    planes = sum(item.get("kind") == "construction_plane" and not item.get("suppressed")
+                 for part in sides.documents.values() for item in part.get("timeline") or [])
+    planes += sum(bool(re.fullmatch(r"Info: .*: Construction(?:Axis|Point) skipped; .*", note, re.S)) for note in dict.fromkeys(sides.notes))
+    if planes:
+        kind.unknown.append(f"{planes} construction planes, axes, and points of Fusion: they don't come over, and the export doesn't "
+                            "say whether Fusion shows them")
+
+
+def compare_shown_bodies(sides, kind, visible):
+    unmatched = 0
+    for row in sides.rows:
+        if row["state"] != "right":
+            unmatched += 1
+            continue
+        lit, where = row["raw"].get("visible"), label(row)
+        shown = {visible.get(name) for name in row["built"].get("names") or [row["built"]["name"]]}
+        if lit is None and row["shown"]:
+            kind.unknown.append(f"body {where}: the export doesn't say whether Fusion shows it")
+        elif None in shown:
+            kind.unknown.append(f"body {where}: SolidCraft doesn't say whether it shows it")
+        elif shown == {bool(lit and row["shown"])}:
+            kind.right += 1
+        elif any("SolidCraft cannot address it" in note and f"{row['name']}: this body is hidden" in note
+                 for note in sides.notes_of(row["part"])):
+            kind.unknown.append(f"body {where}: Fusion hides it and SolidCraft shows it, as the export says")
+        else:
+            kind.wrong.append(f"body {where}: " + ("Fusion shows it, SolidCraft hides it" if lit and row["shown"]
+                                                   else "Fusion hides it, SolidCraft shows it"))
+    if unmatched:
+        kind.unknown.append(f"{unmatched} bodies of Fusion have no body of the same shape in the same place, so nothing says "
+                            "whether SolidCraft shows them")
+
+
+def compare_sketches(sides, kind, key, wanted, seen, part, there, marks, refused):
+    """The sketches of one part. `seen` says for each of its placements whether Fusion shows it."""
+    free = [name for name in part.get("sketches") or [] if name in there]
+    names, gone, lead = {name for name, _ in wanted}, [], ""
+    component = part.get("name", "") if part.get("id") else ""
+    if component:
+        lead = component + "/"
+    for name, mark in wanted:
+        found = find_sketch(name, component, free, names)
+        shows = any(seen) and mark is not False
+        if found is None:
+            # Nobody misses a sketch that Fusion hides.
+            if shows:
+                gone.append(name)
+            continue
+        free.remove(found)
+        built = set(there[found])
+        if mark is None and not marks and any(seen):
+            kind.unknown.append(f"sketch {lead}{name}: the export doesn't say whether Fusion shows it")
+        elif len(built) > 1:
+            kind.unknown.append(f"sketch {lead}{name}: SolidCraft has several sketches called {found}, and shows some of them")
+        elif built == {shows}:
+            kind.right += 1
+        elif shows and not all(seen):
+            # SolidCraft answers for one placement of the part, which can be the hidden one.
+            kind.unknown.append(f"sketch {lead}{name}: Fusion hides some placements of its part, and SolidCraft only answers for one")
+        else:
+            kind.wrong.append(f"sketch {lead}{name}: " + ("Fusion shows it, SolidCraft hides it" if shows
+                                                          else "Fusion hides it, SolidCraft shows it"))
+    notes = [note for note in sides.notes_of(key) if "skipped" in note or "left out" in note] if gone else []
+    named = [name for name in gone if any(name in note and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", note) for note in notes)]
+    if refused and gone:
+        kind.unknown.append(f"{len(gone)} sketches of {component or 'the part'} aren't in SolidCraft, because steps didn't come over")
+    else:
+        kind.unknown += [f"sketch {lead}{name}: left out, as the export says" for name in named]
+        for name in gone:
+            if name not in named:
+                kind.wrong.append(f"sketch {lead}{name}: it isn't in SolidCraft, and no note says why")
+    kind.wrong += [f"sketch {name}: SolidCraft shows it, and it isn't in Fusion" for name in free if True in there[name]]
+
+
+def compare_planes(kind, part, document, hidden, seen):
+    """Construction geometry that SolidCraft has. The exporter writes none for that of Fusion, but some steps need a plane."""
+    names = {item["name"] for item in document.get("timeline") or [] if item.get("kind") == "construction_plane"}
+    component = f" ({part['name']})" if part.get("id") else ""
+    for name in part.get("construction") or []:
+        if name in hidden or not seen:
+            continue
+        if name in names or component and name.endswith(component) and name[: -len(component)] in names:
+            continue  # counted with those of Fusion
+        kind.wrong.append(f"construction plane {name}: SolidCraft doesn't hide it, and it isn't in Fusion")
+
+
 # The columns of results.csv after the bodies, in this order, with how each is compared.
-KINDS = {"places": compare_places, "names": compare_names, "colors": compare_colors, "joints": compare_joints}
+KINDS = {"places": compare_places, "names": compare_names, "colors": compare_colors, "joints": compare_joints,
+         "shown": compare_shown}
 
 
 def compare_kinds(model, design, cli, rows):
@@ -1422,13 +1571,18 @@ def read_table(path):
 def worse(before, after):
     for name, old in before.items():
         new = after.get(name)
-        for kind in KINDS if new else ():
-            if state_of(old[kind]) == "yes" != state_of(new[kind]):
-                yield f"{name}: {kind} matched Fusion before; now {new[kind]}"
-        if new and old["matches"] == "yes" and new["matches"] != "yes":
+        if not new:
+            continue
+        lost = old["matches"] == "yes" and new["matches"] != "yes"
+        if lost:
             yield f"{name}: it matched Fusion before; now {new['first_problem']}"
-        elif new and int(new["blocked"] or 0) > int(old["blocked"] or 0):
+        elif int(new["blocked"] or 0) > int(old["blocked"] or 0):
             yield f"{name}: {old['blocked'] or 0} steps were blocked before, now {new['blocked']}; first {new['first_problem']}"
+        for kind in KINDS:
+            now = state_of(new[kind])
+            # Without its bodies, a design can't be compared in much else. That isn't a second loss.
+            if state_of(old[kind]) == "yes" and (now == "no" or now != "yes" and not lost):
+                yield f"{name}: {kind} matched Fusion before; now {new[kind]}"
 
 
 def short(text, most=200):

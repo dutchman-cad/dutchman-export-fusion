@@ -589,7 +589,7 @@ def one_part(bodies, names, **more):
     """A design with one part, and SolidCraft's answers, whose bodies have these names."""
     says = solidcraft(bodies=[(name, name) for name in names], **more)
     says["component.list"]["components"][0]["bodies"] = list(names)
-    return model("Bracket", bodies=bodies), says
+    return model("Bracket", bodies=bodies, timeline=[]), says
 
 
 @pytest.mark.parametrize("wanted, built, wrong", [
@@ -767,3 +767,90 @@ def test_an_as_built_joint_has_one_axis_for_both_sides(compared):
     joint, built = hinge()
     joint.update(as_built=True, b={**joint["b"], "point": [0, 0, 0]})
     assert jointed(compared, [joint], [built]).state == "yes"
+
+
+def sketched(sketches, built, construction=(), hidden=(), **more):
+    """A part with these sketches, (name, visible or None), and SolidCraft's, (name, visible)."""
+    value = model("Bracket", bodies=[body("Plate", visible=True)], timeline=[
+        {"kind": "sketch", "name": name, "suppressed": False, **({} if shown is None else {"visible": shown})}
+        for name, shown in sketches], **more)
+    says = solidcraft(bodies=[("Plate", "Plate")], document={
+        "sketches": [{"id": n, "name": name, "visible": shown} for n, (name, shown) in enumerate(built)], "hidden_origin": list(hidden)})
+    says["component.list"]["components"][0].update(sketches=[name for name, _ in built], construction=list(construction))
+    return value, says
+
+
+@pytest.mark.parametrize("sketches, built, wrong", [
+    ([("A", None), ("B", False)], [("A", True), ("B", False)], []),
+    ([("A", None), ("B", False)], [("A", False), ("B", True)],
+     ["sketch A: Fusion shows it, SolidCraft hides it", "sketch B: Fusion hides it, SolidCraft shows it"]),
+    ([("A", None), ("B", False)], [("B", False)], ["sketch A: it isn't in SolidCraft, and no note says why"]),
+    ([("A", None), ("B", False)], [("A", True)], []),  # nobody misses a hidden one
+    ([("B", False)], [("B", False), ("C", True), ("D", False)], ["sketch C: SolidCraft shows it, and it isn't in Fusion"]),
+    ([("A", None), ("A", False)], [("A", True), ("A 2", False)], []),
+    ([("A", None), ("A", False)], [("A", True), ("A 2", True)], ["sketch A: Fusion hides it, SolidCraft shows it"]),
+])
+def test_the_sketches_that_are_shown(compared, sketches, built, wrong):
+    kind = compared(*sketched(sketches, built))["shown"]
+    assert (kind.wrong, kind.unknown) == (wrong, [])
+
+
+def test_what_is_not_known_about_sketches_is_not_compared(compared):
+    assert compared(*sketched([("A", None)], [("A", True)]))["shown"].state == "not compared", "an old export marks no sketch"
+    value, says = sketched([("A", None), ("B", False)], [("B", False)])
+    value["warnings"] = ["sketch A: it has no plane; skipped"]
+    assert compared(value, says)["shown"].unknown == ["sketch A: left out, as the export says"]
+    value["warnings"] = []
+    value["timeline"].append({"kind": "unsupported", "name": "Hem1", "fusion_type": "HemFeature", "reason": "not supported yet"})
+    assert compared(value, says)["shown"].state == "not compared"
+
+
+def test_construction_geometry(compared):
+    plane = {"kind": "construction_plane", "name": "Plane1"}
+    value, says = sketched([("B", False)], [("B", False)])
+    value["timeline"].append(plane)
+    assert compared(value, says)["shown"].unknown[0].startswith("1 construction planes, axes, and points of Fusion")
+    kind = compared(*sketched([("B", False)], [("B", False)], construction=["Fill1 plane 1"]))["shown"]
+    assert kind.wrong == ["construction plane Fill1 plane 1: SolidCraft doesn't hide it, and it isn't in Fusion"]
+    assert compared(*sketched([("B", False)], [("B", False)], construction=["Fill1 plane 1"], hidden=["Fill1 plane 1"]))["shown"].state == "yes"
+
+
+@pytest.mark.parametrize("fusion, solid, state", [(True, True, "yes"), (False, False, "yes"), (True, False, "no"), (False, True, "no"),
+                                                  (None, True, "not compared")])
+def test_a_hidden_body(compared, fusion, solid, state):
+    value, says = one_part([body("Plate", **({} if fusion is None else {"visible": fusion}))], ["Plate"])
+    says["document.inspect"]["bodies"] = [{"name": "Plate", "visible": solid}]
+    assert compared(value, says)["shown"].state == state
+
+
+def test_the_sketches_and_bodies_of_a_hidden_component(compared):
+    part = {**empty("Lid"), "bodies": [body("Plate", visible=True)], "timeline": [{"kind": "sketch", "name": "A"}]}
+    value = model("Box", bodies=[], assembly=assembly({"a": part}, [("Lid:1", "a", at())]))
+    value["assembly"]["occurrences"][0]["visible"] = False
+    name = "Plate (Lid)"
+    says = solidcraft([(1, "Lid", [name], [(11, "Lid:1", at())])], [(name, name)], document={
+        "bodies": [{"name": name, "visible": False}], "sketches": [{"id": 5, "name": "A (Lid)", "visible": False}]})
+    says["component.list"]["components"][1]["sketches"] = ["A (Lid)"]
+    assert compared(value, says)["shown"].cell() == "yes"
+    says["document.inspect"]["bodies"][0]["visible"] = says["document.inspect"]["sketches"][0]["visible"] = True
+    assert len(compared(value, says)["shown"].wrong) == 2
+
+
+@needs_scripts
+def test_one_design_in_plain_words(loop):
+    pin = {**model()["bodies"][0], "name": "Pin", "color": [200, 0, 16]}
+    value, says = one_part([pin], ["Pin"], looks={"bodies": {"Pin": look("#0000ff")}})
+    source = loop.export("a", value)
+    design = loop.folder / "a.sc"
+    design.write_text(json.dumps({**value, "says": says}), encoding="utf-8")
+    call = ["one", str(source), str(design), "--solidcraft-cli", str(loop.folder / "solidcraft")]
+    assert check.main(call) == 1
+    said = loop.capsys.readouterr().out.splitlines()
+    assert "Names: 1 right, 0 wrong, 0 not compared" in said and "Joints: none in either design" in said
+    assert "  wrong: Pin: #c80010 in Fusion, #0000ff in SolidCraft" in said
+    says["appearance.list"]["bodies"]["Pin"] = look("#c80010")
+    design.write_text(json.dumps({**value, "says": says}), encoding="utf-8")
+    assert check.main(call) == 0
+    design.write_text(json.dumps(value), encoding="utf-8")
+    assert check.main(call) == 0, "what can't be compared isn't wrong, but it is said"
+    assert "Colors: 0 right, 0 wrong, 1 not compared" in loop.capsys.readouterr().out
