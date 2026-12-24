@@ -734,7 +734,8 @@ def _shell_rows(state, after):
         if not _differs(was, now):
             continue
         opened = _walls(was, now, name, inside, outside)
-        if (now.volume < was.volume) != (not outside) and not (inside and outside):
+        # An outer wall can hold more or less than the solid it replaces, but an inner one always less.
+        if not outside and now.volume >= was.volume:
             _refuse(f"the volume of {name} changes the other way than its direction says")
         rows.append(({**fields, "faces": [_mm(was.faces[i].point) for i in opened]}, name))
     if not rows:
