@@ -128,7 +128,8 @@ too, and these three things come on top:
   in the one of [cadmpeg](https://github.com/cadmpeg/cadmpeg), which reads the file for it?
 - If my designs are in a Fusion project, there are no files of them here: use the made-up parts, which `build` saved as
   `made/NAME.f3d`.
-- `check.py one "exports/NAME.model.json" "direct/NAME.sc" --report "direct/NAME.json"` compares the result with the export, and
+- Convert into the folder `direct`, one `NAME.sc` and one `NAME.json` per design. Then
+  `check.py one "exports/NAME.model.json" "direct/NAME.sc" --report "direct/NAME.json"` compares the result with the export, and
   shows the first step that Dutchman couldn't rebuild with its reason. A reason can hold a name from my design, so copy it only
   from the made-up part. `check.py` can't look into a `.f3d`: attach one only after I said yes to that file.
 
