@@ -1899,7 +1899,7 @@ fn emit_sweep(
         Some(value) => value
             .as_f64()
             .filter(|v| (0.01..=100.0).contains(v))
-            .ok_or_else(|| format!("{name}: unsupported sweep end_scale (expected 0.01 to 100)"))?,
+            .ok_or_else(|| format!("{name}: unsupported sweep end_scale (not 0.01 to 100)"))?,
     };
     let guide_rail = match item.get("guide_rail") {
         None => None,

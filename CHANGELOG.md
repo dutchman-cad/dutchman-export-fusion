@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a sweep over a part of its path, with a taper, or with one straight guide rail, when Fusion's end faces show how it was measured. These sweeps were refused. A taper needs a straight path with a circle around it, or straight sides that are all equally far from it. The direction of a twist is now checked too: a twist that can't be checked gets a warning, and one that would start in the wrong place is refused.
 - Export a two-sided extrude whose one side has a distance of exactly 0. It was refused, although it's only a plain extrude to the other side.
 - Export an Offset Face step when Fusion doesn't give its picked faces if the bodies on either side of it in the timeline show which faces moved by the step's distance. Such a step was refused. It's still refused when a face appears or vanishes, or when the faces of the solid bodies show another change.
 - Export as a distance an extrude to an object that Fusion doesn't give, when the finished extrude proves it: flat end faces that are parallel to the sketch, are at one height, and cover the whole profile. Such a step was refused with "target entity is unavailable". A slanted, curved, stepped, or partial end, and an end in a body of another component, are still refused, with the reason.

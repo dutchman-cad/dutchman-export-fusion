@@ -30,7 +30,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | --- | --- | --- | --- |
 | Extrude (`ExtrudeFeature`) | The profile is from one sketch, is sketch text, or is flat faces in one plane. It goes one side, two sides, symmetric, through all, or to an object. Open curves make a surface. If Fusion has lost the profile, a new body, join, or cut by one distance takes it from the end face. A join that Fusion left as a body of its own becomes a new body. A join or cut that Fusion couldn't make is skipped. | The profile is lost, and the end face doesn't prove what it was. A thin extrude has its wall to one side. A through-all ends on a slanted or curved face, or has a taper. A surface extrude has a taper or ends at an object. Fusion doesn't give the object it ends at, and no flat end over the whole profile, on a body of its own component, proves the distance. | Open linked designs (for a linked part that starts or ends at another component). |
 | Revolve (`RevolveFeature`) | The profile is from one sketch, or is flat faces in one plane. The axis is a sketch line, or a straight edge or axis in the profile's plane. It turns by angles, a full turn, or up to a vertex, face, or construction plane. | It has an offset from its object. It meets a construction plane at more than one angle, or with a curved profile. A surface revolve crosses its axis or goes up to an object. | |
-| Sweep (`SweepFeature`) | The path is sketch curves or model edges that a sketch can hold exactly. Orientation is Perpendicular or Parallel. Twist is up to 1440 degrees. | It has a taper angle, a guide rail, a guide surface, or covers only part of its path. The path is a 3D sketch or a curve that can't be held. | |
+| Sweep (`SweepFeature`) | The path is sketch curves or model edges that a sketch can hold exactly. Orientation is Perpendicular or Parallel. Twist is up to 1440 degrees. It may cover only a part of its path, on one or both sides of the profile. A taper works for one circle around a straight path, or for straight sides all equally far from it. One straight guide rail works beside a straight path. Fusion's end faces have to confirm each of these. [More](#sweep). | It has a guide surface. It has a taper and a twist, or a guide rail with either. The path is a 3D sketch or a curve that can't be held. A twisted profile stands part way along its path. | Open linked designs (for a linked part with a taper, a guide rail, or a part of its path). |
 | Loft (`LoftFeature`) | It joins two or more sketch profiles with free ends. It may have two or more guide rails, or one center line. | An end is tangent or has a direction. It has one guide rail. It is closed, or makes a surface. | |
 | Rib (`RibFeature`) | Its profile is curves from one sketch. | The profile is from several sketches or from something else. | |
 | Web (`WebFeature`) | Its profile is curves from one sketch. | The profile is from several sketches or from something else. | |
@@ -171,6 +171,29 @@ one, it stays visible, and a note names it.
 
 A copy lies exactly on its source. From then on, a step comes over only when it can name the body
 it works on. [Details](fusion-copied-bodies.md).
+
+## Sweep
+
+SolidCraft's sweep has a twist, an end size, and guide rails, but no taper angle and no way to stop
+part way along a path. This is how the two compare:
+
+| | SolidCraft | Fusion | Exported as |
+|---|---|---|---|
+| Twist | Degrees, right-handed along the direction of travel. It starts at the path's start and grows evenly with the length. At most four turns. | A total angle. Its direction isn't stated. | The twist that the end face and side edges show. When they can't be read or look the same both ways, Fusion's number comes over with a warning. |
+| Taper | None. The end size scales the profile about the path, evenly with the length, from 0.01 to 100. | An angle that moves every side by the same distance. | The end size, where both are the same: a circle around a straight path, or straight sides that are all equally far from it. For sides at a distance `r` and a length `L`, it's `1 + L tan(angle) / r`. |
+| Part of the path | None. A sweep follows its whole path. | A share for each side of the profile. | A path that is only that part, cut at its true length. Both sides are one path through the profile, so they make one body. |
+| Profile part way along | The whole path is followed, and the twist, end size, and rails still start at the path's start. | Side one and side two start at the profile. | As above. With a twist, taper, or guide rail it's refused. |
+| One guide rail | The profile's point where the rail starts stays on it. The profile is scaled both ways, or only stretched toward the rail. | Scale, stretch, or no scaling. | The rail with the fit that the end face shows, for a straight rail in one plane with a straight path. A profile that keeps its size while the rail moves away is refused. |
+| Guide surface | None. | The profile keeps its angle to the surface. | Refused. |
+| Orientation | Perpendicular turns the profile with the path by the least turn. Parallel only moves it. | The same two. | As it is. |
+
+Fusion doesn't state in which direction an angle goes, or what a share is measured from. So the
+export works out where each possible meaning would end, and takes the one that Fusion's own end faces
+show. When none or several fit, a taper, a guide rail, and a part of a path are refused.
+
+A path of several curves is cut in the curve where the sweep ends, and the other curves keep their
+sketches. A closed path has no end faces, so a part of one is refused, and a twist around one comes
+over with a warning. So does a twist whose path crosses the profile's plane more than once.
 
 ## Split Body
 
