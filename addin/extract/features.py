@@ -2084,7 +2084,9 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     steps, corners = [], []
     for number, (edge_set, fields) in enumerate(sets, 1):
         label = f"{type_name(edge_set)} {number}"
-        edges = _fillet_set_edges(edge_set, feature, label, ctx)
+        # A set with a changing radius can be several chains, which are one step each.
+        edges = ([row.edge for row in fields["_law"][1]] if "_law" in fields
+                 else _fillet_set_edges(edge_set, feature, label, ctx))
         ends = []
         for edge in edges:
             for key in ("startVertex", "endVertex"):
@@ -2490,47 +2492,130 @@ def _variable_radii(edge_set):
     if len(radii) > 100 or any(b[0] - a[0] <= 1e-9 for a, b in zip(radii, radii[1:])):
         raise Unsupported(_VARIABLE + "the positions of the radii between the ends aren't separate shares of "
                           "the length from 0 to 1")
+    slope = last - first
+    if all(abs(r - first - slope * t) <= 1e-9 for t, r in radii):
+        return [radii[0], radii[-1]]  # the ones between change nothing
     return radii
 
 
-def _open_chain(edges):
-    """The two ends (mm) of a chain of edges, and the edges in their order between them, each as
-    (edge, its end that comes first, its other end)."""
+class _RoundedEdge:
+    """A straight edge or an arc that a changing radius runs along, from the point `start` to `end` (mm).
+
+    `at` gives a place by its share of the length. The two faces beside the edge have to run straight
+    away from it: flat ones beside a line, and flat, cylindrical, or conical ones beside an arc. A round
+    that rolls along the edge then has its place in the plane square to the edge, like one between two
+    flat faces.
+    """
+
+    def __init__(self, edge, start, end):
+        self.edge, self.start, self.end = edge, start, end
+        curve = getattr(edge, "geometry", None)
+        self.kind, self.axis, self.turn = type_name(curve), None, 0.0
+        self.length, self.normals, self.may_be_split = math.dist(start, end), None, False
+        if self.kind != "Arc3D":
+            return
+        center, axis = getattr(curve, "center", None), getattr(curve, "normal", None)
+        if center is None or axis is None:
+            raise Unsupported(_VARIABLE + "Fusion doesn't give the center and the axis of an arc it runs along")
+        self.center, self.axis = units.point3_mm(center), geometry.normalize(units.vector3(axis))
+        middle, reach = _edge_line(edge)[1], math.dist(self.center, start)
+        if any(abs(math.dist(self.center, point) - reach) > _ROUND_TOLERANCE_MM
+               or abs(geometry.dot(_sub(point, self.center), self.axis)) > _ROUND_TOLERANCE_MM
+               for point in (start, middle, end)):
+            raise Unsupported(_VARIABLE + "the ends of an arc it runs along don't lie on that arc")
+        self.turn = self._angle(end)
+        if self._angle(middle) > self.turn:  # it runs the other way around the axis
+            self.turn -= 2 * math.pi
+        self.length = reach * abs(self.turn)
+
+    def _angle(self, point):
+        a, b = _sub(self.start, self.center), _sub(point, self.center)
+        return math.atan2(geometry.dot(self.axis, geometry.cross(a, b)), geometry.dot(a, b)) % (2 * math.pi)
+
+    def _turned(self, vector, angle):
+        if self.axis is None:
+            return list(vector)
+        c, s, along = math.cos(angle), math.sin(angle), geometry.dot(self.axis, vector)
+        return [c * v + s * w + (1 - c) * along * n
+                for v, w, n in zip(vector, geometry.cross(self.axis, vector), self.axis)]
+
+    def at(self, share):
+        """The point (mm) at a share of the length, and the direction of the edge there."""
+        if self.axis is None:
+            run = _sub(self.end, self.start)
+            return [p + share * v for p, v in zip(self.start, run)], geometry.normalize(run)
+        arm = self._turned(_sub(self.start, self.center), share * self.turn)
+        way = geometry.normalize(geometry.cross(self.axis, arm))
+        return [c + v for c, v in zip(self.center, arm)], way if self.turn > 0 else geometry.negate(way)
+
+    def read_sides(self):
+        """Read what the two faces beside the edge show, before the round replaces it: their outward
+        normals, and whether SolidCraft can have the seam of a round face on this arc, which makes two
+        edges of it."""
+        faces = items(getattr(self.edge, "faces", None))
+        kinds = ("Plane",) if self.axis is None else ("Plane", "Cylinder", "Cone")
+        if len(faces) != 2 or any(type_name(getattr(face, "geometry", None)) not in kinds for face in faces):
+            raise Unsupported(_VARIABLE + "where its radii are can only be proven between two flat faces" + (
+                "" if self.axis is None else ", or along an arc between flat, cylindrical, and conical faces"))
+        normals = [_outward(face, self.edge.pointOnEdge) for face in faces]
+        if math.dist(*normals) < _SMOOTH or 1 + geometry.dot(*normals) < _SMOOTH:
+            raise Unsupported(_VARIABLE + "the two faces beside one of its edges don't meet at an angle")
+        if self.axis is not None:
+            back = -self._angle(units.point3_mm(self.edge.pointOnEdge))
+            normals = [self._turned(normal, back) for normal in normals]
+            self.may_be_split = abs(self.turn) > math.pi + 1e-6 or any(
+                self._goes_around(face) for face in faces if type_name(face.geometry) != "Plane")
+        if any(abs(geometry.dot(normal, self.at(0)[1])) > _SMOOTH for normal in normals):
+            raise Unsupported(_VARIABLE + "the faces beside one of its edges don't run straight away from it")
+        self.normals = normals
+
+    def sides(self, share):
+        return [self._turned(normal, share * self.turn) for normal in self.normals]
+
+    def _goes_around(self, face):
+        """Whether the face has a border all around the axis, but for a gap of 3 degrees at most."""
+        angles = sorted(self._angle(point) for edge in items(face.edges) for point in _edge_line(edge)[0])
+        gaps = [b - a for a, b in zip(angles, angles[1:] + [angles[0] + 2 * math.pi])] if angles else []
+        return not gaps or max(gaps) < math.radians(3)
+
+
+def _open_chains(edges):
+    """The chains that these edges make, in the order of their first edges, each as its edges from one
+    end to the other. Every chain has two ends."""
     left = []
     for edge in edges:
         ends = [getattr(edge, key, None) for key in ("startVertex", "endVertex")]
         if None in ends or geometry.close(*(units.point3_mm(vertex.geometry) for vertex in ends)):
             raise Unsupported(_VARIABLE + "a closed edge has no end that the radii could start from")
         left.append((edge, *(units.point3_mm(vertex.geometry) for vertex in ends)))
-    vertices = []  # [point, how many edges end there]
-    for _, *ends in left:
-        for point in ends:
-            known = next((v for v in vertices if geometry.close(v[0], point)), None)
-            if known is None:
-                vertices.append([point, 1])
-            else:
-                known[1] += 1
-    if any(count > 2 for _, count in vertices):
-        raise Unsupported(_VARIABLE + "its edges branch, so they have no single length that the radii run along")
-    loose = [point for point, count in vertices if count == 1]
-    if not loose:
-        raise Unsupported(_VARIABLE + "its edges close on themselves, so they have no end that the radii could "
-                          "start from")
-    # Begin where the first pick begins, if that is an end of the chain.
-    at = next((point for point in loose if geometry.close(point, left[0][1])), loose[0])
-    ends, chain = [at], []
+    chains = []
     while left:
-        found = next((row for row in left if any(geometry.close(at, end) for end in row[1:])), None)
-        if found is None:
-            raise Unsupported(_VARIABLE + "it has separate edges in one set, and it isn't known how the radii "
-                              "are shared between them")
-        left = [row for row in left if row is not found]
-        edge, start, end = found
-        if not geometry.close(at, start):
-            start, end = end, start  # the edge runs against the chain
-        chain.append((edge, start, end))
-        at = end
-    return ends[0], at, chain
+        group = [left.pop(0)]
+        for _, *own in group:  # it grows while it is read
+            near = [row for row in left if any(geometry.close(a, b) for a in own for b in row[1:])]
+            group += near
+            left = [row for row in left if not any(row is other for other in near)]
+        points = [point for _, *ends in group for point in ends]
+        counts = [sum(geometry.close(point, other) for other in points) for point in points]
+        if max(counts) > 2:
+            raise Unsupported(_VARIABLE + "its edges branch, so they have no single length that the radii run along")
+        loose = [point for point, count in zip(points, counts) if count == 1]
+        if not loose:
+            raise Unsupported(_VARIABLE + "its edges close on themselves, so they have no end that the radii "
+                              "could start from")
+        # Begin where the first pick begins, if that is an end of the chain.
+        at = next((point for point in loose if geometry.close(point, group[0][1])), loose[0])
+        chain = []
+        while group:
+            found = next(row for row in group if any(geometry.close(at, end) for end in row[1:]))
+            group = [row for row in group if row is not found]
+            edge, start, end = found
+            if not geometry.close(at, start):
+                start, end = end, start  # the edge runs against the chain
+            chain.append(_RoundedEdge(edge, start, end))
+            at = end
+        chains.append(chain)
+    return chains
 
 
 def _law_fields(radii, start, end):
@@ -2542,72 +2627,77 @@ def _law_fields(radii, start, end):
                          **({"mid": [list(row) for row in radii[1:-1]]} if len(radii) > 2 else {})}
 
 
-def _flat_sides(edges):
-    """The outward normals of the two flat faces that lie beside every one of these edges."""
-    sides = None
-    for edge in edges:
-        faces = items(getattr(edge, "faces", None))
-        if len(faces) != 2 or any(type_name(getattr(face, "geometry", None)) != "Plane" for face in faces):
-            raise Unsupported(_VARIABLE + "where its radii are can only be proven between two flat faces")
-        normals = [_outward(face, edge.pointOnEdge) for face in faces]
-        sides = sides or normals
-        if math.dist(*normals) < _SMOOTH or not any(
-                math.dist(sides[0], a) <= _SMOOTH and math.dist(sides[1], b) <= _SMOOTH
-                for a, b in (normals, normals[::-1])):
-            raise Unsupported(_VARIABLE + "the two sides of its edges aren't the same two flat faces all along")
-    return sides
+def _read_chain_sides(chain):
+    """Read the faces beside every edge of a chain. They have to go on smoothly from edge to edge."""
+    for edge in chain:
+        edge.read_sides()
+    for one, other in zip(chain, chain[1:]):
+        (a, b), after = one.sides(1), other.sides(0)
+        if not any(math.dist(a, c) <= _SMOOTH and math.dist(b, d) <= _SMOOTH for c, d in (after, after[::-1])):
+            raise Unsupported(_VARIABLE + "the faces beside its edges don't go on smoothly from one edge to the next")
 
 
-def _variable_fillet(edge_set, picks, radii, feature, suppressed, ctx):
-    """The start radius and the fields of a set with a changing radius.
+def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
+    """[(a point on the first edge, the start radius, the fields)] of a set with a changing radius, one
+    for each chain of its edges.
 
-    SolidCraft runs the radii along an edge, or along its whole open tangent chain. In a chain, each
-    edge gets a share by the parameter of its curve. For straight edges that is their length. For an
-    arc or a spline it isn't, so a radius there would be in another place.
+    SolidCraft runs the radii along one edge, or along its whole open tangent chain. See
+    `_solidcraft_positions` for where it puts them.
 
     Fusion states no end that a chain starts from, and not what it measures a position along.
-    `settle_variable_fillets` proves both from the finished round. A single edge without radii
+    `settle_variable_fillets` proves both from the finished round. A single straight edge without radii
     between its ends is taken to run from its start vertex, unless its round shows the other end.
     """
     if len(picks) == 1 and getattr(picks[0], "tangentiallyConnectedEdges", None) is None:
         edges = picks
     else:
         edges = _fillet_set_edges(edge_set, feature, _VARIABLE[:-2], ctx)
-    start, end, chain = _open_chain(edges)
-    fields = {"fillet_type": "variable", "tangent_chain": len(edges) > 1}
-    radius, law = _law_fields(radii, start, end)
-    straight = all(type_name(getattr(edge, "geometry", None)) == "Line3D" for edge in edges)
-    if len(edges) == 1 and len(radii) == 2:
-        if straight and not suppressed and not getattr(ctx, "read_only", False):
+    chains = _open_chains(edges)
+    found = []
+    for chain in chains:
+        picked = next(edge for edge in edges if any(edge is known.edge for known in chain))
+        radius, law = _law_fields(radii, chain[0].start, chain[-1].end)
+        proof = _chain_proof(chain, radii, len(chains) > 1, suppressed, ctx)
+        found.append((units.point3_mm(picked.pointOnEdge), radius, {
+            "fillet_type": "variable", "tangent_chain": len(chain) > 1, **law,
+            **({"_law": proof} if proof else {})}))
+    return found
+
+
+def _chain_proof(chain, radii, several, suppressed, ctx):
+    """What `settle_variable_fillets` needs for this chain: (radii, chain, whether the step can't go
+    without the proof). None for an edge whose round can't show anything and doesn't have to."""
+    hidden = suppressed or getattr(ctx, "read_only", False)
+    if len(chain) == 1 and len(radii) == 2 and not several and chain[0].kind in ("", "Line3D"):
+        if chain[0].kind and not hidden:
             try:
-                law["_law"] = (radii, start, end, _flat_sides(edges), False)
+                _read_chain_sides(chain)
+                return radii, chain, False
             except (AttributeError, RuntimeError, TypeError, Unsupported):
                 pass  # its round can't show the start
-        return radius, {**fields, **law}
-    if not straight:
-        raise Unsupported(_VARIABLE + ("a chain of edges" if len(edges) > 1 else "an edge with radii between its ends")
-                          + " can only be exported when it is straight, because SolidCraft doesn't place the radii "
-                          "by length along a curved edge")
-    way = geometry.normalize(_sub(end, start))
-    if any(math.dist(geometry.normalize(_sub(b, a)), way) > _SMOOTH for _, a, b in chain):
+        return None
+    if any(edge.kind not in ("Line3D", "Arc3D") for edge in chain):
+        raise Unsupported(_VARIABLE + "where its radii are can only be proven along straight edges and arcs")
+    if any(math.dist(one.at(1)[1], other.at(0)[1]) > _SMOOTH for one, other in zip(chain, chain[1:])):
         raise Unsupported(_VARIABLE + "its edges meet at a corner, and SolidCraft runs the radii only along edges "
                           "that continue each other smoothly")
-    if len(edges) > 1:
+    if len(chain) > 1:
         # SolidCraft follows the whole chain, so the step has to as well.
-        points = [units.point3_mm(edge.pointOnEdge) for edge in edges]
-        for edge in edges:
-            connected = getattr(edge, "tangentiallyConnectedEdges", None)
+        points = [units.point3_mm(row.edge.pointOnEdge) for row in chain]
+        for row in chain:
+            connected = getattr(row.edge, "tangentiallyConnectedEdges", None)
             if connected is None:
                 raise Unsupported(_VARIABLE + "its tangent chain can't be read")
             if not all(any(geometry.close(units.point3_mm(other.pointOnEdge), known) for known in points)
                        for other in items(connected)):
                 raise Unsupported(_VARIABLE + "its edges are only a part of their tangent chain, and SolidCraft "
                                   "runs the radii along the whole one")
-    if suppressed or getattr(ctx, "read_only", False):
+    if hidden:
         raise Unsupported(_VARIABLE + "only the finished round shows where its radii are, and "
                           + ("the step is suppressed" if suppressed else "in a linked design the edges can't be read "
                              "together with it"))
-    return radius, {**fields, **law, "_law": (radii, start, end, _flat_sides(edges), True)}
+    _read_chain_sides(chain)
+    return radii, chain, True
 
 
 def _radius_at(radii, position, smooth):
@@ -2627,26 +2717,148 @@ def _radius_at(radii, position, smooth):
             + u * u * (3 - 2 * u) * r1 + u * u * (u - 1) * slope(i + 1))
 
 
-def _round_borders(at, sides, radius, way):
-    """Where a round of this radius meets the two flat faces beside the edge, at the point `at` of
-    the edge. `way` is 1 for an edge that sticks out and -1 for one that goes in.
+# SolidCraft holds an arc as pieces of up to 91 degrees, each a rational curve of degree 2. Its speed is
+# the slowest at the ends of a piece and the fastest in the middle, by cos(a quarter of the angle) ** 2.
+_ARC_SPEED = math.cos(math.radians(91 / 4)) ** 2
 
-    The ball touches both faces from C = P -/+ r (a + b) / (1 + a.b), so it meets them at C +/- r a
-    and C +/- r b. This also holds while the radius changes.
+
+def _why_loose(chain, radii, smooth):
+    """Why SolidCraft doesn't place the radii by the length of this chain, or None when it does."""
+    if all(edge.axis is None for edge in chain):
+        return None
+    if len(chain) > 1:
+        return ("it gives each edge of a chain a share by the inner form of its curve, and the form of an arc "
+                "isn't known here")
+    if len(radii) > 2 and not smooth:
+        return ("it places a sharp change of the radius on an arc by the inner form of the curve, which isn't "
+                "known here")
+    if chain[0].may_be_split:
+        return "the arc is on a face that goes all the way around, whose seam can split the edge in SolidCraft"
+    return None
+
+
+def _solidcraft_positions(chain, number, share, loose):
+    """The least and the greatest position (0 to 1) that SolidCraft can give the place at this share of
+    the length of edge `number`.
+
+    As SolidCraft 0.71 does it: along one edge, a position is a share of the length. In a chain, each
+    edge gets a part of the positions as large as the interval of its curve, scaled so that the speeds
+    of two curves agree where they meet, and by length inside its part. For straight edges that is the
+    length again. For an arc, it depends on how the arc is cut into pieces. The same goes for an arc
+    with a sharp change of the radius inside it, which is read along the curve's own interval.
     """
-    a, b = sides
+    before, after, slack = [0.0, 0.0], [0.0, 0.0], 1.0
+    for i, edge in enumerate(chain):
+        if loose and edge.axis is not None:
+            slack *= _ARC_SPEED
+        part = 1.0 if i < number else 0.0 if i > number else share
+        for side, own in ((before, part), (after, 1 - part)):
+            side[0] += edge.length * own * slack
+            side[1] += edge.length * own / slack
+    return before[0] / (before[0] + after[1]), before[1] / (before[1] + after[0])
+
+
+def _proof_places(chain, radii):
+    """Where the finished round is measured, as (number of the edge, share of its length): at three
+    places between any two radii, counted from either end, and at three on each edge."""
+    places = {(i, share) for i in range(len(chain)) for share in (.25, .5, .75)}
+    total = sum(edge.length for edge in chain)
+    for (a, _), (b, _) in zip(radii, radii[1:]):
+        for position in (a + (b - a) * share for share in (.25, .5, .75)):
+            for along in (position * total, (1 - position) * total):
+                for i, edge in enumerate(chain):
+                    if along <= edge.length or i == len(chain) - 1:
+                        places.add((i, round(min(along / edge.length, 1.0), 9)))
+                        break
+                    along -= edge.length
+    return sorted(places)
+
+
+def _measured_radius(edge, share, way, borders):
+    """The radius (mm) that the borders of the finished round show at a share of the edge's length, or
+    None. `way` is 1 for an edge that sticks out and -1 for one that goes in.
+
+    In the plane square to the edge, a ball that touches both faces has its center at
+    C = P -/+ r (a + b) / (1 + a.b), and touches them at C +/- r a and C +/- r b. So on each face, the
+    border is at r times a known step from the edge. This also holds while the radius changes.
+    """
+    at, along = edge.at(share)
+    a, b = edge.sides(share)
     deep = 1 + geometry.dot(a, b)
-    return [[p + way * radius * (n - (u + v) / deep) for p, n, u, v in zip(at, side, a, b)] for side in sides]
+    shown = []
+    for side in (a, b):
+        step = [way * (n - (u + v) / deep) for n, u, v in zip(side, a, b)]
+        size, radii = geometry.dot(step, step), []
+        for line in borders:
+            heights = [geometry.dot(_sub(point, at), along) for point in line]
+            for p, q, low, high in zip(line, line[1:], heights, heights[1:]):
+                if low * high > 0 or low == high:
+                    continue
+                cut = _sub([u + (v - u) * low / (low - high) for u, v in zip(p, q)], at)
+                radius = geometry.dot(cut, step) / size
+                if radius > 1e-6 and math.dist(cut, [radius * v for v in step]) <= _ROUND_TOLERANCE_MM:
+                    radii.append(radius)
+        shown.append(radii)
+    return min(((r + s) / 2 for r in shown[0] for s in shown[1] if abs(r - s) <= _ROUND_TOLERANCE_MM), default=None)
+
+
+def _worst_place(chain, radii, places, shown, smooth, backward):
+    """How well the measured radii fit SolidCraft's: (how far one is outside of what SolidCraft can have,
+    (the greatest difference that SolidCraft can have, its place, the measured radius there, the least and
+    the greatest radius of SolidCraft there, why these two differ))."""
+    why, rows = _why_loose(chain, radii, smooth), []
+    for (number, share), radius in zip(places, shown):
+        low, high = _solidcraft_positions(chain, number, share, why is not None)
+        if backward:
+            low, high = 1 - high, 1 - low
+        low, high = max(low, 0.0), min(high, 1.0)
+        spots = [low, high, *(t for t, _ in radii if low < t < high)]
+        if smooth and why:
+            spots += [low + (high - low) * i / 16 for i in range(1, 16)]
+        given = [_radius_at(radii, spot, smooth) for spot in spots]
+        rows.append((max(abs(radius - r) for r in given), (number, share), radius, min(given), max(given), why))
+    outside = max(max(least - radius, radius - greatest, 0.0) for _, _, radius, least, greatest, _ in rows)
+    return outside, max(rows, key=lambda row: row[0])
+
+
+def _place_words(edge, share):
+    return "({:.3f}, {:.3f}, {:.3f})".format(*edge.at(share)[0])
+
+
+def _prove_radii(chain, radii, borders):
+    """(whether the radii run from the end of the chain, whether they change smoothly), where the
+    finished round and SolidCraft's agree within a thousandth of a millimeter at every place."""
+    places = _proof_places(chain, radii)
+    tries = [[_measured_radius(chain[i], share, way, borders) for i, share in places] for way in (1, -1)]
+    shown = min(tries, key=lambda found: found.count(None))
+    if None in shown:
+        number, share = places[shown.index(None)]
+        raise Unsupported(f"{_VARIABLE}the borders of the finished round don't show its radii at "
+                          f"{_place_words(chain[number], share)}")
+    best = None
+    for smooth in (False, True) if len(radii) > 2 else (False,):
+        for backward in (False, True):
+            outside, worst = _worst_place(chain, radii, places, shown, smooth, backward)
+            if worst[0] <= _ROUND_TOLERANCE_MM:
+                return backward, smooth
+            # Without a proof, report the reading that fits best.
+            if best is None or (outside, worst[0]) < best[:2]:
+                best = outside, worst[0], worst
+    _, (number, share), radius, low, high, why = best[2]
+    text = (f"{_VARIABLE}at {_place_words(chain[number], share)}, the finished round in Fusion has a radius of "
+            f"{radius:.4f} mm, and SolidCraft's ")
+    raise Unsupported(text + (f"would have {low:.4f} mm" if why is None else
+                              f"is only known to be from {low:.4f} to {high:.4f} mm: {why}"))
 
 
 def settle_variable_fillets(feature, entry):
     """Prove from the finished round where the radii of each variable set in `entry` are, and from
     which end they run. The marker is just after the step. Where the proof isn't needed, a round
-    that shows nothing leaves the set as it is.
+    that shows nothing leaves the set as it is. Returns the notes for the report.
 
-    On a flat face, the distance from the edge to the border of the round shows the radius there. So
-    the borders are compared at three places between any two radii.
+    The distance from the edge to the two borders of the round shows the radius at a place.
     """
+    notes = []
     steps = [(step, step.pop("_law")) for step in (entry, *entry.get("_more_steps", [])) if "_law" in step]
     borders = []
     try:
@@ -2654,27 +2866,22 @@ def settle_variable_fillets(feature, entry):
     except (AttributeError, RuntimeError, TypeError, Unsupported) as exc:
         if any(needed for _, (*_, needed) in steps):
             raise Unsupported(f"{_VARIABLE}the borders of the finished round can't be read: {exc}") from exc
-    for step, (radii, start, end, sides, needed) in steps:
-        places = [a + (b - a) * share for (a, _), (b, _) in zip(radii, radii[1:]) for share in (.25, .5, .75)]
-
-        def shown(first, last, smooth, way):
-            return all(any(_on_line(point, line) for line in borders)
-                       for place in places
-                       for point in _round_borders([p + place * (q - p) for p, q in zip(first, last)], sides,
-                                                   _radius_at(radii, place, smooth), way))
-        proven = next(((first, last, smooth) for smooth in ((False, True) if len(radii) > 2 else (False,))
-                       for first, last in ((start, end), (end, start)) for way in (1, -1)
-                       if shown(first, last, smooth, way)), None)
-        if proven is None and not needed:
+    for step, (radii, chain, needed) in steps:
+        try:
+            backward, smooth = _prove_radii(chain, radii, borders)
+        except Unsupported:
+            if needed:
+                raise
             continue
-        if proven is None:
-            raise Unsupported(_VARIABLE + "the borders of the finished round don't show its radii at their shares "
-                              "of the length, counted from either end")
-        first, last, smooth = proven
+        ends = (chain[0].start, chain[-1].end)
         for key in ("mid", "smooth"):
             step.pop(key, None)
-        step["edge_sets"][0]["radius_mm"], law = _law_fields(radii, first, last)
+        step["edge_sets"][0]["radius_mm"], law = _law_fields(radii, *(ends[::-1] if backward else ends))
         step.update(law, **({"smooth": True} if smooth else {}))
+        if any(edge.axis is not None for edge in chain):
+            notes.append(f"Info: {step['name']}: its radius changes along an arc, which needs SolidCraft 0.69 or "
+                         "newer. An older one puts the radii in slightly different places")
+    return notes
 
 
 _OTHER_FILLETS = {
@@ -2760,10 +2967,12 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                 raise Unsupported("a fillet with no readable edges: " + why)
             raise LostInput("a fillet with no readable edges")
         if variable:
-            radius, fields = _variable_fillet(es, picked, radii, feature, suppressed, ctx)
-            edges = edges[:1]  # the first pick stands for its whole chain
-        else:
-            radius = radii[0][1] if radii else units.cm_to_mm(param_value(es.radius))
+            # One edge stands for its whole chain.
+            for point, radius, fields in _variable_fillets(es, picked, radii, feature, suppressed, ctx):
+                sets.append({"radius_mm": radius, "edges": [{"point": point}]})
+                separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
+            continue
+        radius = radii[0][1] if radii else units.cm_to_mm(param_value(es.radius))
         sets.append({"radius_mm": radius, "edges": edges})
         separate.append((es, {**fields, "edge_sets": [sets[-1]]}))
     if not sets:

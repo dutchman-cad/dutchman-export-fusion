@@ -93,3 +93,22 @@ Shared files to mirror into the Inventor exporter:
 
 - `model-schema/model.schema.json`: what `tangent_chain: true` means with a variable radius. No field changed.
 - `crates/solidcraft-emit/tests/golden.rs`: a test for the chain. The emitter itself didn't change.
+
+How SolidCraft 0.71.0 places the radii of `solid.fillet` with `type: variable`, read in its source and not measured:
+
+- The positions 0 and 1 are the ends of the edge, or of the whole open chain with `tangent_chain`. A closed chain
+  takes the picked edge alone (`crates/doc/src/eval.rs:1785`, `law_by_law`).
+- Between two radii, the change is straight, or with `smooth` a cubic whose slopes come from the two neighbors
+  (`crates/kernel-api/src/op_values.rs:437`, `RadiusSpline::through`).
+- Along one edge, a position is a share of the length
+  (`solidcore/crates/solidcore-kernel/src/blend/fillet_law/arc_length.rs:476`, `along_arc_length`), but not when the
+  radius changes sharply inside the edge. It's then a share of the curve's parameter, which isn't the length on an arc.
+  Versions before 0.69.0 don't have this file and always use the parameter, so the exporter notes that an arc needs 0.69.
+- In a chain, an edge gets a share by its curve's parameter interval, scaled so that the speeds agree where two edges
+  meet (`solidcore/crates/solidcore-kernel/src/blend/fillet_law/radii.rs:102`, `chain_of_radii`). The comment at
+  `crates/kernel-solidcore/src/blend_variable.rs:77` says that it's a share of the length. That's true for lines only.
+  An arc of 90 degrees with a radius of 10 mm is 15.708 mm long, but counts as 14.142 mm when it's one piece.
+- An arc that the seam of a round face cuts in two is such a chain as well.
+
+So an arc in a chain can only be exported once SolidCraft shares a chain by length. Then `_why_loose` in
+`addin/extract/features.py` can let it pass for that version.

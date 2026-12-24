@@ -2141,7 +2141,7 @@ def _refused_fillets():
          'fillet edge sets 1 and 2 share a vertex'),
         ('variable chain', [_variable_set(_straight_edge(*upright, [_straight_edge(*top)]), .1, .2),
                             _constant_set([_straight_edge(*far)], .3)], dict(isTangentChain=True),
-         'a chain of edges can only be exported when it is straight'),
+         'can only be proven along straight edges and arcs'),
         ('unread chain', [_constant_set([unread], .3), _variable_set(_straight_edge(*far), .1, .2)],
          dict(isTangentChain=True), "ConstantRadiusFilletEdgeSet 1: its tangent chain can't be read"),
         ('unknown chain', [_constant_set([_straight_edge(*upright, [_straight_edge(*top)])], .3),
@@ -2304,11 +2304,6 @@ def test_one_radius_all_along_is_a_constant_round_on_any_edges():
 
 
 def _refused_chains():
-    def bent():
-        edges = _six_long()
-        edges[1].geometry = obj('Arc3D')
-        return edges
-
     def curved_side():
         edges = _six_long()
         edges[1].faces[0].geometry = obj('Cylinder')
@@ -2319,15 +2314,13 @@ def _refused_chains():
     return [
         ('closed', _closed_edges(), {}, 'close on themselves'),
         ('branch', branch, {}, 'branch'),
-        ('separate', [_on_top_front(0, 1), _on_top_front(3, 6)], dict(chain=False), 'separate edges in one set'),
-        ('arc', bent(), {}, "doesn't place the radii by length along a curved edge"),
         ('corner', corner, dict(chain=False), 'meet at a corner'),
         ('part of a chain', _six_long()[:2], dict(chain=False), 'only a part of their tangent chain'),
         ('curved side', curved_side(), {}, 'between two flat faces'),
         ('suppressed', _six_long(), dict(suppressed=True), 'the step is suppressed'),
         ('linked', _six_long(), dict(ctx=NS(read_only=True)), 'in a linked design'),
         ('no round', _six_long(), {}, "don't show its radii"),
-        ('another round', _six_long(), dict(radius=lambda s: .1 + .2 * s * s), "don't show its radii"),
+        ('another round', _six_long(), dict(radius=lambda s: .1 + .2 * s * s), "SolidCraft's would have"),
         ('no position', _six_long(), _between(at=[], radii=[.3]), 'radii: 1, positions: 0'),
         ('position as a length', _six_long(), _between(at=[2.5], radii=[.3]), 'shares of the length'),
         ('0 between', _six_long(), _between(at=[.5], radii=[0]), 'a radius of 0 between the ends'),
@@ -2339,6 +2332,198 @@ def test_chains_that_stay_refused(picks, options, message):
     from extract.features import Unsupported
     with pytest.raises(Unsupported, match=message):
         _variable_round(picks, .1, .2, **options)
+
+
+def _rail(at):
+    """An edge of a face through the points at(0) to at(1), in cm."""
+    return obj('BRepEdge', evaluator=NS(
+        getParameterExtents=lambda: (True, 0, 1), getPointAtParameter=lambda s: (True, pt(*at(s))),
+        getStrokes=lambda _low, _high, _tolerance: (True, [pt(*at(i / 720)) for i in range(721)])))
+
+
+def _on_circle(degrees, radius=1.0, z=1.0, center=(0, 0)):
+    a = math.radians(degrees)
+    return center[0] + radius * math.cos(a), center[1] + radius * math.sin(a), z
+
+
+def _rim(first, last, *, wall='Cylinder', lean=0.0, around=False, center=(0, 0), connected=()):
+    """The arc of the top rim of a round part with a radius of 1 cm, from one angle to another in degrees,
+    between the flat top and a wall whose normal leans up by `lean` degrees."""
+    edge = _rail(lambda s: _on_circle(first + (last - first) * s, center=center))
+    edge.pointOnEdge = pt(*_on_circle((first + last) / 2, center=center))
+    edge.startVertex, edge.endVertex = (NS(geometry=pt(*_on_circle(a, center=center))) for a in (first, last))
+    edge.geometry = obj('Arc3D', center=pt(*center, 1), normal=pt(0, 0, 1))
+    up, out = math.sin(math.radians(lean)), math.cos(math.radians(lean))
+
+    def outward(point):
+        x, y = point.x - center[0], point.y - center[1]
+        return True, pt(out * x / math.hypot(x, y), out * y / math.hypot(x, y), up)
+    foot = _rail(lambda s: _on_circle(360 * s if around else first + (last - first) * s, z=0, center=center))
+    edge.faces = [obj('BRepFace', geometry=obj('Plane'), evaluator=NS(getNormalAtPoint=lambda _p: (True, pt(0, 0, 1)))),
+                  obj('BRepFace', geometry=obj(wall), edges=[edge, foot], evaluator=NS(getNormalAtPoint=outward))]
+    edge.tangentiallyConnectedEdges = [edge, *connected]
+    return edge
+
+
+def _rim_round(first, last, radius, reach=1.0, down=(0, 1.0), center=(0, 0)):
+    """The round of such a rim, whose radius (cm) at the share s of the length is radius(s). Its borders are
+    `reach` times the radius from the edge: inward on the top, and along `down` (outward, downward) on the wall."""
+    def angle(s):
+        return first + (last - first) * s
+
+    def on_wall(s):
+        far = reach * radius(s)
+        return _on_circle(angle(s), 1 + down[0] * far, 1 - down[1] * far, center)
+    return obj('BRepFace', edges=[
+        _rail(lambda s: _on_circle(angle(s), 1 - reach * radius(s), center=center)), _rail(on_wall)])
+
+
+def _prove(picks, faces, start, end, **kw):
+    """The entry of a variable fillet with these finished faces, the notes, and the context."""
+    from extract.common import Context
+    from extract.features import extract_fillet, settle_variable_fillets
+    feature = obj('FilletFeature', faces=faces, edgeSets=[obj(
+        'VariableRadiusFilletEdgeSet', edges=picks, startRadius=fakes.param(start), endRadius=fakes.param(end),
+        **{'isTangentChain': False, **kw})])
+    ctx = Context()
+    entry = extract_fillet(feature, 'v', 'Round', False, ctx)
+    return entry, settle_variable_fillets(feature, entry), ctx
+
+
+def test_a_place_on_an_arc_is_a_share_of_its_length():
+    # 90 degrees with a radius of 10 mm, from 1 to 3 mm: at 30 degrees it is 1 + 2 * 30 / 90 = 1.6667 mm.
+    from extract import features
+    edge = _rim(0, 90)
+    [[arc]] = features._open_chains([edge])
+    arc.read_sides()
+    assert arc.length == pytest.approx(5 * math.pi)
+    assert arc.at(1 / 3)[0] == pytest.approx([10 * math.sqrt(3) / 2, 5, 10])
+    borders = [features._edge_line(rail)[0] for rail in _rim_round(0, 90, lambda s: .1 + .2 * s).edges]
+    assert features._measured_radius(arc, 1 / 3, 1, borders) == pytest.approx(5 / 3, abs=1e-4)
+    assert features._measured_radius(arc, 1 / 3, -1, borders) is None
+    low, high = features._solidcraft_positions([arc], 0, 1 / 3, False)
+    assert features._radius_at([(0, 1), (1, 3)], low, False) == pytest.approx(5 / 3)
+    assert low == pytest.approx(high)
+
+
+@pytest.mark.parametrize('backward', [False, True])
+@pytest.mark.parametrize('first,last', [(0, 90), (90, 0), (300, 420)])
+def test_a_changing_radius_along_an_arc_beside_a_round_wall(first, last, backward):
+    entry, notes, _ctx = _prove([_rim(first, last)], [
+        _rim_round(first, last, lambda s: .1 + .2 * (1 - s if backward else s))], .1, .3)
+    assert entry['fillet_type'] == 'variable' and entry['tangent_chain'] is False
+    assert entry['start'] == pytest.approx([10 * v for v in _on_circle(last if backward else first)])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+    assert not {'mid', 'smooth', '_law'} & entry.keys()
+    assert notes == ['Info: Round: its radius changes along an arc, which needs SolidCraft 0.69 or newer. '
+                     'An older one puts the radii in slightly different places']
+
+
+def test_a_changing_radius_along_an_arc_beside_a_cone():
+    # The wall's normal leans up by 30 degrees, so the two normals are 60 degrees apart. The ball touches both
+    # faces r * tan(30) from the edge, and the wall runs down and outward: sin(30) out, cos(30) down.
+    entry, _notes, _ctx = _prove([_rim(0, 90, wall='Cone', lean=30)], [_rim_round(
+        0, 90, lambda s: .1 + .2 * s, reach=math.tan(math.radians(30)), down=(.5, math.sqrt(3) / 2))], .1, .3)
+    assert entry['start'] == pytest.approx([10, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+
+
+def test_a_smooth_change_between_the_ends_of_an_arc():
+    # As on a straight edge: through 1, 4, and 1 mm, without a sharp change.
+    def smooth(s):
+        u = min(s, 1 - s) * 2
+        return .1 + .3 * (u + u * u - u ** 3)
+    entry, _notes, _ctx = _prove([_rim(0, 90)], [_rim_round(0, 90, smooth)], .1, .1, **_between(at=[.5], radii=[.4]))
+    assert entry['smooth'] is True and entry['mid'] == [pytest.approx([.5, 4])]
+
+
+def test_a_radius_between_the_ends_that_changes_nothing_is_left_out():
+    entry, _notes, _ctx = _prove([_rim(0, 90)], [_rim_round(0, 90, lambda s: .1 + .2 * s)], .1, .3,
+                                 **_between(at=[.25], radii=[.15]))
+    assert 'mid' not in entry and entry['radius2_mm'] == pytest.approx(3)
+
+
+def _line_and_arc():
+    """10 mm straight to the corner of a plate, then a quarter of a circle with a radius of 10 mm."""
+    arc = _rim(270, 360, center=(1, 1))
+    line = _on_top_front(0, 1)
+    return _in_one_chain(line, arc)
+
+
+def test_the_share_of_an_arc_in_a_chain_is_only_known_roughly():
+    # By length, the arc begins at 10 / (10 + 15.708) = 0.38898. As one piece in SolidCraft, it counts as
+    # 10 * sqrt(2) = 14.142 mm, so it begins at 10 / 24.142 = 0.41421. Both are possible places.
+    from extract import features
+    [chain] = features._open_chains(_line_and_arc())
+    assert features._solidcraft_positions(chain, 0, 1, False) == pytest.approx((.38898, .38898), abs=1e-5)
+    low, high = features._solidcraft_positions(chain, 0, 1, True)
+    assert low < .38898 < .41421 < high
+
+
+def test_a_chain_with_an_arc_is_refused_with_the_place_and_the_radii():
+    from extract.features import Unsupported
+    total = 10 + 5 * math.pi
+
+    def radius(length):
+        return .1 + .2 * length / total
+    faces = [_finished_round(lambda s: radius(10 * s), length=1),
+             _rim_round(270, 360, lambda s: radius(10 + 5 * math.pi * s), center=(1, 1))]
+    with pytest.raises(Unsupported, match=r'at \(.*\), the finished round in Fusion has a radius of .* mm, and '
+                                          r"SolidCraft's is only known to be from .* to .* mm: it gives each edge of"):
+        _prove(_line_and_arc(), faces, .1, .3)
+
+
+def test_a_chain_with_an_arc_whose_radius_hardly_changes_is_exported():
+    # The place of the arc doesn't matter when the radius changes by only 0.001 mm in all.
+    faces = [_finished_round(lambda s: .1 + .0001 * s * 10 / 25.708, length=1),
+             _rim_round(270, 360, lambda s: .1 + .0001 * (10 + 15.708 * s) / 25.708, center=(1, 1))]
+    entry, notes, _ctx = _prove(_line_and_arc(), faces, .1, .1001)
+    assert entry['tangent_chain'] is True and entry['start'] == pytest.approx([0, 0, 10])
+    assert len(notes) == 1
+
+
+@pytest.mark.parametrize('first,last,options,radius,between,message', [
+    # At 1/4 the straight change gives 1.5 mm, and this round has 1 + 2 / 16 = 1.125 mm there.
+    pytest.param(0, 90, {}, lambda s: .1 + .2 * s * s, {}, "SolidCraft's would have", id='another round'),
+    pytest.param(0, 90, {}, lambda s: _peak(s), _between(at=[.25], radii=[.4]), 'sharp change of the radius on an arc',
+                 id='sharp change'),
+    pytest.param(0, 90, dict(around=True), lambda s: .1 + .2 * s, {}, 'goes all the way around', id='full wall'),
+    pytest.param(0, 270, {}, lambda s: .1 + .2 * s, {}, 'goes all the way around', id='three quarters'),
+    pytest.param(0, 90, dict(wall='Sphere'), lambda s: .1 + .2 * s, {}, 'flat, cylindrical, and conical faces',
+                 id='sphere')])
+def test_arcs_that_stay_refused(first, last, options, radius, between, message):
+    from extract.features import Unsupported
+    end = .2 if between else .3
+    with pytest.raises(Unsupported, match=message):
+        _prove([_rim(first, last, **options)], [_rim_round(first, last, radius)], .1, end, **between)
+
+
+def test_a_curve_that_is_no_arc_is_refused():
+    from extract.features import Unsupported
+    edge = _on_top_front(0, 6)
+    edge.geometry = obj('NurbsCurve3D')
+    with pytest.raises(Unsupported, match='along straight edges and arcs'):
+        _prove([edge], [_finished_round(lambda s: .1 + .2 * s)], .1, .3)
+
+
+def test_separate_chains_in_one_set_are_one_step_each():
+    # The arc is on another part of the body, and its radii run the other way.
+    picks = [_on_top_front(0, 6), _rim(0, 90, center=(20, 20))]
+    faces = [_finished_round(lambda s: .1 + .2 * s), _rim_round(0, 90, lambda s: .3 - .2 * s, center=(20, 20))]
+    entry, notes, ctx = _prove(picks, faces, .1, .3)
+    [other] = entry['_more_steps']
+    assert (entry['name'], other['name']) == ('Round_s1', 'Round_s2') == tuple(ctx.split_steps['Round'])
+    assert entry['start'] == pytest.approx([0, 0, 10]) and other['start'] == pytest.approx([200, 210, 10])
+    for step in (entry, other):
+        assert step['tangent_chain'] is False and '_law' not in step
+        assert (step['edge_sets'][0]['radius_mm'], step['radius2_mm']) == pytest.approx((1, 3))
+    assert len(notes) == 1 and notes[0].startswith('Info: Round_s2: ')
+
+
+def test_one_chain_that_shows_no_round_refuses_the_whole_set():
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported, match="don't show its radii at"):
+        _prove([_on_top_front(0, 6), _on_top_front(8, 9)], [_finished_round(lambda s: .1 + .2 * s)], .1, .3)
 
 
 def test_a_chain_beside_a_constant_set_is_a_step_of_its_own():

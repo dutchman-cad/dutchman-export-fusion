@@ -611,7 +611,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     finished("which edges it changed")
                     features.settle_rounding(entry, starts.changed_bodies())
                 if any("_law" in row for row in (entry, *entry.get("_more_steps", []))):
-                    features.settle_variable_fillets(finished("where its radii are"), entry)
+                    for note in features.settle_variable_fillets(finished("where its radii are"), entry):
+                        ctx.warn(note)
                 if "_rounded" in entry:
                     features.settle_fillet(finished("which edges it rounds"), entry)
                 if "_thread" in entry:
