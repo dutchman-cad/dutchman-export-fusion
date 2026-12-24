@@ -197,6 +197,35 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "otherWays": {
+      "description": "Other steps that can stand for this one, in the order to try them. The converter takes the first when SolidCraft refuses the step, the next when it refuses that one or the shape differs, and uses a way only while the finished bodies match. A pattern or mirror of the step then repeats every step of the way.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "steps"
+        ],
+        "properties": {
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/timelineItem"
+            }
+          },
+          "if_shape_differs": {
+            "type": "boolean",
+            "description": "Whether the way is also tried when no step was refused but the shape differs."
+          },
+          "note": {
+            "type": "string",
+            "description": "What the report says when this way is used."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "version": {
       "type": "object",
       "required": [
@@ -1526,6 +1555,9 @@
     },
     "fillet": {
       "properties": {
+        "other_ways": {
+          "$ref": "#/$defs/otherWays"
+        },
         "body": {
           "type": "string",
           "minLength": 1,
@@ -1716,6 +1748,17 @@
         "edges"
       ],
       "properties": {
+        "flat_corners": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Square corners where three of the edges meet and have a flat of their own: the plane that cuts the corner off at twice the distance along each edge. Needs an equal distance and the body. The edge points are then on what this leaves of the edges.",
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "other_ways": {
+          "$ref": "#/$defs/otherWays"
+        },
         "body": {
           "type": "string",
           "minLength": 1,

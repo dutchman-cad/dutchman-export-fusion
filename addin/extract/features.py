@@ -2107,6 +2107,74 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     return _split_steps(entry, steps, ctx)
 
 
+def _sticks_out(edge):
+    """Whether the material at an edge fills less than half of the space around it, as at the outside of a
+    box. False for an edge that goes in, and None when the body doesn't show it clearly.
+
+    With the outward normals a and b of its faces, both points beside the edge along a - b and b - a are
+    outside the body at an edge that sticks out, and inside it at one that goes in.
+    """
+    import adsk.core
+    faces = items(edge.faces)
+    if len(faces) != 2 or _same_entity(*faces):
+        return None
+    a, b = (_outward(face, edge.pointOnEdge) for face in faces)
+    apart = math.dist(a, b)
+    if apart < .1:
+        return None  # nearly smooth: the two points are too close to the faces
+    at = units.vector3(edge.pointOnEdge)
+    inside = {int(edge.body.pointContainment(adsk.core.Point3D.create(
+        *[p + way * _BESIDE_EDGE * (u - v) / apart for p, u, v in zip(at, a, b)]))) == 0 for way in (1, -1)}
+    return None if len(inside) != 1 else not inside.pop()
+
+
+def _fillet_ways(sets):
+    """Other ways to write a fillet of plain radii, for a SolidCraft that refuses it as one step: the edges
+    that go in before those that stick out, and one step for each set. `sets` are (radius in mm, edges).
+    Gives [[(name suffix, edge sets of the step)]].
+
+    Rounds that meet can come out different when they are made one after another. The converter only takes
+    a way whose finished body matches Fusion's.
+    """
+    try:
+        rows = [(radius, [(units.point3_mm(edge.pointOnEdge), edge) for edge in edges])
+                for radius, edges in sets if edges]
+    except (AttributeError, RuntimeError, TypeError):
+        return []
+    points = [point for _, edges in rows for point, _ in edges]
+    if len(points) < 2 or any(geometry.close(p, q) for p, q in itertools.combinations(points, 2)):
+        return []
+
+    def chosen(wanted):
+        kept = [(radius, [{"point": point} for point, edge in edges if wanted(edge)]) for radius, edges in rows]
+        return [{"radius_mm": radius, "edges": edges} for radius, edges in kept if edges]
+    ways = []
+    try:
+        out = [(edge, _sticks_out(edge)) for _, edges in rows for _, edge in edges]
+        if {way for _, way in out} == {True, False}:
+            ways.append([(suffix, chosen(lambda edge, side=side: any(edge is own and way is side for own, way in out)))
+                         for suffix, side in (("concave", False), ("convex", True))])
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError, Unsupported):
+        pass  # without knowing which way each edge goes, the sets can still be made one by one
+    if len(rows) > 1:
+        apart = [(f"s{n}", [{"radius_mm": radius, "edges": [{"point": point} for point, _ in edges]}])
+                 for n, (radius, edges) in enumerate(rows, 1)]
+        if [made for _, made in apart] not in [[made for _, made in way] for way in ways]:
+            ways.append(apart)
+    return ways
+
+
+def _name_ways(entry, ways):
+    """Put the other ways to write a fillet on its row, with the names their steps get."""
+    if ways and not entry.get("suppressed"):
+        own = {key: value for key, value in entry.items() if not key.startswith("_") and key != "other_ways"}
+        entry["other_ways"] = [{"steps": [
+            {**own, "id": f"{entry['id']}_{suffix}", "name": f"{entry['name']}_{suffix}", "tangent_chain": False,
+             "edge_sets": edge_sets} for suffix, edge_sets in way]} for way in ways]
+
+
+# How far (cm) beside an edge a body is asked whether it is there.
+_BESIDE_EDGE = 1e-3
 # How far (mm) the middle of a round may be from where its radius puts it, and how much the normals of
 # an edge's two faces may differ for the edge to be a smooth one, with nothing to round.
 _ROUND_TOLERANCE_MM = 1e-3
@@ -2230,7 +2298,7 @@ def _fillet_of_faces(feature, separate, suppressed, ctx):
     if getattr(ctx, "read_only", False):
         raise Unsupported("fillet of picked faces: a linked design can only be read at its end, "
                           "where those edges are gone")
-    sets, checks, known, rounded = [], [], [], []
+    sets, checks, known, rounded, by_set = [], [], [], [], []
     for number, (es, fields) in enumerate(separate, 1):
         radius = fields["edge_sets"][0]["radius_mm"]
         chain = getattr(es, "isTangentChain", None)
@@ -2261,8 +2329,9 @@ def _fillet_of_faces(feature, separate, suppressed, ctx):
         if not edges and not (found == [] and getattr(ctx, "own_part", None) is not None):
             raise Unsupported(f"fillet of picked faces: set {number} has no sharp edge of its own")
         sets.append({"radius_mm": radius, "edges": edges})
+        by_set.append((radius, [edge for edge, _ in rounded[sum(len(own) for _, own in by_set):]]))
     return {"edge_sets": sets, "tangent_chain": False,
-            "_rounded": (checks, _middles_beside(rounded, known))}
+            "_rounded": (checks, _middles_beside(rounded, known), _fillet_ways(by_set))}
 
 
 def _middles_beside(rounded, known):
@@ -2309,7 +2378,7 @@ def settle_fillet(feature, entry):
     be such a round, or the corner between two or more of them; another one would be the round of an
     edge that isn't listed.
     """
-    checks, others = entry.pop("_rounded")
+    checks, others, ways = entry.pop("_rounded")
     try:
         faces = _feature_faces(feature)
         if not faces:
@@ -2337,6 +2406,7 @@ def settle_fillet(feature, entry):
         raise Unsupported("fillet of picked faces: Fusion's geometry module is unavailable") from None
     except (AttributeError, RuntimeError, TypeError) as exc:
         raise Unsupported(f"fillet of picked faces: the faces the fillet made can't be read: {exc}") from exc
+    _name_ways(entry, ways)
 
 
 _UNSPLIT = "the edges it {} on this part can't be worked out: "
@@ -2409,7 +2479,8 @@ def find_rounding(feature, tid, name, kind, bodies):
     why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
     try:
         size = _rounding(feature, kind)
-        corner = kind == "chamfer" and int(getattr(feature, "cornerType", 0) or 0) not in (0, 1)
+        corner = int(getattr(feature, "cornerType", 0) or 0) if kind == "chamfer" else 0
+        meet = {0: 0, 1: 0, 2: 3}.get(corner, 2)  # how many edges at a vertex have a corner of another shape
         found = []
         for body in bodies:
             edges = []
@@ -2419,12 +2490,12 @@ def find_rounding(feature, tid, name, kind, bodies):
                 except Unsupported:
                     middles = []  # nothing can prove this one
                 if middles is not None:
-                    ends = [units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] if corner else []
+                    ends = [units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] if meet else []
                     edges.append((units.point3_mm(edge.pointOnEdge), _edge_line(edge)[1], middles, ends))
             found.append((str(body.name), edges, len(_blends(body, kind, size))))
     except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
         raise Unsupported(f"{why}the bodies just before it can't be read: {exc}") from exc
-    entry = {"id": tid, "name": name, "kind": kind, "suppressed": False, "_derived": (size, found)}
+    entry = {"id": tid, "name": name, "kind": kind, "suppressed": False, "_derived": (size, found, meet)}
     if kind == "fillet":
         entry.update(edge_sets=[{"radius_mm": units.cm_to_mm(size), "edges": []}], tangent_chain=False)
     else:
@@ -2435,7 +2506,7 @@ def find_rounding(feature, tid, name, kind, bodies):
 def settle_rounding(entry, bodies):
     """The edges that are gone from the part's `bodies` just after the step are the ones it rounded,
     if its new faces prove it: as many as edges, each where one edge's round or flat belongs."""
-    size, found = entry.pop("_derived")
+    size, found, meet = entry.pop("_derived")
     kind = entry["kind"]
     why = _UNSPLIT.format("rounds" if kind == "fillet" else "cuts")
     after = {str(body.name): body for body in bodies}
@@ -2447,7 +2518,7 @@ def settle_rounding(entry, bodies):
             lines = [_edge_line(edge)[0] for edge in items(after[name].edges)]
             gone = [(point, middles, ends) for point, middle, middles, ends in edges
                     if not any(_on_line(middle, line) for line in lines)]
-            if any(geometry.close(p, q) for (*_, a), (*_, b) in itertools.combinations(gone, 2) for p in a for q in b):
+            if meet and _edges_meet([ends for *_, ends in gone], meet):
                 raise Unsupported(why + "they meet at a corner that is neither the default nor the mitered kind")
             faces = _blends(after[name], kind, size)
             hits = [{i for i, face in enumerate(faces) for middle, normal in middles
@@ -2785,6 +2856,13 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         ordered = _in_pick_order(feature, separate, entry, ctx)
         if ordered is not None:
             return ordered
+        entry["edge_sets"] = sets
+        try:
+            _name_ways(entry, _fillet_ways([
+                (fields["edge_sets"][0]["radius_mm"], _fillet_set_edges(es, feature, type_name(es), ctx))
+                for es, fields in separate]))
+        except (AttributeError, RuntimeError, TypeError, Unsupported):
+            pass  # the step has only this one way
     if len(sets) == 1:
         options.update(separate[0][1])
     return {
@@ -4537,12 +4615,49 @@ def shell_walls(feature):
     return inside, outside
 
 
+def runs_smoothly(edge):
+    """Whether the two faces at an edge go over into each other there. False at a seam."""
+    faces = items(edge.faces)
+    if len(faces) != 2 or _same_entity(*faces):
+        return False
+    normals = []
+    for face in faces:
+        ok, normal = face.evaluator.getNormalAtPoint(edge.pointOnEdge)
+        if not ok:
+            raise Unsupported("shell: Fusion doesn't give the normal of a face beside an edge, so it isn't known "
+                              "whether an opened face runs smoothly into its neighbor")
+        normals.append(geometry.normalize(units.vector3(normal)))
+    return math.dist(*normals) < _SMOOTH
+
+
+# Measured with a flat top that goes over into a round: Fusion leaves 14 faces, and SolidCraft 11, with
+# another volume. An opened face beside another opened one has no wall between them.
+SMOOTH_OPENING = ("shell: an opened face runs smoothly into a face that stays, and SolidCraft ends the wall "
+                  "there in another way than Fusion")
+
+
+def _check_openings(selections):
+    """Refuse a shell with an opened face that is tangent to a face that stays, along a shared edge."""
+    try:
+        for face in selections:
+            for edge in items(getattr(face, "edges", None)):
+                stays = [other for other in items(edge.faces)
+                         if not any(_same_entity(other, opened) for opened in selections)]
+                if stays and runs_smoothly(edge):
+                    raise Unsupported(SMOOTH_OPENING)
+    except (AttributeError, RuntimeError, TypeError) as exc:
+        raise Unsupported("shell: the edges of an opened face can't be read, so it isn't known whether it runs "
+                          f"smoothly into its neighbor: {exc}") from exc
+
+
 def extract_shell(feature, tid, name, suppressed, ctx):
     inside, outside = shell_walls(feature)
     both = inside > 0 and outside > 0
     selections = items(getattr(feature, "inputEntities", None))
     if not selections or any(type_name(e) != "BRepFace" for e in selections):
         raise Unsupported("shell requires explicit removable face selections")
+    if not suppressed:  # the marker isn't at a suppressed step, and it changes no shape
+        _check_openings(selections)
     entry = {"id": tid, "name": name, "kind": "shell", "suppressed": suppressed,
              "thickness_mm": units.cm_to_mm(inside + outside),
              "direction": "both" if both else "inside" if inside else "outside",
@@ -4719,9 +4834,109 @@ def flat_corner_note(name):
             "SolidCraft a pointed corner, so the shape is slightly different at that corner")
 
 
+def _edges_meet(ends, count):
+    """Whether `count` or more of the edges with these ends (mm) share a vertex."""
+    return any(sum(any(geometry.close(point, end) for end in other) for other in ends) >= count
+               for own in ends for point in own)
+
+
+def _flat_corners(edges, distance, ctx):
+    """How to cut the flats of a default corner in SolidCraft, for the edges of one equal-distance set:
+    the corners (mm), a point on each edge (mm) that is still there once the corners are cut off, and the
+    name of the body. None when any of the corners isn't proven to be a plain one.
+
+    Three chamfers of distance d that meet at a square corner have the planes y + z = d, x + z = d, and
+    x + y = d. They cross in pairs on the three faces, at (d, d, 0), (d, 0, d), and (0, d, d). Fusion's
+    flat goes through those points, so it is the plane x + y + z = 2d: the one that cuts off the corner
+    2d along each edge. Cut first, it leaves edges that begin 2d from the corner.
+    """
+    try:
+        rows, corners = [], []  # (edge, its two vertices, their points in cm)
+        for edge in edges:
+            vertices = (edge.startVertex, edge.endVertex)
+            rows.append((edge, vertices, [units.vector3(vertex.geometry) for vertex in vertices]))
+        names = {str(edge.body.name) for edge in edges}
+        if len(names) != 1 or not names <= ctx.named_bodies:
+            return None  # SolidCraft takes the nearest body when none is named
+        for _, vertices, ends in rows:
+            for vertex, at in zip(vertices, ends):
+                if any(geometry.close(at, known) for known in corners):
+                    continue
+                meeting = [(edge, own) for edge, _, own in rows if any(geometry.close(at, end) for end in own)]
+                if len(meeting) < 3:
+                    continue
+                if len(meeting) > 3 or any(type_name(edge.geometry) != "Line3D" for edge, _ in meeting):
+                    return None
+                ways = [geometry.normalize(_sub(own[1], own[0]) if geometry.close(at, own[0])
+                                           else _sub(own[0], own[1])) for _, own in meeting]
+                if any(abs(geometry.dot(a, b)) > 1e-9 for a, b in itertools.combinations(ways, 2)):
+                    return None
+                # A corner that sticks out has three flat faces, and each looks away from one edge.
+                faces, across = items(vertex.faces), set()
+                for face in faces:
+                    ok, normal = face.evaluator.getNormalAtPoint(vertex.geometry)
+                    if not ok or type_name(face.geometry) != "Plane":
+                        return None
+                    normal = geometry.normalize(units.vector3(normal))
+                    across |= {i for i, way in enumerate(ways) if geometry.dot(normal, way) < -1 + 1e-9}
+                if len(faces) != 3 or len(across) != 3:
+                    return None
+                corners.append(at)
+        points = []
+        for edge, _, (start, end) in rows:
+            cut = [2 * distance if any(geometry.close(at, corner) for corner in corners) else 0.0
+                   for at in (start, end)]
+            if not any(cut):
+                points.append(units.point3_mm(edge.pointOnEdge))
+                continue
+            length = math.dist(start, end)
+            if length <= sum(cut) + 1e-6:
+                return None
+            share = (cut[0] + length - cut[1]) / 2 / length
+            points.append([units.cm_to_mm(a + share * (b - a)) for a, b in zip(start, end)])
+    except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    return ([[units.cm_to_mm(v) for v in at] for at in corners], points, names.pop()) if corners else None
+
+
+def _cut_flat_corners(entry, feature, sets, ctx):
+    """Make the chamfer cut the flats of its corners, when every corner is proven. Gives whether it does.
+
+    The chamfer without them stays as a second way to write each step, for a SolidCraft that refuses the
+    cut: its shape is only slightly different, and it's compared with Fusion's like any other."""
+    rows = [entry, *entry.get("_more_steps", [])]
+    if len(rows) != len(sets) or any(type_name(es) != "EqualDistanceChamferEdgeSet" for es in sets):
+        return False
+    found = []
+    for number, edge_set in enumerate(sets, 1):
+        edges = _chamfer_set_edges(edge_set, f"chamfer set {number}", ctx)
+        try:
+            if (all(type_name(edge) == "BRepEdge" for edge in items(edge_set.edges))
+                    and len(_fillet_set_edges(edge_set, feature, "chamfer", ctx)) != len(edges)):
+                return False  # its tangent chain has edges that the step doesn't list
+            ends = [[units.point3_mm(v.geometry) for v in (edge.startVertex, edge.endVertex)] for edge in edges]
+        except (AttributeError, RuntimeError, Unsupported):
+            return False
+        cut = _flat_corners(edges, param_value(edge_set.distance), ctx) if _edges_meet(ends, 3) else None
+        if cut is None and _edges_meet(ends, 3):
+            return False
+        found.append(cut)
+    if not any(found):
+        return False
+    for row, cut in zip(rows, found):
+        if cut is None:
+            continue
+        row["flat_corners"], points, row["body"] = cut
+        plain = {key: value for key, value in row.items() if key not in ("_more_steps", "flat_corners")}
+        row["edges"] = points
+        row["other_ways"] = [{"steps": [plain], "if_shape_differs": True, "note": flat_corner_note(row["name"])}]
+    return True
+
+
 def _check_chamfer_corners(feature, sets, ctx=None):
-    """SolidCraft cuts mitered corners. A blended one is refused where two edges share a vertex. Returns
-    whether three or more share one at a default corner, since only there Fusion adds a flat to it."""
+    """SolidCraft cuts mitered corners. Fusion's default corner and its blended one have the same shape as
+    that where two edges share a vertex. Where three or more do, the default corner has a flat as well,
+    and a blended one is refused. Returns whether there is such a default corner."""
     corner = int(getattr(feature, "cornerType", 0) or 0)
     if corner == 1:
         return False
@@ -4744,12 +4959,11 @@ def _check_chamfer_corners(feature, sets, ctx=None):
                 if corner:
                     raise Unsupported(f"{label}: the vertices of its edges can't be read") from None
     if corner:
-        if any(geometry.close(p, q) for a, b in itertools.combinations(ends, 2) for p in a for q in b):
-            raise Unsupported(f"chamfer with a {what} corner: where chamfered edges meet, only the default and "
-                              "the mitered corner can be exported")
+        if _edges_meet(ends, 3 if corner == 2 else 2):
+            raise Unsupported(f"chamfer with a {what} corner: where {'three or more ' if corner == 2 else ''}"
+                              "chamfered edges meet, only the default and the mitered corner can be exported")
         return False
-    return len(ends) > 2 and any(sum(any(geometry.close(point, end) for end in other) for other in ends) > 2
-                                 for own in ends for point in own)
+    return _edges_meet(ends, 3)
 
 
 def extract_chamfer(feature, tid, name, suppressed, ctx):
@@ -4760,7 +4974,7 @@ def extract_chamfer(feature, tid, name, suppressed, ctx):
             raise NothingHere("it cuts no edge of this part")
     flat = _check_chamfer_corners(feature, sets, ctx)
     entry = _chamfer_entry(feature, sets, tid, name, suppressed, ctx)
-    if flat:
+    if flat and not _cut_flat_corners(entry, feature, sets, ctx):
         ctx.warn(flat_corner_note(name))
     return entry
 

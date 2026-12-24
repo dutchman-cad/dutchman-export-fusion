@@ -354,10 +354,11 @@ fn run_complete(
                 last_problem(&report.json)
             ),
         };
-        // First the versions that do without the step, then the steps before it and the stored shape.
+        // First other ways to write the step, then the versions that do without it, and then the steps
+        // before it and the stored shape.
         let mut moved = false;
         for (key, document) in solidcraft_emit::parts(&model) {
-            let has_versions = !versions::of(document).is_empty();
+            let has_versions = versions::has_any(document);
             if !has_versions || !is_wrong(key, &emitted, &forced, &report.json) {
                 continue;
             }
@@ -389,7 +390,26 @@ fn run_complete(
             .collect();
         if switch.is_empty() && !moved {
             if history.is_empty() {
-                break (emitted, report);
+                // Another way to write a step only counts when the finished body matches.
+                let unproven = if report.json["compared"] == json!(false) {
+                    versions.drop_ways()
+                } else {
+                    Vec::new()
+                };
+                if unproven.is_empty() {
+                    break (emitted, report);
+                }
+                for (key, document) in solidcraft_emit::parts(&model) {
+                    if let (true, Some((step, reason)), true) = (
+                        unproven.iter().any(|part| part == key),
+                        first.get(key),
+                        document.get("stored").is_some(),
+                    ) {
+                        history.insert(key.to_string(), step.clone());
+                        forced.insert(key.to_string(), reason.clone());
+                    }
+                }
+                continue;
             }
             // A kept step may still be what spoils another part.
             history.clear();

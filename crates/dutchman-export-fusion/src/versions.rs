@@ -4,6 +4,10 @@
 //! comes of it under `other`: the shape just after such a step is stored, and the steps after it
 //! stay editable. When SolidCraft stops at a step of a part, or its steps give another shape, the
 //! versions are tried one after another, the one with the most editable steps first.
+//!
+//! Before that, a single step can have other ways to write it, under its row's `other_ways`: a fillet
+//! as several steps, or a chamfer without the flat corners. They cost no other step, so they come
+//! first. A way is only kept while the finished bodies match Fusion's, like a version.
 
 use crate::document_mut;
 use serde_json::{json, Value};
@@ -55,6 +59,108 @@ pub fn of(document: &Value) -> Vec<&Value> {
     }
 }
 
+/// Whether a part has a version, or a step that can be written in another way.
+pub fn has_any(document: &Value) -> bool {
+    let written_twice = |timeline: &Value| rows(timeline).any(|row| !ways_of(row).is_empty());
+    !of(document).is_empty() || written_twice(&document["timeline"])
+}
+
+/// The other ways to write a step.
+fn ways_of(row: &Value) -> &[Value] {
+    list(row, "other_ways")
+}
+
+/// A step that is written in another way now.
+#[derive(Clone)]
+struct Way {
+    step: String,
+    /// Which of its ways, from 0.
+    at: usize,
+    /// What went wrong with the step before it, in words.
+    why: String,
+}
+
+fn step_named<'a>(timeline: &'a Value, name: &str) -> Option<&'a Value> {
+    rows(timeline).find(|row| row["name"].as_str() == Some(name) && is_step(row))
+}
+
+/// The steps that `way` puts in place of its own.
+fn steps_of<'a>(timeline: &'a Value, way: &Way) -> &'a [Value] {
+    step_named(timeline, &way.step)
+        .and_then(|row| ways_of(row).get(way.at))
+        .map_or(&[], |found| list(found, "steps"))
+}
+
+/// `timeline` with the steps in `ways` written in another way. A pattern or mirror that repeats such a
+/// step repeats all that stand for it.
+fn rewritten(timeline: &Value, ways: &[Way]) -> Value {
+    let mut result = timeline.clone();
+    let Some(found) = result.as_array_mut() else {
+        return result;
+    };
+    for way in ways {
+        let mut steps = steps_of(timeline, way).to_vec();
+        let at = found.iter().position(|row| {
+            row["suppressed"] != json!(true)
+                && row["name"].as_str() == Some(way.step.as_str())
+                && is_step(row)
+        });
+        let (Some(at), false) = (at, steps.is_empty()) else {
+            continue;
+        };
+        for step in &mut steps {
+            // The export may have named the body only after it wrote the ways.
+            if let Some(body) = found[at].get("body") {
+                step["body"] = body.clone();
+            }
+        }
+        let names: Vec<Value> = steps.iter().map(|step| step["name"].clone()).collect();
+        drop(found.splice(at..=at, steps));
+        for row in found.iter_mut() {
+            for pointer in ["/features", "/parameters/features"] {
+                let Some(repeated) = row.pointer_mut(pointer).and_then(Value::as_array_mut) else {
+                    continue;
+                };
+                if let Some(place) = repeated
+                    .iter()
+                    .position(|name| name.as_str() == Some(way.step.as_str()))
+                {
+                    drop(repeated.splice(place..=place, names.clone()));
+                }
+            }
+        }
+    }
+    result
+}
+
+/// What the report says about the steps in `ways`.
+fn way_notes(timeline: &Value, ways: &[Way], part: &str) -> Vec<Value> {
+    let mut notes = Vec::new();
+    for way in ways {
+        let steps = steps_of(timeline, way);
+        let names: Vec<&str> = steps
+            .iter()
+            .filter_map(|step| step["name"].as_str())
+            .collect();
+        let how = if names == [way.step.as_str()] {
+            "it's written in another way".to_string()
+        } else {
+            format!("it's written as {} steps: {}", names.len(), names.join(", "))
+        };
+        notes.push(json!(format!(
+            "Info: {part}: {}: {}, so {how}",
+            way.step, way.why
+        )));
+        let note = step_named(timeline, &way.step)
+            .and_then(|row| ways_of(row).get(way.at))
+            .and_then(|found| found["note"].as_str());
+        if let Some(note) = note {
+            notes.push(json!(note));
+        }
+    }
+    notes
+}
+
 /// The versions under a part's `other`, to change them.
 pub fn of_mut(other: &mut Value) -> Vec<&mut Value> {
     match other {
@@ -83,6 +189,23 @@ fn row_named<'a>(timeline: &'a Value, command: &str) -> Option<&'a str> {
                 rest.is_empty() || rest.starts_with(" (")
             })
         })
+        .max_by_key(|name| name.len())
+}
+
+/// The step that a failed build names, when the build went on behind it and gives no number for it.
+fn step_mentioned<'a>(timeline: &'a Value, problem: &str) -> Option<&'a str> {
+    let output = problem.strip_prefix("solidcraft-cli eval failed: ")?;
+    let part_of_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mentions = |name: &str| {
+        output.match_indices(name).any(|(at, found)| {
+            !output[..at].ends_with(part_of_word)
+                && !output[at + found.len()..].starts_with(part_of_word)
+        })
+    };
+    rows(timeline)
+        .filter(|row| is_step(row))
+        .filter_map(|row| row["name"].as_str())
+        .filter(|name| !name.is_empty() && mentions(name))
         .max_by_key(|name| name.len())
 }
 
@@ -136,23 +259,111 @@ pub struct Versions {
     using: BTreeMap<String, usize>,
     tried: BTreeMap<String, BTreeSet<usize>>,
     failures: BTreeMap<String, Vec<Failure>>,
+    /// The steps written in another way, in the order they were changed. They belong to the timeline
+    /// in use: another version begins without them.
+    ways: BTreeMap<String, Vec<Way>>,
+    /// How many ways of a step were tried, by document key, version, and step.
+    ways_tried: BTreeMap<(String, Option<usize>, String), usize>,
+}
+
+/// The steps of the part `document` as its version `at` has them, or its own.
+fn timeline_of(document: &Value, at: Option<usize>) -> &Value {
+    at.and_then(|at| of(document).get(at).copied())
+        .map_or(&document["timeline"], |version| &version["timeline"])
 }
 
 impl Versions {
-    /// Whether a part has another version than its own steps.
+    /// Whether a part has other steps than its own: a version, or a step written in another way.
     pub fn in_use(&self, key: &str) -> bool {
-        self.using.contains_key(key)
+        self.using.contains_key(key) || self.ways.contains_key(key)
     }
 
     pub fn any_in_use(&self) -> bool {
-        !self.using.is_empty()
+        !self.using.is_empty() || !self.ways.is_empty()
     }
 
-    /// The steps of a part didn't work: go on to its next version. `stopped_at` is the name of the
-    /// command that SolidCraft refused, if it is known, and `problem` its words about it. `why` is
-    /// the full reason, for a failure that no step can be named for. A version is tried once. One
-    /// that still has a refused step comes after the others: from another start the step can
-    /// work. A step that was refused twice is not tried again.
+    /// Take back every step that is written in another way. Gives the keys of their parts.
+    pub fn drop_ways(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ways).into_keys().collect()
+    }
+
+    /// Write one step of a part in the next way it has. When SolidCraft refused a step, it's that one,
+    /// or one that it repeats. Else it's a step that is written in another way already, the last one
+    /// first, or one whose way is meant for another shape too. Gives whether there was such a step.
+    /// Each way is used once, so this ends.
+    fn next_way(&mut self, document: &Value, key: &str, failure: &Failure) -> bool {
+        let at = self.using.get(key).copied();
+        let timeline = timeline_of(document, at);
+        let used = self.ways.get(key).cloned().unwrap_or_default();
+        let named = |name: &str| {
+            used.iter()
+                .find(|way| {
+                    steps_of(timeline, way)
+                        .iter()
+                        .any(|step| step["name"].as_str() == Some(name))
+                })
+                .map_or(name, |way| way.step.as_str())
+                .to_string()
+        };
+        let mut wanted: Vec<String> = Vec::new();
+        if let Some(step) = failure.step.as_deref() {
+            wanted.push(named(step));
+            if let Some(row) = step_named(timeline, step) {
+                for pointer in ["/features", "/parameters/features"] {
+                    let repeated = row.pointer(pointer).and_then(Value::as_array);
+                    wanted.extend(
+                        repeated
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string),
+                    );
+                }
+            }
+        } else {
+            wanted.extend(used.iter().rev().map(|way| way.step.clone()));
+            wanted.extend(
+                rows(timeline)
+                    .filter(|row| {
+                        ways_of(row)
+                            .iter()
+                            .any(|way| way["if_shape_differs"] == json!(true))
+                    })
+                    .filter_map(|row| row["name"].as_str().map(str::to_string)),
+            );
+        }
+        for step in wanted {
+            let ways = step_named(timeline, &step).map_or(&[][..], ways_of);
+            let tried = self
+                .ways_tried
+                .entry((key.to_string(), at, step.clone()))
+                .or_default();
+            if *tried >= ways.len() {
+                continue;
+            }
+            let way = Way {
+                why: failure.said(Some(&step)),
+                step,
+                at: *tried,
+            };
+            *tried += 1;
+            let used = self.ways.entry(key.to_string()).or_default();
+            match used.iter_mut().find(|known| known.step == way.step) {
+                // The reason stays the one why the step itself wasn't kept.
+                Some(known) => known.at = way.at,
+                None => used.push(way),
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The steps of a part didn't work: write a step in another way, or go on to the part's next
+    /// version when there is no other way. `stopped_at` is the name of the command that SolidCraft
+    /// refused, if it is known, and `problem` its words about it. `why` is the full reason, for a
+    /// failure that no step can be named for. A version is tried once. One that still has a refused
+    /// step comes after the others: from another start the step can work. A step that was refused
+    /// twice is not tried again.
     pub fn next(
         &mut self,
         document: &Value,
@@ -161,21 +372,42 @@ impl Versions {
         problem: &str,
         why: &str,
     ) -> Turn {
-        let versions = of(document);
-        if versions.is_empty() {
+        if !has_any(document) {
             return Turn::Nothing;
         }
-        let timeline = self
-            .using
-            .get(key)
-            .and_then(|at| versions.get(*at))
-            .map_or(&document["timeline"], |version| &version["timeline"]);
+        let versions = of(document);
+        let timeline = rewritten(
+            timeline_of(document, self.using.get(key).copied()),
+            self.ways.get(key).map_or(&[], Vec::as_slice),
+        );
         let step = stopped_at
-            .and_then(|command| row_named(timeline, command))
+            .and_then(|command| row_named(&timeline, command))
             .map(str::to_string);
-        let failures = self.failures.entry(key.to_string()).or_default();
+        let mentioned = match (&step, stopped_at) {
+            (None, None) => step_mentioned(&timeline, problem).map(str::to_string),
+            _ => None,
+        };
         let why = if step.is_some() { problem } else { why }.to_string();
-        failures.push(Failure { step, why });
+        let mut failure = Failure { step, why };
+        // A command that no row is known for says nothing about the shape, so no way fits it.
+        let mut moved = false;
+        if mentioned.is_some() {
+            let refused = Failure {
+                step: mentioned,
+                why: problem.to_string(),
+            };
+            moved = self.next_way(document, key, &refused);
+            if moved {
+                failure = refused;
+            }
+        } else if failure.step.is_some() || stopped_at.is_none() {
+            moved = self.next_way(document, key, &failure);
+        }
+        let failures = self.failures.entry(key.to_string()).or_default();
+        failures.push(failure);
+        if moved {
+            return Turn::Version;
+        }
         let tried = self.tried.entry(key.to_string()).or_default();
         let next = versions
             .iter()
@@ -193,9 +425,11 @@ impl Versions {
         if let Some(at) = next {
             tried.insert(at);
             self.using.insert(key.to_string(), at);
+            self.ways.remove(key);
             return Turn::Version;
         }
-        if self.using.remove(key).is_some() {
+        let rewritten = self.ways.remove(key).is_some();
+        if self.using.remove(key).is_some() || rewritten {
             Turn::Original
         } else {
             Turn::Nothing
@@ -240,6 +474,21 @@ impl Versions {
             if let Some(fields) = document.as_object_mut() {
                 fields.insert("timeline".into(), timeline);
                 fields.insert("warnings".into(), warnings);
+                fields.remove("other");
+            }
+        }
+        for (key, ways) in &self.ways {
+            let Some(document) = document_mut(&mut model, key) else {
+                continue;
+            };
+            let notes = way_notes(&document["timeline"], ways, part_name(document));
+            let timeline = rewritten(&document["timeline"], ways);
+            let mut warnings = list(document, "warnings").to_vec();
+            warnings.extend(notes);
+            if let Some(fields) = document.as_object_mut() {
+                fields.insert("timeline".into(), timeline);
+                fields.insert("warnings".into(), Value::Array(warnings));
+                // These steps were compared with the part's shape, so nothing is left to choose.
                 fields.remove("other");
             }
         }
@@ -445,6 +694,169 @@ mod tests {
                 turn
             );
         }
+    }
+
+    /// A block with a fillet of two edges that has two other ways, a chamfer with flat corners, and a
+    /// mirror of both.
+    fn two_ways() -> Value {
+        let way = |names: &[&str]| {
+            let steps: Vec<Value> = names.iter().map(|name| row("fillet", name)).collect();
+            json!({ "steps": steps })
+        };
+        let mut round = row("fillet", "Round1");
+        round["body"] = json!("Body1");
+        round["other_ways"] = json!([
+            way(&["Round1_concave", "Round1_convex"]),
+            way(&["Round1_s1", "Round1_s2"])
+        ]);
+        let mut chamfer = row("chamfer", "Chamfer1");
+        chamfer["flat_corners"] = json!([[0, 0, 0]]);
+        chamfer["other_ways"] = json!([{"steps": [row("chamfer", "Chamfer1")],
+            "if_shape_differs": true, "note": "Chamfer1: a pointed corner"}]);
+        let mut mirror = row("mirror", "Mirror1");
+        mirror["features"] = json!(["Round1", "Chamfer1"]);
+        json!({"source": {"document": "Block"}, "warnings": [],
+            "timeline": [row("extrude", "Raise"), round, chamfer, mirror]})
+    }
+
+    #[test]
+    fn a_refused_fillet_is_written_in_its_other_ways_first() {
+        let part = two_ways();
+        let mut versions = Versions::default();
+        for (refused, first, second) in [
+            ("Round1 (Block)", "Round1_concave", "Round1_convex"),
+            ("Round1_convex (Block)", "Round1_s1", "Round1_s2"),
+        ] {
+            assert_eq!(
+                versions.next(&part, "part", Some(refused), "no solid", "x"),
+                Turn::Version
+            );
+            assert!(versions.in_use("part") && versions.any_in_use());
+            let used = versions.applied(&part);
+            assert_eq!(
+                names(&used),
+                ["Raise", first, second, "Chamfer1", "Mirror1"]
+            );
+            assert_eq!(used["timeline"][1]["body"], "Body1");
+            assert_eq!(
+                used["timeline"][4]["features"],
+                json!([first, second, "Chamfer1"])
+            );
+            assert_eq!(
+                used["warnings"],
+                json!([format!("Info: Block: Round1: SolidCraft refused it: no solid, so it's written as 2 steps: {first}, {second}")])
+            );
+        }
+        assert_eq!(
+            versions.next(&part, "part", Some("Round1_s1"), "no", "no"),
+            Turn::Original
+        );
+        assert!(!versions.any_in_use());
+        assert_eq!(versions.applied(&part), part);
+        assert_eq!(
+            versions.next(&part, "part", Some("Round1"), "no", "no"),
+            Turn::Nothing
+        );
+    }
+
+    #[test]
+    fn a_way_that_gives_another_shape_goes_on_to_the_next_one() {
+        let part = two_ways();
+        let mut versions = Versions::default();
+        let differs = "its steps give another shape: x";
+        for (stopped, second) in [(Some("Round1"), "Round1_concave"), (None, "Round1_s1")] {
+            assert_eq!(
+                versions.next(&part, "part", stopped, "", differs),
+                Turn::Version
+            );
+            assert_eq!(names(&versions.applied(&part))[1], second);
+        }
+    }
+
+    #[test]
+    fn only_a_chamfer_changes_its_way_for_another_shape_alone() {
+        let part = two_ways();
+        let mut versions = Versions::default();
+        assert_eq!(
+            versions.next(&part, "part", None, "", "its steps give another shape: x"),
+            Turn::Version
+        );
+        let used = versions.applied(&part);
+        assert_eq!(names(&used), ["Raise", "Round1", "Chamfer1", "Mirror1"]);
+        assert!(used["timeline"][2].get("flat_corners").is_none());
+        assert_eq!(
+            used["warnings"],
+            json!([
+                "Info: Block: Chamfer1: its steps give another shape: x, so it's written in another way",
+                "Chamfer1: a pointed corner"
+            ])
+        );
+        assert_eq!(
+            versions.next(&part, "part", None, "", "x"),
+            Turn::Original
+        );
+    }
+
+    #[test]
+    fn a_refused_corner_cut_or_mirror_of_it_leaves_the_plain_chamfer() {
+        let part = two_ways();
+        let mut versions = Versions::default();
+        let refused = Some("Chamfer1 (corners) (Block)");
+        assert_eq!(
+            versions.next(&part, "part", refused, "unknown command", "x"),
+            Turn::Version
+        );
+        let used = versions.applied(&part);
+        assert!(used["timeline"][2].get("flat_corners").is_none());
+
+        // The mirror repeats the fillet first, so that one's ways are tried before the chamfer's.
+        let mut part = two_ways();
+        part["timeline"][3]["features"] = json!(["Chamfer1"]);
+        let mut versions = Versions::default();
+        assert_eq!(
+            versions.next(&part, "part", Some("Mirror1"), "no", "x"),
+            Turn::Version
+        );
+        let used = versions.applied(&part);
+        assert!(used["timeline"][2].get("flat_corners").is_none());
+        let note = used["warnings"][0].as_str().unwrap();
+        assert!(note.contains("SolidCraft refused Mirror1: no"), "{note}");
+    }
+
+    #[test]
+    fn a_failed_build_that_goes_on_still_names_its_step() {
+        let part = two_ways();
+        let said = |text: &str| {
+            step_mentioned(&part["timeline"], &format!("solidcraft-cli eval failed: {text}"))
+                .map(str::to_string)
+        };
+        assert_eq!(
+            said("feature Round1 (Block) failed").as_deref(),
+            Some("Round1")
+        );
+        assert_eq!(said("feature Round12 failed"), None);
+        assert_eq!(said("MyRound1 failed"), None);
+        assert_eq!(step_mentioned(&part["timeline"], "Round1 differs"), None);
+    }
+
+    #[test]
+    fn another_way_comes_before_a_version_that_loses_steps() {
+        let mut part = part();
+        part["timeline"][2]["other_ways"] =
+            json!([{"steps": [row("fillet", "Round1_s1"), row("fillet", "Round1_s2")]}]);
+        let mut versions = Versions::default();
+        versions.next(&part, "part", Some("Round1"), "no", "no");
+        assert_eq!(
+            names(&versions.applied(&part)),
+            ["Raise", "Offset1", "Round1_s1", "Round1_s2", "Offset2", "Round2"]
+        );
+        // Another step is refused then, and the version behind it begins without the way.
+        versions.next(&part, "part", Some("Offset1"), "no", "no");
+        assert_eq!(
+            names(&versions.applied(&part)),
+            ["start", "Round2"],
+            "the fillet was refused once, so the version without it comes first"
+        );
     }
 
     #[test]

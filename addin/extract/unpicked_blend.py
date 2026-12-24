@@ -123,13 +123,14 @@ def _stated(feature, kind):
 
 
 def _plain_corner(feature, kind):
-    """Whether Fusion says that corners have the shape that SolidCraft gives them."""
+    """How many edges may meet at a vertex and still have the corner that SolidCraft gives them."""
     try:
         if kind == "chamfer":
-            return int(getattr(feature, "cornerType", 0) or 0) in (0, 1)  # the default, and mitered
-        return getattr(feature, "isRollingBallCorner", True) is not False
+            # The default and mitered corners, and a blended one, which only differs from three edges on.
+            return {0: math.inf, 1: math.inf, 2: 2}.get(int(getattr(feature, "cornerType", 0) or 0), 1)
+        return 1 if getattr(feature, "isRollingBallCorner", True) is False else math.inf
     except (RuntimeError, TypeError, ValueError):
-        return False
+        return 1
 
 
 # The bodies around the step
@@ -615,14 +616,13 @@ def _blend_rows(state, after):
     for name, was in state.before.items():
         now = after[name]
         picks, meet = _picked_edges(was, now, name, state.kind, state.stated)
-        if meet and not state.plain_corner:
+        if meet and (state.plain_corner < 2
+                     or features._edges_meet([pick.edge.ends for pick in picks], state.plain_corner + 1)):
             _refuse("its edges meet, and Fusion doesn't say that their corner is the plain kind, the only one that "
                     "can be exported")
         _check_away(was, now, name, picks)
         # Only a corner of three or more has a flat of its own, beside those of its edges.
-        state.flats |= state.kind == "chamfer" and any(
-            sum(any(geometry.close(point, end) for end in other.edge.ends) for other in picks) > 2
-            for pick in picks for point in pick.edge.ends)
+        state.flats |= state.kind == "chamfer" and features._edges_meet([pick.edge.ends for pick in picks], 3)
         if picks:
             everything.append((name, picks))
     if not everything:
@@ -738,6 +738,8 @@ def _shell_rows(state, after):
         if not _differs(was, now):
             continue
         opened = _walls(was, now, name, inside, outside)
+        if any(len(pair & set(opened)) == 1 for pair in state.smooth[name]):
+            _refuse(features.SMOOTH_OPENING)
         # An outer wall can hold more or less than the solid it replaces, but an inner one always less.
         if not outside and now.volume >= was.volume:
             _refuse(f"the volume of {name} changes the other way than its direction says")
@@ -748,6 +750,17 @@ def _shell_rows(state, after):
 
 
 # The step
+
+def _smooth_pairs(component, before):
+    """{body name: the pairs of faces, by their numbers, that go over into each other smoothly}."""
+    pairs = {name: [] for name in before}
+    for body in items(component.bRepBodies):
+        for edge in items(getattr(body, "edges", None)) if str(body.name) in before else ():
+            if features.runs_smoothly(edge):
+                keys = before[str(body.name)].keys
+                pairs[str(body.name)].append({keys[face_moves.face_key(face)] for face in items(edge.faces)})
+    return pairs
+
 
 def _start(feature, tid, name, ctx, kind):
     if getattr(ctx, "read_only", False):
@@ -762,9 +775,14 @@ def _start(feature, tid, name, ctx, kind):
     before = _read(component, "before", kind != "shell", True)
     if not before:
         _refuse("this part has no solid body just before it")
+    try:
+        smooth = _smooth_pairs(component, before) if kind == "shell" else None
+    except KeyError:
+        _refuse("the edges of its bodies can't be read")
     return {"id": tid, "name": name, "kind": kind, "suppressed": False, "_lost_picks": SimpleNamespace(
         kind=kind, component=component, before=before, stated=stated, walls=walls,
-        plain_corner=kind == "shell" or _plain_corner(feature, kind), flats=False)}
+        smooth=smooth,
+        plain_corner=math.inf if kind == "shell" else _plain_corner(feature, kind), flats=False)}
 
 
 def _extract(kind, reader, feature, tid, name, suppressed, ctx):

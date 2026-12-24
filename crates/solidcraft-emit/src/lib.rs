@@ -1433,6 +1433,40 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// The name of the command that cuts the flat corners of the chamfer `name`. A command that begins
+/// with a step's name and " (" stands for that step.
+fn corner_cut_name(name: &str) -> String {
+    format!("{name} (corners)")
+}
+
+/// The names of the steps that a pattern or mirror repeats, with the corner cut of each chamfer that
+/// has one before it.
+fn with_corner_cuts(features: &Value, cut: &HashSet<String>) -> Value {
+    let Some(names) = features.as_array() else {
+        return features.clone();
+    };
+    let mut all = Vec::new();
+    for name in names {
+        if let Some(step) = name.as_str().filter(|step| cut.contains(*step)) {
+            all.push(json!(corner_cut_name(step)));
+        }
+        all.push(name.clone());
+    }
+    Value::Array(all)
+}
+
+fn is_point(value: &Value) -> bool {
+    value.as_array().is_some_and(|point| {
+        point.len() == 3
+            && point
+                .iter()
+                .all(|v| v.as_f64().is_some_and(f64::is_finite))
+    })
+}
+
+/// A chamfer. Where three of its edges meet at a square corner, Fusion's default corner has a flat,
+/// `flat_corners`. It is the plane that cuts the corner off at twice the distance along each edge, so
+/// a vertex chamfer makes it before the edges are cut.
 fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let distance = need_num(item, "distance_mm", "chamfer")?;
     let edges = arr_of(item, "edges");
@@ -1466,8 +1500,25 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         params[if two { "distance2" } else { "angle" }] = json!(size);
         params["flip"] = json!(flip);
     }
-    if let Some(body) = str_of(item, "body") {
+    let body = str_of(item, "body");
+    if let Some(body) = body {
         params["body"] = json!(body);
+    }
+    if let Some(corners) = item.get("flat_corners") {
+        let given = corners.as_array().map_or(&[][..], Vec::as_slice);
+        if given.is_empty() || !given.iter().all(is_point) {
+            return Err("chamfer: flat corners need complete points".into());
+        }
+        if two || angle {
+            return Err("chamfer: flat corners need one equal distance".into());
+        }
+        // Without a name SolidCraft takes the nearest body, which can be the wrong one of two.
+        let body = body.ok_or("chamfer: flat corners need the name of their body")?;
+        out.push(cmd(
+            "solid.vertex_chamfer",
+            json!({"name": corner_cut_name(need_str(item, "name", "chamfer")?),
+                "vertices": corners, "distance": 2.0 * distance, "body": body}),
+        ));
     }
     out.push(cmd("solid.chamfer", params));
     Ok(())
@@ -4018,6 +4069,8 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     let mut names = BodyNames::default();
     let mut named_bodies: HashSet<String> = HashSet::new();
     let mut infos = Vec::new();
+    // The chamfers with a command of their own for their flat corners.
+    let mut corner_cuts: HashSet<String> = HashSet::new();
 
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
 
@@ -4207,19 +4260,28 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     commands.push(cmd("solid.offset_face", params));
                 }
                 "move_face" => commands.push(cmd("solid.transform_face", move_face(item, name)?)),
-                "chamfer" => emit_chamfer(item, &mut commands)?,
+                "chamfer" => {
+                    emit_chamfer(item, &mut commands)?;
+                    if item.get("flat_corners").is_some() {
+                        corner_cuts.insert(name.to_string());
+                    }
+                }
                 "extrude" => emit_extrude(item, &sketches, &mut commands, &mut warnings)?,
                 "rectangular_pattern" | "circular_pattern" => {
                     let params = need_val(item, "parameters", "pattern")?;
                     if !params.is_object() {
                         return Err(format!("pattern {name}: parameters must be an object"));
                     }
+                    let mut params = params.clone();
+                    if let Some(features) = params.get_mut("features") {
+                        *features = with_corner_cuts(features, &corner_cuts);
+                    }
                     commands.push(if kind == "circular_pattern" {
-                        cmd("solid.pattern.circular", params.clone())
-                    } else if let Some(copy) = copy_in_place(params) {
+                        cmd("solid.pattern.circular", params)
+                    } else if let Some(copy) = copy_in_place(&params) {
                         copy
                     } else {
-                        cmd("solid.pattern.rectangular", params.clone())
+                        cmd("solid.pattern.rectangular", params)
                     });
                 }
                 "mirror" => {
@@ -4229,9 +4291,14 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         "features"
                     };
                     let mut params = Map::new();
+                    let selected = need_val(item, selection, "mirror")?;
                     params.insert(
                         selection.into(),
-                        need_val(item, selection, "mirror")?.clone(),
+                        if selection == "features" {
+                            with_corner_cuts(selected, &corner_cuts)
+                        } else {
+                            selected.clone()
+                        },
                     );
                     params.insert("plane".into(), need_val(item, "plane", "mirror")?.clone());
                     if let Some(combine) = item.get("combine") {
@@ -5852,6 +5919,53 @@ mod refusal_tests {
         let mut commands = Vec::new();
         emit_chamfer(&item, &mut commands).unwrap();
         assert_eq!(commands[0]["params"]["body"], "Body2");
+    }
+
+    #[test]
+    fn flat_corners_are_cut_off_before_the_edges() {
+        let mut item = json!({"name":"Chamfer1", "distance_mm":3, "body":"Body1",
+            "edges":[[17,0,20], [40,18,20], [40,0,7]], "flat_corners":[[40,0,20]]});
+        let mut commands = Vec::new();
+        emit_chamfer(&item, &mut commands).unwrap();
+        assert_eq!(
+            commands[0],
+            cmd(
+                "solid.vertex_chamfer",
+                json!({"name":"Chamfer1 (corners)", "vertices":[[40,0,20]], "distance":6.0,
+                    "body":"Body1"})
+            )
+        );
+        assert_eq!(commands[1]["command"], "solid.chamfer");
+        assert_eq!(commands[1]["params"]["distance"], json!(3.0));
+        assert_eq!(commands.len(), 2);
+
+        for (key, value) in [
+            ("flat_corners", json!([])),
+            ("flat_corners", json!([[40, 0]])),
+            ("distance2_mm", json!(4)),
+            ("body", Value::Null),
+        ] {
+            let mut wrong = item.clone();
+            wrong[key] = value;
+            wrong["reference_flip"] = json!(false);
+            let mut commands = Vec::new();
+            assert!(emit_chamfer(&wrong, &mut commands).is_err(), "{key}");
+            assert!(commands.is_empty(), "{key}");
+        }
+        item.as_object_mut().unwrap().remove("flat_corners");
+        commands.clear();
+        emit_chamfer(&item, &mut commands).unwrap();
+        assert_eq!(commands.len(), 1);
+    }
+
+    #[test]
+    fn a_pattern_repeats_the_corner_cut_with_its_chamfer() {
+        let cut = HashSet::from(["Chamfer1".to_string()]);
+        assert_eq!(
+            with_corner_cuts(&json!(["Boss", "Chamfer1"]), &cut),
+            json!(["Boss", "Chamfer1 (corners)", "Chamfer1"])
+        );
+        assert_eq!(with_corner_cuts(&json!(["Boss"]), &cut), json!(["Boss"]));
     }
 
     #[test]
