@@ -7,7 +7,8 @@ A path of lines, arcs, and circles in one exported sketch is written as SolidCra
 Path (`solid.pattern.path`). SolidCraft measures from the end of the path that `flip` picks, puts
 the original at `start`, and turns the copies about the normal of the sketch when `orientation` is
 `path`. It follows a spline or an ellipse along straight lines within 0.01 mm, so for these, and for
-a path of model edges, each copy is written as a move or a turn of its own, which is exact.
+a path of model edges, each copy is written as a move or a turn of its own, which is exact. So are
+the copies that are left when some are suppressed, because that pattern can't skip any.
 
 Lengths are in cm here, like Fusion's API, until a row is written.
 """
@@ -33,7 +34,8 @@ def extract(feature, tid, name, suppressed, ctx):
     if not path:
         _refuse("path placement: Fusion lists no path")
     shapes = [_shape(piece) for piece in path]
-    if len(path) == 1 and type_name(shapes[0]) == "Line3D":
+    skips = features._suppressed_count(feature)
+    if len(path) == 1 and type_name(shapes[0]) == "Line3D" and not skips:
         return features.extract_path_pattern(feature, tid, name, suppressed, ctx)
 
     mode = getattr(feature, "patternDistanceType", None)
@@ -45,7 +47,7 @@ def extract(feature, tid, name, suppressed, ctx):
     count = features._pattern_count(feature.quantity)
     if count == 1:
         _refuse("quantity: a single instance makes no copy")
-    params = {**features._pattern_selection(feature, ctx), "name": name}
+    params = {**features._pattern_selection(feature, ctx, allow_suppressed=True), "name": name}
     along = getattr(feature, "isOrientationAlongPath", None)
     if not isinstance(along, bool):
         _refuse("orientation: Fusion doesn't say whether the copies turn with the path")
@@ -76,7 +78,7 @@ def extract(feature, tid, name, suppressed, ctx):
             ways.append({**way, "along": along, "chain": one, "source": source, "places": places})
     if not ways:
         _refuse("path placement: " + why)
-    check = {"settle": settle, "needs_proof": True, "ways": ways, "along": along, "ctx": ctx,
+    check = {"settle": settle, "needs_proof": True, "ways": ways, "along": along, "ctx": ctx, "skips": skips,
              "what": "PathPatternFeature " + ("symmetric " if symmetric else "") + "placement",
              "seed": features._seed_faces(feature),
              "faces_before": None if getattr(ctx, "read_only", False) else features._part_faces(feature)}
@@ -252,12 +254,20 @@ def settle(feature, entry, check):
     and write it. Returns the further rows the pattern needs."""
     try:
         elements = items(getattr(feature, "patternElements", None))
-        hidden = any(getattr(e, "isSuppressed", False) is True for e in elements)
+        live = [e for e in elements if getattr(e, "isSuppressed", False) is not True]
     except (AttributeError, RuntimeError, TypeError):
-        elements, hidden = [], False
-    if hidden:
-        raise Unsupported("pattern suppressed elements")
-    fits, shown = (_fit_faces if check["along"] else _fit_transforms)(feature, elements, check)
+        elements = live = []
+    declared, hidden = check["skips"], len(elements) - len(live)
+    if declared and hidden and declared != hidden:
+        _refuse(f"suppressed elements: the pattern lists {declared} and its elements show {hidden}")
+    skips = declared or hidden
+    if skips:
+        fits, shown = _fit_faces(feature, live, check, skips)
+        if not fits:
+            _refuse(f"suppressed elements: the faces after the step don't show exactly {skips} of the copies "
+                    "missing and every other one in its place" + shown)
+    else:
+        fits, shown = (_fit_faces if check["along"] else _fit_transforms)(feature, elements, check)
     if not fits:
         raise Unsupported(check["what"] + (
             ": the pattern's instances aren't where the length along the path puts them" + shown if shown else
@@ -267,12 +277,15 @@ def settle(feature, entry, check):
                           "can't be told")
     way, params = fits[0], entry["parameters"]
     copies = way["places"][1:]
+    if not copies:
+        _refuse("suppressed elements: every copy is suppressed, so the step makes nothing")
     names = (features._copy_names(feature, check["before"], params["bodies"], copies)
              if check.get("before") else None)
     rows = _path_rows(entry, way, names) if way["source"] else _single_rows(entry, copies, names)
     if not way["source"]:
-        check["ctx"].warn(f"Info: {entry['name']}: SolidCraft has no exact pattern along this path, so each of "
-                          f"its {len(copies)} copies is a step of its own")
+        why = "can't skip copies along a path" if skips else "has no exact pattern along this path"
+        check["ctx"].warn(f"Info: {entry['name']}: SolidCraft {why}, so each copy ({len(copies)}) is a step of "
+                          "its own")
     first, *others = rows
     entry.clear()
     entry.update(first)
@@ -292,9 +305,10 @@ def _fit_transforms(feature, elements, check):
     return _fit_faces(feature, elements, check)
 
 
-def _fit_faces(feature, elements, check):
+def _fit_faces(feature, elements, check, skips=0):
     """As _fit_transforms, by the faces of the copies. The `transform` of a turned instance is a turn
-    that isn't where the copy is, as for a circular pattern, so it never places one."""
+    that isn't where the copy is, as for a circular pattern, so it never places one. With `skips`
+    suppressed copies, the ways come back with only the places of the others."""
     seed, read = check["seed"], []
     if not seed:
         return [], ""
@@ -305,8 +319,12 @@ def _fit_faces(feature, elements, check):
     after = None if check["faces_before"] is None else features._part_faces(feature)
     new = features._new_faces(after, check["faces_before"]) if after else []
     for found, part in ((read, False), (new, True)):
-        fits = [way for way in check["ways"] if found
-                and features._copies_missing(seed, found, way["places"], part) == []]
+        fits = []
+        for way in check["ways"] if found else ():
+            missing = features._copies_missing(seed, found, way["places"], part)
+            if missing is not None and len(missing) == skips:
+                fits.append({**way, "source": None, "places": [
+                    place for i, place in enumerate(way["places"]) if i not in missing]} if skips else way)
         if fits:
             return fits, ""
     read = read or new

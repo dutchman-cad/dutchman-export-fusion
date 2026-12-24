@@ -110,7 +110,7 @@ for each symmetric direction.
 These are refused by name:
 
 - an even count whose instances don't show this
-- suppressed elements of a rectangular or path pattern
+- suppressed elements of a rectangular pattern
 - a feature that repeats a symmetric pattern
 
 ## Patterns of faces
@@ -168,12 +168,17 @@ each way. SolidCraft follows a spline or an ellipse along straight lines within
 0.01 mm. So along these, and along model edges, each copy is a step of its own: a
 rectangular pattern of two for a move, and a circular one for a turn. A note says so.
 
+Suppressed copies are the ones whose faces are missing just after the step, and there
+must be as many of them as Fusion says. Pattern on Path can't skip copies, so each of
+the others is a step of its own then, on every kind of path.
+
 These are refused by name:
 
 - copies that turn along a path that isn't flat, or that stand on one of its corners
 - a path whose pieces don't meet in the order that Fusion lists them
 - a start point or an orientation that Fusion doesn't give
 - instances that are somewhere else, or that Fusion doesn't show
+- suppressed copies, when the faces don't show which ones they are
 
 ## Mirrors
 

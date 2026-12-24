@@ -834,13 +834,45 @@ def test_each_turned_copy_along_another_curve_is_a_turn():
     ({'startPoint': fakes.param(3)}, None, "isn't a part of the path's length"),
     ({'isOrientationAlongPath': None}, None, "doesn't say whether the copies turn"),
     ({'patternElements': None}, None, "doesn't give the positions"),
-    ({'suppressedElementsIds': ['1']}, None, 'suppressed elements'),
+    ({'suppressedElementsIds': ['1']}, None, "don't show exactly 1 of the copies missing"),
+    ({'suppressedElementsIds': ['1', '2'], 'quantity': fakes.param(3)}, [slid(0)], 'every copy is suppressed'),
 ])
 def test_an_unproven_path_pattern_is_refused(changes, places, reason):
     sketch, curves = corner_sketch()
     right = [slid(0), slid(2), slid(3 + 2 * math.sin(0.5), 2 - 2 * math.cos(0.5))]
     (row,), _ = on_path(curves, places or right, sketch, **{'distance': fakes.param(2), **changes})
     assert row['kind'] == 'unsupported' and reason in row['reason'], row
+
+
+@pytest.mark.parametrize('listed', [True, False], ids=['listed', 'only shown by the elements'])
+def test_a_suppressed_copy_on_a_path_is_left_out(listed):
+    sketch, circle = circle_sketch()
+    elements = instances([turned(90 * i) for i in range(3)])
+    elements[1].isSuppressed, elements[1].faces = True, []
+    (row,), warnings = on_path([circle], [turned(90 * i) for i in range(3)], sketch, patternElements=elements,
+                               distance=fakes.param(math.pi), isOrientationAlongPath=True,
+                               suppressedElementsIds=['2'] if listed else [])
+    assert row['kind'] == 'circular_pattern' and row['parameters']['angle'] == pytest.approx(180)
+    assert any("can't skip copies along a path" in warning for warning in warnings)
+
+
+def test_a_suppressed_copy_on_a_straight_path_is_left_out():
+    elements = instances([slid(0), slid(1), slid(2)])
+    elements[1].isSuppressed, elements[1].faces = True, []
+    (row,), _ = on_path([edge((0, 0, 0), (5, 0, 0))], [slid(0), slid(1), slid(2)], patternElements=elements,
+                        distance=fakes.param(1), suppressedElementsIds=['2'])
+    params = row['parameters']
+    assert (row['kind'], params['count1'], params['spacing1']) == ('rectangular_pattern', 2, pytest.approx(20))
+    assert params['dir1'] == pytest.approx([1, 0, 0])
+
+
+def test_the_two_counts_of_suppressed_copies_have_to_agree():
+    sketch, curves = corner_sketch()
+    elements = instances([slid(0), slid(1), slid(2)])
+    elements[1].isSuppressed, elements[1].faces = True, []
+    (row,), _ = on_path(curves, [slid(0)] * 3, sketch, patternElements=elements, distance=fakes.param(1),
+                        suppressedElementsIds=['1', '2'])
+    assert 'the pattern lists 2 and its elements show 1' in row['reason']
 
 
 def test_a_turned_copy_on_a_corner_of_the_path_is_refused():

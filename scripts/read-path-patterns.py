@@ -9,6 +9,7 @@ It settles these assumptions of addin/extract/path_patterns.py and mirror_proof.
 - Where a whole circle starts as a path, and whether curve pieces are listed end to end.
 - Whether an extent covers both sides of a symmetric pattern, and the whole of a closed path.
 - Whether the transform and the faces of an instance show where it is when it turns with the path.
+- Whether the quantity counts suppressed copies, and what a suppressed instance still shows.
 - What a mirror of faces, or of bodies with features, leaves behind.
 """
 import traceback
@@ -67,11 +68,13 @@ def run(context):
                 log(f"path pattern {number}")
                 for key in VALUES:
                     tell(log, key, lambda: plain(getattr(step, key)))
+                tell(log, "suppressed ids", lambda: [str(i) for i in each(step.suppressedElementsIds)])
                 for piece in each(step.path):
                     tell(log, "piece", lambda: (curve(piece.entity), piece.isOpposedToEntity))
                 for entity in each(step.inputEntities):
                     tell(log, "seed faces", lambda: faces(entity))
                 for element in each(step.patternElements):
+                    tell(log, "instance suppressed", lambda: element.isSuppressed)
                     tell(log, "instance", lambda: [round(v, 6) for v in element.transform.asArray()])
                     tell(log, "instance faces", lambda: faces(element))
             for number, step in enumerate(each(component.features.mirrorFeatures), 1):
