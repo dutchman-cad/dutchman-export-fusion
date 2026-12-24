@@ -623,3 +623,73 @@ def test_the_names_of_components_and_the_bodies_in_them(compared):
 def test_the_name_of_a_body_that_was_not_found_is_not_compared(compared):
     kind = compared(*one_part([body("Plate"), body("Pin", 20)], ["Plate"]))["names"]
     assert (kind.state, kind.right) == ("not compared", 1)
+
+
+def look(color, opacity=1.0):
+    return {"name": "Custom", "color": color, "opacity": opacity}
+
+
+@pytest.mark.parametrize("wanted, built, state", [
+    ({"color": [200, 0, 16]}, look("#c80010"), "yes"),
+    ({"color": [200, 0, 16]}, look("#c7010f"), "yes"),
+    ({"color": [200, 0, 16]}, look("#c80030"), "no"),
+    ({"color": [200, 0, 16], "opacity": 0.3}, look("#c80010", 0.301), "yes"),
+    ({"color": [200, 0, 16], "opacity": 0.3}, look("#c80010"), "no"),
+    ({"color": [200, 0, 16]}, look("#c80010", 0.3), "no"),
+    ({"color": [200, 0, 16]}, None, "no"),
+    ({"opacity": 0.3}, look("#a0a0a0", 0.3), "not compared"),
+    ({"opacity": 0.3}, look("#a0a0a0"), "no"),
+    ({}, look("#a0a0a0"), "not compared"),
+])
+def test_the_color_of_a_body(compared, wanted, built, state):
+    value, says = one_part([body("Plate", **wanted)], ["Plate"], looks={"bodies": {"Plate": built} if built else {}})
+    assert compared(value, says)["colors"].state == state
+
+
+def test_a_color_from_a_file_or_of_a_component_counts_too(compared):
+    value, says = one_part([body("Plate", color=[200, 0, 16])], ["Plate"],
+                           looks={"in_design": [{**look("#c80010"), "imported_bodies": ["Plate"]}]})
+    assert compared(value, says)["colors"].state == "yes"
+    says["appearance.list"]["components"] = [{"component": 0, "appearance": look("#00ff00")}]
+    assert compared(value, says)["colors"].wrong == ["Plate: #c80010 in Fusion, #00ff00 in SolidCraft"]
+
+
+def faces(*rows):
+    return [{"body": "Plate", "point": point, "appearance": look(color)} for point, color in rows]
+
+
+@pytest.mark.parametrize("built, state", [
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff")), "yes"),
+    (faces(([5, 5, 10], "#000000"), ([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff")), "yes"),  # the last one shows
+    (faces(([5, 5, 10], "#ffffff")), "no"),
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#0000ff")), "no"),
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff"), ([0, 5, 5], "#0000ff")), "no"),
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff"), ([0, 5, 5], "#c80010")), "yes"),  # the body's own color
+])
+def test_the_colors_of_faces(compared, built, state):
+    white = [{"color": [255, 255, 255], "points_mm": [[5, 5, 10], [5, 5, 0]]}]
+    value, says = one_part([body("Plate", color=[200, 0, 16], face_colors=white)], ["Plate"],
+                           looks={"bodies": {"Plate": look("#c80010")}, "faces": built})
+    assert compared(value, says)["colors"].state == state
+
+
+def test_a_face_color_that_solidcraft_or_the_export_does_not_place_is_not_compared(compared):
+    white = [{"color": [255, 255, 255], "points_mm": [[5, 5, 10]]}]
+    value, says = one_part([body("Plate", color=[200, 0, 16], face_colors=white)], ["Plate"], looks={"in_design": [
+        {**look("#c80010"), "imported_bodies": ["Plate"]}, {**look("#ffffff"), "imported_faces": [{"body": "Plate", "face": 1}]}]})
+    kind = compared(value, says)["colors"]
+    assert (kind.state, kind.right) == ("not compared", 1)
+    value, says = one_part([body("Plate", color=[200, 0, 16])], ["Plate"], looks={"bodies": {"Plate": look("#c80010")}})
+    value["warnings"] = ["Info: Plate: the colors of 2 faces with an appearance of their own are not exported: their color can't be told"]
+    assert compared(value, says)["colors"].state == "not compared"
+
+
+def test_the_colors_of_the_faces_of_a_mirrored_part(compared):
+    white = [{"color": [255, 255, 255], "points_mm": [[5, 5, 10]]}]
+    part = {**empty("Lid"), "bodies": [body("Plate", color=[200, 0, 16], face_colors=white)]}
+    value = model("Box", bodies=[], assembly=assembly({"a": part}, [("Lid:1", "a", at(axes=(-1, 0, 0, 0, 1, 0, 0, 0, 1)))]))
+    name = "Plate (Lid (mirrored))"
+    says = solidcraft([(1, "Lid (mirrored)", [name], [(11, "Lid (mirrored):1", at())])], [(name, name)], looks={
+        "bodies": {name: look("#c80010")}, "faces": [{"body": name, "point": [-5, 5, 10], "appearance": look("#ffffff")}]})
+    kinds = compared(value, says)
+    assert [kinds[name].cell() for name in ("places", "names", "colors")] == ["yes"] * 3

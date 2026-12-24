@@ -49,6 +49,8 @@ PLACE = 1e-4     # difference in place, as a part of the body's size ...
 PLACE_MM = 0.01  # ... or this many millimeters, whichever is larger
 BOX_MM = 0.1     # how far a body may reach out of its box in Fusion
 TURN = 1e-4      # difference in the direction of an axis, about 0.006 degrees
+COLOR = 2        # difference in red, green, or blue, of 255
+OPACITY = 0.01   # and in how see-through a body is, of 1
 CELL_MM = 5.0
 UNPLACED = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 
@@ -295,7 +297,8 @@ def match(wanted, built):
 # say is "not compared", never right.
 
 # What SolidCraft is asked, with the command for it and its settings. None of them changes the design.
-QUESTIONS = (("names", "inspect.measure", {"names_only": True}), ("parts", "component.list", {}))
+QUESTIONS = (("names", "inspect.measure", {"names_only": True}), ("parts", "component.list", {}),
+             ("looks", "appearance.list", {}))
 
 
 def solidcraft_says(design, cli):
@@ -394,6 +397,11 @@ class Sides:
         if name not in self.answers:
             raise NotCompared(self.why)
         return self.answers[name]
+
+    def notes_of(self, key):
+        """What the export says about the design and about this part, each once."""
+        own = (self.documents.get(key) or {}).get("warnings") or []
+        return list(dict.fromkeys([*self.notes, *map(str, own)]))
 
     def built_names(self, row):
         """The names that SolidCraft gives the bodies it built for this one, in their component."""
@@ -580,8 +588,126 @@ def compare_names(sides, kind):
         kind.unknown.append(f"{unmatched} bodies of Fusion have no body of the same shape in the same place, so their names aren't compared")
 
 
+def look_in(look):
+    """(color, opacity) of a look that SolidCraft lists."""
+    text = look["color"].lstrip("#")
+    return [int(text[n:n + 2], 16) for n in (0, 2, 4)], look["opacity"]
+
+
+def same_look(a, b):
+    """Whether two looks are the same but for rounding. A color of None isn't known, and isn't compared."""
+    colors = a[0] is None or b[0] is None or all(abs(x - y) <= COLOR for x, y in zip(a[0], b[0]))
+    return colors and abs(a[1] - b[1]) <= OPACITY
+
+
+def look_text(look):
+    color, opacity = look
+    text = "a color that isn't known" if color is None else "#" + "".join(f"{round(x):02x}" for x in color)
+    return text if opacity > 1 - OPACITY else f"{text} at {opacity:.0%} opacity"
+
+
+class Looks:
+    """What SolidCraft shows each body with."""
+
+    def __init__(self, sides):
+        said = sides.answer("looks")
+        self.owner = sides.owner
+        self.assigned = {body: look_in(look) for body, look in said["bodies"].items()}
+        self.components = {row["component"]: look_in(row["appearance"]) for row in said["components"]}
+        self.other, self.faces, self.imported_faces = {}, defaultdict(list), set()
+        for look in said["in_design"]:
+            for body in [*(look.get("material_bodies") or []), *(look.get("imported_bodies") or [])]:
+                self.other[body] = look_in(look)
+            self.imported_faces.update(face["body"] for face in look.get("imported_faces") or [])
+        for face in said["faces"]:
+            self.faces[face["body"]].append((face["point"], look_in(face["appearance"])))
+
+    def of(self, body):
+        """The body's own look, then its component's, then the one of its material or its file. None when it has none."""
+        return self.assigned.get(body) or self.components.get(self.owner.get(body)) or self.other.get(body)
+
+
+def compare_colors(sides, kind):
+    looks, done = Looks(sides), set()
+    about_color = {key: [note for note in sides.notes_of(key) if "color" in note] for key in sides.documents}
+    unmatched = 0
+    for row in sides.rows:
+        if row["state"] != "right":
+            unmatched += 1
+            continue
+        names = [name for name in sides.built_names(row) if name not in done]
+        done.update(names)
+        if not names:
+            continue  # another placement of the same body
+        raw, where = row["raw"], label(row)
+        if raw.get("kind") == "mesh" or not {"color", "opacity", "face_colors"} & set(raw):
+            kind.unknown.append(f"{where}: the export doesn't say its color")
+            continue
+        wanted = raw.get("color"), raw.get("opacity", 1.0)
+        for name in names:
+            compare_body_look(kind, where, wanted, name, looks)
+        entries = [(point, (entry["color"], entry.get("opacity", 1.0)))
+                   for entry in raw.get("face_colors") or [] for point in entry["points_mm"]]
+        if len(names) == 1:
+            compare_faces(kind, where, entries, names[0], looks, mirrored(row["at"]))
+        elif entries:
+            kind.unknown.append(f"{where}: the colors of {len(entries)} faces, because it comes over as several bodies")
+        part = part_name(row["part"], sides.documents.get(row["part"]) or {})
+        for note in about_color.get(row["part"], ()):
+            # "Info: Body1: the colors of ...", "Info: Lid: the placed copies of Body1, Body2 show different colors ..."
+            if (re.match(rf"(?:Info: |.*: ){re.escape(row['name'])}: ", note)
+                    or f"{part}: the placed copies of " in note) and row["name"] in note:
+                kind.unknown.append(f"{where}: {note}")
+    if unmatched:
+        kind.unknown.append(f"{unmatched} bodies of Fusion have no body of the same shape in the same place, so their colors aren't compared")
+
+
+def compare_body_look(kind, where, wanted, name, looks):
+    look = looks.of(name)
+    if look is None and (looks.faces.get(name) or name in looks.imported_faces):
+        kind.unknown.append(f"{where}: SolidCraft only says the colors of its faces")
+    elif look is None and wanted[0] is None and wanted[1] > 1 - OPACITY:
+        kind.unknown.append(f"{where}: neither program says its color")
+    elif look is None:
+        kind.wrong.append(f"{where}: {look_text(wanted)} in Fusion, and no color in SolidCraft")
+    elif not same_look(wanted, look):
+        kind.wrong.append(f"{where}: {look_text(wanted)} in Fusion, {look_text(look)} in SolidCraft")
+    elif wanted[0] is None:
+        kind.unknown.append(f"{where}: the export doesn't say its color, only how see-through it is")
+    else:
+        kind.right += 1
+
+
+def compare_faces(kind, where, entries, name, looks, flipped):
+    """The faces that look other than their body, each known by a point on it in the space of its component."""
+    there, used = Near(), set()
+    for index, (point, look) in enumerate(looks.faces.get(name, ())):
+        there.add(point, (index, look))
+    whole, wrong, unsaid = looks.of(name), [], 0
+    for point, wanted in entries:
+        # The exporter mirrors a mirrored part in its YZ plane.
+        hits = there.at([-point[0], *point[1:]] if flipped else point)
+        used.update(index for index, _ in hits)
+        if not hits and name in looks.imported_faces:
+            unsaid += 1  # SolidCraft gives the number of such a face, and no point on it
+            continue
+        look = max(hits, key=lambda hit: hit[0])[1] if hits else whole
+        if look is not None and same_look(wanted, look):
+            kind.right += 1
+        else:
+            wrong.append(f"{look_text(wanted)} in Fusion, {look_text(look) if look else 'no color'} in SolidCraft")
+    for text, count in Counter(wrong).items():
+        kind.wrong.append(f"{where}: {count} face(s) with {text}")
+    if unsaid:
+        kind.unknown.append(f"{where}: {unsaid} face(s), because SolidCraft doesn't say where a face with a color from a file is")
+    extra = [look for index, (_, look) in enumerate(looks.faces.get(name, ()))
+             if index not in used and (whole is None or not same_look(look, whole))]
+    if extra:
+        kind.wrong.append(f"{where}: {len(extra)} face(s) with a color of their own in SolidCraft, such as {look_text(extra[0])}, and not in Fusion")
+
+
 # The columns of results.csv after the bodies, in this order, with how each is compared.
-KINDS = {"places": compare_places, "names": compare_names}
+KINDS = {"places": compare_places, "names": compare_names, "colors": compare_colors}
 
 
 def compare_kinds(model, design, cli, rows):
