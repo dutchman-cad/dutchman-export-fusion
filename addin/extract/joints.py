@@ -13,6 +13,11 @@ LENGTH = 1e-4  # mm
 ANGLE = 1e-3   # degrees
 MISMATCH = 'joint position does not match where the parts stand'
 CUSTOM = 3  # JointDirections.CustomJointDirection
+# The member that says which axis of its frame a joint turns or slides along, or stands square to.
+AXIS = dict(revolute='rotationAxis', cylindrical='rotationAxis', pin_slot='rotationAxis',
+            slider='slideDirection', planar='normalDirection')
+# The member that says along which axis of its frame a joint slides across that one.
+ACROSS = dict(pin_slot='slideDirection', planar='primarySlideDirection')
 
 
 def required(value, member):
@@ -146,6 +151,8 @@ def seat(row):
     than the parts' real placement would move them, so such a joint is refused.
     """
     fixed, moving, kind = row['a'], row['b'], row['type']
+    if kind == 'ball':
+        return seat_ball(row)
     axis, x = fixed['z'], fixed['x']
     y = _cross(axis, x)
     facing = _dot(axis, moving['z'])
@@ -159,8 +166,6 @@ def seat(row):
         moving.update(point=list(fixed['point']), z=list(axis))
         facing = 1.0
     values = row.get('values') or []
-    if kind == 'ball' and any(abs(v) > 1e-9 for v in values):
-        raise ValueError('ball joint away from its rest position is not supported yet')
     slide, turn = [0.0]*3, 0.0
     if row.get('values'):
         if kind == 'slider':
@@ -187,24 +192,106 @@ def seat(row):
     return row
 
 
-def slide_axis(row, direction):
-    """Rotate a frame so the requested slide axis becomes its Z (X->Z: x'=y, Y->Z: x'=z)."""
-    if direction == 2:
-        return row
-    z, x = row['z'], row['x']
-    y = _cross(z, x)
-    row = dict(row)
-    row['z'], row['x'] = (x, y) if direction == 0 else (y, z)
+def seat_ball(row):
+    """A ball joint turns every way about one point, so only that point has to be right. Both sides
+    get one frame there, and where the parts stand counts as zero."""
+    fixed, moving = row['a'], row['b']
+    if any(abs(v) > 1e-9 for v in row.get('values') or []):
+        raise ValueError('ball joint away from its rest position: its values have to be set to zero first')
+    if abs(row['offset']) > 1e-9:
+        raise ValueError("ball joint with an offset: Fusion doesn't say about which of its two points it turns")
+    if math.dist(fixed['point'], moving['point']) > LENGTH:
+        raise ValueError(MISMATCH)
+    moving.update(z=list(fixed['z']), x=list(fixed['x']))
+    row.update(flip=True, angle=0.0)
     return row
+
+
+def free_ball(row, notes):
+    """State a ball joint without what SolidCraft counts another way. Its three angles turn about Z,
+    Y, and Z again, and Fusion's roll, pitch, and yaw are about three different axes. So a limit on
+    one of them would hold back another motion."""
+    if any(row['limits']):
+        notes.append('exported without its roll, pitch, and yaw limits: SolidCraft counts the angles of a '
+                     'ball joint another way, so they would stop other motions')
+    if any(abs(v) > 1e-9 for v in row['values']):
+        notes.append('it stands turned, and that position counts as zero in the export')
+    row['limits'], row['values'] = [None]*3, [0.0]*3
+
+
+def frame_axes(kind, motion):
+    """Which axes of Fusion's joint frame become the Z and the X of the one SolidCraft gets.
+
+    SolidCraft turns about Z, slides along Z, slides a pin along X, and slides a plane along X and Y.
+    An axis that isn't X, Y, or Z of the frame is CUSTOM, and then the second one says nothing.
+    """
+    if kind not in AXIS:
+        return 2, 0
+    member = AXIS[kind]
+    if kind == 'slider':
+        axis = getattr(motion, member, None)
+        if axis is None:
+            raise ValueError('slider slideDirection is unavailable')
+        if axis not in (0, 1, 2, CUSTOM):
+            raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not supported yet')
+    else:
+        axis = int(required(motion, member)) if hasattr(motion, member) else 2
+        if axis not in (0, 1, 2) and (axis != CUSTOM or kind in ACROSS):
+            raise ValueError(f'custom {member} of a {_said(kind)} joint is not supported')
+    if kind not in ACROSS:
+        return axis, (axis + 1) % 3  # a cyclic change keeps the frame right-handed
+    member = ACROSS[kind]
+    across = int(required(motion, member)) if hasattr(motion, member) else 0
+    if across not in (0, 1, 2):
+        raise ValueError(f'custom {member} of a {_said(kind)} joint is not supported')
+    if across == axis:
+        raise ValueError(f"the {member} of the {_said(kind)} joint is its {AXIS[kind]}, "
+                         'and SolidCraft slides such a joint across that axis')
+    return axis, across
+
+
+def _said(kind):
+    return kind.replace('_', '-')
+
+
+def acting(frame, axis, across):
+    """A joint frame with these two of its axes as its Z and its X, and a Y that fits them."""
+    axes = frame['x'], _cross(frame['z'], frame['x']), frame['z']
+    return dict(frame, z=list(axes[axis]), x=list(axes[across]))
+
+
+def axes_used(joint, as_built=False):
+    """Whether the Z and the X of its frames decide how a joint moves. An axis that doesn't only
+    marks zero, and then nothing depends on it."""
+    motion = joint.jointMotion
+    kind = TYPES[int(motion.jointType)]
+    if kind in ('rigid', 'ball'):
+        return False, False
+    if kind == 'planar' and as_built and not any(
+            getattr(getattr(motion, member, None), side, True)
+            for member in ('primarySlideLimits', 'secondarySlideLimits', 'rotationLimits')
+            for side in ('isMinimumValueEnabled', 'isMaximumValueEnabled')):
+        return True, False  # it slides freely all over the plane
+    member = AXIS[kind]
+    return True, kind in ACROSS or getattr(motion, member, 2) != 2
+
+
+def unit(motion, member, name=''):
+    """A direction that the motion of a joint states, with length 1."""
+    direction = vector(required(motion, member))
+    size = math.hypot(*direction)
+    if size < 1e-9:
+        raise ValueError(f'{name}{member} has no length')
+    return [v/size + 0.0 for v in direction]
 
 
 def custom_axis(frames, motion):
     """Turn both frames so that the custom slide direction is their Z. Their X is square to it."""
-    direction = vector(required(motion, 'slideDirectionVector'))
-    size = math.hypot(*direction)
-    if size < 1e-9:
-        raise ValueError('slider slideDirectionVector has no length')
-    z = [v/size + 0.0 for v in direction]
+    along_direction(frames, unit(motion, 'slideDirectionVector', 'slider '))
+
+
+def along_direction(frames, z):
+    """Turn both frames so that `z` is their Z. Their X is square to it."""
     fixed = frames[0]
     # The frame axis furthest from the slide direction is never close to parallel with it.
     seed = min((fixed['x'], fixed['z']), key=lambda axis: abs(_dot(axis, z)))
@@ -212,7 +299,8 @@ def custom_axis(frames, motion):
     size = math.hypot(*square)
     x = [v/size + 0.0 for v in square]
     for frame in frames:
-        # A slider never turns its parts, so one pair of axes for both sides holds them as they stand.
+        # A slider never turns its parts, so one pair of axes for both sides holds them as they
+        # stand. For a joint that turns, seat() works out the X of the moving side.
         frame['z'], frame['x'] = list(z), list(x)
 
 
@@ -272,9 +360,11 @@ def values_after(row, motion):
     leans = math.dist(turned(motion, z), z) > math.radians(ANGLE)
     if not leans and abs(turn) <= ANGLE and all(abs(v) <= LENGTH for v in slid):
         return values
-    if kind in ('pin_slot', 'ball'):
-        raise ValueError(f"the position of a {kind.replace('_', '-')} joint can't be derived from its parts")
-    along = dict(slider=(2,), cylindrical=(2,), planar=(0, 1)).get(kind, ())
+    if kind == 'ball':  # any turn about its point, and where the parts stand counts as zero
+        if any(abs(v) > LENGTH for v in slid):
+            raise ValueError(MISMATCH)
+        return values
+    along = dict(slider=(2,), cylindrical=(2,), planar=(0, 1), pin_slot=(0,)).get(kind, ())
     if (leans or (kind not in ANGLES and abs(turn) > ANGLE)
             or any(abs(v) > LENGTH for i, v in enumerate(slid) if i not in along)):
         raise ValueError(MISMATCH)
@@ -282,6 +372,8 @@ def values_after(row, motion):
         return [values[0] + slid[2]]
     if kind == 'planar':
         return [values[0] + slid[0], values[1] + slid[1], values[2] + turn]
+    if kind == 'pin_slot':
+        return [values[0] + turn, values[1] + slid[0]]
     return [values[0] + turn] + ([values[1] + slid[2]] if kind == 'cylindrical' else [])
 
 
@@ -341,8 +433,8 @@ def rebase(kind, motion, limits, values):
     The stored placement is the position at the current motion value, and both sides count the same
     way along the same axis, so each bound is moved by minus that value.
     """
-    if kind == 'ball':
-        raise ValueError('ball joint away from its rest position is not supported yet')
+    if kind == 'planar' and not any(limits):
+        return limits  # it is free all over the plane, so where it counts from changes nothing
     if kind not in ('revolute', 'slider', 'cylindrical'):
         # The frame's X would have to be known at the current turn, and that is not confirmed.
         raise ValueError(f'as-built {kind} joint with nonzero motion is not supported yet')
@@ -378,12 +470,6 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
     kind = int(required(motion, 'jointType'))
     if kind < 0 or kind >= len(TYPES):
         raise ValueError(f'unsupported Fusion joint type {kind}')
-    # Slider axes are mapped below; other motion types still require Z.
-    for attr in ('rotationAxis', 'slideDirection', 'normalDirection'):
-        if kind == 2 and attr == 'slideDirection':
-            continue
-        if hasattr(motion, attr) and int(required(motion, attr)) != 2:
-            raise ValueError(f'custom/non-Z {attr} is not supported')
     a, b = getattr(joint, 'occurrenceOne', None), getattr(joint, 'occurrenceTwo', None)
     if a is None or b is None:
         raise ValueError(f'{TYPES[kind]} joint root-component endpoint: root-local origin frames are not mapped yet')
