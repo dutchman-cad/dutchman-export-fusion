@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Draw most of the steps that the exporter knows with the runner's job `build`, so that a problem can be shown on a made-up part: ellipses, splines, slots, polygons, and text, bodies that are shelled, drafted, split, combined, scaled, or moved, sweeps, lofts, threads, holes with a head, construction planes and axes, surfaces, and components with joints. Sheet metal steps are checked and refused, because the calls that make them aren't confirmed.
+- Draw most of the steps that the exporter knows with the runner's job `build`, so that a problem can be shown on a made-up part: ellipses, splines, slots, polygons, and text, bodies that are shelled, drafted, split, combined, scaled, or moved, sweeps, lofts, threads, holes with a head, construction planes, axes, surfaces, and components with joints. Sheet metal steps are checked and refused, because the calls that make them aren't confirmed.
 - Show every place where a text you want to publish has a name from your designs that is also an ordinary word. `check.py words` said that the text could be sent and listed only some of these names. It now prints each place and exits with 3, because a person has to read them first. The runner notes a design as exported only when its files are there and written to the disk, on a Mac also out of the drive's own cache.
 - A linked design that Fusion had already loaded is no longer closed by the export, and when the export moved its timeline it now says that Fusion may ask to save it, and advises "Don't save" only for designs that had no unsaved changes before.
 - In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.

@@ -758,7 +758,8 @@ def test_the_ends_of_an_extrude(fusion, tmp_path):
     base = {"do": "extrude", "sketch": "s1"}
     features = drawn(fusion, tmp_path, {**base, "to": {"face": [70, 10, 10]}, "flip": True, "operation": "cut",
                                         "bodies": [[20, 10, 5]]},
-                     {**base, "through": True}, {**base, "distance": 4, "distance2": 6, "wall": {"thickness": 1, "side": "center"}})
+                     {**base, "through": True},
+                     {**base, "distance": 4, "distance2": 6, "wall": {"thickness": 1, "side": "center"}})
     api, (one, two) = sys.modules["adsk.fusion"], fusion.root.bRepBodies
     make, ways = features.extrudeFeatures.createInput.return_value, api.ExtentDirections
     api.ToEntityExtentDefinition.create.assert_called_once_with(two.faces[0], False)

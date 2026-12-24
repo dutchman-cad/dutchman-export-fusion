@@ -613,7 +613,8 @@ class Builder:
         if symmetric:
             return make.setSymmetricExtent(self.real(abs(distance) / 10.0), True, taper)
         extent = self.fusion.DistanceExtentDefinition.create(self.real(abs(distance) / 10.0))
-        return make.setOneSideExtent(extent, ways.PositiveExtentDirection if distance > 0 else ways.NegativeExtentDirection, taper)
+        way = ways.PositiveExtentDirection if distance > 0 else ways.NegativeExtentDirection
+        return make.setOneSideExtent(extent, way, taper)
 
     def thin(self, make, given):
         """Only a wall along the outline."""
