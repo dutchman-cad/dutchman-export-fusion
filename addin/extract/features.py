@@ -2667,7 +2667,7 @@ def _color_text(session, manager, design, body, path):
     key = None if component is None else component_key(component)
     if key is not None and key in session.uncopyable:
         return None
-    text = session.write(body.copyToComponent, _step_text, path)
+    text = session.write(lambda root: body.copyToComponent(root), _step_text, path)
     if text is not None and _solids(text) == 1:
         return text
     text = _colored_step_text(manager, design, body, path)

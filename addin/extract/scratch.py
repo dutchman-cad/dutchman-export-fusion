@@ -46,6 +46,8 @@ class Session:
         if self._design is None and not self._unusable:
             try:
                 self._open()
+            except ImportError:
+                self._unusable = True  # outside Fusion there are no documents to open
             except Exception as why:
                 self._give_up(str(why) or type(why).__name__)
         return self._design
