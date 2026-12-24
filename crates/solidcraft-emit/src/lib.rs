@@ -538,6 +538,7 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
     };
     match command["command"].as_str().unwrap_or("") {
         "solid.split_body" => Makes::Copies(Some(1)),
+        "solid.move" if sources > 0 && is_true("copy") => Makes::Copies(Some(sources)),
         "solid.mirror" if sources > 0 && !is_true("combine") => Makes::Copies(Some(sources)),
         "solid.pattern.rectangular" | "solid.pattern.circular"
             if sources > 0 && !is_true("join") =>
@@ -1448,7 +1449,34 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn emit_shell(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+/// A pattern of two that takes no step is a copy where the body stands. SolidCraft 0.71 refuses
+/// that as a pattern. Every version takes it as a move by nothing that keeps its source.
+fn copy_in_place(params: &Value) -> Option<Value> {
+    let bodies = arr_of(params, "bodies");
+    let names: Vec<Value> = match str_of(params, "body_name") {
+        Some(name) if bodies.len() == 1 => vec![json!(name)],
+        _ => arr_of(params, "body_names").to_vec(),
+    };
+    let in_place = params["join"] == false
+        && params["distance1"] == "count_spacing"
+        && params["count1"].as_f64() == Some(2.0)
+        && params["spacing1"].as_f64() == Some(0.0)
+        && ["count2", "dir2", "skip"]
+            .iter()
+            .all(|key| params.get(*key).is_none());
+    if !in_place || bodies.is_empty() || names.len() != bodies.len() {
+        return None;
+    }
+    let mut copy = json!({"bodies": bodies, "copy": true, "body_names": names,
+        "matrix": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]});
+    if let Some(name) = str_of(params, "name") {
+        copy["name"] = json!(name);
+    }
+    Some(cmd("solid.move", copy))
+}
+
+/// `alone` says that the part has at most one body with a name, so a closed shell needs none.
+fn emit_shell(item: &Value, alone: bool, out: &mut Vec<Value>) -> Result<(), String> {
     let faces = need_val(item, "faces", "shell")?;
     let mut params = json!({
         "name": need_str(item, "name", "shell")?,
@@ -1460,7 +1488,7 @@ fn emit_shell(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     match str_of(item, "body") {
         Some(body) => params["body"] = json!(body),
         // No picked point says which body becomes a closed hollow one.
-        None if faces.as_array().map_or(true, |f| f.is_empty()) => {
+        None if !alone && faces.as_array().map_or(true, |f| f.is_empty()) => {
             return Err("shell: without an opened face it has to name its body".into());
         }
         None => {}
@@ -4088,7 +4116,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     ));
                 }
                 "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
-                "shell" => emit_shell(item, &mut commands)?,
+                "shell" => emit_shell(item, named_bodies.len() <= 1, &mut commands)?,
                 "combine" => {
                     let target = need_str(item, "target", "combine")?;
                     let tools = arr_of(item, "tools");
@@ -4160,14 +4188,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if !params.is_object() {
                         return Err(format!("pattern {name}: parameters must be an object"));
                     }
-                    commands.push(cmd(
-                        if kind == "rectangular_pattern" {
-                            "solid.pattern.rectangular"
-                        } else {
-                            "solid.pattern.circular"
-                        },
-                        params.clone(),
-                    ));
+                    commands.push(if kind == "circular_pattern" {
+                        cmd("solid.pattern.circular", params.clone())
+                    } else if let Some(copy) = copy_in_place(params) {
+                        copy
+                    } else {
+                        cmd("solid.pattern.rectangular", params.clone())
+                    });
                 }
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
@@ -5746,12 +5773,35 @@ mod refusal_tests {
     }
 
     #[test]
+    fn a_copy_where_the_body_stands_is_a_move_that_copies() {
+        let row = json!({"bodies": ["Body1"], "body_name": "Body2", "count1": 2, "dir1": [1, 0, 0],
+            "distance1": "count_spacing", "join": false, "name": "Copy", "spacing1": 0.0});
+        let copy = copy_in_place(&row).unwrap();
+        assert_eq!(copy["command"], "solid.move");
+        assert_eq!(copy["params"]["copy"], true);
+        assert_eq!(copy["params"]["bodies"], json!(["Body1"]));
+        assert_eq!(copy["params"]["body_names"], json!(["Body2"]));
+        assert_eq!(copy["params"]["name"], "Copy");
+        for (key, other) in [
+            ("spacing1", json!(5)),
+            ("count1", json!(3)),
+            ("join", json!(true)),
+            ("count2", json!(2)),
+        ] {
+            let mut row = row.clone();
+            row[key] = other;
+            assert!(copy_in_place(&row).is_none(), "{key}");
+        }
+    }
+
+    #[test]
     fn a_shell_without_an_opened_face_names_its_body() {
         let mut item = json!({"name":"Shell1", "thickness_mm":2, "direction":"inside", "faces":[]});
-        assert!(emit_shell(&item, &mut Vec::new()).is_err());
+        assert!(emit_shell(&item, false, &mut Vec::new()).is_err());
+        assert!(emit_shell(&item, true, &mut Vec::new()).is_ok());
         item["body"] = json!("Body1");
         let mut commands = Vec::new();
-        emit_shell(&item, &mut commands).unwrap();
+        emit_shell(&item, false, &mut commands).unwrap();
         assert_eq!(
             commands,
             vec![cmd(

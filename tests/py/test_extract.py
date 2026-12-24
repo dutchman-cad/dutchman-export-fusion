@@ -421,7 +421,9 @@ def test_input_edges_read_before_feature_and_exception_reason():
             raise RuntimeError('edge read failed')
     design, _ = box_design([fakes.timeline_object(BadFillet(), 'Fillet')])
     result = extract_design(fakes.fake_app(), design)
-    assert result['timeline'][-1]['reason'] == "FilletFeature Fillet: Fusion doesn't give its edgeSets (edge read failed)"
+    reason = result['timeline'][-1]['reason']
+    assert reason.startswith("FilletFeature Fillet: Fusion doesn't give its edgeSets (edge read failed)")
+    assert "the bodies around the step don't show the picks either" in reason
     assert design.timeline.markerPosition == 3
 
 
@@ -2290,13 +2292,13 @@ def test_a_radius_of_0_goes_to_the_far_end():
     assert entry['mid'] == [pytest.approx([.75, 1])]
 
 
-def _ring():
+def _closed_edges():
     corners = [(0, 0, 1), (4, 0, 1), (4, 3, 1), (0, 3, 1)]
     return _in_one_chain(*(_straight_edge(a, b) for a, b in zip(corners, corners[1:] + corners[:1])))
 
 
 def test_one_radius_all_along_is_a_constant_round_on_any_edges():
-    entry = _variable_round(_ring(), .2, .2, **_between(at=[.5], radii=[.2]))
+    entry = _variable_round(_closed_edges(), .2, .2, **_between(at=[.5], radii=[.2]))
     assert entry['edge_sets'][0]['radius_mm'] == 2 and len(entry['edge_sets'][0]['edges']) == 4
     assert not {'fillet_type', 'radius2_mm', 'start', 'mid'} & entry.keys()
 
@@ -2315,7 +2317,7 @@ def _refused_chains():
     corner = [_on_top_front(0, 1), _straight_edge((1, 0, 1), (1, 2, 1))]
     corner[1].geometry = obj('Line3D')
     return [
-        ('closed', _ring(), {}, 'close on themselves'),
+        ('closed', _closed_edges(), {}, 'close on themselves'),
         ('branch', branch, {}, 'branch'),
         ('separate', [_on_top_front(0, 1), _on_top_front(3, 6)], dict(chain=False), 'separate edges in one set'),
         ('arc', bent(), {}, "doesn't place the radii by length along a curved edge"),
