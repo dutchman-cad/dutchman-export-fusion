@@ -3064,25 +3064,31 @@ def _shape_text(session, manager, design, body, path):
             copied = root.bRepBodies.add(adsk.fusion.TemporaryBRepManager.get().copy(body))
             copied.name = str(body.name)
         text = session.write(put, _step_text, path)
-        if text is not None and _solids(text) == 1:
+        # A body of separate lumps has a solid for each.
+        if text is not None and _solids(text):
             return text
     return _isolated_step_text(manager, design, body, path)
 
 
 def _color_text(session, manager, design, body, path):
-    """As `_colored_step_text`, from the scratch document when that can take the copy."""
+    """As `_colored_step_text`, from the scratch document when that can take the copy. The scratch
+    copy costs little, so each body is tried there. The slow copy in the open design isn't tried again
+    in a component where it failed."""
     if session is None:
         return _colored_step_text(manager, design, body, path)
+    text = session.write(lambda root: body.copyToComponent(root), _step_text, path)
+    if text is not None and _solids(text):
+        return text
     component = getattr(body, "parentComponent", None)
     key = None if component is None else component_key(component)
     if key is not None and key in session.uncopyable:
         return None
-    text = session.write(lambda root: body.copyToComponent(root), _step_text, path)
-    if text is not None and _solids(text) == 1:
-        return text
     text = _colored_step_text(manager, design, body, path)
     if text is None and key is not None:
         session.uncopyable.add(key)
+        session.notes.append(f"Info: {getattr(component, 'name', 'Component')}: Fusion couldn't copy "
+                             f"{body.name} to read its color. Stored bodies of this component that can't be "
+                             "copied either way keep the color of their shape")
     return text
 
 
@@ -3117,6 +3123,9 @@ def extract_base(feature, tid, name, suppressed, ctx):
             if text is None or _solids(text) != 1:
                 # A file without the solid comes from a component that is hidden in the design.
                 text = _shape_text(session, manager, home, body, path)
+                # A surface body has no solid; a solid body without one would arrive as nothing.
+                if getattr(body, "isSolid", None) is True and not _solids(text):
+                    raise Unsupported(f"the STEP file of {body.name} has no solid")
                 # A temporary copy has no color, and Fusion's API can name another one than it shows.
                 colored = _color_text(session, manager, home, body, os.path.join(directory, f"{index}-color.step"))
                 if colored is not None:

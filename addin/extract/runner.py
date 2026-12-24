@@ -658,18 +658,13 @@ def let_go(error=None):
     gc.collect()
 
 
-def _copies_bodies(design):
-    """Whether a stored body of this design can't be written from its own component, which holds
-    more than it or has parts below."""
+def _has_bodies(design):
+    """Whether the export can have a body to store. True when that can't be read."""
     from .common import items
     try:
-        for component in items(design.allComponents):
-            count = len(items(component.bRepBodies))
-            if count > 1 or (count and items(component.occurrences)):
-                return True
+        return any(items(component.bRepBodies) for component in items(design.allComponents))
     except Exception:
-        pass  # then it is opened at the first body that needs it
-    return False
+        return True
 
 
 def extract_preserving_design(app, design, extractor=None, open_linked=False):
@@ -693,12 +688,15 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     session = scratch.Session(app)
     try:
         with session:
-            # Opened before the first roll of the timeline, when the design will need it.
-            if _copies_bodies(design):
+            # Opened before the first roll of the timeline, and never later.
+            if _has_bodies(design):
                 session.open()
+            session.seal()
             model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
     except Exception as exc:
         failed = exc
+    except scratch.Lost as lost:
+        failed = ExportStopped(str(lost), [])
     finally:
         stuck = collapse_groups(opened)
         if opened:
@@ -711,13 +709,14 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         model.setdefault("warnings", []).extend(session.notes)
     if failed is not None:
         try:
-            if not elsewhere:
+            if not elsewhere and not session.notes:
                 raise failed
-            # No model comes back to hold these names, so the error has to say them.
+            # No model comes back to hold these names and notes, so the error has to say them.
             known = isinstance(failed, ExportStopped)
+            said = [*([failed.marker_note] if known and failed.marker_note else []), *session.notes]
             raise ExportStopped(failed.cause if known else failed,
                                 sorted({*elsewhere, *(failed.moved if known else ())}),
-                                failed.marker_note if known else None) from failed
+                                "\n".join(said) or None) from failed
         finally:
             failed = None  # an error that its own function still holds is freed too late (see let_go)
     if stuck and isinstance(model, dict):

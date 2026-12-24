@@ -687,7 +687,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
                     SimpleNamespace(bodies=component.bRepBodies, parentComponent=component),
                     f"stored{len(timeline) + 1}" if timeline else "stored", str(component.name), False, ctx))
             except Exception as exc:  # the other components still come over
-                ctx.warn(f"{component.name}: its finished shape could not be exported: {exc}; left out")
+                ctx.warn(f"{getattr(component, 'name', 'Component')}: its finished shape could not be exported: {exc}; left out")
         ctx.warn(f"Info: {DIRECT}")
     else:
         timeline += ctx.starts.leftovers()
