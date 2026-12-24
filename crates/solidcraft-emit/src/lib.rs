@@ -4615,12 +4615,14 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     }
                     let operation = str_of(p, "operation").unwrap_or("new");
                     let participants = arr_of(p, "participants");
-                    match operation {
-                        "new" if participants.is_empty() => {}
-                        "join" | "cut" if !participants.is_empty() => {}
-                        _ => return Err(format!(
-                            "{name}: a fill makes a new body, or names the bodies it joins or cuts"
-                        )),
+                    let fits = match operation {
+                        "new" => participants.is_empty(),
+                        "join" | "cut" => !participants.is_empty(),
+                        _ => false,
+                    };
+                    if !fits {
+                        let why = "a fill makes a new body, or names the bodies it joins or cuts";
+                        return Err(format!("{name}: {why}"));
                     }
                     if participants
                         .iter()

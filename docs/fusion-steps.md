@@ -271,7 +271,7 @@ parameter in SolidCraft changes the step.
 - **Dimensions of other steps:** SolidCraft has no `d7`, so its own formula is written in its place.
 - **When a size stays a number:** the export calculates each formula with SolidCraft's rules and
   compares it with Fusion's size. It keeps the number when they differ, when a number has no unit
-  beside a length, when a function or a name may mean something else in SolidCraft, or when a part of
+  beside a length, when a function may mean something else in SolidCraft, when a name may, or when a part of
   the size was measured on the model, as with an extrude up to an object. One note for each part says
   how many sizes that are.
 - **Two sizes that belong together:** the start and distance of an extrude follow together or not at
