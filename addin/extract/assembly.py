@@ -177,6 +177,7 @@ def extract_assembly(app, design, later=None):
     owned = {}
     given = {}  # id of a face offset's timeline entry -> the other component whose part gets the step
     aside = {}  # component key -> its construction axes and points, which no part is written for alone
+    folders = {}  # id of a timeline entry -> (the entry, its timeline group as {id, name})
     order = {}  # id of a timeline entry -> its place among the entries it was collected with
 
     # Rigid groups: (document key, name, label, the group, whether it is suppressed). Whether one is
@@ -186,11 +187,13 @@ def extract_assembly(app, design, later=None):
     def collect(entries, owner_root, owned, notes, warnings, refusals, given=None, rolls=None, groups=groups,
                 aside=aside):
         """`rolls` is the timeline of the entries when it may be rolled."""
+        in_groups = design_data.timeline_groups(entries, notes.append)
         for place, entry in enumerate(entries):
             order[id(entry)] = place
+            if place in in_groups:
+                folders[id(entry)] = entry, in_groups[place]
             if getattr(entry, 'isGroup', False):
-                notes.append(f"Info: {owner_root.name}/{entry.name}: timeline group skipped")
-                continue
+                continue  # the rows of its steps state it
             try:
                 entity = native(entry.entity)
                 kind = type_name(entity)
@@ -309,6 +312,7 @@ def extract_assembly(app, design, later=None):
                                 # Fusion raises for the parameters of a design without a timeline, too.
                                 userParameters=[] if is_direct(source) else getattr(source, 'userParameters', []),
                                 allParameters=[] if is_direct(source) else getattr(source, 'allParameters', []))
+        proxy.timeline_groups = folders
         proxy.given = given or {}
         proxy.shared = shared or {}
         proxy.above = above

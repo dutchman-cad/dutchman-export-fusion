@@ -2586,7 +2586,9 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             let new_name = command["params"].get("name").cloned();
             rewrite(&mut command, &known, &parameters);
             if let Some(mut name) = new_name {
-                rewrite(&mut name, &names, &parameters);
+                if !design_data::keeps_name(&command) {
+                    rewrite(&mut name, &names, &parameters);
+                }
                 command["params"]["name"] = name;
             }
             for gone in removed.iter().filter_map(Value::as_str) {
@@ -4008,9 +4010,11 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         .chain(arr_of(model, "bodies"))
         .filter_map(|item| str_of(item, "name"));
     let mut construction = design_data::Construction::new(model, named);
+    let mut folders = design_data::Folders::default();
+    let first_step = commands.len();
     let mut previous: Option<&str> = None;
     for (index, item) in timeline.iter().enumerate() {
-        construction.write_after(previous, &mut commands);
+        construction.write_after(previous, &mut commands, &mut folders);
         previous = str_of(item, "id");
         let item = renamed.get(&index).unwrap_or(item);
         let kind = str_of(item, "kind").unwrap_or("");
@@ -4589,8 +4593,10 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             first_skip.get_or_insert(skip);
         }
         named_bodies.clone_from(&names.known);
+        folders.note(item, commands.len());
     }
-    construction.write_rest(&mut commands);
+    construction.write_rest(&mut commands, &mut folders);
+    folders.write(first_step, &mut commands, &mut infos);
 
     // Hidden solids are written like visible ones and then hidden, so geometry and
     // mass match. SolidCraft finds a body by name, and only bodies that a command

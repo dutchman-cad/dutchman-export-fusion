@@ -273,3 +273,72 @@ def not_placed(component, entries, why):
     where = f"{read(component, 'name')}: " if component is not None else ""
     return (f"Info: {where}these construction axes and points aren't exported, because {why}: "
             f"{listed([str(entry.name) for entry in entries])}")
+
+
+# --- Timeline groups --------------------------------------------------------------------------
+
+def _members(entries, at):
+    """How many entries after the group at `at` belong to it, or None when that isn't certain. Fusion
+    lists the steps of a group right after it; the group names them as well, and both have to agree."""
+    group = entries[at]
+    try:
+        count = int(group.count)
+        names = [str(group.item(index).name) for index in range(count)]
+        found = [str(entry.name) for entry in entries[at + 1:at + 1 + count]]
+    except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+        return None
+    return count if names == found else None
+
+
+def timeline_groups(entries, warn):
+    """The timeline group of each entry as {place: {"id", "name"}}. A group inside another one keeps
+    its own steps: SolidCraft's script can't put a group into another."""
+    found, unsure, outer = {}, [], []
+    for at, entry in enumerate(entries):
+        if not getattr(entry, "isGroup", False):
+            continue
+        name = text(str(read(entry, "name") or ""))[:128].strip() or "Group"
+        count = _members(entries, at)
+        if count is None:
+            if read(entry, "count") is not None:
+                unsure.append(name)
+            continue
+        inside = range(at + 1, at + 1 + count)
+        if any(getattr(entries[place], "isGroup", False) for place in inside):
+            outer.append(name)
+        # A group inside this one comes later in the list, so it takes its steps over.
+        for place in inside:
+            found[place] = {"id": f"g{at + 1}", "name": name}
+    if unsure:
+        warn(f"Info: these timeline groups aren't exported, because their steps can't be told: {listed(unsure)}")
+    if outer:
+        warn("Info: these timeline groups hold other groups; SolidCraft gets the inner ones, and the outer one only "
+             f"with the steps before or after them: {listed(outer)}")
+    return found
+
+
+class GroupTags:
+    """States its timeline group on each row of a part. `groups` is by the id of a timeline entry for
+    a part of an assembly, and None for a single design, whose own timeline is asked."""
+
+    def __init__(self, ctx, timeline, rows, groups, marker):
+        self.lists, self.done, self.group = (rows, ctx.construction), [0, 0], None
+        self.by_entry, self.by_place = groups, {}
+        if groups is None:
+            entries = [timeline.item(index) for index in range(min(marker, timeline.count))]
+            self.by_place = timeline_groups(entries, ctx.warn)
+
+    def at(self, place, entry):
+        """The step at `place` is next, so the rows added since the last call are the last step's."""
+        self.close()
+        if self.by_entry is None:
+            self.group = self.by_place.get(place)
+        else:
+            self.group = self.by_entry.get(id(entry), (None, None))[1]
+
+    def close(self):
+        for index, rows in enumerate(self.lists):
+            if self.group:
+                for row in rows[self.done[index]:]:
+                    row["group"] = dict(self.group)
+            self.done[index] = len(rows)

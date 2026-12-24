@@ -3,13 +3,13 @@
 //! None of these commands changes a shape. The exporter takes one that SolidCraft refuses out of
 //! the script again, see [`is_design_data`].
 
-use crate::{arr_of, cmd, num_of, str_of, Sidecar};
+use crate::{arr_of, cmd, is_body_feature, num_of, str_of, Sidecar};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The commands that only carry design data, each with what to call it. Leaving one out changes
 /// no shape.
-const COMMANDS: [(&str, &str); 8] = [
+const COMMANDS: [(&str, &str); 9] = [
     (
         "component.metadata.set",
         "the part number and the description of",
@@ -24,6 +24,7 @@ const COMMANDS: [(&str, &str); 8] = [
     ("material.assign", "the assignment of the material"),
     ("material.create", "the material"),
     ("parameters.move", "the place in the list of the parameter"),
+    ("timeline.group", "the timeline group"),
 ];
 
 fn label(command: &Value) -> Option<&'static str> {
@@ -47,13 +48,13 @@ pub fn design_data_label(command: &Value) -> &'static str {
 /// The commands whose `name` isn't the name of a step, sketch, or body. It stays as the person
 /// wrote it, also in an assembly, where the names of steps and bodies get their part's name.
 pub(crate) fn keeps_name(command: &Value) -> bool {
-    command["command"] == "material.create"
+    command["command"] == "material.create" || command["command"] == "timeline.group"
 }
 
 /// Whether a command holds what a person wrote, in which no name of a step, body, or parameter
 /// may be replaced.
 pub(crate) fn holds_text(command: &Value) -> bool {
-    keeps_name(command)
+    command["command"] == "material.create"
         || command["command"] == "parameters.add" && command["params"]["unit"] == "text"
 }
 
@@ -254,7 +255,12 @@ impl<'a> Construction<'a> {
     }
 
     /// Write the items that follow the timeline item `after`, or come before the first one.
-    pub(crate) fn write_after(&mut self, after: Option<&str>, commands: &mut Vec<Value>) {
+    pub(crate) fn write_after(
+        &mut self,
+        after: Option<&str>,
+        commands: &mut Vec<Value>,
+        folders: &mut Folders,
+    ) {
         while let Some(at) = self
             .waiting
             .iter()
@@ -262,13 +268,15 @@ impl<'a> Construction<'a> {
         {
             let (row, name) = self.waiting.remove(at);
             self.write(row, name, commands);
+            folders.note(row, commands.len());
         }
     }
 
     /// Write the items left over: a stored shape has taken the place of the steps they follow.
-    pub(crate) fn write_rest(&mut self, commands: &mut Vec<Value>) {
+    pub(crate) fn write_rest(&mut self, commands: &mut Vec<Value>, folders: &mut Folders) {
         for (row, name) in std::mem::take(&mut self.waiting) {
             self.write(row, name, commands);
+            folders.note(row, commands.len());
         }
     }
 
@@ -327,6 +335,129 @@ impl<'a> Construction<'a> {
         if row["visible"] == false {
             self.hidden.push(name);
         }
+    }
+}
+
+/// Whether a command puts a step of its own into the timeline.
+fn makes_step(command: &Value) -> bool {
+    command["command"] == "sketch.create" || makes_construction(command) || is_body_feature(command)
+}
+
+/// Which commands of a part come from the steps of which timeline group.
+#[derive(Default)]
+pub(crate) struct Folders {
+    /// Where the commands of each step end, with the id and the name of its group.
+    marks: Vec<(usize, Option<(String, String)>)>,
+}
+
+impl Folders {
+    /// The commands up to `end` that no earlier row has are those of `row`.
+    pub(crate) fn note(&mut self, row: &Value, end: usize) {
+        let group = row.get("group").and_then(|group| {
+            Some((
+                str_of(group, "id")?.to_string(),
+                str_of(group, "name")?.to_string(),
+            ))
+        });
+        self.marks.push((end, group));
+    }
+
+    /// Group the steps again. `start` is where the commands of the first step begin. A group of
+    /// SolidCraft's timeline is one run of steps, and names them, so a step without a name gets
+    /// one here.
+    pub(crate) fn write(&self, start: usize, commands: &mut Vec<Value>, infos: &mut Vec<String>) {
+        // The runs of steps by group, in the order of the groups' first steps.
+        let mut groups: Vec<(&(String, String), Vec<Vec<usize>>)> = Vec::new();
+        let mut open: Option<&str> = None;
+        let mut from = start;
+        for (end, group) in &self.marks {
+            for (at, command) in commands.iter().enumerate().take(*end).skip(from) {
+                // A stored file brings steps that the script can't name.
+                let id = command["command"].as_str().unwrap_or("");
+                if id.starts_with("file.") || id.starts_with("component.") {
+                    open = None;
+                    continue;
+                }
+                if !makes_step(command) {
+                    continue;
+                }
+                let Some(group) = group else {
+                    open = None;
+                    continue;
+                };
+                let found = groups.iter().position(|(known, _)| known.0 == group.0);
+                let place = found.unwrap_or(groups.len());
+                if found.is_none() {
+                    groups.push((group, Vec::new()));
+                }
+                let runs = &mut groups[place].1;
+                if open != Some(group.0.as_str()) {
+                    runs.push(Vec::new());
+                    open = Some(group.0.as_str());
+                }
+                if let Some(run) = runs.last_mut() {
+                    run.push(at);
+                }
+            }
+            from = from.max(*end);
+        }
+        if groups.is_empty() {
+            return;
+        }
+        let mut taken: HashMap<String, usize> = HashMap::new();
+        for command in commands.iter().filter(|command| makes_step(command)) {
+            if let Some(name) = str_of(&command["params"], "name") {
+                *taken.entry(name.to_lowercase()).or_default() += 1;
+            }
+        }
+        let mut made = Vec::new();
+        for ((_, name), runs) in groups {
+            let all: usize = runs.iter().map(Vec::len).sum();
+            // The first of the longest runs.
+            let Some(run) = runs.iter().rev().max_by_key(|run| run.len()) else {
+                continue;
+            };
+            let mut steps = Vec::new();
+            for &at in run {
+                if let Some(step) = str_of(&commands[at]["params"], "name") {
+                    steps.push(step.to_string());
+                    continue;
+                }
+                let id = commands[at]["command"].as_str().unwrap_or("step");
+                let kind = id.rsplit('.').next().unwrap_or(id).replace('_', " ");
+                let mut number = 1;
+                let step = loop {
+                    let step = format!("{kind} {number}");
+                    if !taken.contains_key(&step.to_lowercase()) {
+                        break step;
+                    }
+                    number += 1;
+                };
+                taken.insert(step.to_lowercase(), 1);
+                commands[at]["params"]["name"] = json!(step);
+                steps.push(step);
+            }
+            if let Some(twice) = steps
+                .iter()
+                .find(|step| taken.get(&step.to_lowercase()).is_some_and(|n| *n > 1))
+            {
+                infos.push(format!(
+                    "the timeline group {name} is left out, because more than one step is named {twice}"
+                ));
+                continue;
+            }
+            if steps.len() < all {
+                infos.push(format!(
+                    "the timeline group {name} holds {} of its {all} steps, because they don't all follow one another",
+                    steps.len()
+                ));
+            }
+            made.push(cmd(
+                "timeline.group",
+                json!({"name": name, "features": steps}),
+            ));
+        }
+        commands.extend(made);
     }
 }
 
@@ -633,6 +764,60 @@ mod tests {
         mirrored["matrix_mm"][0] = json!(-1);
         let model = assembly(documents, json!([mirrored]));
         assert!(params(&model, "construct.plane.offset").is_empty());
+    }
+
+    fn grouped(groups: &[Option<&str>]) -> Value {
+        let mut block = part(json!([{"name": "A"}, {"name": "B"}]));
+        for (at, group) in groups.iter().enumerate() {
+            if let Some(name) = group {
+                block["timeline"][at]["group"] = json!({"id": name, "name": name});
+            }
+        }
+        block
+    }
+
+    #[test]
+    fn a_timeline_group_holds_its_steps() {
+        let block = grouped(&[Some("Base"), Some("Base"), Some("Extrude1"), None]);
+        assert_eq!(
+            params(&block, "timeline.group"),
+            [
+                json!({"name": "Base", "features": ["Sketch0", "Extrude0"]}),
+                json!({"name": "Extrude1", "features": ["Sketch1"]}),
+            ]
+        );
+        let model = assembly(json!({ "c1": block }), json!([placed("Block:1", "c1")]));
+        assert_eq!(
+            params(&model, "timeline.group"),
+            [
+                json!({"name": "Base", "features": ["Sketch0 (Block)", "Extrude0 (Block)"]}),
+                json!({"name": "Extrude1", "features": ["Sketch1 (Block)"]}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_timeline_group_is_one_run_of_steps() {
+        let block = grouped(&[Some("Base"), None, Some("Base"), Some("Base")]);
+        assert_eq!(
+            params(&block, "timeline.group"),
+            [json!({"name": "Base", "features": ["Sketch1", "Extrude1"]})]
+        );
+        assert_eq!(
+            emit(&block).unwrap().infos,
+            ["the timeline group Base holds 2 of its 3 steps, because they don't all follow one another"]
+        );
+    }
+
+    #[test]
+    fn a_construction_item_joins_the_group_of_the_steps_around_it() {
+        let mut block = grouped(&[Some("Base"), Some("Base"), None, None]);
+        block["construction"] = json!([{"id": "k1", "kind": "point", "name": "Pin", "after": "s0",
+            "point": [1, 2, 3], "group": {"id": "Base", "name": "Base"}}]);
+        assert_eq!(
+            params(&block, "timeline.group"),
+            [json!({"name": "Base", "features": ["Sketch0", "Pin", "Extrude0"]})]
+        );
     }
 
     #[test]

@@ -236,8 +236,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             starts.cut_after(tobj, entry["id"], entry["name"], entry["reason"], len(timeline))
             refused = False
 
+    tags = design_data.GroupTags(ctx, tl, timeline, getattr(design, "timeline_groups", None), marker)
     for i in range(tl.count):
         tobj = tl.item(i)
+        tags.at(i, tobj)
         # A group is a folder in the timeline; its features are listed as items of their own.
         if bool(getattr(tobj, "isGroup", False)):
             refuse_collapsed(tobj)
@@ -664,6 +666,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
             done.append((tobj, entity, entry))
     if rolled_back:
         ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
+    tags.close()
     design_data.note_fixed(ctx)
     region.drop_tiny_lines(timeline, ctx)
     starts.store_cut(timeline)

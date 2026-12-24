@@ -166,6 +166,14 @@ out:
 - a suppressed item
 - the axes and points of a component without a body and without a step
 
+## Timeline groups
+
+A timeline group comes over with its name and its steps, and so do the names you gave the steps. In
+an assembly each part gets a group for its own steps of it. When steps of the group are left out,
+or something else stands between them, SolidCraft's group holds the longest run of its steps, with
+a note. Of groups inside each other, SolidCraft gets the inner ones. A part that comes over as
+finished shape has no steps to group.
+
 ## Hidden things
 
 Hidden bodies, parts, and sketches come over and are hidden. When SolidCraft has no way to hide

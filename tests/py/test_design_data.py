@@ -186,3 +186,37 @@ def test_an_axis_alone_makes_no_part():
     assert model["warnings"] == [
         "Info: these construction axes and points aren't exported, because the component they are in holds no body "
         "and no step: Axis1, Point1"]
+
+
+def grouped(design, first, last):
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    design.timeline = fakes.GroupedTimeline(entries, first, last)
+    design.timeline.group.isCollapsed = False
+    return design
+
+
+def groups(rows):
+    return [(row["name"], row.get("group", {}).get("name")) for row in rows]
+
+
+def test_steps_state_their_timeline_group():
+    model = exported(grouped(box_design([plane(2)] + axis_and_point())[0], 1, 3))
+    assert groups(model["timeline"]) == [("Sketch1", None), ("Extrude1", "Group1"), ("Plane1", "Group1")]
+    assert groups(model["construction"]) == [("Plane1", "Group1"), ("Axis1", "Group1"), ("Point1", None)]
+    assert len({row["group"]["id"] for row in model["timeline"] if "group" in row}) == 1
+
+
+def test_the_part_of_an_assembly_keeps_its_timeline_group():
+    model = exported(grouped(assembly_design()[0], 0, 0))
+    (part,) = model["assembly"]["documents"].values()
+    assert groups(part["timeline"]) == [("Sketch1", "Group1"), ("Extrude1", None)]
+    assert model["warnings"] == []
+
+
+def test_a_group_whose_steps_are_not_certain_is_named():
+    design = grouped(box_design()[0], 0, 1)
+    type(design.timeline.group).count = 1
+    design.timeline.group.item = lambda index: NS(name="Another")
+    model = exported(design)
+    assert groups(model["timeline"]) == [("Sketch1", None), ("Extrude1", None)]
+    assert model["warnings"] == ["Info: these timeline groups aren't exported, because their steps can't be told: Group1"]

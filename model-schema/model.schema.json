@@ -353,6 +353,16 @@
         }
       }
     },
+    "timelineGroup": {
+      "type": "object",
+      "description": "The folder in the timeline that a person put the item into.",
+      "required": ["id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "description": "The same for all items of one group, in every part of an assembly."},
+        "name": {"type": "string", "minLength": 1}
+      }
+    },
     "constructionItem": {
       "type": "object",
       "required": ["id", "kind", "name", "after"],
@@ -387,7 +397,8 @@
         },
         "origin": {"$ref": "#/$defs/point3", "description": "A point on an axis."},
         "direction": {"$ref": "#/$defs/point3", "description": "The unit direction of an axis."},
-        "point": {"$ref": "#/$defs/point3", "description": "Where a point stands."}
+        "point": {"$ref": "#/$defs/point3", "description": "Where a point stands."},
+        "group": {"$ref": "#/$defs/timelineGroup"}
       },
       "dependentRequired": {"base": ["offset_mm"], "offset_mm": ["base"]},
       "oneOf": [
@@ -652,6 +663,9 @@
         },
         "suppressed": {
           "type": "boolean"
+        },
+        "group": {
+          "$ref": "#/$defs/timelineGroup"
         }
       },
       "oneOf": [
