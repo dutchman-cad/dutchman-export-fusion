@@ -440,7 +440,7 @@ def _settle(feature, entry, chain, bends, ctx):
     entry.update(rule=values, body_name=str(body.name), flip=side == "left",
                  orientation="center" if side == "center" else "side1", distance_mm=round(top - bottom, 9),
                  reverse=abs(top) <= _ON, symmetric=abs(top + bottom) <= _ON)
-    if radius != values["bend_radius"]:
+    if bends and radius != values["bend_radius"]:
         entry["radius_mm"] = radius
     if any(piece.center for piece in chain):
         k = values["k_factor"]
