@@ -1115,7 +1115,8 @@ fn operation_of(item: &Value) -> &str {
     }
 }
 
-// Standalone open-profile sheets. Attached contours use a different contract.
+// Sheets of their own that follow an open chain of curves. One built onto the edge of an
+// existing body has no row.
 fn emit_sheet_contour(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -1142,9 +1143,12 @@ fn emit_sheet_contour(
     if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
         return Err("contour flange: invalid rule dimensions".into());
     }
-    match need_str(&rule, "bend_relief_shape", what)? {
-        "tear" => {}
-        "rectangular" | "obround" => {
+    // The sheet has no relief of its own. A rule that states no shape leaves later flanges to
+    // state theirs.
+    match str_of(&rule, "bend_relief_shape") {
+        None if rule.get("bend_relief_shape").is_none() => {}
+        Some("tear") => {}
+        Some("rectangular" | "obround") => {
             let w = need_num(&rule, "relief_width", what)?;
             let d = need_num(&rule, "relief_depth", what)?;
             if w <= 0.0
@@ -1164,15 +1168,39 @@ fn emit_sheet_contour(
         .get("symmetric")
         .and_then(Value::as_bool)
         .ok_or("contour flange: missing symmetry")?;
+    // The curves lie on one face of the sheet, or in the middle of it.
+    let orientation = match item.get("orientation") {
+        None => "side1",
+        Some(value) => match value.as_str() {
+            Some(place @ ("side1" | "center")) => place,
+            _ => return Err("contour flange: unknown place of the curves in the thickness".into()),
+        },
+    };
     let rule_name = format!("Dutchman {name}");
     rule["name"] = json!(rule_name);
+    // SolidCraft takes a symmetric distance as the width of each half.
+    let mut params = json!({"type":"contour", "name":name, "sketch":sketch,
+        "curves":curves, "distance":if symmetric { distance / 2.0 } else { distance }, "orientation":orientation, "reverse":reverse,
+        "symmetric":symmetric, "rule":rule_name});
+    // The sheet is on the right of the curves' travel, or on the left when flipped.
+    if let Some(flip) = item.get("flip") {
+        let left = flip
+            .as_bool()
+            .ok_or("contour flange: the side must be true or false")?;
+        params["flip"] = json!(left);
+    }
+    if item.get("radius_mm").is_some() {
+        let own = need_num(item, "radius_mm", what)?;
+        if own <= 0.0 {
+            return Err("contour flange: its own bend radius must be positive".into());
+        }
+        params["radius"] = json!(own);
+    }
+    if let Some(body) = str_of(item, "body_name") {
+        params["body_name"] = json!(body);
+    }
     out.push(cmd("sheet.manage_rules", rule));
-    out.push(cmd(
-        "sheet.flange",
-        json!({"type":"contour", "name":name, "sketch":sketch,
-        "curves":curves, "distance":if symmetric { distance / 2.0 } else { distance }, "orientation":"side1", "reverse":reverse,
-        "symmetric":symmetric, "rule":rule_name}),
-    ));
+    out.push(cmd("sheet.flange", params));
     Ok(())
 }
 
@@ -2682,27 +2710,34 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             Value::Object(values) => {
                 for (key, value) in values {
                     // A thread's size and the words that pick a way are no names either: a design can
-                    // have a parameter that is called M6 or scale.
-                    if ![
-                        "command",
-                        "operation",
-                        "type",
-                        "unit",
-                        "quantity",
-                        "path",
-                        "designation",
-                        "class",
-                        "thread",
-                        "thread_class",
-                        "hand",
-                        "extent",
-                        "mode",
-                        "orientation",
-                        "rail_fit",
-                        "alignment",
-                        "alignment2",
-                    ]
-                    .contains(&key.as_str())
+                    // have a parameter that is called M6, scale, or inside. A flange's position is such a
+                    // word too, and a hole's is a point.
+                    let word = key == "position" && value.is_string();
+                    if !word
+                        && ![
+                            "command",
+                            "operation",
+                            "type",
+                            "unit",
+                            "quantity",
+                            "path",
+                            "designation",
+                            "class",
+                            "thread",
+                            "thread_class",
+                            "hand",
+                            "extent",
+                            "mode",
+                            "orientation",
+                            "rail_fit",
+                            "alignment",
+                            "alignment2",
+                            "height_from",
+                            "bend_relief_shape",
+                            "corner_relief_shape",
+                            "unfold_method",
+                        ]
+                        .contains(&key.as_str())
                     {
                         rewrite(value, names, parameters);
                     }

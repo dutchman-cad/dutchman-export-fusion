@@ -2470,6 +2470,36 @@ fn standalone_contour_directions_match_goldens() {
     }
 }
 
+/// A step with a bend radius of its own: the side, the place in the thickness, the
+/// radius, and the body reach the command, and a rule without a relief shape is taken.
+#[test]
+fn contour_states_its_side_radius_and_body() {
+    let mut model = read(repo_root().join("tests/models/sheet_contour_positive.json"));
+    let item = &mut model["timeline"][1];
+    item["rule"] = json!({"thickness": 1.5, "bend_radius": 3, "k_factor": 0.44,
+        "unfold_method": "k_factor", "gap": 0.5});
+    for (key, value) in [
+        ("flip", json!(true)),
+        ("orientation", json!("center")),
+        ("radius_mm", json!(4)),
+        ("body_name", json!("Bracket")),
+    ] {
+        item[key] = value;
+    }
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let commands = emitted.script["commands"].as_array().unwrap();
+    let rule = &commands[commands.len() - 2]["params"];
+    assert!(rule.get("bend_relief_shape").is_none(), "{rule}");
+    let params = &commands[commands.len() - 1]["params"];
+    assert_eq!(params["type"], "contour");
+    assert_eq!(params["flip"], true);
+    assert_eq!(params["orientation"], "center");
+    assert_eq!(params["radius"], 4.0);
+    assert_eq!(params["body_name"], "Bracket");
+    assert_eq!(params["rule"], rule["name"]);
+}
+
 #[test]
 fn contour_rejects_invalid_inputs() {
     let original = read(repo_root().join("tests/models/sheet_contour_positive.json"));
@@ -2478,6 +2508,9 @@ fn contour_rejects_invalid_inputs() {
         ("curves", json!([])),
         ("reverse", json!(null)),
         ("rule", json!({})),
+        ("flip", json!("left")),
+        ("orientation", json!("side2")),
+        ("radius_mm", json!(0)),
     ] {
         let mut model = original.clone();
         model["timeline"][1][key] = value;

@@ -57,6 +57,9 @@ Fusion sheet metal exports through SolidCraft's `sheet.flange`:
 - A **symmetric, two-sided, or two-offsets width** becomes the edge flange's start and end setbacks,
   measured from the bend Fusion built. Unequal setbacks need smooth faces that join the edge to a base
   flange. See [how a width is read](docs/fusion-two-offsets-flange.md).
+- A **contour flange** that makes a sheet of its own keeps its sketch lines and tangent arcs. The
+  faces of the finished sheet have to prove the side and the width. See
+  [contour flanges](docs/fusion-contour-flange.md).
 
 These stop with a named reason instead of an approximate shape: a centered base flange,
 a height up to an object, a width narrower than the edge where flange edges meet, a corner relief other than the rule's trim-to-bend at placement No,
@@ -65,8 +68,8 @@ where flange edges meet (other sizes and placements, tear, and weld reliefs are 
 yet; [why](docs/fusion-corner-reliefs.md)),
 corner overrides, a bend relief other than Tear where the sheet
 runs on past the bend (other than a Straight relief beside a width narrower than the edge),
-contour flanges, hems ([why](docs/fusion-hem.md)), bends, unfold, refold, flat
-pattern, and rule edits.
+a contour flange built onto an existing body, hems ([why](docs/fusion-hem.md)), bends, unfold,
+refold, flat pattern, and rule edits.
 
 ## Parts
 

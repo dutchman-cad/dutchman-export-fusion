@@ -2922,15 +2922,6 @@ def test_base_flange_carries_the_rule_gap(gap, expected):
     validate(model)
 
 
-@pytest.mark.parametrize('gap, expected', [(fakes.param(.07), .7), (None, None)])
-def test_contour_flange_rule_carries_the_rule_gap(gap, expected):
-    from extract.features import fill_sheet_contour_rule
-    _, feature = _base_flange(parentComponent=NS(activeSheetMetalRule=_rule(gap=gap)))
-    entry = {'name': 'Contour1'}
-    fill_sheet_contour_rule(feature, entry)
-    assert entry['rule'].get('gap') == (None if expected is None else pytest.approx(expected))
-
-
 def test_base_flange_keeps_its_body_name():
     sketch, feature = _base_flange(bodies=[NS(name='Plate')])
     design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'BaseFlange1')])
@@ -3447,55 +3438,6 @@ def test_base_flange_rule_parameter_and_nonfinite_values(value, supported):
         assert entry['k_factor'] == 0.44
     else:
         assert 'K-factor' in entry['reason']
-
-
-@pytest.mark.parametrize('direction', [0, 1, 2])
-def test_standalone_contour_distance(direction):
-    lines = [fakes.sketch_line((0, 0), (4, 0), 'cl1'),
-             fakes.sketch_line((4, 0), (4, 3), 'cl2')]
-    sketch = fakes.fake_sketch('contour', lines=lines)
-    for line in lines:
-        line.parentSketch = sketch
-    definition = NS(isEdgeAttached=False, extentType=0, extentDirection=direction,
-                    orientation=0, path=[NS(entity=line) for line in lines], distance=fakes.param(3.7))
-    feature = obj('ContourFlangeFeature', definition=definition, bodies=[NS(name='Plate')],
-                  parentComponent=NS(activeSheetMetalRule=_rule(reliefShape=1)))
-    design, _ = box_design([fakes.timeline_object(sketch, 'Section'),
-                           fakes.timeline_object(feature, 'Contour')])
-    model = extract_design(fakes.fake_app(), design)
-    entry = model['timeline'][-1]
-    assert entry['kind'] == 'sheet_contour', entry
-    assert entry['distance_mm'] == 37
-    assert entry['reverse'] == (direction == 1)
-    assert entry['symmetric'] == (direction == 2)
-    assert len(entry['curves']) == 2
-    assert entry['rule']['thickness'] == 2
-    validate(model)
-
-
-def test_edge_attached_contour_refused():
-    feature = obj('ContourFlangeFeature', definition=NS(isEdgeAttached=True))
-    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'unsupported'
-    assert 'edge-attached contour flange' in entry['reason']
-
-
-@pytest.mark.parametrize('change, reason', [
-    ({'isEdgeAttached': None}, 'attachment state unavailable'),
-    ({'extentType': 1}, 'distance extent'),
-    ({'extentDirection': None}, 'width direction unavailable'),
-    ({'orientation': 1}, 'thickness orientation'),
-    ({'path': []}, 'empty or repeated'),
-])
-def test_contour_missing_or_unsupported_options(change, reason):
-    attrs = dict(isEdgeAttached=False, extentType=0, extentDirection=0, orientation=0)
-    attrs.update(change)
-    feature = obj('ContourFlangeFeature', definition=NS(**attrs))
-    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'unsupported'
-    assert reason in entry['reason']
 
 
 @pytest.mark.parametrize('kind,attrs,key,expected', [

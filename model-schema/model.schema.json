@@ -3176,7 +3176,28 @@
           "type": "boolean"
         },
         "symmetric": {
+          "description": "The sheet runs half of distance_mm to each side of the sketch.",
           "type": "boolean"
+        },
+        "flip": {
+          "description": "The sheet is on the left of the curves' travel, seen against the sketch's normal, instead of on the right. The travel starts at the free end of the first curve; a single arc runs counterclockwise.",
+          "type": "boolean"
+        },
+        "orientation": {
+          "description": "Whether the curves lie on a face of the sheet or in the middle of its thickness. Default: side1, a face.",
+          "enum": [
+            "side1",
+            "center"
+          ]
+        },
+        "radius_mm": {
+          "description": "The inside bend radius of this step, when it isn't the rule's.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "body_name": {
+          "type": "string",
+          "minLength": 1
         }
       }
     }
