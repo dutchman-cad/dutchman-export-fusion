@@ -109,6 +109,7 @@ refusal prevents exporting that different shape silently.
 - the root of a modeled M6x1 and M10x1.5 rod, and the root and crest of a modeled tapped hole
 - the end where a partial thread starts on each of several faces
 - whether a tapped hole says how deep its thread goes, and whether it is modeled
+- the names Fusion gives to the other standards and their sizes, such as pipe threads
 
 `scripts/measure-partial-thread.py` reproduces the old direct `solid.thread`
 comparison with released CLI binaries. It is a diagnostic, not the corrected

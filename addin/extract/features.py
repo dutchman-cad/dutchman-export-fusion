@@ -2968,8 +2968,11 @@ def settle_tapped_hole(feature, entry, state, read_only):
         raise Unsupported(unread) from None
     # A modeled thread has helical faces; a cosmetic one leaves the faces of a plain hole.
     if not state["stated_cosmetic"] and not (kinds and kinds <= {"Cylinder", "Plane", "Cone"}):
+        thread = entry.get("thread", {})
+        size = " ".join(filter(None, (thread.get("designation"), thread.get("class"))))
         raise Unsupported(f"HoleFeature {entry['name']}: modeled or unknown tapped thread geometry; its faces are "
-                          + (", ".join(sorted(k or "unknown" for k in kinds)) or "not given"))
+                          + (", ".join(sorted(k or "unknown" for k in kinds)) or "not given")
+                          + (f"; the thread is {size}" if size else ""))
     if "counterbore_diameter_mm" in entry:
         counterbore = entry["counterbore_diameter_mm"] / 20
         radii = [r for r in radii if abs(r - counterbore) > 1e-6]
