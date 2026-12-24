@@ -288,7 +288,8 @@ def test_a_contour_flange_on_an_earlier_body_is_refused():
     path, one, other, _, _ = SHEETS["L", "left"]
     sketch, curves = profile_sketch(path)
     body = folded(one, other, 0, 40)
-    first, second = exported(sketch, contour(curves, body), contour(curves, body))["timeline"][-2:]
+    model = exported(sketch, contour(curves, body), contour(curves, body))
+    first, second = (next(row for row in model["timeline"] if row["name"] == name) for name in ("Flange1", "Flange2"))
     assert first["kind"] == "sheet_contour"
     assert "built onto Bracket, a body from an earlier step" in second["reason"]
 

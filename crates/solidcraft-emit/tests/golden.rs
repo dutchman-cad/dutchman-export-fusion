@@ -2356,7 +2356,7 @@ fn contour_states_its_side_radius_and_body() {
     assert_eq!(params["type"], "contour");
     assert_eq!(params["flip"], true);
     assert_eq!(params["orientation"], "center");
-    assert_eq!(params["radius"], 4);
+    assert_eq!(params["radius"], 4.0);
     assert_eq!(params["body_name"], "Bracket");
     assert_eq!(params["rule"], rule["name"]);
 }
