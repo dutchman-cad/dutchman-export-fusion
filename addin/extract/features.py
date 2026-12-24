@@ -1205,6 +1205,7 @@ def _edge_accuracy(edge):
 
 def _face_profile(face, tid, frame=None, sketch=None):
     """Snapshot trimmed input loops as exact planar sketch curves."""
+    from . import face_outline
     origin, x, y, normal = frame or _profile_frame(face)
     o = units.point3_mm(origin)
     x, y, n = map(units.vector3, (x, y, normal))
@@ -1228,6 +1229,10 @@ def _face_profile(face, tid, frame=None, sketch=None):
             reach = _edge_accuracy(edge)
             kind = type_name(g)
             eid = "e" + str(sum(len(sketch[k]) for k in ("lines", "arcs", "circles")) + 1)
+            if kind in face_outline.FREE:
+                splines = sketch.setdefault("splines", [])
+                eid = f"s{len(splines) + 1}"
+                splines.append(face_outline.free_curve(edge, g, project, (x, y, n), reach, eid))
             curves.append(eid)
             if kind == "Line3D":
                 sketch["lines"].append(dict(id=eid, start=project(g.startPoint), end=project(g.endPoint), construction=False))
@@ -1236,7 +1241,10 @@ def _face_profile(face, tid, frame=None, sketch=None):
                     raise Unsupported("model face profile circular boundary leaves its plane")
                 center = project(g.center)
                 radius = units.cm_to_mm(g.radius)
-                if kind == "Circle3D":
+                part = face_outline.circle_part(edge, center, radius, project, reach) if kind == "Circle3D" else None
+                if part:
+                    sketch["arcs"].append(dict(id=eid, center=center, radius_mm=radius, **part, construction=False))
+                elif kind == "Circle3D" or abs(abs(g.endAngle - g.startAngle) - 2 * math.pi) < 1e-9:
                     sketch["circles"].append(dict(id=eid, center=center, radius_mm=radius, construction=False))
                 else:
                     sweep = units.rad_to_deg(g.endAngle-g.startAngle)
@@ -1244,20 +1252,23 @@ def _face_profile(face, tid, frame=None, sketch=None):
                         sweep = -sweep
                     sketch["arcs"].append(dict(id=eid, center=center, radius_mm=radius,
                         start=project(g.startPoint), end=project(g.endPoint), sweep_deg=sweep, construction=False))
-            else:
+            elif kind not in face_outline.FREE:
                 raise Unsupported("model face profile boundary geometry " + kind + ": exact sketch translation unavailable")
         if not curves:
             raise Unsupported("model face profile has an empty evaluated loop")
         loops.append(dict(outer=bool(loop.isOuter), curves=curves))
     if not loops or sum(loop["outer"] for loop in loops) != 1:
         raise Unsupported("model face profile requires one evaluated outer loop")
+    face_outline.check(face, sketch, loops)
     return sketch, [{"loops": loops}]
 
 
-def _face_profiles(feature, tid, ctx, suppressed):
+def _face_profiles(feature, tid, ctx, suppressed, picked=None):
     """(a sketch with the outlines of the flat model faces a step takes as its profile, its regions,
-    the faces to read places from, how the sketch was moved into the step's component, or None)."""
-    raws = _raw(feature.profile)
+    the faces to read places from, how the sketch was moved into the step's component, or None).
+    `picked` is the section of a loft, which has no profile of its own."""
+    from . import face_outline
+    raws = _raw(feature.profile if picked is None else picked)
     profiles = [native(raw) for raw in raws]
     if any(type_name(p) != "BRepFace" for p in profiles):
         raise Unsupported("model face profile mixes faces and sketch profiles")
@@ -1299,6 +1310,7 @@ def _face_profiles(feature, tid, ctx, suppressed):
             else:
                 aliases[curve["id"]] = same["id"]
         sketch[kind] = canonical
+    aliases.update(face_outline.merge_splines(sketch))
     for region in refs:
         for loop in region["loops"]:
             loop["curves"] = [aliases.get(c, c) for c in loop["curves"]]
@@ -1927,9 +1939,17 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     orientation = 1 if asked.rail else int(feature.orientation)
     if orientation not in (0, 1):
         raise Unsupported("sweep orientation " + str(orientation))
-    sketch_id, refs = _profile_refs(feature.profile, ctx)
     path = []
     path_sketches = []
+    faces = None
+    if any(type_name(p) == "BRepFace" for p in items(feature.profile)):
+        face_sketch, refs, faces, moved = _face_profiles(feature, tid, ctx, suppressed)
+        sketch_id = face_sketch["id"]
+        path_sketches.append(face_sketch)
+        ctx.warn("Sweep profile captured from a model face")
+    else:
+        sketch_id, refs = _profile_refs(feature.profile, ctx)
+        moved = _moved_by(sketch_id, ctx)
     for index, entry in enumerate(items(feature.path)):
         curve = native(getattr(entry, "entity", None))
         parent = getattr(curve, "parentSketch", None)
@@ -1955,7 +1975,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
             # The edge was measured in its own component.
             read_only = getattr(ctx, "read_only", False)
             carried = _from_other_component(entry.entity, feature, not read_only, "sweep path edge",
-                                            strict=_moved_by(sketch_id, ctx) is not None)
+                                            strict=moved is not None)
             if carried:
                 if suppressed:
                     raise Unsupported(f"sweep path edge: it is in another component ({carried[1]}) and the "
@@ -1978,7 +1998,7 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
              "twist_deg": asked.twist,
              "operation": _operation(feature, ctx, name), "body_name": _body_name(feature),
              "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
-    return sweep_kinds.plan(feature, entry, asked, ctx, path_sketches)
+    return sweep_kinds.plan(feature, entry, asked, ctx, path_sketches, faces)
 
 
 def _split_steps(entry, steps, ctx, plural=()):
@@ -6541,7 +6561,7 @@ def extract_loft(feature, tid, name, suppressed, ctx):
         connector_sketches.append(sids)
     if connectors:
         options['connectors'] = connectors
-    sections = []
+    sections, face_sketches = [], []
     ends = items(feature.loftSections)
     for index, section in enumerate(ends):
         # Fusion states an end condition on the first and last section only; every
@@ -6560,7 +6580,15 @@ def extract_loft(feature, tid, name, suppressed, ctx):
                 raise Unsupported(f'LoftFeature {location} condition {condition}: '
                                   'only a free end is supported; SolidCraft needs the '
                                   'evaluated direction and weight of any other')
-        sid, refs = _profile_refs(_required(section, 'entity'), ctx)
+        picked = _required(section, 'entity')
+        if any(type_name(p) == 'BRepFace' for p in items(picked)):
+            face_sketch, refs, _faces, _moved = _face_profiles(
+                feature, f'{tid}_section{index + 1}', ctx, suppressed, picked)
+            sid = face_sketch['id']
+            face_sketches.append(face_sketch)
+            ctx.warn(f'Loft section {index + 1} captured from a model face')
+        else:
+            sid, refs = _profile_refs(picked, ctx)
         sections.append({'sketch': sid, 'profiles': refs})
     if connectors and any(len(c) != len(sections) for c in connectors):
         raise Unsupported('LoftFeature connector must select every section')
@@ -6572,7 +6600,8 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     if not hasattr(feature, 'isSolid') or not feature.isSolid:
         raise Unsupported('LoftFeature surface loft')
     return {'id': tid, 'name': name, 'kind': 'loft', 'suppressed': suppressed,
-            'sections': sections, **options, 'operation': _operation(feature, ctx, name),
+            'sections': sections, **options, **({'_path_sketches': face_sketches} if face_sketches else {}),
+            'operation': _operation(feature, ctx, name),
             'body_name': _body_name(feature),
             'targets': [str(b.name) for b in items(getattr(feature, 'participantBodies', None))]}
 

@@ -56,9 +56,10 @@ def options(feature):
     return asked
 
 
-def plan(feature, entry, asked, ctx, made):
-    """Finish the entry of a sweep. `made` holds the sketches written for its path edges. A step whose
-    result has to show something first gets a "_sweep" entry for `settle`."""
+def plan(feature, entry, asked, ctx, made, faces=None):
+    """Finish the entry of a sweep. `made` holds the sketches written for its path edges and for the
+    model faces it takes as its profile. `faces` are those faces, as they lie in the step's component.
+    A step whose result has to show something first gets a "_sweep" entry for `settle`."""
     # Those were always exported. When they can't be checked, they still are, with a note.
     known = not (asked.taper or asked.rail or asked.partial)
     if known and not asked.twist and asked.two is None:
@@ -69,7 +70,7 @@ def plan(feature, entry, asked, ctx, made):
         raise Unsupported("a suppressed sweep with a taper, a guide rail, or a part of its path has no "
                           "end faces that show how Fusion measured it")
     try:
-        check = _check(feature, entry, asked, ctx, made, known)
+        check = _check(feature, entry, asked, ctx, made, known, faces)
     except (Unsupported, AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError, RuntimeError) as why:
         if isinstance(why, _NoTwist):
             raise
@@ -93,7 +94,7 @@ def _unchecked(ctx, entry, twist, reason):
              f"couldn't be checked: {reason}. Compare the direction of the twist with Fusion")
 
 
-def _check(feature, entry, asked, ctx, made, known):
+def _check(feature, entry, asked, ctx, made, known, faces):
     own = {row["id"]: row for row in made}
     sketches = {**getattr(ctx, "sketch_entries", {}), **own}
     path = Path(entry["path"], sketches)
@@ -115,7 +116,7 @@ def _check(feature, entry, asked, ctx, made, known):
         raise Unsupported("its profile stands part way along its path, and SolidCraft's twist, scale, and "
                           "guide rail start at the path's start, not at the profile")
     try:
-        regions = [_region(profile, feature, ctx) for profile in items(feature.profile)]
+        regions = [_region(profile, feature, ctx) for profile in faces or items(feature.profile)]
     except (AttributeError, RuntimeError, TypeError, ValueError):
         if not known:
             raise Unsupported("its profile can't be measured") from None

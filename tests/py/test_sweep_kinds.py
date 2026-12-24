@@ -132,6 +132,24 @@ def test_a_twist_with_the_profile_part_way_along_is_refused():
 # A part of the path
 
 
+def test_a_part_of_a_path_works_for_a_model_face_as_the_profile():
+    """The square is a flat face at z = 0. A quarter of 40 mm ends at z = 10."""
+    design = _design([_face(10)], distanceOne=.25, distanceTwo=0.0)
+    ring = [(x / 10, y / 10, 0) for x, y in SQUARE]
+    edges = [obj("BRepEdge", geometry=obj("Line3D", startPoint=pt(*a), endPoint=pt(*b)))
+             for a, b in zip(ring, ring[1:] + ring[:1])]
+    feature = design.timeline.item(design.timeline.count - 1).entity
+    feature.profile = obj("BRepFace", area=4, centroid=pt(0, 0, 0), body=NS(parentComponent=HOME),
+                          geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1)),
+                          loops=[obj("BRepLoop", isOuter=True, edges=edges)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    outline, cut, sweep = model["timeline"][-3:]
+    assert sweep["kind"] == "sweep", sweep
+    assert sweep["sketch"] == outline["id"] and len(outline["lines"]) == 4
+    assert [row["sketch"] for row in sweep["path"]] == [cut["id"]]
+
+
 def test_a_quarter_of_the_path_becomes_a_path_of_its_own():
     """A quarter of 40 mm: the volume is 400 x 10 = 4000 mm3."""
     model = _export([_face(10)], distanceOne=.25, distanceTwo=0.0)
