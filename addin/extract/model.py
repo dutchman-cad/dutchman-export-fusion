@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
+from . import face_moves, features, object_end, primitive_operation, surfaces, sweep_kinds, unpicked_offset
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -479,6 +479,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     object_end.fill(finished("where it ends"), entry, proof)
                     ctx.warn(f"Info: {name}: Fusion doesn't give the object it ends at; its flat end covers "
                              "the whole profile, so it is exported as a distance")
+                if "_sweep" in entry:
+                    for snapshot in sweep_kinds.settle(finished("where it ends"), entry, entry.pop("_sweep"), ctx):
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
                 frame = entry.pop("_ends_on_model", None)
                 if frame and not suppressed:
                     features.fill_through_all_end(finished("where its through-all side ends"), entry, frame)

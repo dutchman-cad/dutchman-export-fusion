@@ -1921,20 +1921,10 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
 
 
 def extract_sweep(feature, tid, name, suppressed, ctx):
-    # A taper angle is not SolidCraft's linear end scale. Keep that distinction explicit.
-    for field, label in (("taperAngle", "taper"),):
-        if abs(param_value(getattr(feature, field, None), 0.0)) > 1e-12:
-            raise Unsupported("sweep with a " + label + " angle: not supported yet")
-    twist = units.rad_to_deg(param_value(getattr(feature, "twistAngle", None), 0.0))
-    if not math.isfinite(twist) or abs(twist) > 1440:
-        raise Unsupported("sweep with a twist of more than 1440 degrees: SolidCraft stops there")
-    if getattr(feature, "guideRail", None) is not None or getattr(feature, "guideSurface", None) is not None:
-        raise Unsupported("sweep with guide rails or a guide surface: not supported yet")
-    for field, expected in (("distanceOne", 1.0), ("distanceTwo", 0.0)):
-        if abs(param_value(getattr(feature, field, None), expected) - expected) > 1e-12:
-            raise Unsupported("partial sweep (only part of its path, or both sides of the profile): not supported yet")
-    # adsk.fusion.SweepOrientationTypes: parallel 0, perpendicular 1.
-    orientation = int(feature.orientation)
+    from . import sweep_kinds
+    asked = sweep_kinds.options(feature)
+    # adsk.fusion.SweepOrientationTypes: parallel 0, perpendicular 1. A guide rail turns the profile itself.
+    orientation = 1 if asked.rail else int(feature.orientation)
     if orientation not in (0, 1):
         raise Unsupported("sweep orientation " + str(orientation))
     sketch_id, refs = _profile_refs(feature.profile, ctx)
@@ -1981,13 +1971,14 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
         path.append({"sketch": sid, "curve": eid})
     if not path:
         raise Unsupported("sweep has no path curves")
-    return {"id": tid, "name": name, "kind": "sweep", "suppressed": suppressed,
-            "sketch": sketch_id, "profiles": refs, "path": path,
-            "_path_sketches": path_sketches,
-            "orientation": "parallel" if orientation == 0 else "perpendicular",
-            "twist_deg": twist,
-            "operation": _operation(feature, ctx, name), "body_name": _body_name(feature),
-            "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
+    entry = {"id": tid, "name": name, "kind": "sweep", "suppressed": suppressed,
+             "sketch": sketch_id, "profiles": refs, "path": path,
+             "_path_sketches": path_sketches,
+             "orientation": "parallel" if orientation == 0 else "perpendicular",
+             "twist_deg": asked.twist,
+             "operation": _operation(feature, ctx, name), "body_name": _body_name(feature),
+             "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))]}
+    return sweep_kinds.plan(feature, entry, asked, ctx, path_sketches)
 
 
 def _split_steps(entry, steps, ctx, plural=()):
