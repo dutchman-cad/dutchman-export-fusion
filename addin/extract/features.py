@@ -5926,6 +5926,10 @@ def extract_offset_faces(feature, tid, name, suppressed, ctx):
         # them. The timeline reader takes this out again and compares the body after the step.
         entry["_tangent"] = _tangent_state(faces, tangent, unread, distance, ctx)
         entry["_tangent"]["slanted"] = slanted or []
+    if len(faces) == 1 and distance and not suppressed and not read_only:
+        merge = _merge_state(faces[0], tid, distance, ctx)
+        if merge:
+            entry["_merge"] = merge
     return entry
 
 
@@ -6010,6 +6014,47 @@ def _slanted_beside(picked):
     except (AttributeError, RuntimeError, Unsupported):
         return None
     return found
+
+
+def _merge_state(face, tid, distance, ctx):
+    """What settle_merge needs from just before the step when a flat face goes as far as another one
+    that looks the same way. SolidCraft's Offset Face refuses to merge the two."""
+    from . import face_moves
+    if type_name(getattr(face, "geometry", None)) != "Plane":
+        return None
+    try:
+        name, key = str(face.body.name), face_moves.face_key(face)
+        before = face_moves.shapes_of([face.body])
+        shape = before[name].faces[before[name].keys[key]]
+        if not face_moves.lands_on(before[name].faces, shape, distance):
+            return None
+        frame = _profile_frame(face)
+        way = geometry.dot(units.vector3(frame[3]), shape.normal)
+        return {"before": before, "picked": [(name, key)], "distance": distance, "way": math.copysign(1, way),
+                "outline": _face_profile(face, tid, frame), "component": getattr(ctx, "offset_part", None)}
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError, Unsupported):
+        return None  # it stays an offset
+
+
+def settle_merge(feature, entry, state):
+    """Write the step as an extrude of the picked face's outline when that face merged with another one
+    between square walls. Returns the sketch, or None when it stays an offset."""
+    from . import face_moves
+    (name, _), = state["picked"]
+    component = state["component"] or feature.parentComponent
+    try:
+        after = face_moves.shapes_of(body for body in items(component.bRepBodies) if str(body.name) == name)
+        if name not in after or not face_moves.merged_straight(state["before"], after, state["distance"], state["picked"]):
+            return None
+    except (AttributeError, KeyError, RuntimeError, ValueError, Unsupported):
+        return None
+    sketch, regions = state["outline"]
+    for key in ("faces", "distance_mm", "body", "_owners", "_tangent"):
+        entry.pop(key, None)
+    entry.update(kind="extrude", sketch=sketch["id"], profiles=regions, taper_deg=0.0, start_offset_mm=0.0,
+                 operation="join" if state["distance"] > 0 else "cut", body_name=None, targets=[name],
+                 extent=geometry.extrude_extent("one_side", units.cm_to_mm(state["distance"]) * state["way"]))
+    return sketch
 
 
 def settle_offset_faces(feature, entry, state, read_only):

@@ -756,6 +756,33 @@ def offset_faces(before, after, distance, picked, made=None):
     return [(where[0], _mm(faces[where].a.point)) for where in chosen + others]
 
 
+def lands_on(faces, picked, distance):
+    """Whether a flat face reaches the plane of another face that looks the same way."""
+    level = picked.level + distance
+    return any(face is not picked and face.kind == "Plane" and geometry.dot(face.normal, picked.normal) > 1 - _TURN
+               and abs(geometry.dot(picked.normal, face.point) - level) <= _LENGTH for face in faces)
+
+
+def merged_straight(before, after, distance, picked):
+    """Whether the one picked flat face merged with another one after going straight between walls
+    that are all square to it. An extrude of its outline does the same then."""
+    (name, key), = picked
+    was, now = before[name], after[name]
+    if len(was.faces) != len(now.faces) + 1:
+        return False
+    face = was.faces[was.keys[key]]
+    for wall in (was.faces[i] for i in face.beside):
+        if wall.kind == "Plane":
+            square = abs(geometry.dot(wall.normal, face.normal)) <= 1e-9
+        else:
+            square = wall.kind == "Cylinder" and _parallel(wall.axis, face.normal)
+        if not square:
+            return False
+    changed = _changes_one_gone(before, after, distance, picked)[0]
+    return (len(changed) == 1 and abs(changed[0].b.area - face.area) <= _SHARE * face.area
+            and abs(now.volume - was.volume - face.area * distance) <= 1e-7 * abs(was.volume) + 1e-6)
+
+
 def _outside(surface, point):
     """How far a point is outside a flat face's plane or a cone, in cm; negative on the solid's side."""
     if surface.kind == "Plane":

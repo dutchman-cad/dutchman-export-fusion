@@ -505,6 +505,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not suppressed:
                         features.settle_mirror(finished("whether its copies are joined"), entry,
                                                before_names, read_only)
+                if "_merge" in entry:
+                    snapshot = features.settle_merge(finished("whether its face merged"), entry, entry.pop("_merge"))
+                    if snapshot:
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
+                        ctx.warn(f"Info: {name}: the face it moves merges with another one, so it is exported as "
+                                 "an extrude of that face")
                 if "_tangent" in entry:
                     tangent = entry.pop("_tangent")
                     features.settle_offset_faces(finished("which faces it moved"), entry, tangent, read_only)

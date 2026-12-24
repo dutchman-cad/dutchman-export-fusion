@@ -7,7 +7,7 @@ import pytest
 
 import fakes
 from fakes import NS, obj, pt
-from extract import extract_design, face_moves
+from extract import extract_design, face_moves, features
 from extract.features import Unsupported, inner_point
 from test_extract import box_design, validate
 
@@ -728,6 +728,40 @@ def steps(pushed=False):
 def test_a_selected_face_that_merges_with_a_coplanar_neighbor_keeps_its_offset():
     # Measured in Fusion: 10 faces become 9, and the volume goes from 16500 to 19500 mm3.
     assert compared(steps(), steps(pushed=True), 2, 1) == [('Body1', [30, 7.5, 10])]
+
+
+def merging(before, after, distance=1):
+    """(the state before the step, its picked shelf, face_moves.merged_straight's answer)"""
+    face = next(f for f in before.faces if f.tempId == 2)
+    was, now = face_moves.shapes_of([before]), face_moves.shapes_of([after])
+    picked = [('Body1', face_moves.face_key(face))]
+    assert face_moves.lands_on(was['Body1'].faces, was['Body1'].faces[was['Body1'].keys[picked[0][1]]], distance)
+    return was, picked, face_moves.merged_straight(was, now, distance, picked)
+
+
+def test_a_merging_face_between_square_walls_is_written_as_an_extrude():
+    was, picked, straight = merging(steps(), steps(pushed=True))
+    assert straight
+    sketch, regions = {"id": "t3_profile"}, [{"loops": []}]
+    entry = {"id": "t3", "name": "Offset1", "kind": "offset_faces", "distance_mm": 10, "faces": [[30, 7.5, 10]],
+             "_tangent": {}}
+    state = dict(before=was, picked=picked, distance=1, way=-1, outline=(sketch, regions), component=None)
+    feature = NS(parentComponent=NS(bRepBodies=[steps(pushed=True)]))
+    assert features.settle_merge(feature, entry, state) is sketch
+    assert entry == {"id": "t3", "name": "Offset1", "kind": "extrude", "sketch": "t3_profile", "profiles": regions,
+                     "operation": "join", "extent": {"type": "distance", "distance_mm": 10, "direction": "negative"},
+                     "taper_deg": 0.0, "start_offset_mm": 0.0, "body_name": None, "targets": ["Body1"]}
+
+
+def test_a_merging_face_beside_a_leaning_wall_stays_an_offset():
+    before = steps()
+    wall = next(f for f in before.faces if f.tempId == 7)
+    normal = [math.cos(.1), 0, math.sin(.1)]
+    wall.evaluator = NS(getNormalAtPoint=lambda point: (True, pt(*normal)))
+    wall.geometry.normal = pt(*normal)
+    face = next(f for f in before.faces if f.tempId == 2)
+    was, now = face_moves.shapes_of([before]), face_moves.shapes_of([steps(pushed=True)])
+    assert not face_moves.merged_straight(was, now, 1, [('Body1', face_moves.face_key(face))])
 
 
 def with_faces(made, **changes):
