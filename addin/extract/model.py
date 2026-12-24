@@ -3,9 +3,9 @@
 import os
 import re
 
-from . import (boundary_fill, draft_faces, emboss, face_moves, face_split, features, mirror_proof, object_end,
-               path_patterns, placed_copies, primitive_operation, surfaces, sweep_kinds, thickening,
-               unpicked_offset)
+from . import (boundary_fill, draft_faces, emboss, face_moves, face_split, features, flange_options,
+               mirror_proof, object_end, path_patterns, placed_copies, primitive_operation, surfaces,
+               sweep_kinds, thickening, unpicked_offset)
 from . import places, region, threads, unread, walls
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -515,8 +515,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if entry.get("kind") == "sheet_contour" and not suppressed:
                     features.fill_sheet_contour_rule(finished("its sheet metal rule"), entry)
                 if "_width" in entry and not suppressed:
-                    # The bend the width is measured from only exists after the feature.
-                    features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
+                    # The bend that shows its width and its place only exists after the feature.
+                    entry = flange_options.settle(finished("the bend it makes"), entry, ctx)
                 entry.pop("_width", None)
                 if (entry.get("kind") == "extrude" and not suppressed and not read_only
                         and entry.get("operation") == "new" and entry.get("body_name") is None

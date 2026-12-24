@@ -1043,12 +1043,31 @@ fn flange_unknown_override_is_refused() {
         .as_array_mut()
         .unwrap()
         .last_mut()
-        .unwrap()["parameters"]["offset"] = json!(5);
+        .unwrap()["parameters"]["start_extension"] = json!(5);
     let emitted = emit(&model).unwrap();
     assert!(emitted
         .warnings
         .iter()
         .any(|w| w.contains("unrecognized parameter")));
+}
+
+#[test]
+fn flange_position_and_offset_reach_the_command() {
+    // Tangent to Side at 60 degrees: thickness 1, inner radius 2.
+    let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
+    let last = model["timeline"].as_array().unwrap().len() - 1;
+    model["timeline"][last]["parameters"]["position"] = json!("tangent");
+    model["timeline"][last]["parameters"]["offset"] = json!(-0.401923789);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let flanges = sheet_commands(&emitted.script, "sheet.flange");
+    let edge = flanges.iter().find(|p| p["type"] == "edge").unwrap();
+    assert_eq!(edge["position"], json!("tangent"));
+    assert_eq!(edge["offset"], json!(-0.401923789));
+    model["timeline"][last]["parameters"]["offset"] = json!("deep");
+    let emitted = emit(&model).unwrap();
+    let flanges = sheet_commands(&emitted.script, "sheet.flange");
+    assert!(!flanges.iter().any(|p| p["type"] == "edge"));
 }
 
 #[test]
@@ -2605,6 +2624,27 @@ fn sheet_flange_corner_passes_a_trim_to_bend_notch_through() {
         .unwrap();
     assert_eq!(edge["params"]["corner_relief_shape"], json!("notch"));
     assert_eq!(edge["params"]["corner_relief"], json!(3.0));
+}
+
+#[test]
+fn sheet_flange_corner_passes_a_measured_square_relief_through() {
+    // Thickness 2 and inner radius 2: the bend zone is 4 mm.
+    for (size, kept) in [(8.0, true), (4.0, true), (3.0, false)] {
+        let mut model = read(repo_root().join("tests/models/sheet_flange_corner.json"));
+        let last = model["timeline"].as_array().unwrap().len() - 1;
+        let parameters = &mut model["timeline"][last]["parameters"];
+        parameters["position"] = json!("inside");
+        parameters["corner_relief_shape"] = json!("rectangular");
+        parameters["corner_relief"] = json!(size);
+        let emitted = emit(&model).unwrap();
+        let flanges = sheet_commands(&emitted.script, "sheet.flange");
+        let edge = flanges.iter().find(|p| p["type"] == "edge");
+        assert_eq!(edge.is_some(), kept, "{size}: {:?}", emitted.warnings);
+        if let Some(edge) = edge {
+            assert_eq!(edge["corner_relief_shape"], json!("rectangular"));
+            assert_eq!(edge["corner_relief"], json!(size));
+        }
+    }
 }
 
 #[test]

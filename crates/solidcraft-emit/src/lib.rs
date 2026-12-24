@@ -1358,7 +1358,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     }
     if !matches!(
         str_of(p, "position"),
-        Some("inside" | "outside" | "material_outside")
+        Some("inside" | "outside" | "material_outside" | "tangent")
     ) || !matches!(
         str_of(p, "height_from"),
         Some("outer" | "inner" | "tangent")
@@ -1372,7 +1372,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if p.get("corner_relief_shape").is_some() || p.get("corner_relief").is_some() {
         if !matches!(
             str_of(p, "corner_relief_shape"),
-            Some("round" | "tear" | "notch")
+            Some("round" | "tear" | "notch" | "rectangular")
         ) || need_num(p, "corner_relief", "flange corner")? <= 0.0
         {
             return Err("flange corner relief has no exact mapping".into());
@@ -1380,6 +1380,15 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         let rule = item
             .get("relief_rule")
             .ok_or("flange corner requires a miter gap rule")?;
+        // A square relief matches only for Inside bends, from the size of the bend zone up.
+        if str_of(p, "corner_relief_shape") == Some("rectangular")
+            && (str_of(p, "position") != Some("inside")
+                || str_of(p, "height_from") != Some("outer")
+                || need_num(p, "corner_relief", "flange corner")?
+                    < need_num(rule, "thickness", "flange corner")? + radius - 1e-9)
+        {
+            return Err("flange corner relief has no exact mapping".into());
+        }
         if need_num(rule, "gap", "flange miter")? < 0.0 {
             return Err("flange miter gap must be nonnegative".into());
         }
@@ -1399,6 +1408,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         "corner_relief",
         "start_setback",
         "end_setback",
+        "offset",
     ];
     if p.as_object()
         .ok_or("flange: parameters must be an object")?
@@ -1414,6 +1424,9 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             .all(|v| v.and_then(Value::as_f64).is_some_and(|n| n >= 0.0))
     {
         return Err("flange: a partial width needs both setbacks, neither negative".into());
+    }
+    if p.get("offset").is_some() {
+        need_num(p, "offset", "flange")?;
     }
     let mut p = p.clone();
     if let Some(rule) = item.get("relief_rule") {
