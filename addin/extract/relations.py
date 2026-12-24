@@ -192,7 +192,8 @@ def _symmetry(refs, places):
     if kind == "line":
         pairs = _mirrored(a, b, line, places)
         if pairs is None:
-            raise _Lost("only the directions of its two lines are mirrored, and not their ends")
+            # The lines are mirrored, but not where they end.
+            return [{"type": "symmetry", "refs": refs}]
         return [{"type": "symmetry", "refs": [p, q, line], "part": bool(i)} for i, (p, q) in enumerate(pairs)]
     if kind == "round":
         return [{"type": "symmetry", "refs": refs}]

@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, parts, SINGLE_PART};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
 
@@ -348,6 +348,81 @@ pub fn drop_hole_thread(script: &mut Value, step: usize, problem: &str) -> Optio
         holes.join(", "),
         wanted.0.as_str().unwrap_or("")
     ))
+}
+
+/// Whether a command only holds a sketch together. The curves are drawn by others.
+fn holds_sketch(command: &Value) -> bool {
+    command["command"].as_str().is_some_and(|id| {
+        id.starts_with("sketch.constraint.") || id == "sketch.dimension" || id == "sketch.centerline"
+    })
+}
+
+/// The commands of the sketch that `at` is in, from its start to its end.
+fn sketch_around(commands: &[Value], at: usize) -> Option<(usize, usize)> {
+    let start = commands[..at]
+        .iter()
+        .rposition(|command| command["command"] == "sketch.create")?;
+    let length = commands[at..]
+        .iter()
+        .position(|command| command["command"] == "sketch.finish")?;
+    Some((start, at + length))
+}
+
+/// A constraint or dimension that SolidCraft refuses stops its script too, but the curves are where
+/// they belong without it: leave it out. At the second one of a sketch, all that are left in that
+/// sketch go, so that this ends soon. `failed` holds the sketches that had one. Gives what to say
+/// about it, or nothing when the step is another one.
+pub fn drop_sketch_relation(
+    script: &mut Value,
+    step: usize,
+    problem: &str,
+    failed: &mut BTreeSet<String>,
+) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let at = step.checked_sub(1)?;
+    let command = commands.get(at).filter(|command| holds_sketch(command))?;
+    let what = command["command"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("sketch.")
+        .replace("constraint.", "")
+        .replace('_', " ");
+    let (start, end) = sketch_around(commands, at)?;
+    let sketch = commands[start]["params"]["name"]
+        .as_str()
+        .unwrap_or("a sketch")
+        .to_string();
+    if failed.insert(sketch.clone()) {
+        commands.remove(at);
+        return Some(format!(
+            "sketch {sketch}: SolidCraft refused the {what}, so it is left out and the curves stay where they are: {problem}"
+        ));
+    }
+    let mut index = 0;
+    let mut count = 0;
+    commands.retain(|command| {
+        let gone = (at..end).contains(&index) && holds_sketch(command);
+        index += 1;
+        count += usize::from(gone);
+        !gone
+    });
+    Some(format!(
+        "sketch {sketch}: SolidCraft refused the {what} too, so the last {count} constraints and dimensions of the sketch are left out, and the curves stay where they are: {problem}"
+    ))
+}
+
+/// Without SolidCraft nobody has tried the constraints and dimensions, and one that it refuses would
+/// stop the script later. Leaves them all out. Gives what to say about it, or nothing without one.
+pub fn drop_untried_relations(script: &mut Value) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let before = commands.len();
+    commands.retain(|command| !holds_sketch(command));
+    let count = before - commands.len();
+    (count > 0).then(|| {
+        format!(
+            "{count} constraints and dimensions of sketches are left out, because SolidCraft wasn't there to try them; the curves are where Fusion has them"
+        )
+    })
 }
 
 fn add_once(names: &mut Vec<String>, name: &str) {
@@ -979,6 +1054,42 @@ mod tests {
         let note = drop_face_color(&mut script, 2, "no face there").unwrap();
         assert!(note.starts_with("Body1: ") && note.ends_with("no face there"));
         assert_eq!(script, json!({"commands": [color]}));
+    }
+
+    #[test]
+    fn a_refused_constraint_is_left_out_and_at_the_second_one_the_rest_of_its_sketch() {
+        let command = |id: &str, params: Value| json!({"command": id, "params": params});
+        let sketch = |name: &str| {
+            vec![
+                command("sketch.create", json!({"name": name})),
+                command("sketch.line", json!({"ids": ["l1"]})),
+                command("sketch.constraint.horizontal", json!({"line": "l1"})),
+                command("sketch.constraint.vertical", json!({"line": "l1"})),
+                command("sketch.dimension", json!({"entities": ["l1"]})),
+                command("sketch.finish", json!({})),
+            ]
+        };
+        let count = |script: &Value| script["commands"].as_array().unwrap().len();
+        let mut script = json!({"commands": [sketch("A"), sketch("B")].concat()});
+        let mut failed = BTreeSet::new();
+        // Drawing a line says something about the shape.
+        assert_eq!(
+            drop_sketch_relation(&mut script, 2, "no", &mut failed),
+            None
+        );
+        let note = drop_sketch_relation(&mut script, 3, "no", &mut failed).unwrap();
+        assert!(note.starts_with("sketch A: SolidCraft refused the horizontal,"));
+        assert_eq!(count(&script), 11);
+        drop_sketch_relation(&mut script, 3, "no", &mut failed).unwrap();
+        assert_eq!(count(&script), 9);
+        assert_eq!(script["commands"][2]["command"], "sketch.finish");
+        // The other sketch keeps its own.
+        assert_eq!(script["commands"][5]["command"], "sketch.constraint.horizontal");
+        assert!(drop_untried_relations(&mut script)
+            .unwrap()
+            .starts_with("3 constraints and dimensions"));
+        assert_eq!(count(&script), 6);
+        assert_eq!(drop_untried_relations(&mut script), None);
     }
 
     #[test]

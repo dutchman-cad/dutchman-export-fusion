@@ -12,7 +12,7 @@ mod validate;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, Emitted};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -245,9 +245,17 @@ fn run_complete(
     // The switched parts that keep sketches and steps before their stored shape, each with the
     // name of the step that stopped, or nothing.
     let mut history: BTreeMap<String, String> = BTreeMap::new();
-    // Every round switches at least one more part or gives up a kept history, so this ends.
+    // The parts whose sketches are drawn without constraints and dimensions, because the part was
+    // wrong with them.
+    let mut loose: BTreeSet<String> = BTreeSet::new();
+    // Every round switches or loosens at least one more part or gives up a kept history, so this
+    // ends.
     let (mut emitted, report) = loop {
-        let mut emitted = solidcraft_emit::emit_with(&with_history(&model, &history), &forced)?;
+        let mut round = with_history(&model, &history);
+        for key in &loose {
+            drop_relations(&mut round, key);
+        }
+        let mut emitted = solidcraft_emit::emit_with(&round, &forced)?;
         let files = write_script(&mut emitted, output)?;
         for old in written {
             if !files.contains(&old) {
@@ -257,10 +265,12 @@ fn run_complete(
         }
         written = files;
         // The script is written, so the export goes on even if it can't be checked.
+        let mut refused = BTreeSet::new();
         let report = loop {
             let report = validate::run(model_path, output, cli, &emitted.part_of_component, keep)
                 .unwrap_or_else(|problem| validate::not_run(&problem));
-            // A color of single faces and a cosmetic thread never decide how a part is written.
+            // A color of single faces, a cosmetic thread, and what holds a sketch together never
+            // decide how a part is written.
             let note = report.json["failed_step"]
                 .as_u64()
                 .and_then(|step| usize::try_from(step).ok())
@@ -268,13 +278,25 @@ fn run_complete(
                     let problem = last_problem(&report.json);
                     validate::drop_face_color(&mut emitted.script, step, problem)
                         .or_else(|| validate::drop_hole_thread(&mut emitted.script, step, problem))
+                        .or_else(|| {
+                            validate::drop_sketch_relation(
+                                &mut emitted.script,
+                                step,
+                                problem,
+                                &mut refused,
+                            )
+                        })
                 });
             let Some(note) = note else {
                 let untried = report.json["compared"] == json!(false)
                     && report.json.get("failed_step").is_none();
                 if untried {
-                    if let Some(note) = validate::drop_untried_threads(&mut emitted.script) {
-                        emitted.infos.push(note);
+                    let notes = [
+                        validate::drop_untried_threads(&mut emitted.script),
+                        validate::drop_untried_relations(&mut emitted.script),
+                    ];
+                    if notes.iter().any(Option::is_some) {
+                        emitted.infos.extend(notes.into_iter().flatten());
                         write_commands(&emitted.script, output)?;
                     }
                 }
@@ -303,6 +325,17 @@ fn run_complete(
             history.clear();
             continue;
         }
+        // A part keeps its steps rather than its constraints: try it without them first.
+        let mut loosened = false;
+        for key in &switch {
+            if !loose.contains(key) && drop_relations(&mut round, key) {
+                loose.insert(key.clone());
+                loosened = true;
+            }
+        }
+        if loosened {
+            continue;
+        }
         let stopped = report.json.get("failed_step").is_some();
         let stopped_at = report.json["failed_step"]
             .as_u64()
@@ -327,6 +360,14 @@ fn run_complete(
             forced.insert(key, reason);
         }
     };
+    for (key, part) in solidcraft_emit::parts(&model) {
+        if loose.contains(key) && !forced.contains_key(key) {
+            emitted.infos.push(format!(
+                "{}: its sketches come without constraints and dimensions, because the part came out wrong with them",
+                part_name(part)
+            ));
+        }
+    }
     let outcome = if report.ok {
         Outcome::Matches
     } else if report.json["compared"] == json!(false) {
@@ -341,19 +382,46 @@ fn run_complete(
     Ok((outcome, text))
 }
 
+/// The part of a model with this key.
+fn part_mut<'a>(model: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+    if model.get("assembly").is_some() {
+        model
+            .get_mut("assembly")?
+            .get_mut("documents")?
+            .get_mut(key)
+    } else {
+        Some(model)
+    }
+}
+
+/// Take the constraints, dimensions, and center lines out of a part's sketches. Whether there were
+/// any.
+fn drop_relations(model: &mut Value, key: &str) -> bool {
+    let mut any = false;
+    let timeline = part_mut(model, key).and_then(|part| part.get_mut("timeline"));
+    for item in timeline.and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(item) = item.as_object_mut() else {
+            continue;
+        };
+        any |= item.remove("relations").is_some();
+        for line in item
+            .get_mut("lines")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            any |= line.remove("centerline").is_some();
+        }
+    }
+    any
+}
+
 /// `model` with the parts in `history` marked to keep what they can before their stored shape.
 fn with_history(model: &Value, history: &BTreeMap<String, String>) -> Value {
     let mut model = model.clone();
     for (key, step) in history {
-        let document = if model.get("assembly").is_some() {
-            model
-                .get_mut("assembly")
-                .and_then(|assembly| assembly.get_mut("documents"))
-                .and_then(|documents| documents.get_mut(key))
-        } else {
-            Some(&mut model)
-        };
-        if let Some(document) = document.and_then(Value::as_object_mut) {
+        if let Some(document) = part_mut(&mut model, key).and_then(Value::as_object_mut) {
             document.insert(solidcraft_emit::KEEP_BEFORE.into(), json!(step));
         }
     }
@@ -697,6 +765,26 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_part_loses_only_what_holds_its_sketches() {
+        let part = json!({"timeline": [
+            {"kind": "sketch", "lines": [{"id": "l1", "centerline": true}, {"id": "l2"}],
+             "relations": [{"type": "horizontal", "refs": ["l1"]}]},
+            {"kind": "extrude", "name": "Raise"}
+        ]});
+        let bare = json!({"timeline": [
+            {"kind": "sketch", "lines": [{"id": "l1"}, {"id": "l2"}]},
+            {"kind": "extrude", "name": "Raise"}
+        ]});
+        let mut model = part.clone();
+        assert!(drop_relations(&mut model, solidcraft_emit::SINGLE_PART));
+        assert_eq!(model, bare);
+        assert!(!drop_relations(&mut model, solidcraft_emit::SINGLE_PART));
+        let mut assembly = json!({"assembly": {"documents": {"c1": part, "c2": part}}});
+        assert!(drop_relations(&mut assembly, "c2"));
+        assert_eq!(assembly["assembly"]["documents"], json!({"c1": part, "c2": bare}));
+    }
 
     /// Run `complete` on a block whose fillet a stand-in SolidCraft refuses. It measures the
     /// finished shape right, and `spoiled` wrong. Gives the script's command names and the notes.

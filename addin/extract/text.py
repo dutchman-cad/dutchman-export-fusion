@@ -365,7 +365,10 @@ def text_profiles(profiles, tid, name, ctx, profile_refs):
     sketch = {kind: [curve for found, curve in drawn if found == kind] for kind in _KINDS}
     # SolidCraft takes no id for a spline with its own knots: it names them s1, s2, ... as drawn.
     names = {curve["id"]: f"s{n}" for n, curve in enumerate(sketch["splines"], 1)}
-    sketch["splines"] = [dict(curve, id=names[curve["id"]]) for curve in sketch["splines"]]
+    # The names of an ellipse and a conic count on their own, so here they stay plain splines.
+    sketch["splines"] = [dict({key: value for key, value in curve.items()
+                               if key not in ("ellipse", "conic", "fit_points")}, id=names[curve["id"]])
+                         for curve in sketch["splines"]]
     refs = [dict(ref, loops=[dict(loop, curves=[names.get(cid, cid) for cid in loop["curves"]])
                              for loop in ref["loops"]]) for ref in refs]
     if not names:

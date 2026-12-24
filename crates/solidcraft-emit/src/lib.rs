@@ -4,6 +4,7 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod sketch_relations;
 mod step_file;
 
 use serde_json::{json, Map, Value};
@@ -921,9 +922,45 @@ fn plane_params(item: &Value, name: &str) -> Result<Value, String> {
     Ok(Value::Object(params))
 }
 
-fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+/// Draw an exact spline, as an ellipse, a conic, or a curve through fit points where the source
+/// states that this is the same curve. SolidCraft gives each of them its id itself.
+fn spline_command(spline: &Value, what: &str) -> Result<Value, String> {
+    let mut p = Map::new();
+    let command = if let Some(ellipse) = spline.get("ellipse") {
+        for key in ["center", "major", "minor_radius"] {
+            p.insert(key.into(), need_val(ellipse, key, what)?.clone());
+        }
+        // The two axes are lines of their own, which the source's sketch doesn't have.
+        p.insert("axes".into(), json!(false));
+        "sketch.ellipse"
+    } else if let Some(conic) = spline.get("conic") {
+        for key in ["start", "end", "apex", "rho"] {
+            p.insert(key.into(), need_val(conic, key, what)?.clone());
+        }
+        "sketch.conic"
+    } else if let Some(points) = spline.get("fit_points") {
+        p.insert("points".into(), points.clone());
+        "sketch.spline.fit_point"
+    } else {
+        p = spline.as_object().ok_or("invalid spline")?.clone();
+        p.remove("construction");
+        "sketch.spline.control_knots"
+    };
+    if spline.get("construction").and_then(Value::as_bool) == Some(true) {
+        p.insert("construction".into(), json!(true));
+    }
+    Ok(cmd(command, Value::Object(p)))
+}
+
+fn emit_sketch(
+    item: &Value,
+    parameters: &[Value],
+    out: &mut Vec<Value>,
+    infos: &mut Vec<String>,
+) -> Result<(), String> {
     let name = need_str(item, "name", "sketch")?;
     let what = format!("sketch {name}");
+    let relations = sketch_relations::commands(item, parameters, out, infos);
     out.push(cmd("sketch.create", plane_params(item, name)?));
     for l in arr_of(item, "lines") {
         let mut p = Map::new();
@@ -959,9 +996,7 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         out.push(cmd("sketch.arc.center_point", Value::Object(p)));
     }
     for spline in arr_of(item, "splines") {
-        let mut p = spline.as_object().ok_or("invalid spline")?.clone();
-        p.remove("construction");
-        out.push(cmd("sketch.spline.control_knots", Value::Object(p)));
+        out.push(spline_command(spline, &what)?);
     }
     for pt in arr_of(item, "points") {
         out.push(cmd(
@@ -972,6 +1007,7 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             }),
         ));
     }
+    out.extend(relations);
     out.push(cmd("sketch.finish", json!({})));
     Ok(())
 }
@@ -3959,7 +3995,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             validate_region_selection(item)?;
             match kind {
                 "sketch" => {
-                    emit_sketch(item, &mut commands)?;
+                    emit_sketch(
+                        item,
+                        arr_of(model, "parameters"),
+                        &mut commands,
+                        &mut infos,
+                    )?;
                     if let Some(id) = str_of(item, "id") {
                         sketches.insert(id.to_string(), name.to_string());
                     }
@@ -4437,7 +4478,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 }
                 "base_wire" => {
                     for sketch in arr_of(item, "sketches") {
-                        emit_sketch(sketch, &mut commands)?;
+                        emit_sketch(
+                            sketch,
+                            arr_of(model, "parameters"),
+                            &mut commands,
+                            &mut infos,
+                        )?;
                         sketches.insert(
                             need_str(sketch, "id", name)?.into(),
                             need_str(sketch, "name", name)?.into(),
@@ -6310,7 +6356,9 @@ mod wire_tests {
             &json!({"name":"Path", "plane":{"standard":"XY"},
             "splines":[{"id":"e1","degree":2,"points":[[0,0],[1,1],[2,0]],
                 "knots":[0,0,0,1,1,1],"weights":[1,0.5,1]}]}),
+            &[],
             &mut out,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(out[1]["command"], "sketch.spline.control_knots");
