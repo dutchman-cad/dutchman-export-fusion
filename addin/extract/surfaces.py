@@ -9,7 +9,7 @@ finished step, and refuses it by name when they differ. Checks are in cm, like F
 import math
 from types import SimpleNamespace
 
-from . import cuts, geometry, units
+from . import cuts, formulas, geometry, units
 from .common import component_key, items, native, param_value, token, type_name
 from .cuts import curve_points as _curve_points
 from .features import (Unsupported, _box, _carried_point, _operation, _reference, _required,
@@ -637,7 +637,7 @@ def extract_extend(feature, tid, name, suppressed, ctx):
     aligned = int(_required(feature, "extendAlignment"))
     if aligned not in (0, 1):
         _refuse(kind, name, f"alignment {aligned}")
-    distance = float(param_value(_required(feature, "distance")))
+    distance = formulas.real(param_value(_required(feature, "distance")))
     if not math.isfinite(distance) or distance <= 0:
         _refuse(kind, name, "its distance must be positive")
     edges = items(_required(feature, "edges"))

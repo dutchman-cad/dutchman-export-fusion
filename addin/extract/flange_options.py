@@ -8,7 +8,7 @@ bend position has to be assumed. docs/fusion-steps.md lists the options.
 
 import math
 
-from . import units
+from . import formulas, units
 from .common import items, token, type_name
 from .features import (_FLANGE_FULL, Unsupported, _cross, _dot, _overridden, _rule_mm, _rule_signature,
                        _sheet_rule, _split_steps, _sub, _xyz_mm)
@@ -45,6 +45,9 @@ def place(prefix, number, angle, entry):
     position, offset, data["inset"] = shifted_start(number, angle, data["radius"], data["thickness"])
     data["place"] = prefix
     entry["parameters"]["position"] = position
+    # The offset is only right for this angle and radius, so they can't change without it.
+    for key in ("angle", "radius"):
+        entry["parameters"][key] = formulas.unstated(entry["parameters"][key])
     if abs(offset) > 1e-9:
         entry["parameters"]["offset"] = round(offset, 9)
 

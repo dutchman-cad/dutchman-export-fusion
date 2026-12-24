@@ -13,7 +13,7 @@ copy of the sketch gets that shift and turn. Lengths here are in mm.
 
 import math
 
-from . import geometry, units
+from . import formulas, geometry, units
 from .common import items, param_value, type_name
 from .features import (Unsupported, _native_item, _profile_refs, _required, _split_steps, _sub, inner_point)
 from .sketch import copied_row
@@ -323,9 +323,11 @@ def read(feature, tid, name, suppressed, ctx):
         refuse("a linked design's timeline isn't rolled, so its result can't be compared with the bodies before it")
     try:
         profiles, faces = items(_required(feature, "profiles")), items(_required(feature, "inputFaces"))
-        depth = units.cm_to_mm(param_value(_required(feature, "depth")))
-        moves = [units.cm_to_mm(param_value(_required(feature, key))) for key in ("horizontalDistance", "verticalDistance")]
-        turn = float(param_value(_required(feature, "rotationAngle")))
+        stated = units.cm_to_mm(param_value(_required(feature, "depth")))
+        placed = {key: param_value(_required(feature, key))
+                  for key in ("horizontalDistance", "verticalDistance", "rotationAngle")}
+        depth, turn = float(stated), float(placed["rotationAngle"])
+        moves = [float(units.cm_to_mm(placed[key])) for key in ("horizontalDistance", "verticalDistance")]
         if not all(map(math.isfinite, (depth, turn, *moves))) or not depth:
             refuse("its depth must not be zero, and its placement must be known")
         if not faces:
@@ -359,12 +361,16 @@ def read(feature, tid, name, suppressed, ctx):
     except StopIteration:
         refuse("no point is proven inside one of its profiles")
     entry = _native_item(tid, name, suppressed, "emboss", dict(
-        sketch=sid, profiles=refs, face=picks[on[0]][0], targets=[picks[on[0]][1]], depth=abs(depth),
+        sketch=sid, profiles=refs, face=picks[on[0]][0], targets=[picks[on[0]][1]], depth=abs(stated),
         mode="emboss" if depth > 0 else "deboss"))
     entry["_laid"] = dict(views=views, regions=regions, on=on, picks=picks, volumes=volumes, depth=depth, moves=moves,
                           turn=turn if abs(turn) > 1e-9 else 0.0, moved=moved, outlines=outlines, texts=texts)
+    for key, value in placed.items():
+        formulas.leave_out(entry, key, value)  # it only shows in where the copy of the sketch lies
     if outlines:
         entry["_path_sketches"] = [outlines]
+    if type_name(faces[0].geometry) == "Cylinder":
+        ctx.still_sketches.add(sid)  # its plane has to touch the wall, which stays where it is
     return entry
 
 
@@ -459,12 +465,13 @@ def _settle(feature, entry, ctx, check):
         mine = [loops for loops, on in zip(regions, check["on"]) if on == face]
         plane, sid, suffix = view.plane(mine, turn, shift), params["sketch"], f"f{len(steps) + 1}"
         if plane and check["outlines"] and len(used) == 1:
-            check["outlines"]["plane"] = plane  # its sketch is this step's own
+            formulas.fix_plane(check["outlines"], plane)  # its sketch is this step's own
         elif plane:
             alone = len(used) == 1
             row = copied_row(ctx, sid, f"{entry['id']}_laid{'' if alone else suffix}",
                              name if alone else f"{name}_{suffix}")
-            row["plane"], sid = plane, row["id"]
+            formulas.fix_plane(row, plane)
+            sid = row["id"]
             rows.append(row)
         point, body = check["picks"][face]
         refs = [ref for ref, on in zip(params["profiles"], check["on"]) if on == face]

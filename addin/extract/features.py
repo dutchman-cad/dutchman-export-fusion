@@ -8,7 +8,7 @@ import itertools
 import math
 from types import SimpleNamespace
 
-from . import geometry, places, scratch, stray, threads, units
+from . import formulas, geometry, places, scratch, stray, threads, units
 from . import region as outline_check
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
@@ -394,7 +394,7 @@ def _copy_sketch(sketch, sid, ctx, relative):
         sketch = native(sketch)  # its plane in its own component, which `relative` starts from
     row = extract_sketch(sketch, sid, str(sketch.name), False, ctx)
     if relative:
-        row["plane"] = _move_plane(row["plane"], relative)
+        formulas.fix_plane(row, _move_plane(row["plane"], relative))
     ctx.copied_sketches[sid] = relative
     return row
 
@@ -1415,6 +1415,7 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
             second = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessTwo", None), 0.0))
             if second != thickness or getattr(feature, "thinExtrudeWallLocationTwo", None) not in values.get("center", []):
                 raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
+            thickness = formulas.only((thickness, second))
         thin = {"thickness_mm": thickness, "side": "center"}
     face_sketch = None
     texts = []
@@ -1473,8 +1474,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                 raise Unsupported("from-entity start is not parallel to the sketch")
             start_offset = geometry.dot(
                 [a-b for a, b in zip(units.point3_mm(plane.origin), units.point3_mm(origin))], n)
-        start_offset += _outward_offset(start, profiles[0], start_target,
-                                        getattr(start_target, "pointOnFace", None), 1, relative)
+        # The object's own place is only known as it is now, so the sum has no formula.
+        start_offset += formulas.unstated(_outward_offset(
+            start, profiles[0], start_target, getattr(start_target, "pointOnFace", None), 1, relative))
     elif start is not None and type_name(start) != "ProfilePlaneStartDefinition":
         raise Unsupported("extrude start " + type_name(start) + ": only the profile plane, an offset, or a flat parallel object can be the start")
 
@@ -1605,6 +1607,14 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) +
                           (" / " + type_name(feature.extentTwo) if two else "") +
                           ": no evaluated planar distance available")
+
+    if gone or formulas.is_unstated(*extent.values()):
+        # The end stays where it was measured, so a start that moves alone would move the end too.
+        start_offset = formulas.unstated(start_offset)
+    used = (feature.extentOne, feature.extentTwo) if two and not both_through else (defn,)
+    if type_name(start) == "FromEntityStartDefinition" or any(
+            type_name(e) not in ("DistanceExtentDefinition", "SymmetricExtentDefinition") for e in used):
+        ctx.still_sketches.add(sketch_id)  # so would a sketch that moves
 
     # Modern Fusion exposes independent angles. Do not hide failed evaluated
     # parameters as zero draft: that changes both volume and side faces.
@@ -1754,7 +1764,8 @@ def fill_through_all_end(feature, entry, frame):
         extent = geometry.extrude_extent("one_side", ends.pop())
     if extent is None:
         raise Unsupported("extrude: a through-all without one flat end is not supported yet")
-    entry["extent"] = extent
+    # The end was measured, so the start may not move without it.
+    entry.update(extent=extent, start_offset_mm=formulas.unstated(entry["start_offset_mm"]))
 
 
 def extract_revolve(feature, tid, name, suppressed, ctx):
@@ -1871,10 +1882,12 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
         end = [start[0]+dot(direction, x), start[1]+dot(direction, y)]
         axis_id = "axis_" + tid
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
+        ctx.still_sketches.add(sketch_id)  # the axis isn't the sketch's own, and stays where it is
         axis_model = {"type": "sketch_line", "entity": axis_id,
                       "point": point, "direction": direction}
     definition = getattr(feature, "extentDefinition", None)
     if type_name(definition) in ("ToEntityExtentDefinition", "OneSideToExtentDefinition"):
+        ctx.still_sketches.add(sketch_id)  # the angle is measured from where the sketch is now
         relative = _revolve_target_move(definition, feature, ctx, bool(moved))
         angle = _revolve_plane_angle(definition, ctx.sketch_entries[sketch_id], refs, axis_model, relative)
         extent = ({"angle_deg": angle} if angle is not None else
@@ -2373,7 +2386,7 @@ def _rounding(feature, kind):
     sizes = [param_value(es.radius if kind == "fillet" else es.distance) for es in sets]
     if not all(size and size > 0 and abs(size - sizes[0]) <= 1e-9 for size in sizes):
         raise Unsupported(why + "its sets don't all have the same size")
-    return sizes[0]
+    return formulas.only(sizes)
 
 
 def _chamfer_middles(edge, distance):
@@ -2519,7 +2532,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             distances = [units.cm_to_mm(param_value(d)) for d in items(_required(corner, "distances"))]
             if not distances or max(distances) - min(distances) > 1e-9:
                 raise Unsupported("setback fillet: unequal per-edge distances; each corner needs one setback distance for all its edges")
-            options["setbacks"].append(dict(vertex=units.point3_mm(_required(corner, "vertex").geometry), distance=distances[0]))
+            options["setbacks"].append(dict(vertex=units.point3_mm(_required(corner, "vertex").geometry),
+                                            distance=formulas.only(distances)))
         if not corners:
             raise Unsupported("setback fillet: no evaluated setback vertices")
     if options and len(items(feature.edgeSets)) != 1:
@@ -3574,7 +3588,10 @@ def _face_translation(definition):
     """The translation in cm that a Move Face definition states."""
     kind = type_name(definition)
     if kind == "MoveFeatureTranslateXYZDefinition":
-        return [float(param_value(getattr(definition, key))) for key in ("xDistance", "yDistance", "zDistance")]
+        move = [formulas.real(param_value(getattr(definition, key))) for key in ("xDistance", "yDistance", "zDistance")]
+        # Two of them only make a move along a face's normal by the sizes they have now.
+        used = [value for value in move if value or formulas.follows(value)]
+        return move if len(used) == 1 else [formulas.unstated(value) for value in move]
     if kind == "MoveFeatureFreeMoveDefinition":
         cells = definition.transform
         matrix = [[float(cells.getCell(r, c)) for c in range(4)] for r in range(3)]
@@ -3632,7 +3649,7 @@ def _extract_move_faces(feature, faces, tid, name, suppressed, ctx):
     if not abs(distances[0]) > 1e-9 or not math.isfinite(distances[0]):
         raise Unsupported("move face: it moves the faces by no distance")
     return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": suppressed,
-            "distance_mm": units.cm_to_mm(distances[0]), "faces": points, "_moved_faces": planes}
+            "distance_mm": units.cm_to_mm(formulas.only(distances)), "faces": points, "_moved_faces": planes}
 
 
 def check_moved_faces(feature, planes):
@@ -4293,8 +4310,11 @@ def extract_shell(feature, tid, name, suppressed, ctx):
         raise Unsupported("shell requires explicit removable face selections; closed-body shells are unsupported")
     if int(getattr(feature, "shellType", 0)) != 0:
         raise Unsupported("rounded shell offsets are unsupported")
+    thickness = 2 * formulas.only((inside, outside)) if both else inside or outside
+    if not both and formulas.follows(outside if inside else inside):
+        thickness = formulas.unstated(thickness)  # the other side is only 0 for now
     entry = {"id": tid, "name": name, "kind": "shell", "suppressed": suppressed,
-             "thickness_mm": units.cm_to_mm(inside + outside),
+             "thickness_mm": units.cm_to_mm(thickness),
              "direction": "both" if both else "inside" if inside else "outside",
              "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
     if both and not suppressed:
@@ -4682,7 +4702,7 @@ def _pattern_count(value):
     value = param_value(value)
     if value is None or not math.isfinite(value) or value < 1 or int(value) != value:
         raise Unsupported('pattern quantity must be a positive integer')
-    return int(value)
+    return formulas.whole(value)
 
 
 class _NoPatternLine(Unsupported):
@@ -4966,6 +4986,8 @@ def _settle_turns(feature, entry, check):
     params = entry['parameters'] = {**params, **own}
     if missing:
         params['skip'] = [i + 1 for i in missing]  # instance 1 is the original
+        params['count'] = formulas.fixed_count(params['count'], entry['name'], check['ctx'],
+                                               'a pattern with suppressed copies')
     if 'before' in check:
         _name_pattern_copies(feature, check['before'], ([params], occupied(fits[0])))
         names = params.get('body_names')
@@ -5117,6 +5139,8 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
             symmetric = label + (': an even count' if count % 2 == 0 else '')
         else:
             stated = stated and (known or count == 1)
+        if both_ways:
+            count = formulas.fixed_count(count, name, ctx)
         steps, ways = _pattern_ways(len(directions) + 1, count, abs(distance), distance_type, both_ways, other > 1)
         directions.append((direction, steps, ways))
 
@@ -5237,6 +5261,8 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     if not math.isfinite(angle) or angle == 0 or abs(angle) > 2 * math.pi + 1e-9:
         raise Unsupported('circular pattern total angle must be nonzero and at most one turn')
     count = _pattern_count(feature.quantity)
+    if symmetric:
+        count = formulas.fixed_count(count, name, ctx)
     params.update({'count': count, 'angle': units.rad_to_deg(abs(angle)), 'name': name})
 
     def turns(direction, origin):
@@ -5247,7 +5273,7 @@ def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     reasons = [reason for reason, holds in (('circular pattern symmetric distribution', symmetric),
                                             ('circular pattern suppressed elements', skips),
                                             ('pattern of faces', seeds)) if holds]
-    check = {'turns': True, 'skips': skips}
+    check = {'turns': True, 'skips': skips, 'ctx': ctx}
     needs_proof = bool(reasons)
     if line is None:
         def measure(placed):
@@ -5300,6 +5326,8 @@ def extract_path_pattern(feature, tid, name, suppressed, ctx):
         raise Unsupported('PathPatternFeature distance: missing or non-finite')
     count = _pattern_count(feature.quantity)
     symmetric = count > 1 and bool(getattr(feature, 'isSymmetric', False))
+    if symmetric:
+        count = formulas.fixed_count(count, name, ctx)
     extent = abs(distance) * (count - 1) if mode == _PATTERN_SPACING else abs(distance)
     if extent > length + 1e-9:
         raise Unsupported('PathPatternFeature distance: exceeds finite path length')
@@ -5339,6 +5367,9 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
     thickness = param_value(getattr(feature, "thickness", None))
     if thickness is None or not math.isfinite(thickness) or thickness == 0:
         raise Unsupported("ThickenFeature thickness: a finite nonzero evaluated value is required")
+    second = param_value(getattr(feature, "thicknessTwo", None))
+    if not second and formulas.follows(second):
+        thickness = formulas.unstated(thickness)  # the other side is only 0 for now
     from . import thickening
     entry = thickening.read(feature, tid, name, suppressed, ctx, thickness)
     if entry:
@@ -6369,7 +6400,7 @@ def extract_emboss(feature, tid, name, suppressed, ctx):
     face = faces[0]
     if suppressed:
         raise Unsupported(f'EmbossFeature {name}: a suppressed emboss has no result to check')
-    depth = float(param_value(_required(feature, 'depth')))
+    depth = formulas.real(param_value(_required(feature, 'depth')))
     if not math.isfinite(depth) or not depth:
         raise Unsupported(f'EmbossFeature {name}: depth must not be zero')
     ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
@@ -6402,6 +6433,8 @@ def extract_emboss(feature, tid, name, suppressed, ctx):
     entry = _native_item(tid, name, suppressed, 'emboss', dict(
         sketch=sketch, profiles=refs, face=units.point3_mm(face.pointOnFace), targets=[str(body.name)],
         depth=units.cm_to_mm(abs(depth)), mode='emboss' if depth > 0 else 'deboss'))
+    for key in ('horizontalDistance', 'verticalDistance', 'rotationAngle'):
+        formulas.leave_out(entry, key, param_value(_required(feature, key)))  # it is only 0 for now
     entry['_emboss'] = dict(body=str(body.name), volume=float(body.volume), depth=depth, normal=normal,
                             offset=geometry.dot(normal, units.vector3(face.pointOnFace)), area=area,
                             centroid=[m / area for m in moment], regions=regions,
@@ -6476,12 +6509,12 @@ def extract_scale(feature, tid, name, suppressed, ctx):
     if relative:
         at = _xyz_there(relative, at)
     keys = ('scaleFactor',) * 3 if _required(feature, 'isUniform') else ('xScale', 'yScale', 'zScale')
-    factors = [float(param_value(_required(feature, key))) for key in keys]
+    factors = [formulas.real(param_value(_required(feature, key))) for key in keys]
     if not all(math.isfinite(factor) and factor > 0 for factor in factors):
         raise Unsupported(f'ScaleFeature {name}: factors must be positive')
     uniform = len(set(factors)) == 1
     entry = _native_item(tid, name, suppressed, 'scale', dict(
-        {'factor': factors[0]} if uniform else {'factors': factors},
+        {'factor': formulas.only(factors)} if uniform else {'factors': factors},
         bodies=names, origin=units.point3_mm(at), name=name))
     entry['_scale'] = dict(origin=[float(at.x), float(at.y), float(at.z)], factors=factors,
                            before={body_name: _extent(body, name) for body_name, body in zip(names, bodies)})
@@ -7117,9 +7150,10 @@ def _fill_flange_corner(feature, definition, entry, radius):
     if shape == 0 and size < 2 * (thickness + radius) - 1e-6:
         raise Unsupported(prefix + 'round relief size smaller than twice the thickness plus bend radius '
                           'is not supported yet')
+    # The relief was worked out for the radius as it is now, so the radius can't change alone.
     entry['parameters'].update(corner_relief_shape={0: 'round', 1: 'rectangular', 2: 'tear', 3: 'notch'}[shape],
-                               corner_relief=size)
-    entry['relief_rule'] = dict(thickness=thickness, bend_radius=radius, k_factor=k,
+                               corner_relief=float(size), radius=formulas.unstated(radius))
+    entry['relief_rule'] = dict(thickness=thickness, bend_radius=float(radius), k_factor=k,
                                 unfold_method='k_factor', bend_relief_shape='tear', gap=gap)
 
 

@@ -218,8 +218,8 @@ one, it stays visible, and a note names it.
   plane. A sketch doesn't follow the face it was drawn on.
 - **Constraints and dimensions:** they don't come over. The curves arrive where Fusion has them,
   and nothing holds them.
-- **Parameters:** they come over with their formulas. The steps use plain numbers, so changing a
-  parameter doesn't change the shape.
+- **Parameters:** they come over with their formulas, and the sizes of steps follow them. See
+  [Formulas](#formulas). The curves of a sketch don't: they keep the shape they have in Fusion.
 - **Splines, ellipses, and conics:** they come over as exact splines. One that SolidCraft can't
   hold, such as a closed (periodic) spline, is left out of the sketch, and a step that uses it stays
   finished shape.
@@ -233,6 +233,37 @@ one, it stays visible, and a note names it.
 - **Text:** an extrude or emboss of text gets the outlines of the letters. You can't edit it as
   text. Text used by any other step stays finished shape.
 - **3D sketches:** they don't come over, and neither does a step that needs one.
+
+## Formulas
+
+A step size that uses a user parameter keeps its formula, such as `depth / 2`, so changing the
+parameter in SolidCraft changes the step.
+
+- **Which sizes:** the distances, start, taper, and wall of an extrude; the angles of a revolve;
+  the sizes of a fillet, chamfer, hole, shell, thicken, face offset, draft, scale, coil, emboss, rib,
+  web, edge flange, or contour flange; the twist and end scale of a sweep; the length and offset of a
+  thread; the distance of a surface extend; the tolerance of a stitch; the number, spacing, and angle
+  of a pattern, also along a path.
+- **Sketch planes:** a sketch on a plane that is offset from an origin plane by a formula moves with it.
+  It stays where it is when a step measures from it to the model, as an extrude up to an object does,
+  or revolves it about an axis outside the sketch.
+- **Dimensions of other steps:** SolidCraft has no `d7`, so its own formula is written in its place.
+- **When a size stays a number:** the export calculates each formula with SolidCraft's rules and
+  compares it with Fusion's size. It keeps the number when they differ, when a number has no unit
+  beside a length, when a function or name may mean something else in SolidCraft, or when a part of
+  the size was measured on the model, as with an extrude up to an object. One note for each part says
+  how many sizes that are.
+- **Two sizes that belong together:** the start and distance of an extrude follow together or not at
+  all, and so do the two thicknesses of a thicken.
+- **Number of copies:** it stays a number in a symmetric pattern, in one with suppressed copies, and
+  along a path when Fusion states the whole extent. The spacing still follows.
+- **Copies of a sketch:** when a step gets its own copy of a sketch, or a sketch the exporter draws for
+  it, the copy stays where it is.
+- **Tapered sweeps:** the end scale follows the taper angle, not the length of the path or the size of
+  the profile.
+- **What doesn't move along:** the curves of sketches, the places of holes, and the points by which
+  later steps pick an edge or face. After a large change, check the steps that pick something on the
+  changed face.
 
 ## Emboss
 

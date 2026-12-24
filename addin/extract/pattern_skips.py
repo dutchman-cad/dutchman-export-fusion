@@ -8,7 +8,7 @@ but not in an order that is known. So its own order and ids are never used: the 
 the places where the faces show no copy, just after the pattern.
 """
 
-from . import units
+from . import formulas, units
 from .common import items
 from .features import (Unsupported, _copies_missing, _copy_names, _face_numbers, _is_seed, _new_faces,
                        _part_faces, _pattern_faces, _pattern_shift, _same_placements, _seed_faces)
@@ -24,7 +24,7 @@ def note(feature, check, skips, ctx):
         raise Unsupported(f"{_WHAT}: its direction Two has no length, so more than one element stands in "
                           "each place")
     what = [_WHAT, check["what"]] if "measure" in check or check["what"].startswith("rectangular") else [_WHAT]
-    return {**check, "needs_proof": True, "skips": skips, "seed": _seed_faces(feature), "what": "; ".join(what),
+    return {**check, "needs_proof": True, "skips": skips, "ctx": ctx, "seed": _seed_faces(feature), "what": "; ".join(what),
             "faces_before": None if getattr(ctx, "read_only", False) else _part_faces(feature)}
 
 
@@ -119,6 +119,12 @@ def settle(feature, entry, check):
         if any(not _is_seed(p) for p in stated) and not _same_placements(stated, [original, *standing(fits[0])]):
             raise Unsupported(f"{what}: the faces of the copies and the positions of the elements don't agree")
     owns = [{**own} for own in owns]
+    for key in ("count1", "count2"):  # the numbers of the skipped copies hold for these counts only
+        if key in owns[0]:
+            formulas.fixed_count(owns[0][key], entry["name"], check["ctx"], "a pattern with suppressed copies")
+        for own in owns:
+            if key in own:
+                own[key] = int(own[key])
     if "before" in check:
         _name_copies(feature, check["before"], owns, copies, gone)
     rows = []

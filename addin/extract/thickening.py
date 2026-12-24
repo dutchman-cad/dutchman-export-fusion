@@ -14,7 +14,7 @@ together. An offset runs along the same normals, so the result is the same shape
 
 import math
 
-from . import geometry, units
+from . import formulas, geometry, units
 from .common import component_key, items, param_value, type_name
 from .features import (Unsupported, _body_name, _offset_normal, _operation, _same_entity, _tangent_faces, _xyz,
                        inner_point)
@@ -127,7 +127,8 @@ def _spans(thickness, second, symmetric, solid, what):
             raise Unsupported(f"{what}: one thickness is negative, so both may be on one side")
         ahead, behind = abs(thickness), abs(second)
         if math.isclose(ahead, behind, rel_tol=1e-9):
-            return [(ahead, ahead)]
+            both = formulas.only((ahead, behind))
+            return [(both, both)]
         if not solid:
             # The outside of a solid is the same everywhere. A sheet that is made again from its steps
             # may look the other way, and then the two distances would be swapped.
@@ -158,7 +159,7 @@ def _taken(body, rows, span, margin):
     ahead, behind = span
 
     def at(point, normal, height):
-        spot = adsk.core.Point3D.create(*[p + height * n for p, n in zip(point, normal)])
+        spot = adsk.core.Point3D.create(*[float(p + height * n) for p, n in zip(point, normal)])
         return int(body.pointContainment(spot))
     found = []
     for index, (point, normal, _, _) in enumerate(rows):

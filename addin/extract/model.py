@@ -4,8 +4,8 @@ import os
 import re
 
 from . import (boundary_fill, contour_flange, draft_faces, emboss, face_moves, face_split, features,
-               flange_options, mirror_proof, object_end, path_patterns, placed_copies, primitive_operation,
-               surfaces, sweep_kinds, thickening, unpicked_offset)
+               flange_options, formulas, mirror_proof, object_end, path_patterns, placed_copies,
+               primitive_operation, surfaces, sweep_kinds, thickening, unpicked_offset)
 from . import places, region, threads, unread, walls
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -818,7 +818,7 @@ def _extract_part(app, design, *, read_only=False, host=None):
         "source": {"app": "fusion", "app_version": str(app.version), "document": document},
         "units": "mm",
         "parameters": parameters,
-        "timeline": timeline,
+        "timeline": formulas.state(timeline, ctx.still_sketches),
         "bodies": bodies,
         "surface_bodies": extract_surface_bodies(design, ctx),
         "warnings": ctx.warnings,

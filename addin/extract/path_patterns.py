@@ -15,7 +15,7 @@ Lengths are in cm here, like Fusion's API, until a row is written.
 
 import math
 
-from . import features, geometry, units
+from . import features, formulas, geometry, units
 from .common import component_key, curve_weights, items, native, param_value, type_name
 from .features import Unsupported
 from .path_curves import Arc, Chain, Line, Nurbs, chain, placement
@@ -73,12 +73,16 @@ def extract(feature, tid, name, suppressed, ctx):
             if along and any(one.on_corner(s) for s in (way["start"], *way["ahead"], *way["behind"])):
                 why = "a copy stands on a corner of the path, so the direction it turns to isn't stated"
                 continue
-            places = [placement(one, way["start"], s, normal)
+            places = [placement(one, float(way["start"]), s, normal)
                       for s in (way["start"], *way["ahead"], *way["behind"])]
             ways.append({**way, "along": along, "chain": one, "source": source, "places": places})
     if not ways:
         _refuse("path placement: " + why)
     check = {"settle": settle, "needs_proof": True, "ways": ways, "along": along, "ctx": ctx, "skips": skips,
+             # Fusion's own values. An extent leaves the step to the number of copies, so only a
+             # spacing lets that number follow its formula alone.
+             "distance": distance, "count": count,
+             "follows": mode == features._PATTERN_SPACING and not symmetric and not skips,
              "what": "PathPatternFeature " + ("symmetric " if symmetric else "") + "placement",
              "seed": features._seed_faces(feature),
              "faces_before": None if getattr(ctx, "read_only", False) else features._part_faces(feature)}
@@ -123,14 +127,15 @@ def _ways(path, starts, distance, mode, count, symmetric):
         if symmetric:
             steps.append(distance / more)
         if path.closed and abs(distance - path.length) <= _MEET:
-            steps.append(distance / count)
+            # That holds only while the extent is as long as the path.
+            steps.append(formulas.unstated(distance / count))
     sides = [(more, fewer), (fewer, more)] if symmetric else [(count - 1, 0)]
     found = []
     for start in starts:
         for sign in (1, -1):
             for step in dict.fromkeys(steps):
                 for ahead, behind in dict.fromkeys(sides):
-                    stations = [[path.station(start + sign * side * i * step) for i in range(1, n + 1)]
+                    stations = [[path.station(float(start) + sign * side * i * float(step)) for i in range(1, n + 1)]
                                 for side, n in ((1, ahead), (-1, behind))]
                     if all(s is not None for side in stations for s in side):
                         found.append({"start": start, "sign": sign, "step": step,
@@ -282,7 +287,14 @@ def settle(feature, entry, check):
     names = (features._copy_names(feature, check["before"], params["bodies"], copies)
              if check.get("before") else None)
     rows = _path_rows(entry, way, names) if way["source"] else _single_rows(entry, copies, names)
+    if way["source"] and check["follows"] and rows[0]["parameters"]["count"] == check["count"]:
+        rows[0]["parameters"]["count"] = check["count"]
+    else:
+        formulas.fixed_count(check["count"], entry["name"], check["ctx"],
+                             "this pattern along a path" if way["source"] else "a copy that is a step of its own")
     if not way["source"]:
+        formulas.leave_out(rows[0], "distance", check["distance"])
+        formulas.leave_out(rows[0], "startPoint", way["start"])
         why = "can't skip copies along a path" if skips else "has no exact pattern along this path"
         check["ctx"].warn(f"Info: {entry['name']}: SolidCraft {why}, so each copy ({len(copies)}) is a step of "
                           "its own")

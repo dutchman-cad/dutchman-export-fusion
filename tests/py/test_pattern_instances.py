@@ -12,6 +12,7 @@ import pytest
 
 import fakes
 from fakes import NS, obj, pt
+from extract import formulas
 from extract.common import Context
 from extract.model import extract_timeline
 
@@ -1005,3 +1006,28 @@ def test_a_row_of_bodies_names_its_copies_around_the_skipped_one():
     step.timeline = component.timeline = design.timeline
     row, = extract_timeline(design, Context())
     assert (row['parameters']['skip'], row['parameters']['body_names']) == ([3], ['Body3', '', 'Body5'])
+
+
+def sized(value, text):
+    return NS(value=value, expression=text)
+
+
+@pytest.mark.parametrize('mode, distance, stated', [
+    (1, 2, {'parameters.count': 'copies', 'parameters.spacing': 'gap'}),
+    (0, 4, {'parameters.spacing': '(gap) / 2'})], ids=['spacing', 'extent'])
+def test_a_path_pattern_keeps_its_formulas(mode, distance, stated):
+    sketch, curves = corner_sketch()
+    places = [slid(0), slid(2), slid(3 + 2 * math.sin(0.5), 2 - 2 * math.cos(0.5))]
+    (row,), warnings = on_path(curves, places, sketch, patternDistanceType=mode, distance=sized(distance, 'gap'),
+                               quantity=sized(3, 'copies'))
+    assert formulas.state([row])[0]['formulas'] == stated
+    # An extent leaves its spacing to the number of copies.
+    assert any('its number of copies follows a formula' in text for text in warnings) is (mode == 0)
+
+
+def test_suppressed_copies_hold_for_one_number_of_copies():
+    every = [(i, j) for j in range(4) for i in range(3)]
+    made = [(3 * i, 2 * j) for i, j in every if (i, j) not in GONE and (i, j) != (0, 0)]
+    row, = skipped_rows(made, **dict(GRID, quantityOne=sized(3, 'n'), distanceOne=sized(3, 'gap'),
+                                     suppressedElementsIds=['a', 'b']))
+    assert formulas.state([row])[0]['formulas'] == {'parameters.spacing1': 'gap'}

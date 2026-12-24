@@ -239,6 +239,25 @@ def test_a_taper_over_half_the_path_grows_half_as_much():
     assert model["timeline"][-1]["path"][0]["sketch"] == model["timeline"][-2]["id"]
 
 
+@pytest.mark.parametrize("sign,size", [(1, 1.5), (-1, .5)])
+def test_an_end_scale_follows_the_taper_angle(sign, size):
+    design = _design([_face(40, _turned(SQUARE, 0, size), 400 * size ** 2)])
+    design.timeline.item(2).entity.taperAngle = NS(value=math.atan(1 / 8), expression="lean")
+    sweep = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    text = sweep["formulas"]["end_scale"]
+    # The path is 40 mm long and the sides are 10 mm away from it.
+    assert text.startswith("1 + tan(lean) * " if sign > 0 else "1 - tan(lean) * ")
+    assert float(text.rsplit(" ", 1)[1]) == pytest.approx(4)
+    assert sweep["end_scale"] == pytest.approx(size)
+
+
+def test_a_share_of_the_path_that_follows_a_formula_is_said():
+    design = _design([_face(20, _turned(SQUARE, 0, 1.25), 625)], taperAngle=math.atan(1 / 8))
+    design.timeline.item(2).entity.distanceOne = NS(value=.5, expression="share")
+    sweep = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert sweep["formulas"] == {"distanceOne": ""}
+
+
 def test_a_taper_of_unequal_sides_is_refused():
     """40 x 20 moved out by 5 mm is 50 x 30, and no scale makes both."""
     oblong = [(20, 10), (-20, 10), (-20, -10), (20, -10)]

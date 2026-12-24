@@ -3,6 +3,8 @@ and angles in radians. The neutral model uses millimeters and degrees."""
 
 import math
 
+from . import formulas
+
 CM_TO_MM = 10.0
 CM2_TO_MM2 = 100.0
 CM3_TO_MM3 = 1000.0
@@ -12,11 +14,11 @@ ANGLE_UNITS = {"deg", "rad", "grad"}
 
 
 def cm_to_mm(value):
-    return float(value) * CM_TO_MM
+    return formulas.converted(value, float(value) * CM_TO_MM)
 
 
 def rad_to_deg(value):
-    return math.degrees(float(value))
+    return formulas.converted(value, math.degrees(float(value)))
 
 
 def point3_mm(p):

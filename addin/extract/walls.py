@@ -15,7 +15,7 @@ the comparison of the finished part decides; one on several sketches is refused.
 import itertools
 import math
 
-from . import geometry, units
+from . import formulas, geometry, units
 from .common import items, type_name
 from .features import Unsupported, _required, _same_entity, _split_steps, _sub, part_bodies
 from .sketch import copied_row
@@ -73,7 +73,8 @@ def settle(finished, entry, ctx):
         sid, curves = check["groups"][group]
         if moved or longer:
             row = copied_row(ctx, sid, f"{entry['id']}_wall{n}", entry["name"])
-            row["plane"] = {key: value for key, value in row["plane"].items() if key in ("origin", "x_dir", "y_dir")}
+            formulas.fix_plane(row, {key: value for key, value in row["plane"].items()
+                                     if key in ("origin", "x_dir", "y_dir")})
             row["plane"]["origin"] = [a + b for a, b in zip(row["plane"]["origin"], moved or [0, 0, 0])]
             for line in row["lines"]:
                 line.update(longer.get(line["id"], {}))
@@ -81,6 +82,8 @@ def settle(finished, entry, ctx):
                 row["constraints"], row["dimensions"] = [], []  # they hold the lines at their old length
             sketches.append(row)
             sid = row["id"]
+            if moved:  # by half of the thickness as it is now
+                fields = dict(fields, thickness_mm=formulas.unstated(entry["thickness_mm"]))
             ctx.warn(f"Info: {entry['name']}: SolidCraft gets a copy of its sketch that shows where Fusion put the "
                      "wall; a change to the first sketch doesn't change the copy")
         steps.append((f"s{n}", dict(fields, sketch=sid, curves=curves)))

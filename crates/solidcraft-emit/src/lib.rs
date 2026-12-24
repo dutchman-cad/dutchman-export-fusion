@@ -4,6 +4,7 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod formulas;
 mod step_file;
 
 use serde_json::{json, Map, Value};
@@ -776,11 +777,12 @@ fn is_simple_expression(expr: &str) -> bool {
 }
 
 // Names that SolidCraft reads as units, constants, or functions, so no parameter can have them.
-const RESERVED_NAMES: [&str; 46] = [
+const RESERVED_NAMES: [&str; 55] = [
     "mm", "cm", "m", "um", "nm", "mil", "in", "inch", "ft", "yd", "km", "deg", "rad", "g", "kg",
     "lb", "ml", "PI", "pi", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh",
     "tanh", "sqrt", "abs", "floor", "ceil", "round", "min", "max", "if", "pow", "ln", "log",
-    "log10", "exp", "sign", "mod", "hypot", "trunc",
+    "log10", "exp", "sign", "mod", "hypot", "trunc", "lt", "le", "gt", "ge", "eq", "ne", "asinh",
+    "acosh", "atanh",
 ];
 
 // The ones that surely mean the same in the source program. An expression with any other name, such
@@ -826,6 +828,12 @@ fn is_portable_expression(expr: &str, quantities: &HashMap<&str, Option<&str>>) 
 /// The units of a parameter that SolidCraft knows, apart from millimeters, which it assumes.
 const STATED_UNITS: [&str; 9] = ["um", "cm", "m", "mil", "in", "ft", "yd", "deg", "rad"];
 
+/// Whether a parameter can have this name: letters, digits, and "_", with no digit in front.
+fn is_parameter_name(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_numeric())
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// Whether SolidCraft reads a plain number in the parameter's expression as the source does.
 fn has_known_unit(p: &Value) -> bool {
     let unit = str_of(p, "unit").unwrap_or("");
@@ -863,6 +871,10 @@ fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Ve
                 if RESERVED_NAMES.contains(&name) {
                     warnings.push(format!(
                         "parameter {name}: SolidCraft reserves this name; left out"
+                    ));
+                } else if !is_parameter_name(name) {
+                    warnings.push(format!(
+                        "parameter {name}: SolidCraft doesn't take this name; left out"
                     ));
                 } else {
                     waiting.push((p, name));
@@ -4142,6 +4154,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     let mut infos = Vec::new();
 
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
+    let mut formulas = formulas::Formulas::new(arr_of(model, "parameters"), &commands);
 
     let mut sidecars = Vec::new();
     let mut stored_files = Vec::new();
@@ -4794,9 +4807,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "sketch" | "construction_plane" | "base_wire" | "base_mesh"
             );
             first_skip.get_or_insert(skip);
+        } else {
+            formulas.write(item, &mut commands[checkpoint..]);
         }
         named_bodies.clone_from(&names.known);
     }
+
+    infos.extend(formulas.note());
 
     // Hidden solids are written like visible ones and then hidden, so geometry and
     // mass match. SolidCraft finds a body by name, and only bodies that a command

@@ -1,5 +1,7 @@
 """Helpers for reading Fusion objects by their attribute names."""
 
+from . import formulas
+
 
 def type_name(obj):
     """The short Fusion type name, e.g. "ExtrudeFeature" for "adsk::fusion::ExtrudeFeature"."""
@@ -151,10 +153,10 @@ def items(collection):
 
 
 def param_value(p, default=None):
-    """The value of a ModelParameter, or of a plain number."""
+    """The value of a ModelParameter, which remembers its formula, or of a plain number."""
     if p is None:
         return default
-    return getattr(p, "value", p)
+    return formulas.read(p, getattr(p, "value", p))
 
 
 class Context:
@@ -181,6 +183,8 @@ class Context:
         self.copied_sources = {}
         # the ids whose place the step being read has checked itself
         self.checked_sketches = set()
+        # the ids whose place can't follow a formula, because a step measured from there to the model
+        self.still_sketches = set()
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}

@@ -389,3 +389,17 @@ def test_the_turn_leaves_the_face_at_its_lean(was, lean):
     turn, normal = draft_faces.turn_to([math.cos(a), 0, math.sin(a)], [-math.sin(a), 0, math.cos(a)], [0, 0, 1], b)
     assert math.degrees(turn) == pytest.approx(lean - was)
     assert normal == pytest.approx([math.cos(b), 0, math.sin(b)])
+
+
+@pytest.mark.parametrize('second, texts', [('lean', ['lean', '-(lean)']), ('tilt', ['', ''])])
+def test_two_equal_angles_follow_only_one_formula(fusion, second, texts):  # noqa: F811
+    definition = obj('TwoSidesAngleExtentDefinition', angleOne=NS(value=math.radians(5), expression='lean'),
+                     angleTwo=NS(value=math.radians(5), expression=second))
+    _, rows = draft(walls(), walls(1, 2, 5, 1) + walls(0, 1, -5, 1), plane=neutral(1), draftDefinition=definition)
+    assert [row['formulas'] for row in rows if row['kind'] == 'draft'] == [{'parameters.angle': t} for t in texts]
+
+
+def test_a_side_that_leaned_already_keeps_its_number():
+    definition = obj('AngleExtentDefinition', angle=NS(value=math.radians(5), expression='lean'))
+    _, (row,) = draft(walls(lean=3, only=('x1',)), walls(lean=5, only=('x1',)), draftDefinition=definition)
+    assert row['formulas'] == {'parameters.angle': ''}

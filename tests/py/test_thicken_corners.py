@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import fakes
-from extract import extract_design, thickening
+from extract import extract_design, formulas, thickening
 from extract.common import Context
 from extract.features import Unsupported
 from fakes import NS, obj, pt
@@ -173,3 +173,21 @@ def test_a_chain_needs_no_proof_only_where_no_face_is_near_to_smooth():
         thickening.read(feature, "t1", "Thicken1", False, Context(), .2)
     body.faces[1].evaluator = NS(getNormalAtPoint=lambda at: (True, pt(1, 0, 0)))
     assert thickening.read(feature, "t1", "Thicken1", False, Context(), .2) is None
+
+
+def sized(value, text):
+    """A thickness in cm with the text that was typed for it."""
+    return formulas.read(NS(expression=text), value)
+
+
+@pytest.mark.parametrize("ahead, behind, texts", [
+    (.3, .1, ("(wall) + (rim)", "-(rim)")), (.1, .3, ("(rim) + (wall)", "-(wall)"))])
+def test_both_thicknesses_keep_their_formulas(adsk, ahead, behind, texts):
+    row = thickened(plate(ahead, behind, 4), thickness=sized(.3, "wall"), thicknessTwo=sized(.1, "rim"))
+    assert formulas.state([row])[0]["formulas"] == dict(zip(("thickness_mm", "source_faces.0.distance_mm"), texts))
+
+
+@pytest.mark.parametrize("second, text", [("wall", "(wall) + (wall)"), ("rim", "")])
+def test_two_equal_thicknesses_follow_only_one_formula(adsk, second, text):
+    row = thickened(plate(.2, .2, 4), thickness=sized(.2, "wall"), thicknessTwo=sized(.2, second))
+    assert formulas.state([row])[0]["formulas"] == {"thickness_mm": text}

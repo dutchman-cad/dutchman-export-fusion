@@ -24,7 +24,7 @@ step is refused. For a parting line the hinge is where the finished face meets t
 import math
 from types import SimpleNamespace
 
-from . import features, geometry, units
+from . import features, formulas, geometry, units
 from .common import items, param_value, type_name
 from .features import Unsupported
 
@@ -278,6 +278,8 @@ def _angles(feature, name):
     angles = [abs(units.rad_to_deg(param_value(features._required(definition, key)))) for key in keys]
     if not all(math.isfinite(angle) and angle < 90 for angle in angles):
         _refuse(name, "its angle isn't one below 90 degrees")
+    if any(map(formulas.follows, angles)) and max(angles) - min(angles) <= 1e-9:
+        angles = [formulas.only(angles)] * len(angles)  # a face can't tell which of the two it took
     return angles
 
 
@@ -594,7 +596,7 @@ def _steps(parts, state, name):
             continue
         leans = abs(group.shape.lean) > _SQUARE
         way = hinge.up if leans and not group.shape.round else pull
-        angle = math.degrees(fit.turn) if leans else fit.degrees
+        angle = formulas.derived(math.degrees(fit.turn), *state.angles) if leans else fit.degrees
         row = drafts.setdefault((face.owner, key(cut["origin"], cut["normal"]), key(way), round(angle, 9)),
                                 dict(cut=cut, way=way, angle=angle, parts=[]))
         row["parts"].append((group, face, side, fit, hinge))
@@ -616,8 +618,13 @@ def settle(feature, entry, ctx, known):
     if any(abs(part[0].shape.lean) > _SQUARE and abs(part[3].turn) > 1e-9 for part in parts):
         ctx.warn(f"Info: {name}: it drafts a face that leaned already. SolidCraft's angle is how far a face turns, so "
                  "it differs from Fusion's, which is how far the face leans in the end")
+    shown = [fields["angle"] for kind, _, fields in steps if kind == "draft"]
+    # An angle that no face took, such as one that is 0 now.
+    lost = [] if formulas.is_unstated(*shown) else [
+        angle for angle in state.angles if getattr(angle, "text", None) not in [getattr(a, "text", None) for a in shown]]
     if len(steps) == 1:
         entry["parameters"].update(steps[0][2])
+        formulas.leave_out(entry, "draftDefinition", *lost)
         return entry
     stated, rows, counts = entry["parameters"].get("body"), [], {"split_face": 0, "draft": 0}
     for kind, owner, fields in steps:
@@ -634,6 +641,7 @@ def settle(feature, entry, ctx, known):
                 fields["body"] = owner
             rows.append((suffix, dict(kind=kind, parameters=fields)))
     made = features._split_steps({key: entry[key] for key in ("id", "name", "suppressed")}, rows, ctx)
+    formulas.leave_out(made, "draftDefinition", *lost)
     if counts["split_face"]:
         ctx.split_steps[name] = (f"it repeats {name}, which is exported as a face split and a draft for each side, "
                                  "and a face split can't be repeated")

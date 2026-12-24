@@ -14,7 +14,7 @@ free end of the first curve in the list, and a single arc counterclockwise.
 import math
 from typing import NamedTuple, Optional, Tuple
 
-from . import features, geometry, surfaces, units
+from . import features, formulas, geometry, surfaces, units
 from .common import items, native, param_value, type_name
 from .features import Unsupported
 
@@ -422,10 +422,12 @@ def _sketch_at(sketch, entry, chain, height):
     if standard:
         moved.update(standard=standard, offset_mm=offset)
     curves = {piece.curve for piece in chain}
-    return {"id": entry["id"] + "_profile", "name": f"{entry['name']} Profile", "kind": "sketch",
-            "suppressed": False, "plane": moved,
-            **{kind: [dict(row) for row in sketch[kind] if row["id"] in curves] for kind in ("lines", "arcs")},
-            "circles": [], "points": [], "constraints": [], "dimensions": []}
+    row = {"id": entry["id"] + "_profile", "name": f"{entry['name']} Profile", "kind": "sketch",
+           "suppressed": False, "plane": moved,
+           **{kind: [dict(line) for line in sketch[kind] if line["id"] in curves] for kind in ("lines", "arcs")},
+           "circles": [], "points": [], "constraints": [], "dimensions": []}
+    formulas.leave_out(row, "plane.offset_mm", plane.get("offset_mm"))
+    return row
 
 
 def _settle(feature, entry, chain, bends, ctx):

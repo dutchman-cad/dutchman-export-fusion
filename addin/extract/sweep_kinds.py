@@ -14,7 +14,7 @@ step is refused.
 import math
 from types import SimpleNamespace
 
-from . import geometry, object_end, region, units
+from . import formulas, geometry, object_end, region, units
 from .common import items, native, param_value, type_name
 from .features import Unsupported, _in_feature_space
 from .sweep_path import JOINT, Path, add, sub, turned, world
@@ -34,18 +34,17 @@ def options(feature):
     taper = units.rad_to_deg(param_value(getattr(feature, "taperAngle", None), 0.0))
     if not math.isfinite(taper) or abs(taper) >= 90:
         raise Unsupported("sweep with a taper angle of 90 degrees or more")
-    one = float(param_value(getattr(feature, "distanceOne", None), 1.0))
-    two = param_value(getattr(feature, "distanceTwo", None))
-    two = None if two is None else float(two)
+    shares = param_value(getattr(feature, "distanceOne", None), 1.0), param_value(getattr(feature, "distanceTwo", None))
+    one, two = (None if share is None else float(share) for share in shares)
     for share in (one, two or 0.0):
         if not -1e-12 <= share <= 1 + 1e-12:
             raise Unsupported(f"partial sweep: a share of {share:g} of its path isn't between 0 and 1")
-    twist, taper = (0.0 if abs(angle) <= 1e-9 else angle for angle in (twist, taper))
+    twist, taper = (formulas.derived(0.0, angle) if abs(angle) <= 1e-9 else angle for angle in (twist, taper))
     if any(items(getattr(feature, key, None)) for key in ("guideSurface", "guideSurfaces")):
         raise Unsupported("sweep with a guide surface: SolidCraft's sweep has no guide surface, which "
                           "would turn the profile to keep its angle to that surface")
     rail = items(getattr(feature, "guideRail", None))
-    asked = SimpleNamespace(twist=twist, taper=taper, one=one, two=two, rail=rail,
+    asked = SimpleNamespace(twist=twist, taper=taper, one=one, two=two, shares=shares, rail=rail,
                             partial=abs(one - 1) > 1e-12 or abs(two or 0.0) > 1e-12)
     if twist and taper:
         raise Unsupported("sweep with a taper angle and a twist: it isn't known whether the sides lean "
@@ -60,6 +59,11 @@ def plan(feature, entry, asked, ctx, made, faces=None):
     """Finish the entry of a sweep. `made` holds the sketches written for its path edges and for the
     model faces it takes as its profile. `faces` are those faces, as they lie in the step's component.
     A step whose result has to show something first gets a "_sweep" entry for `settle`."""
+    # The part of the path is cut at its length as it is now.
+    for key, share in zip(("distanceOne", "distanceTwo"), asked.shares):
+        formulas.leave_out(entry, key, share)
+    if not asked.taper:
+        formulas.leave_out(entry, "taperAngle", asked.taper)
     # Those were always exported. When they can't be checked, they still are, with a note.
     known = not (asked.taper or asked.rail or asked.partial)
     if known and not asked.twist and asked.two is None:
@@ -223,8 +227,17 @@ def _pieces(feature, entry, sketch):
              row if kind == "circles" else None) for kind, row in drawn]
 
 
-def _candidate(low, high, twist=0.0, scale=1.0, fit=None):
-    return SimpleNamespace(low=low, high=high, twist=twist, scale=scale, fit=fit)
+def _candidate(low, high, twist=0.0, scale=1.0, fit=None, lean=0.0):
+    return SimpleNamespace(low=low, high=high, twist=twist, scale=scale, fit=fit, lean=lean)
+
+
+def _end_scale(chosen, asked):
+    """The size of the tapered end, with the formula that the taper angle gives it. The length of the
+    path and the size of the profile are numbers there, because the curves of a sketch don't change."""
+    if not formulas.follows(asked.taper) or not asked.taper.formula or formulas.follows(asked.shares[0]):
+        return formulas.derived(chosen.scale, asked.taper)
+    sign = "-" if chosen.lean < 0 else "+"
+    return formulas.Size(chosen.scale, f"1 {sign} tan({asked.taper.formula}) * {abs(chosen.lean):.17g}", 1.0, True)
 
 
 def _parts(check):
@@ -238,7 +251,8 @@ def _parts(check):
         if not asked.twist:
             return [_candidate(0.0, high)]
         # The angle may be for the part that is swept, or for the whole path.
-        turns = dict.fromkeys(sign * asked.twist * share for share in (1.0, asked.one) for sign in (1, -1))
+        parts = asked.twist, formulas.derived(asked.twist * asked.one, asked.shares[0])
+        turns = dict.fromkeys(sign * twist for twist in parts for sign in (1, -1))
         return [_candidate(0.0, high, twist) for twist in turns]
     behind, ahead = at, path.length - at
     one, two = asked.one, asked.two or 0.0
@@ -277,7 +291,7 @@ def _tapers(check, entry, circles):
     if not high > JOINT:
         raise Unsupported("it covers no part of its path")
     grown = high * math.tan(math.radians(check.asked.taper)) / reach
-    found = [_candidate(0.0, high, scale=1 + sign * grown) for sign in (1, -1)
+    found = [_candidate(0.0, high, scale=1 + sign * grown, lean=sign * high / reach) for sign in (1, -1)
              if _SCALES[0] <= 1 + sign * grown <= _SCALES[1]]
     if not found:
         raise Unsupported("its taper is too steep for the end scales SolidCraft takes, from 0.01 to 100")
@@ -459,13 +473,16 @@ def settle(feature, entry, check, ctx):
     else:
         chosen = fits[0]
     entry["path"], sketches = check.path.cut(chosen.low, chosen.high, entry["id"], name, check.own)
+    if not check.known:
+        # The path was measured from the profile as both are now, so neither can move alone.
+        ctx.still_sketches.update([entry["sketch"], *(row["sketch"] for row in entry["path"])])
     if asked.twist:
         entry["twist_deg"] = chosen.twist
         if abs(chosen.twist - asked.twist) > 1e-9:
             ctx.warn(f"Info: {name}: Fusion states a twist of {asked.twist:g} degrees, and its faces show "
                      f"{chosen.twist:g} degrees the way SolidCraft counts, so that is exported")
     if asked.taper:
-        entry["end_scale"] = chosen.scale
+        entry["end_scale"] = _end_scale(chosen, asked)
         ctx.warn(f"Info: {name}: its taper of {asked.taper:g} degrees is exported as the size of its end, "
                  f"{chosen.scale:.6g} times the profile, which is the same shape here")
     if asked.rail:
