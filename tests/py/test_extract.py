@@ -3611,6 +3611,235 @@ def test_model_face_profile_reversed_tilted_arc():
     assert refs[0]['loops'][0]['curves'] == ['e1', 'e2']
 
 
+def edge_of(curve, start=None, end=None, middle=None, extents=None, **more):
+    """An edge at z = 2 cm with its ends, a point on it, and its range on the curve."""
+    at = lambda p: pt(p[0], p[1], 2)
+    if start is not None:
+        more.update(startVertex=NS(geometry=at(start)), endVertex=NS(geometry=at(end or start)))
+    if middle is not None:
+        more['pointOnEdge'] = at(middle)
+    if extents:
+        more['evaluator'] = NS(getParameterExtents=lambda: (True, *extents))
+    return obj('BRepEdge', geometry=curve, **more)
+
+
+def straight_edge(a, b):
+    return edge_of(obj('Line3D', startPoint=pt(*a, 2), endPoint=pt(*b, 2)), a, b)
+
+
+def spline_curve(points, degree=2, knots=(0, 0, 0, 1, 1, 1), **more):
+    return fakes.nurbs(**{**dict(isPeriodic=False, isRational=False, degree=degree, knots=list(knots),
+                                 controlPoints=[pt(*p, 2) for p in points]), **more})
+
+
+def face_within(area, outer, *holes):
+    """A flat face at z = 2 cm that looks up."""
+    loops = [obj('BRepLoop', isOuter=n == 0, edges=edges) for n, edges in enumerate([outer, *holes])]
+    return obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 2), normal=pt(0, 0, 1)), area=area,
+               centroid=pt(1, 1, 2), loops=loops)
+
+
+def in_face(sketch, x, y):
+    """A point of the model, in mm, in the axes of the outline's sketch."""
+    plane = sketch['plane']
+    away = [a - b for a, b in zip((x, y, 20), plane['origin'])]
+    return [sum(a * b for a, b in zip(away, plane[axis])) for axis in ('x_dir', 'y_dir')]
+
+
+def arch_face(area=16 / 3):
+    """A side of 4 cm under a parabola that is 2 cm high: 16/3 cm2. The parabola runs against its loop."""
+    curve = spline_curve([(0, 0), (2, 4), (4, 0)])
+    return face_within(area, [straight_edge((0, 0), (4, 0)), edge_of(curve, (0, 0), (4, 0), (2, 2))])
+
+
+def ellipse_curve(kind='Ellipse3D', **more):
+    """2 cm by 1 cm about the origin."""
+    return obj(kind, center=pt(0, 0, 2), normal=pt(0, 0, 1), majorAxis=pt(1, 0, 0), majorRadius=2, minorRadius=1, **more)
+
+
+def half_ellipse(side=1, area=math.pi):
+    arc = edge_of(ellipse_curve('EllipticalArc3D'), (2, 0), (-2, 0), (0, side))
+    return face_within(area, [arc, straight_edge((-2, 0), (2, 0))])
+
+
+def outline_of(face):
+    sketch, refs = features._face_profile(face, 'f')
+    return sketch, refs[0]['loops']
+
+
+def test_a_face_outline_keeps_the_spline_of_an_edge():
+    sketch, loops = outline_of(arch_face())
+    row, = sketch['splines']
+    assert loops == [{'outer': True, 'curves': ['e1', 's1']}]
+    assert (row['id'], row['degree'], row['knots']) == ('s1', 2, [0, 0, 0, 1, 1, 1]) and 'weights' not in row
+    for point, place in zip(row['points'], ((0, 0), (20, 40), (40, 0))):
+        assert point == pytest.approx(in_face(sketch, *place))
+
+
+@pytest.mark.parametrize('extents', [(0.25, 1), (0.25, 0.75)])
+def test_a_face_outline_cuts_a_spline_to_its_edge(extents):
+    # The parabola is at x = 4t and y = 8t(1 - t), and the edge is a part of it.
+    ends = [(4 * t, 8 * t * (1 - t)) for t in extents]
+    t = sum(extents) / 2
+    a, b = extents
+    under = 16 * ((b * b - a * a) - 2 * (b ** 3 - a ** 3) / 3)
+    corners = [ends[1], (ends[1][0], -1), (ends[0][0], -1), ends[0]]
+    face = face_within(under + 4 * (b - a), [
+        edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), *ends, (4 * t, 8 * t * (1 - t)), extents),
+        *(straight_edge(p, q) for p, q in zip(corners, corners[1:]))])
+    sketch, _loops = outline_of(face)
+    row, = sketch['splines']
+    assert row['knots'] == [a] * 3 + [b] * 3
+    for point, place in zip((row['points'][0], row['points'][-1]), ends):
+        assert point == pytest.approx(in_face(sketch, *(10 * v for v in place)))
+
+
+@pytest.mark.parametrize('extents, start, middle', [
+    (None, (-1, 0), None), ((0, 4), (-1, 0), (1, 0)), ((1, 5), (0, -1), (0, 1))])
+def test_a_closed_spline_is_a_loop_of_its_own(extents, start, middle):
+    # A square with corners 1 cm from the origin as a closed spline of degree 1, whose seam is at a corner.
+    square = spline_curve([(-1, 0), (0, -1), (1, 0), (0, 1), (-1, 0)], 1, [0, 0, 1, 2, 3, 4, 4])
+    sketch, loops = outline_of(face_within(2, [edge_of(square, start, None, middle, extents)]))
+    row, = sketch['splines']
+    assert loops == [{'outer': True, 'curves': ['s1']}] and row['points'][0] == pytest.approx(row['points'][-1])
+    assert len(row['points']) == 5 and row['points'][0] == pytest.approx(in_face(sketch, *(10 * v for v in start)))
+
+
+def test_a_periodic_spline_is_written_clamped():
+    # A closed uniform spline of degree 2 on a square of side 2 cm touches the middle of its sides:
+    # 4 cm2 less a third of the half square that each corner's parabola leaves out.
+    corners = [(1, 1), (-1, 1), (-1, -1), (1, -1)]
+    curve = spline_curve(corners + corners[:2], 2, range(9), isPeriodic=True)
+    sketch, _loops = outline_of(face_within(4 - 4 / 6, [edge_of(curve, (0, 1), middle=(0, -1))]))
+    row, = sketch['splines']
+    assert row['knots'] == [2, 2, 2, 3, 4, 5, 6, 6, 6]
+    for point in (row['points'][0], row['points'][-1]):
+        assert point == pytest.approx(in_face(sketch, 0, 10))
+
+
+def test_a_whole_ellipse_and_a_part_of_one_are_exact():
+    sketch, loops = outline_of(face_within(2 * math.pi, [edge_of(ellipse_curve())]))
+    row, = sketch['splines']
+    assert loops[0]['curves'] == ['s1'] and row['degree'] == 2 and len(row['points']) == 9
+    assert row['points'][0] == row['points'][-1]
+    for side in (1, -1):
+        sketch, loops = outline_of(half_ellipse(side))
+        row, = sketch['splines']
+        assert row['knots'] == [0, 0, 0, 1, 1, 2, 2, 2]
+        assert row['weights'] == pytest.approx([1, math.sqrt(.5), 1, math.sqrt(.5), 1])
+        assert row['points'][2] == pytest.approx(in_face(sketch, 0, 10 * side))
+
+
+@pytest.mark.parametrize('degree', [3, 4])
+def test_a_conic_that_is_stated_at_a_higher_degree_is_written_at_degree_2(degree):
+    # A quarter of a circle of radius 1 cm: x * w, y * w, and w of its control points, raised in degree.
+    w = math.sqrt(.5)
+    raised = [(1, 0, 1), (w, w, w), (0, 1, 1)]
+    while len(raised) <= degree:
+        n = len(raised)
+        raised = [raised[0], *([(i * a + (n - i) * b) / n for a, b in zip(raised[i - 1], raised[i])]
+                               for i in range(1, n)), raised[-1]]
+    curve = spline_curve([(x / v, y / v) for x, y, v in raised], degree, [0] * (degree + 1) + [1] * (degree + 1),
+                         isRational=True, weights=[v for _x, _y, v in raised])
+    sketch, _loops = outline_of(face_within(math.pi / 4, [
+        edge_of(curve, (1, 0), (0, 1), (w, w)), straight_edge((0, 1), (0, 0)), straight_edge((0, 0), (1, 0))]))
+    row, = sketch['splines']
+    assert (row['degree'], row['knots']) == (2, [0, 0, 0, 1, 1, 1])
+    assert row['weights'] == pytest.approx([1, w, 1])
+    assert row['points'][1] == pytest.approx(in_face(sketch, 10, 10))
+
+
+def test_a_circle_that_is_split_into_edges_is_written_as_arcs():
+    circle = obj('Circle3D', center=pt(0, 0, 2), normal=pt(0, 0, 1), radius=1)
+    halves = [edge_of(circle, (1, 0), (-1, 0), (0, side)) for side in (1, -1)]
+    sketch, loops = outline_of(face_within(math.pi, halves))
+    assert sketch['circles'] == [] and loops[0]['curves'] == ['e1', 'e2']
+    assert sorted(row['sweep_deg'] for row in sketch['arcs']) == pytest.approx([-180, 180])
+
+
+def test_a_hole_with_a_spline_counts_against_the_area():
+    square = [straight_edge(a, b) for a, b in (((-3, -3), (3, -3)), ((3, 3), (3, -3)), ((3, 3), (-3, 3)), ((-3, 3), (-3, -3)))]
+    face = face_within(36 - 2 * math.pi, square, [edge_of(ellipse_curve())])
+    assert outline_of(face)[1][1] == {'outer': False, 'curves': ['s1']}
+    face.area = 36
+    with pytest.raises(features.Unsupported, match='encloses 2971.68.* states 3600 mm2 .*difference of 628 mm2'):
+        outline_of(face)
+
+
+@pytest.mark.parametrize('face, reason', [
+    (lambda: arch_face(5), 'encloses 533.333.* states 500 mm2'),
+    (lambda: half_ellipse(area=3), 'difference of'),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), (0, 0), (4, 0), (2, 2)),
+                           straight_edge((0, 0), (3, 0))]), "edges of a loop don't meet: there is a gap of 10 mm"),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), (0, 0), (3, 1.5)),
+                           straight_edge((0, 0), (3, 1.5))]), "doesn't state which one"),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), (0, 0), (3, 1.5), None, (0, .5)),
+                           straight_edge((0, 0), (3, 1.5))]), 'mm from the ends of the edge'),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]))]), "doesn't give the ends"),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (1, 4), (3, 4), (4, 0)], 3, [0] * 4 + [1] * 4, isRational=True,
+                                                weights=[1, 2, 2, 1]), (0, 0), (4, 0))]), 'only at degree 2'),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)], isPeriodic=True, knots=[0, 1, 2, 3]),
+                                   (0, 0))]), '4 knots for 3 control points'),
+    (lambda: face_within(1, [edge_of(ellipse_curve('EllipticalArc3D'), (2, 0), (0, 1))]), 'no point on the edge'),
+    (lambda: face_within(1, [edge_of(ellipse_curve('EllipticalArc3D'), (2, 0), (0, 1.5), (0, 1))]), 'mm off the ellipse'),
+    (lambda: face_within(1, [edge_of(obj('Helix3D'))]), 'Helix3D'),
+])
+def test_a_face_outline_that_is_not_proven_is_refused(face, reason):
+    with pytest.raises(features.Unsupported, match=reason):
+        outline_of(face())
+
+
+def test_a_face_outline_with_a_spline_needs_the_area_of_the_face():
+    face = arch_face()
+    del face.area
+    with pytest.raises(features.Unsupported, match="doesn't state the area"):
+        outline_of(face)
+
+
+def test_faces_that_share_a_spline_share_its_sketch_curve():
+    curve = spline_curve([(0, 0), (2, 4), (4, 0)])
+    above = face_within(4 * 5 - 16 / 3, [edge_of(curve, (0, 0), (4, 0), (2, 2)), straight_edge((4, 0), (4, 5)),
+                                      straight_edge((4, 5), (0, 5)), straight_edge((0, 5), (0, 0))])
+    feature = obj('ExtrudeFeature', profile=[arch_face(), above], operation=0,
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(.5)))
+    design, _ = box_design([fakes.timeline_object(feature, 'Two faces')])
+    sketch, entry = extract_design(fakes.fake_app(), design)['timeline'][-2:]
+    assert entry['kind'] == 'extrude', entry
+    assert [row['id'] for row in sketch['splines']] == ['s1']
+    assert all('s1' in region['loops'][0]['curves'] for region in entry['profiles'])
+
+
+@pytest.mark.parametrize('face', [arch_face, half_ellipse])
+@pytest.mark.parametrize('step', ['extrude', 'revolve', 'sweep', 'loft'])
+def test_every_step_with_a_profile_takes_a_free_outline(step, face):
+    free = obj('LoftFreeEndCondition')
+    made = {
+        'extrude': lambda: obj('ExtrudeFeature', profile=face(), operation=0,
+                               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(.5))),
+        'revolve': lambda: obj('RevolveFeature', profile=face(), operation=0, axis=obj(
+            'BRepEdge', geometry=obj('Line3D', startPoint=pt(-2, 0, 2), endPoint=pt(4, 0, 2))),
+            extentDefinition=obj('AngleExtentDefinition', angle=fakes.param(math.pi / 2))),
+        'sweep': lambda: obj('SweepFeature', profile=face(), operation=0, orientation=1, path=[NS(entity=obj(
+            'BRepEdge', geometry=obj('Line3D', startPoint=pt(0, 0, 2), endPoint=pt(0, 0, 5))))]),
+        'loft': lambda: obj('LoftFeature', loftSections=[
+            NS(entity=face(), endCondition=free), NS(entity=face(), endCondition=free)],
+            centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=0),
+    }[step]()
+    design, _ = box_design([fakes.timeline_object(made, 'Free outline')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == step, entry
+    assert '_path_sketches' not in entry
+    rows = {row['id']: row for row in model['timeline'][2:-1]}
+    used = entry['sections'] if step == 'loft' else [entry]
+    assert len({part['sketch'] for part in used}) == len(used)
+    for part in used:
+        assert len(rows[part['sketch']]['splines']) == 1
+        assert 's1' in part['profiles'][0]['loops'][0]['curves']
+    assert any('captured from a model face' in w for w in model['warnings'])
+    validate(model)
+
+
 def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch):
     import sys
     from extract.features import extract_base
