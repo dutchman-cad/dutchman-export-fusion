@@ -282,7 +282,8 @@ class _Unrolled:
 
 def _surface(face):
     """The surface a face is on, with the side the material isn't on."""
-    kind = type_name(getattr(face, "geometry", None))
+    wall = getattr(face, "geometry", None)
+    kind = "" if wall is None else type_name(wall)
     if kind == "Cone":
         raise Unsupported("it goes onto a cone; SolidCraft projects a sketch straight onto a cone and "
                           "doesn't roll it, so the outline would get another size")

@@ -1096,13 +1096,276 @@ def test_emboss_on_one_flat_face(depth, volume, mode):
     ({'centroid': (2.5, 1.5)}, 'straight over'),
     ({'volume': 14.0}, 'volume'),
     ({'faces': []}, 'area of its profiles'),
-    ({'inputFaces': [NS(), NS()]}, 'wraps onto 2 faces'),
-    ({'rotationAngle': fakes.param(.5)}, 'rotationAngle'),
+    ({'inputFaces': [NS(), NS()]}, 'curved face (of unknown type)'),
+    ({'rotationAngle': fakes.param(.5)}, "couldn't give the curves of its outline"),
 ])
 def test_emboss_that_is_not_proven_is_refused(change, reason):
     _, entry = _emboss(**change)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _outlined(corners, plane='XY'):
+    """A sketch of one closed outline, and its profile with the pieces of curves that Fusion states."""
+    ends = list(zip(corners, corners[1:] + corners[:1]))
+    lines = [fakes.sketch_line(a, b, f'laid{n}') for n, (a, b) in enumerate(ends)]
+    sketch = fakes.fake_sketch('laid', lines=lines, plane=plane)
+    pieces = [NS(sketchEntity=line, geometry=fakes.straight(a, b)) for line, (a, b) in zip(lines, ends)]
+    return sketch, obj('Profile', parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=pieces)])
+
+
+def _placed_emboss(corners, place, area, center, volume, face, plane='XY', out=None, geometry=None, depth=.1, **change):
+    """An emboss whose raised face has its corners and edges where `place` puts the outline's (cm)."""
+    sketch, profile = _outlined(corners, plane)
+    middles = [tuple((p + q) / 2 for p, q in zip(a, b)) for a, b in zip(corners, corners[1:] + corners[:1])]
+    face.body = NS(name='Body1', volume=12.0)
+    first = pt(*place(*corners[0]))
+    made = obj('BRepFace', geometry=geometry or obj('Plane'), pointOnFace=first, area=area, centroid=pt(*center),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, out(point) if out else pt(0, 0, 1))),
+               vertices=[NS(geometry=pt(*place(*c))) for c in corners],
+               edges=[NS(pointOnEdge=pt(*place(*m))) for m in middles])
+    values = dict(horizontalDistance=fakes.param(0), verticalDistance=fakes.param(0), rotationAngle=fakes.param(0))
+    feature = obj('EmbossFeature', profiles=[profile], inputFaces=[face], depth=fakes.param(depth), faces=[made],
+                  bodies=[NS(name='Body1', volume=volume)], **{**values, **change})
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'Emboss1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model, model['timeline'][-1]
+
+
+SQUARE = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+
+def _wrapped(shift=0.0, place=None, **change):
+    # A wall of radius 2 cm around z. The sketch lies in the plane y = 0, through the axis, and sees
+    # the wall from +y, so a point (u, v) of it lands at the angle u / 2 from y towards x, at z = -v.
+    def away(point):
+        return pt(point.x / math.hypot(point.x, point.y), point.y / math.hypot(point.x, point.y), 0)
+
+    def cylinder(radius):
+        return obj('Cylinder', origin=pt(0, 0, 0), axis=pt(0, 0, 1), radius=radius)
+
+    wall = obj('BRepFace', geometry=cylinder(2), pointOnFace=pt(0, 2, 0),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, away(point))))
+    low, high = shift / 2, (1 + shift) / 2
+    center = (4.2 * (math.cos(low) - math.cos(high)), 4.2 * (math.sin(high) - math.sin(low)), -.5)
+    return _placed_emboss(SQUARE, place or (lambda u, v: (2.1 * math.sin((u + shift) / 2), 2.1 * math.cos((u + shift) / 2), -v)),
+                          1.05, center, 12.1025, wall, 'XZ', away, cylinder(2.1), **change)
+
+
+@pytest.mark.parametrize('shift, change', [(0.0, {}), (.5, {'horizontalDistance': fakes.param(.5)})])
+def test_emboss_on_a_cylinder_gets_a_sketch_that_touches_the_wall(shift, change):
+    model, entry = _wrapped(shift, **change)
+    assert entry['kind'] == 'emboss', entry.get('reason')
+    copy, source = model['timeline'][-2], model['timeline'][-3]
+    assert entry['parameters']['sketch'] == copy['id'] and copy['lines'] == source['lines']
+    assert entry['parameters']['face'] == [0, 20, 0] and entry['parameters']['depth'] == 1
+    turn = (shift + .5) / 2
+    plane = copy['plane']
+    assert plane['x_dir'] == pytest.approx([math.cos(turn), -math.sin(turn), 0], abs=1e-9)
+    assert plane['y_dir'] == pytest.approx([0, 0, -1], abs=1e-9)
+    # The middle of the profile is on the wall, where its plane touches it.
+    assert [o + 5 * x for o, x in zip(plane['origin'], plane['x_dir'])] == pytest.approx(
+        [20 * math.sin(turn), 20 * math.cos(turn), 0], abs=1e-6)
+
+
+def test_emboss_that_is_projected_onto_the_cylinder_is_refused():
+    def straight_down(u, v):
+        return u, math.sqrt(2.1 ** 2 - u ** 2), -v
+    _, entry = _wrapped(place=straight_down)
+    assert entry['kind'] == 'unsupported'
+    assert 'leaves the outline of its profiles' in entry['reason']
+
+
+@pytest.mark.parametrize('sign', [1, -1])
+def test_emboss_that_is_moved_and_turned_gets_a_moved_sketch(sign):
+    # The L (area 4 cm2) is turned by a quarter about its own origin, then moved by (3, 1) cm.
+    ell = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 3), (0, 3)]
+    top = obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt(2, 1.5, 1),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))))
+    def place(u, v):
+        return 3 - sign * v, 1 + sign * u, 1.1
+    model, entry = _placed_emboss(ell, place, 4.0, place(.75, 1.25), 12.4, top, horizontalDistance=fakes.param(3),
+                                  verticalDistance=fakes.param(1), rotationAngle=fakes.param(math.pi / 2))
+    assert entry['kind'] == 'emboss', entry.get('reason')
+    plane = model['timeline'][-2]['plane']
+    assert plane['origin'] == pytest.approx([30, 10, 0], abs=1e-6)
+    assert plane['x_dir'] == pytest.approx([0, sign, 0], abs=1e-9)
+    assert plane['y_dir'] == pytest.approx([-sign, 0, 0], abs=1e-9)
+
+
+def _two_tops(monkeypatch, spans=((0, 1.5), (2, 4)), volume=12.2):
+    # Two squares, each over its own flat face in the plane z = 1 cm.
+    adsk = types.ModuleType('adsk')
+    adsk.core = NS(Point3D=NS(create=pt))
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', adsk.core)
+
+    def top(low, high):
+        face = obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt((low + high) / 2, 1.5, 1),
+                   evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1)),
+                                getParameterAtPoint=lambda point: (True, point),
+                                isParameterOnFace=lambda at: low < at.x < high))
+        face.body = NS(name='Body1', volume=12.0)
+        return face
+
+    squares = [[(x, 0), (x + 1, 0), (x + 1, 1), (x, 1)] for x in (.25, 2.5)]
+    drawn = [[(fakes.sketch_line(a, b, f'two{n}{i}'), a, b) for i, (a, b) in enumerate(zip(c, c[1:] + c[:1]))]
+             for n, c in enumerate(squares)]
+    sketch = fakes.fake_sketch('two', lines=[line for square in drawn for line, _a, _b in square])
+    profiles, raised = [], []
+    for corners, square in zip(squares, drawn):
+        pieces = [NS(sketchEntity=line, geometry=fakes.straight(a, b)) for line, a, b in square]
+        profiles.append(obj('Profile', parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=pieces)]))
+        raised.append(_text_face(1.1, 1.0, (corners[0][0] + .5, .5), corners))
+    feature = obj('EmbossFeature', profiles=profiles, inputFaces=[top(*span) for span in spans], depth=fakes.param(.1),
+                  horizontalDistance=fakes.param(0), verticalDistance=fakes.param(0), rotationAngle=fakes.param(0),
+                  bodies=[NS(name='Body1', volume=volume)], faces=raised)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'Emboss1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model
+
+
+def test_emboss_on_two_flat_faces_becomes_one_step_for_each(monkeypatch):
+    steps = _two_tops(monkeypatch)['timeline'][-2:]
+    assert [step['name'] for step in steps] == ['Emboss1_f1', 'Emboss1_f2']
+    assert [step['parameters']['face'] for step in steps] == [[7.5, 15, 10], [30, 15, 10]]
+    assert [len(step['parameters']['profiles']) for step in steps] == [1, 1]
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'spans': ((0, 4), (0, 4))}, 'is over 2 of its 2 faces'), ({'volume': 12.3}, 'volume')])
+def test_emboss_on_two_flat_faces_that_is_not_proven_is_refused(monkeypatch, change, reason):
+    entry = _two_tops(monkeypatch, **change)['timeline'][-1]
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+def _wall_faces(low, high, drop=()):
+    """The faces of a box between two corners (mm), without those named in `drop`, such as '-z'."""
+    faces = {}
+    for axis, sign in ((a, s) for a in range(3) for s in (-1, 1)):
+        name = '-+'[sign > 0] + 'xyz'[axis]
+        if name in drop:
+            continue
+        ends = [[low[i], high[i]] if i != axis else [high[i] if sign > 0 else low[i]] for i in range(3)]
+        corners = [(x, y, z) for x in ends[0] for y in ends[1] for z in ends[2]]
+        spans = [high[i] - low[i] for i in range(3) if i != axis]
+        faces[name] = obj('BRepFace', geometry=obj('Plane'), area=spans[0] * spans[1] / 100, edges=[],
+                          pointOnFace=pt(*(v / 10 for v in corners[0])), vertices=[NS(geometry=pt(*(v / 10 for v in c))) for c in corners],
+                          evaluator=NS(getNormalAtPoint=lambda point, a=axis, s=sign: (True, pt(*(s if i == a else 0 for i in range(3))))))
+    return faces
+
+
+def _ribs(monkeypatch, lines, faces, grown, upright=False, kind='rib', extend=False):
+    """A rib on one line of each sketch, over a floor below z = 0. `lines` holds (plane, start, end)."""
+    from extract import walls
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    ctx, profile = Context(), []
+    for n, (plane, start, end) in enumerate(lines):
+        sketch, curve = obj('Sketch'), obj('SketchLine')
+        curve.parentSketch = sketch
+        ctx.sketch_ids[sketch.entityToken], ctx.entity_ids[curve.entityToken] = f't{n}', 'l1'
+        ctx.sketch_entries[f't{n}'] = dict(id=f't{n}', name=f'Sketch{n + 1}', kind='sketch', plane=plane, lines=[
+            dict(id='l1', start=start, end=end, construction=False)], constraints=['kept'], dimensions=[])
+        profile.append(curve)
+    floor = NS(name='Body1', volume=100.0, boundingBox=NS(minPoint=pt(-3, -3, -1), maxPoint=pt(3, 3, 1)),
+               pointContainment=lambda spot: 0 if spot.z < 0 else 2)
+    feature = obj(kind.title() + 'Feature', profile=profile, thickness=fakes.param(.2), isSymmetric=True,
+                  isDirectionFlipped=False, isNormalDirection=upright, isExtendProfile=extend, faces=faces,
+                  parentComponent=NS(bRepBodies=[floor]))
+    entry = getattr(features, 'extract_' + kind)(feature, 't9', 'Rib1', False, ctx)
+    floor.volume += grown
+    return walls.settle(lambda: feature, entry, ctx), entry
+
+
+def _standing(y):
+    return dict(origin=[0, y, 0], x_dir=[1, 0, 0], y_dir=[0, 0, 1])
+
+
+TOP = dict(origin=[0, 0, 10], x_dir=[1, 0, 0], y_dir=[0, 1, 0])
+
+
+def _apart(ends=('-z',), high=10):
+    return [face for y in (0, 20) for face in _wall_faces((0, y - 1, 0), (20, y + 1, high), ends).values()]
+
+
+def test_ribs_from_two_sketches_become_one_step_for_each(monkeypatch):
+    lines = [(_standing(0), [0, 10], [20, 10]), (_standing(20), [0, 10], [20, 10])]
+    sketches, entry = _ribs(monkeypatch, lines, _apart(), .8)
+    steps = [entry, *entry['_more_steps']]
+    assert sketches == []
+    assert [(s['name'], s['sketch'], s['curves']) for s in steps] == [('Rib1_s1', 't0', ['l1']), ('Rib1_s2', 't1', ['l1'])]
+    assert all(s['symmetric'] is False and s['flip'] is False and 'depth_mm' not in s for s in steps)
+
+
+def test_a_free_end_gives_the_depth_of_a_rib(monkeypatch):
+    lines = [(_standing(0), [0, 10], [20, 10]), (_standing(20), [0, 10], [20, 10])]
+    faces = [face for y in (0, 20) for face in _wall_faces((0, y - 1, 6), (20, y + 1, 10)).values()]
+    _, entry = _ribs(monkeypatch, lines, faces, .32)
+    assert entry['depth_mm'] == pytest.approx(4)
+
+
+def test_a_thickness_to_one_side_moves_the_sketch(monkeypatch):
+    lines = [(_standing(-1), [0, 10], [20, 10]), (_standing(19), [0, 10], [20, 10])]
+    sketches, entry = _ribs(monkeypatch, lines, _apart(), .8)
+    assert [row['plane']['origin'] for row in sketches] == [pytest.approx([0, 0, 0]), pytest.approx([0, 20, 0])]
+    assert entry['sketch'] == sketches[0]['id']
+
+
+def test_the_end_of_an_upright_web_that_stretches_makes_its_line_longer(monkeypatch):
+    lines = [(TOP, [2, 0], [20, 0]), (TOP, [0, 20], [20, 20])]
+    sketches, entry = _ribs(monkeypatch, lines, _apart(('-z', '-x')), .8, upright=True, kind='web', extend=True)
+    [row] = sketches
+    assert row['lines'][0]['start'] == pytest.approx([0, 0]) and row['lines'][0]['end'] == pytest.approx([20, 0])
+    assert row['constraints'] == [] and entry['sketch'] == row['id']
+
+
+def _crossing():
+    """Two walls of 20 x 2 x 10 mm that cross in the middle: each side is in two pieces."""
+    pieces = {(axis, half): _wall_faces(*(((-10, -1, 0), (-1, 1, 10)) if (axis, half) == (0, 0) else
+                                          ((1, -1, 0), (10, 1, 10)) if (axis, half) == (0, 1) else
+                                          ((-1, -10, 0), (1, -1, 10)) if half == 0 else ((-1, 1, 0), (1, 10, 10))),
+                                        ('-z', '+x' if (axis, half) == (0, 0) else '-x' if (axis, half) == (0, 1) else
+                                         '+y' if half == 0 else '-y')) for axis in (0, 1) for half in (0, 1)}
+    for i in (0, 1):
+        for j in (0, 1):
+            one, two = pieces[0, i]['-+'[j] + 'y'], pieces[1, j]['-+'[i] + 'x']
+            x, y = (-.1, .1)[i], (-.1, .1)[j]
+            edge = NS(faces=[one, two], geometry=obj('Line3D'), startVertex=NS(geometry=pt(x, y, 0)),
+                      endVertex=NS(geometry=pt(x, y, 1)))
+            one.edges.append(edge)
+            two.edges.append(edge)
+    return [face for piece in pieces.values() for face in piece.values()]
+
+
+def test_webs_that_cross_count_their_common_piece_once(monkeypatch):
+    lines = [(TOP, [-10, 0], [10, 0]), (TOP, [0, -10], [0, 10])]
+    _, entry = _ribs(monkeypatch, lines, _crossing(), .76, upright=True, kind='web')
+    assert [s['sketch'] for s in (entry, *entry['_more_steps'])] == ['t0', 't1']
+    with pytest.raises(features.Unsupported, match='the bodies grew by 800 mm3'):
+        _ribs(monkeypatch, lines, _crossing(), .8, upright=True, kind='web')
+
+
+@pytest.mark.parametrize('faces, grown, reason', [
+    (_apart(), .9, 'the bodies grew by 900 mm3'),
+    (_apart(('-z', '+y')), .8, "can't be told from its faces"),
+    (_apart(('-z', '+z')), .8, 'which way it grows'),
+])
+def test_ribs_from_two_sketches_that_are_not_proven_are_refused(monkeypatch, faces, grown, reason):
+    lines = [(_standing(0), [0, 10], [20, 10]), (_standing(20), [0, 10], [20, 10])]
+    with pytest.raises(features.Unsupported, match='its profile is from 2 sketches') as refusal:
+        _ribs(monkeypatch, lines, faces, grown)
+    assert reason in str(refusal.value)
+
+
+def test_a_rib_on_one_sketch_that_cannot_be_checked_stays_as_fusion_states_it(monkeypatch):
+    sketches, entry = _ribs(monkeypatch, [(_standing(0), [0, 10], [20, 10])], [], .4)
+    assert sketches == [] and entry['symmetric'] is True and '_walls' not in entry
 
 
 def _fill(monkeypatch, volume=6.0, inside=0, center=(1, 1.5, .5), **change):
@@ -5547,10 +5810,9 @@ def test_emboss_of_a_text_that_is_not_proven_is_refused(change, reason):
     assert not any('is exported as its outline' in note for note in model['warnings'])
 
 
-def test_emboss_of_a_text_on_a_curved_face_is_refused():
-    round_face = obj('BRepFace', geometry=obj('Cylinder'))
-    _, entry = _text_emboss(inputFaces=[round_face])
-    assert entry['reason'].startswith('EmbossFeature Emboss1: curved surface wrapping alignment unverified')
+def test_emboss_of_a_text_on_a_cone_is_refused():
+    _, entry = _text_emboss(inputFaces=[obj('BRepFace', geometry=obj('Cone'))])
+    assert entry['reason'].startswith('EmbossFeature Emboss1: it goes onto a cone')
 
 
 def test_outline_areas_and_centroids_are_exact():

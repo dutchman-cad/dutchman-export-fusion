@@ -32,9 +32,9 @@ The exporter needs SolidCraft 0.62 or newer.
 | Revolve (`RevolveFeature`) | The profile is from one sketch, or is flat faces in one plane. The axis is a sketch line, or a straight edge or axis in the profile's plane. It turns by angles, a full turn, or up to a vertex, face, or construction plane. | It has an offset from its object. It meets a construction plane at more than one angle, or with a curved profile. A surface revolve crosses its axis or goes up to an object. | |
 | Sweep (`SweepFeature`) | The path is sketch curves or model edges that a sketch can hold exactly. Orientation is Perpendicular or Parallel. Twist is up to 1440 degrees. | It has a taper angle, a guide rail, a guide surface, or covers only part of its path. The path is a 3D sketch or a curve that can't be held. | |
 | Loft (`LoftFeature`) | It joins two or more sketch profiles with free ends. It may have two or more guide rails, or one center line. | An end is tangent or has a direction. It has one guide rail. It is closed, or makes a surface. | |
-| Rib (`RibFeature`) | Its profile is curves from one sketch. | The profile is from several sketches or from something else. | |
-| Web (`WebFeature`) | Its profile is curves from one sketch. | The profile is from several sketches or from something else. | |
-| Emboss (`EmbossFeature`) | It goes onto one flat face that is parallel to the sketch. Both profiles and sketch text work. | The face is curved. There are several faces. The emboss is moved or turned on the face. | |
+| Rib (`RibFeature`) | Its profile is curves from one sketch, or straight lines from several. Several sketches become one step for each. [More](#ribs-and-webs). | Lines of several sketches whose walls meet in a corner, or can't be checked against the faces and the volume in Fusion. The profile is something other than sketch curves. | Open linked designs (for several sketches in a linked part). |
+| Web (`WebFeature`) | Its profile is curves from one sketch, or straight lines from several. Several sketches become one step for each. [More](#ribs-and-webs). | Lines of several sketches whose walls meet in a corner, or can't be checked against the faces and the volume in Fusion. The profile is something other than sketch curves. | Open linked designs (for several sketches in a linked part). |
+| Emboss (`EmbossFeature`) | It goes onto a flat face that is parallel to the sketch, or onto a cylinder or bore whose axis is. It may be moved and turned there. Several faces in one plane or on one cylinder become one step for each. Both profiles and sketch text work. [More](#emboss). | The face is a cone or has another curved shape. The faces are in different planes. It goes onto several faces and is moved on them. It goes all the way around a cylinder. | Open linked designs (for a linked part). |
 | Hole (`HoleFeature`) | Simple, counterbore, or countersink. Placed by sketch points, a point, edges, the center of a circle, or distances from straight edges (one or two). It goes a depth, through all, or to a flat face square to the hole. An ISO metric or Unified cosmetic thread keeps its size, class, and hand on the hole. For another standard, or a size SolidCraft doesn't know, a note says that only the diameter is kept. | The thread is modeled or taper tapped. The target face is slanted, or the hole has an offset from it. | Open linked designs (for a hole at the center of a circle or at distances from edges). |
 | Thread (`ThreadFeature`) | A cosmetic thread. SolidCraft resizes the cylinder as Fusion did. The thread's name and class don't come over. | The thread is modeled. A partial thread covers several faces. | Open linked designs (for a linked part). |
 | Box (`BoxFeature`) | Fusion shows all of its faces, or it is a new box that is square to the axes. | Its size and place can't be read from its faces. | Open linked designs (for a linked part). |
@@ -166,6 +166,27 @@ one, it stays visible, and a note names it.
 - **Text:** an extrude or emboss of text gets the outlines of the letters. You can't edit it as
   text. Text used by any other step stays finished shape.
 - **3D sketches:** they don't come over, and neither does a step that needs one.
+
+## Emboss
+
+SolidCraft rolls a sketch onto a cylinder. Lengths around the wall are measured on the wall itself,
+and the depth goes along the radius. The export lays the faces that Fusion made flat by that rule and
+compares them with the sketch: the area, every corner, and a point on every edge. The volume has to
+change by just as much. Otherwise the step is refused.
+
+When Fusion moved or turned the sketch on the face, or when the sketch doesn't touch the cylinder,
+SolidCraft gets a copy of the sketch at the right place. Change the copy there, not the first sketch.
+
+## Ribs and webs
+
+A rib or web on several sketches becomes one step for each sketch. The sides of the walls that Fusion
+made, times the thickness, have to give the volume that the body gained. A piece that two crossing
+walls share counts once. The faces also show the side that the thickness is on, the depth of a wall
+with a free end, and how far an end stretches. Where SolidCraft has no setting for that, it gets a
+copy of the sketch that is moved, or that has longer lines.
+
+A rib or web on one sketch gets the same corrections when its walls are straight and can be checked.
+When they can't, it comes over as Fusion states it, and the comparison of the finished part decides.
 
 ## After a pasted body
 
