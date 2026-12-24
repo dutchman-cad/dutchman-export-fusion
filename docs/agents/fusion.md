@@ -115,7 +115,22 @@ something these rules forbid.
 1. Look for a newer release of the exporter. Install it if there is one, and put your open fixes on top.
 2. Write `NOTES.md`, then take the next problem from `gaps.csv`.
 3. Stop when the list is empty or my plan's limit is near. Then tell me in at most 8 lines: how many designs match, what you
-   reported, what you fixed, and what only I can do.
+   reported, what you fixed, and what only I can do. If the list is empty, offer me round 2.
+
+## Round 2: the same gaps without the exporter
+
+Only when I ask for it. [Dutchman](https://github.com/dutchman-cad/dutchman/releases/latest) reads the saved Fusion file itself,
+without the add-in. The export from round 1 shows what the right answer is. Follow
+[Dutchman's guide for this](https://github.com/dutchman-cad/dutchman/blob/main/docs/agents/fusion.md). The rules above hold there
+too, and these three things come on top:
+
+- Ask me once more, in one message: may you install Dutchman, and may you open issues and pull requests in its repository, and
+  in the one of [cadmpeg](https://github.com/cadmpeg/cadmpeg), which reads the file for it?
+- If my designs are in a Fusion project, there are no files of them here: use the made-up parts, which `build` saved as
+  `made/NAME.f3d`.
+- `check.py one "exports/NAME.model.json" "direct/NAME.sc" --report "direct/NAME.json"` compares the result with the export, and
+  shows the first step that Dutchman couldn't rebuild with its reason. A reason can hold a name from my design, so copy it only
+  from the made-up part. `check.py` can't look into a `.f3d`: attach one only after I said yes to that file.
 
 ## The notes
 
@@ -123,14 +138,14 @@ something these rules forbid.
 
 ```markdown
 Answers: designs from FOLDER or PROJECT; may install, may restart Fusion, may publish: yes or no
-Setup: exporter preview.N, SolidCraft X.Y.Z, Fusion N
+Setup: exporter preview.N, SolidCraft X.Y.Z, Fusion N, Dutchman X.Y.Z
 Next: one sentence
 
 ## NAME (NN steps)
 
-| Feature | First stop | Link |
-|---|---|---|
-| Rib1 | not supported yet | issue or pull request |
+| Feature | First stop with the exporter | First stop without it | Link |
+|---|---|---|---|
+| Rib1 | not supported yet | not looked at yet | issue or pull request |
 
 Known: one line each
 Ruled out: one line each
