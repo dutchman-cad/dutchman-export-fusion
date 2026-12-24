@@ -453,28 +453,48 @@ fn check_box(
 /// Put the built bodies in the model's order: SolidCraft lists them in its own. Gives the
 /// body built for each expected one, and the bodies left over.
 fn in_model_order(
+    model: &Value,
     expected: &[Value],
     mut actual: Vec<Value>,
     apart: fn(&Value, &Value) -> f64,
 ) -> (Vec<Option<Value>>, Vec<Value>) {
     let mut order: Vec<Option<Value>> = vec![None; expected.len()];
-    // Exact matches first, so that one wrong body does not take a right one's partner.
-    for pass in [TOLERANCE, f64::INFINITY] {
+    // Exact matches first, so that one wrong body does not take a right one's partner. Then the
+    // bodies of the same part, so that it doesn't take another wrong body's partner either.
+    for (pass, own) in [
+        (TOLERANCE, false),
+        (f64::INFINITY, true),
+        (f64::INFINITY, false),
+    ] {
+        let parts: Vec<Option<&str>> = actual
+            .iter()
+            .filter(|_| own)
+            .map(|body| part_of_name(model, body["name"].as_str().unwrap_or("")))
+            .collect();
+        let mut left: Vec<usize> = (0..actual.len()).collect();
         for (slot, e) in order.iter_mut().zip(expected) {
             if slot.is_some() {
                 continue;
             }
-            let best = actual
+            let part = e.get("part").and_then(Value::as_str);
+            let best = left
                 .iter()
                 .enumerate()
-                .map(|(i, a)| (i, apart(e, a)))
+                .filter(|(_, i)| {
+                    !own || part.is_some() && parts.get(**i).copied().flatten() == part
+                })
+                .filter_map(|(at, i)| Some((at, apart(e, actual.get(*i)?))))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((i, d)) = best {
+            if let Some((at, d)) = best {
                 if d <= pass {
-                    *slot = Some(actual.remove(i));
+                    *slot = actual.get(left.remove(at)).cloned();
                 }
             }
         }
+        actual = left
+            .into_iter()
+            .filter_map(|i| actual.get(i).cloned())
+            .collect();
     }
     (order, actual)
 }
@@ -506,9 +526,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         };
     }
     let built = actual.len();
-    let (matched, extra) = in_model_order(&expected, actual, distance);
+    let (matched, extra) = in_model_order(model, &expected, actual, distance);
     let (matched_sheets, mut extra_sheets) =
-        in_model_order(&sheets, built_sheets, surface_distance);
+        in_model_order(model, &sheets, built_sheets, surface_distance);
     extra_sheets.retain(|body| {
         let name = body.get("name").and_then(Value::as_str).unwrap_or("?");
         lists_surfaces(model, part_of_name(model, name))
@@ -1259,6 +1279,32 @@ mod tests {
         // Two bodies at one place are not a match for bodies at two places.
         let report = compare(&model, &built(&[[20.0, 15.0, 5.0], [20.0, 15.0, 5.0]]));
         assert!(!report.ok);
+    }
+
+    #[test]
+    fn a_wrong_body_is_compared_with_the_one_of_its_own_part() {
+        let part = |name: &str, volume: f64, x: f64| {
+            json!({"source": {"document": name}, "bodies": [{"name": "Body1", "volume_mm3": volume,
+                "area_mm2": 3800.0, "center_of_mass_mm": [x, 15.0, 5.0]}]})
+        };
+        let place = |key: &str| {
+            json!({"name": format!("{key}:1"), "document": key, "suppressed": false,
+                "matrix_mm": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]})
+        };
+        // Fusion states no volume for the first part, so the other part's body is nearer to it.
+        let model = json!({"assembly": {
+            "documents": {"c1": part("Motor", 1e-3, 20.0), "c2": part("Jig", 5000.0, 20.0)},
+            "occurrences": [place("c1"), place("c2")]}});
+        let mut eval = built(&[[20.0, 15.0, 5.0], [20.0, 15.0, 5.0]]);
+        for (at, name, volume) in [(0, "Body1 (Motor)", 12000.0), (1, "Body1 (Jig)", 5010.0)] {
+            eval["bodies"][at]["name"] = json!(name);
+            eval["bodies"][at]["volume_mm3"] = json!(volume);
+        }
+        let report = compare(&model, &eval);
+        for (at, volume) in [(0, 12000.0), (1, 5010.0)] {
+            let body = &report.json["bodies"][at];
+            assert_eq!(body["volume_mm3"]["actual"], json!(volume), "{body}");
+        }
     }
 
     #[test]

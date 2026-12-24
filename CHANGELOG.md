@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Name the right difference when bodies of several parts differ from Fusion. A body could be compared with the one of another part, so the note gave a size that was far off.
 - Go on with the export when Fusion fails to give one value of a joint. The whole export stopped there. The joint is now exported without that value when only a note needs it, and otherwise it's left out with a note that names the value.
 - Compare an assembly with Fusion also when it has copies of a hidden part and SolidCraft names their bodies in another way than we expected. The comparison stopped at the command that hides them, so the steps weren't checked. It now goes without those commands, since hiding changes no shape.
 - Refuse a Combine across components when its tool stands both at the top of the design and in the subassembly of the step, at different places. The one from the top was taken.
