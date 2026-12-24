@@ -421,7 +421,7 @@ def test_input_edges_read_before_feature_and_exception_reason():
             raise RuntimeError('edge read failed')
     design, _ = box_design([fakes.timeline_object(BadFillet(), 'Fillet')])
     result = extract_design(fakes.fake_app(), design)
-    assert result['timeline'][-1]['reason'] == 'FilletFeature: Fusion could not provide the evaluated feature geometry'
+    assert result['timeline'][-1]['reason'] == "FilletFeature Fillet: Fusion doesn't give its edgeSets (edge read failed)"
     assert design.timeline.markerPosition == 3
 
 
@@ -835,22 +835,24 @@ class _LostProfile:
         raise RuntimeError("2 : InternalValidationError : res")
 
 
-@pytest.mark.parametrize("state,message,reason", [
+@pytest.mark.parametrize("state,message,said", [
     (1, "Profile 1 missing<b>1 Reference Failures</b><br/>The profile reference is lost.<br/>Profile 1 missing",
-     'ExtrudeFeature: Fusion marks it with a warning: "Profile 1 missing. 1 Reference Failures. The profile '
+     '; Fusion marks it with a warning: "Profile 1 missing. 1 Reference Failures. The profile '
      'reference is lost". Repair it in Fusion and export again to keep this step'),
-    (2, "", "ExtrudeFeature: Fusion marks it with an error. Repair it in Fusion and export again to keep this step"),
-    (4, "", "ExtrudeFeature: Fusion has not computed it. Repair it in Fusion and export again to keep this step"),
-    (0, "", "ExtrudeFeature: Fusion could not provide the evaluated feature geometry"),
+    (2, "", "; Fusion marks it with an error. Repair it in Fusion and export again to keep this step"),
+    (4, "", "; Fusion has not computed it. Repair it in Fusion and export again to keep this step"),
+    (0, "", ""),
 ])
-def test_a_feature_that_lost_its_input_says_what_fusion_says(state, message, reason):
+def test_a_feature_that_lost_its_input_says_what_fusion_says(state, message, said):
     entry = fakes.timeline_object(_LostProfile(), "Pocket")
     entry.healthState, entry.errorOrWarningMessage = state, message
     result = extract_design(fakes.fake_app(), fakes.fake_design([entry]))
     step = result["timeline"][-1]
-    assert (step["kind"], step["reason"]) == ("unsupported", reason)
-    assert any(w.startswith("Pocket: ExtrudeFeature could not be read: 2 : InternalValidationError : res")
-               for w in result["warnings"])
+    assert step["kind"] == "unsupported"
+    assert step["reason"].startswith("ExtrudeFeature Pocket: Fusion doesn't give its profile "
+                                     "(2 : InternalValidationError : res), and its faces can't stand in for it: ")
+    assert step["reason"].partition("; ")[2] == said.removeprefix("; ")
+    assert any(w.startswith("Pocket: ExtrudeFeature skipped: Fusion doesn't give its profile") for w in result["warnings"])
 
 
 @pytest.mark.parametrize("state,message,kept", [

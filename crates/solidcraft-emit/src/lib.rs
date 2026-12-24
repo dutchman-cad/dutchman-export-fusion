@@ -3932,9 +3932,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     }
                     commands.push(cmd("solid.mirror", Value::Object(params)));
                 }
-                "split"
-                    if item.get("curve_tool").is_some() || item.get("cylinder").is_some() =>
-                {
+                "split" if item.get("curve_tool").is_some() || item.get("cylinder").is_some() => {
                     emit_curve_split(item, index, &sketches, &mut named_bodies, &mut commands)?;
                 }
                 "split" if item.get("keep_name_at").is_some() => {
