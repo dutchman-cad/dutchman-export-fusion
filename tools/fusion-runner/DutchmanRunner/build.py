@@ -19,6 +19,11 @@ AXES = {"x": "xConstructionAxis", "y": "yConstructionAxis", "z": "zConstructionA
 # What a sketch can hold: how many entries each curve needs, or None for as many as are given.
 CURVES = {"line": 2, "rectangle": 2, "circle": 2, "arc": 3, "ellipse": 3, "polygon": 3, "slot": 3, "spline": None}
 
+# How a loft can leave its first or last section, by what that section is.
+LOFT_ENDS = {"sketch": {"free": "setFreeEndCondition", "direction": "setDirectionEndCondition"},
+             "face": {"free": "setFreeEndCondition", "tangent": "setTangentEndCondition", "smooth": "setSmoothEndCondition"},
+             "point": {"sharp": "setPointSharpEndCondition", "tangent": "setPointTangentEndCondition"}}
+
 
 class Refused(Exception):
     """Why the job isn't done."""
@@ -188,6 +193,10 @@ class Builder:
             for corner in body.vertices:
                 if corner.geometry.distanceTo(spot) <= 1e-7:
                     return corner
+        return self.dot(component, xyz)
+
+    def dot(self, component, xyz):
+        """The point of a new sketch."""
         place = component.xYConstructionPlane
         sketch = component.sketches.addWithoutEdges(self.beside(component, place, xyz[2]) if xyz[2] else place)
         return sketch.sketchPoints.add(self.flat(sketch, xyz))
@@ -203,9 +212,6 @@ class Builder:
             return False
         ok, back = measure.getPointAtParameter(where)
         return ok and back.distanceTo(spot) <= NEAR_CM
-
-    def on_edge(self, edge, spot):
-        return self.on_curve(edge, spot)
 
     @staticmethod
     def on_curve(curve, spot):
@@ -287,13 +293,34 @@ class Builder:
     def edges(self, component, step):
         found = []
         for given in entries(step.get("edges"), "edges"):
-            xyz = point(given, "a point on an edge")
-            here = [edge for body in component.bRepBodies for edge in body.edges if self.on_edge(edge, self.at(xyz))]
-            if len(here) != 1:
-                raise Refused(f"{len(here)} edges are at {self.mm(xyz)}; give a point on exactly one, not at a corner")
-            if here[0] not in found:
-                found.append(here[0])
+            edge = self.edge(component, point(given, "a point on an edge"))
+            if edge not in found:
+                found.append(edge)
         return self.collection(found)
+
+    def edge(self, component, xyz):
+        here = [edge for body in component.bRepBodies for edge in body.edges if self.on_curve(edge, self.at(xyz))]
+        if len(here) != 1:
+            raise Refused(f"{len(here)} edges are at {self.mm(xyz)}; give a point on exactly one, not at a corner")
+        return here[0]
+
+    def curves(self, component, given, what):
+        """Edges and sketch curves, each by a point on it."""
+        found = []
+        for one in entries(given, what, 100):
+            curve = (self.edge(component, point(one["edge"], "edge")) if isinstance(one, dict) and set(one) == {"edge"}
+                     else self.sketch_curve(component, one))
+            if curve in found:
+                raise Refused(f"two entries of {what} are the same curve")
+            found.append(curve)
+        return found
+
+    def path(self, component, given, what="path"):
+        picked = self.curves(component, given, what)
+        made = component.features.createPath(picked[0] if len(picked) == 1 else self.collection(picked), False)
+        if made is None or made.count != len(picked):
+            raise Refused(f"the curves of {what} aren't one path that goes from end to end")
+        return made
 
     @staticmethod
     def mm(xyz):
@@ -661,6 +688,72 @@ class Builder:
         make = features.createInput(bodies, self.anchor(component, point(step.get("at", [0, 0, 0]), "at")), each[0])
         self.made(len(each) == 1 or make.setToNonUniform(*each), features, make, step, component)
 
+    def do_sweep(self, step):
+        profile, component = self.profiles(step)
+        path = self.path(component, step.get("path"))
+        rail = self.path(component, step["rail"], "rail") if "rail" in step else None
+        features, ways = component.features.sweepFeatures, self.fusion.SweepOrientationTypes
+        make = features.createInput(profile, path, self.operation(step))
+        for key, option in (("twist", "twistAngle"), ("taper", "taperAngle")):
+            if key in step:
+                self.put(make, option, self.angle(number(step[key], key)))
+        names = {"perpendicular": "PerpendicularOrientationType", "parallel": "ParallelOrientationType"}
+        if "orientation" in step:
+            self.put(make, "orientation", getattr(ways, choice(step["orientation"], names, "orientation")))
+        if rail is not None:
+            self.put(make, "guideRail", rail)
+        self.made(True, features, make, step, component)
+
+    def do_loft(self, step):
+        component, sections = self.component(step), entries(step.get("sections"), "sections", 50)
+        if len(sections) < 2:
+            raise Refused("a loft needs at least two sections")
+        if "rails" in step and "center_line" in step:
+            raise Refused("a loft can have either rails or a center line")
+        features = component.features.loftFeatures
+        make = features.createInput(self.operation(step))
+        for place, given in enumerate(sections, 1):
+            self.section(component, make, given, place, place in (1, len(sections)))
+        guides = make.centerLineOrRails
+        if "center_line" in step:
+            guides.addCenterLine(self.path(component, step["center_line"], "center_line"))
+        for rail in entries(step["rails"], "rails", 50) if "rails" in step else []:
+            guides.addRail(self.path(component, rail, "a rail"))
+        self.made(True, features, make, step, component)
+
+    def section(self, component, make, given, place, outer):
+        """Add one section of a loft, with how the loft leaves it when it's the first or the last one."""
+        what = f"section {place}"
+        kinds = [kind for kind in LOFT_ENDS if isinstance(given, dict) and kind in given]
+        if len(kinds) != 1:
+            raise Refused(f"{what} has to have exactly one of: {', '.join(LOFT_ENDS)}")
+        kind = kinds[0]
+        fields(given, what, (kind,), ("end", "weight", "angle") + (("profile",) if kind == "sketch" else ()))
+        if not outer and (kind == "point" or {"end", "weight", "angle"} & set(given)):
+            raise Refused(f"{what}: only the first and the last section can be a point or have an end")
+        if kind == "sketch":
+            if given.get("profile") in ("all", "text"):
+                raise Refused(f"{what} has to be one area")
+            entity = self.area(component, given)
+        else:
+            spot = point(given[kind], kind)
+            entity = self.face(component, spot) if kind == "face" else self.dot(component, spot)
+        added = make.loftSections.add(entity)
+        if added is None:
+            raise Refused(f"Fusion refused {what}")
+        end = given.get("end", "sharp" if kind == "point" else "free")
+        how, values = choice(end, LOFT_ENDS[kind], "end"), []
+        if end == "direction":
+            values.append(self.angle(number(given.get("angle", 0), "angle", -180, 180)))
+        elif "angle" in given:
+            raise Refused(f"{what}: only the end \"direction\" has an angle")
+        if end not in ("free", "sharp"):
+            values.append(self.real(number(given.get("weight", 1), "weight", 0.01, 100)))
+        elif "weight" in given:
+            raise Refused(f"{what}: the end {end!r} has no weight")
+        if outer and (values or "end" in given) and getattr(added, how)(*values) is False:
+            raise Refused(f"Fusion refused the end of {what}")
+
     def matrix(self, turn, by):
         """A turn about x, y, or z through a point, then a shift by `by` cm: (Fusion's matrix, its rows)."""
         rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
@@ -741,6 +834,8 @@ STEPS = {  # name: (what draws it, the fields it can have beside do, id, and in)
     "combine": (Builder.do_combine, {"target", "tools", "operation", "keep_tools"}),
     "scale": (Builder.do_scale, {"bodies", "at", "factor"}),
     "move": (Builder.do_move, {"bodies", "by", "turn", "copy"}),
+    "sweep": (Builder.do_sweep, {"sketch", "profile", "path", "rail", "operation", "twist", "taper", "orientation"}),
+    "loft": (Builder.do_loft, {"sections", "rails", "center_line", "operation"}),
 }
 
 

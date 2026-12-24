@@ -113,10 +113,16 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `combine` | `target`: a point of the body that stays; `tools`: a point of each other body; `operation`: `join` (default), `cut`, `intersect`; `keep_tools` (default false) |
 | `scale` | `bodies`, `at` (default `[0, 0, 0]`: the point that stays), `factor`: one number, or `[x, y, z]` |
 | `move` | `bodies`; `by`: `[x, y, z]`; `turn`: `{"axis": "z", "angle": 30, "at": [x, y, z]}` (`at` is a point on the axis, default `[0, 0, 0]`); `copy` (default false). It turns first and then moves. With `copy`, the copies move, and the bodies stay. |
+| `sweep` | `sketch`, `profile`, `operation`; `path`: a list of curves; optional: `rail` (a list of curves that guides the profile), `twist`, `taper`, `orientation`: `perpendicular` or `parallel` |
+| `loft` | `sections`: 2 or more, each `{"sketch": "s1", "profile": 0}`, `{"face": [x, y, z]}`, or `{"point": [x, y, z]}` (first or last only); `rails`: a list of paths, or `center_line`: one path; `operation` |
 
 Faces, bodies, and edges are picked by a list with one point for each, such as `"faces": [[10, 10, 5]]`. The point has to be inside exactly one face, in or on exactly one solid, or on exactly one surface body. When a step needs a point where the design has none, `build` adds a sketch with that point to the timeline.
 
 **Planes, axes, and tools.** Where a step needs a plane, it can be `"xy"`, `"xz"`, `"yz"`, or `{"face": [x, y, z]}`. A `tool` can be a plane, `{"body": [x, y, z]}`, or a sketch curve, `{"sketch": "s2", "at": [x, y, z]}`, by a point on it.
+
+**Paths.** A path is a list with a point on each of its curves: `{"sketch": "s2", "at": [x, y, z]}` for a sketch curve, or `{"edge": [x, y, z]}`. The curves have to meet end to end.
+
+**Ends of a loft.** The first and the last section can have `end`: `"free"` (default), `"direction"` with an `angle` (a sketch), `"tangent"` or `"smooth"` (a face), `"sharp"` (default) or `"tangent"` (a point). All but `free` and `sharp` have a `weight` (default 1).
 
 One example of each:
 
@@ -128,6 +134,8 @@ One example of each:
 {"do": "combine", "target": [5, 5, 5], "tools": [[30, 5, 5]], "operation": "cut", "keep_tools": true}
 {"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]}
 {"do": "move", "bodies": [[20, 10, 5]], "by": [50, 0, 0], "turn": {"axis": "z", "angle": 90}, "copy": true}
+{"do": "sweep", "sketch": "s1", "path": [{"sketch": "s2", "at": [0, 0, 10]}, {"sketch": "s2", "at": [10, 0, 30]}], "twist": 90}
+{"do": "loft", "sections": [{"face": [20, 10, 10], "end": "tangent", "weight": 1}, {"sketch": "s3"}], "rails": [[{"sketch": "s4", "at": [0, 10, 20]}], [{"sketch": "s5", "at": [40, 10, 20]}]]}
 ```
 
 What a sketch's `draw` can hold. Each curve can also have `"construction": true`:

@@ -34,7 +34,7 @@ def fusion(monkeypatch):
                  "VerticalAlignments"):
         setattr(core, name, MagicMock())
     for name in ("FeatureOperations", "ExtentDirections", "PatternDistanceType", "DesignTypes", "DistanceExtentDefinition",
-                 "PointContainment", "CalculationAccuracy"):
+                 "PointContainment", "CalculationAccuracy", "SweepOrientationTypes"):
         setattr(api, name, MagicMock())
     api.FeatureHealthStates = Thing(ErrorFeatureHealthState=2)
     root = MagicMock()
@@ -373,3 +373,60 @@ def test_what_the_steps_on_bodies_refuse(fusion, tmp_path, step, why):
     with pytest.raises(build.Refused, match=why):
         drawn(fusion, tmp_path, step)
     assert not list(tmp_path.rglob("*.f3d"))
+
+
+def with_curves(fusion, *spots):
+    """Give the stand-in's sketch one curve at each of these points, and paths that take what they get."""
+    sketch = fusion.root.sketches.addWithoutEdges.return_value
+    found = [Thing(geometry=picked(lambda x, y, z, spot=spot: (x, y, z) == spot)) for spot in spots]
+    sketch.sketchCurves.__iter__.side_effect = lambda: iter(found)
+    fusion.root.features.createPath.side_effect = lambda curves, chain: Thing(curves=curves, chain=chain, count=len(spots))
+    return found
+
+
+def on_sketch(*spot):
+    return {"sketch": "s1", "at": list(spot)}
+
+
+def test_a_sweep_along_two_curves_with_a_twist(fusion, tmp_path):
+    curves = with_curves(fusion, (0, 5, 0), (0, 9, 0))
+    features = drawn(fusion, tmp_path, {"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0), on_sketch(0, 9, 0)],
+                                        "twist": 90, "orientation": "parallel", "operation": "join"})
+    assert collected() == curves
+    make = features.sweepFeatures.createInput.return_value
+    assert make.twistAngle == "90.0 deg"
+    assert make.orientation is sys.modules["adsk.fusion"].SweepOrientationTypes.ParallelOrientationType
+
+
+def test_a_loft_from_a_face_to_a_sketch_with_rails(fusion, tmp_path):
+    curve, = with_curves(fusion, (0, 5, 0))
+    features = drawn(fusion, tmp_path, {"do": "loft", "sections": [
+        {"face": [20, 10, 10], "end": "tangent", "weight": 2}, {"sketch": "s1"}, {"point": [0, 0, 40], "end": "sharp"}],
+        "rails": [[on_sketch(0, 5, 0)]]})
+    make = features.loftFeatures.createInput.return_value
+    added = [call.args[0] for call in make.loftSections.add.call_args_list]
+    assert added[0] is fusion.root.bRepBodies[0].faces[0] and len(added) == 3
+    section = make.loftSections.add.return_value
+    section.setTangentEndCondition.assert_called_once_with(("cm", 2.0))
+    section.setPointSharpEndCondition.assert_called_once_with()
+    section.setFreeEndCondition.assert_not_called()
+    assert make.centerLineOrRails.addRail.call_args.args[0].curves is curve
+    make.centerLineOrRails.addCenterLine.assert_not_called()
+
+
+@pytest.mark.parametrize("step, why", [
+    ({"do": "sweep", "sketch": "s1"}, "path has to be a list"),
+    ({"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0), on_sketch(0, 5, 0)]}, "are the same curve"),
+    ({"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0)], "rail": [on_sketch(0, 6, 0)]}, "0 curves of the sketch"),
+    ({"do": "sweep", "sketch": "s1", "path": [on_sketch(0, 5, 0)]}, "aren't one path"),
+    ({"do": "loft", "sections": [{"sketch": "s1"}]}, "at least two sections"),
+    ({"do": "loft", "sections": [{"sketch": "s1"}, {"point": [0, 0, 5]}, {"sketch": "s1"}]}, "section 2: only the first and the last"),
+    ({"do": "loft", "sections": [{"sketch": "s1", "end": "tangent"}, {"sketch": "s1"}]}, "end has to be one of: free, direction"),
+    ({"do": "loft", "sections": [{"sketch": "s1", "weight": 2}, {"sketch": "s1"}]}, "'free' has no weight"),
+    ({"do": "loft", "sections": [{"sketch": "s1", "profile": "all"}, {"sketch": "s1"}]}, "one area"),
+    ({"do": "loft", "sections": [{"sketch": "s1"}, {"sketch": "s1"}], "rails": [], "center_line": []}, "either rails or a center line"),
+])
+def test_what_sweep_and_loft_refuse(fusion, tmp_path, step, why):
+    with_curves(fusion, (0, 5, 0), (0, 9, 0))
+    with pytest.raises(build.Refused, match=why):
+        drawn(fusion, tmp_path, step)
