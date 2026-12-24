@@ -210,6 +210,16 @@ class Context:
         # each body they made -> the mirror's name, and the names of the mirrors.
         self.mirrored_bodies = {}
         self.split_mirrors = set()
+        # Places in the timeline of the steps that this reading refuses (see versions.py).
+        self.without = frozenset()
+        # The place in the timeline of the step being read, and the place of each step by its id.
+        self.place = None
+        self.step_places = {}
+        # (where, place, body name) -> the stored shape of a body at that position of the timeline.
+        # Every reading of one part shares them, so each is written once.
+        self.shapes = {}
+        # How many STEP files this reading wrote.
+        self.step_files = 0
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):
