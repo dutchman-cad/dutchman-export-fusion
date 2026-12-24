@@ -929,13 +929,12 @@ def test_sweep_extracts_named_sketch_path():
     entry = extract_sweep(feature, "sweep", "Sweep", False, ctx)
     assert entry["path"] == [{"sketch": "profile", "curve": "path_line"}]
     assert entry["orientation"] == "perpendicular"
-    for field in ("taperAngle",):
-        setattr(feature, field, fakes.param(0.1))
-        with pytest.raises(Unsupported, match="sweep with a taper angle"):
-            extract_sweep(feature, "sweep", "Sweep", False, ctx)
-        setattr(feature, field, fakes.param(0))
-    feature.guideRail = NS()
-    with pytest.raises(Unsupported, match="guide"):
+    feature.taperAngle = fakes.param(0.1)
+    with pytest.raises(Unsupported, match="a curve of its path isn't among the exported sketches"):
+        extract_sweep(feature, "sweep", "Sweep", False, ctx)
+    feature.taperAngle = fakes.param(0)
+    feature.guideSurfaces = [NS()]
+    with pytest.raises(Unsupported, match="guide surface"):
         extract_sweep(feature, "sweep", "Sweep", False, ctx)
 
 

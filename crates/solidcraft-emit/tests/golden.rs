@@ -1851,6 +1851,45 @@ fn twisted_sweep_matches_golden() {
     check("sweep_twist");
 }
 
+/// A 20 x 20 square around a path 10 long grows to 30 x 30: 10 (400 + 600 + 900) / 3 = 6333.33 mm3.
+#[test]
+fn scaled_sweep_matches_golden() {
+    check("sweep_end_scale");
+}
+
+/// The same square, stretched from 20 to 30 wide by a rail and still 20 deep: 20 x 10 x 25 = 5000 mm3.
+#[test]
+fn guided_sweep_matches_golden() {
+    check("sweep_guide_rail");
+}
+
+#[test]
+fn sweep_refuses_a_scale_or_rail_solidcraft_does_not_take() {
+    for (fixture, key, value, why) in [
+        ("sweep_end_scale", "end_scale", json!(0), "end_scale"),
+        ("sweep_end_scale", "end_scale", json!(101), "end_scale"),
+        ("sweep_guide_rail", "end_scale", json!(2), "guide_rail"),
+        ("sweep_guide_rail", "twist_deg", json!(90), "guide_rail"),
+        ("sweep_guide_rail", "rail_fit", json!("none"), "rail_fit"),
+        (
+            "sweep_guide_rail",
+            "guide_rail",
+            json!({"sketch": "gone", "curves": ["r1"]}),
+            "guide_rail",
+        ),
+    ] {
+        let mut model = read(repo_root().join(format!("tests/models/{fixture}.json")));
+        model["timeline"][2][key] = value;
+        let emitted = emit(&model).unwrap();
+        assert!(
+            emitted.warnings.iter().any(|w| w.contains(why)),
+            "{:?}",
+            emitted.warnings
+        );
+        assert!(!emitted.script.to_string().contains("solid.sweep"));
+    }
+}
+
 #[test]
 fn work_plane_frame_matches_golden() {
     check("work_plane_frame");
