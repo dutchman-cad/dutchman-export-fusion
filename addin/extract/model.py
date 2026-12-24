@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
+from . import contour_flange, face_moves, features, object_end, primitive_operation, surfaces, unpicked_offset
 from . import places, region, unread
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
@@ -49,7 +49,7 @@ _FEATURES.update({"LoftFeature": features.extract_loft,
                   "RibFeature": features.extract_rib, "WebFeature": features.extract_web})
 
 _FEATURES["FlangeFeature"] = features.extract_sheet_flange
-_FEATURES["ContourFlangeFeature"] = features.extract_sheet_contour
+_FEATURES["ContourFlangeFeature"] = contour_flange.read
 _FEATURES["HemFeature"] = features.extract_sheet_hem
 for _sheet_type in features.SHEET_METAL_REFUSALS:
     _FEATURES[_sheet_type] = features.refuse_sheet_metal
@@ -489,8 +489,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not hasattr(ctx, 'sheet_rule_records'):
                         ctx.sheet_rule_records = {}
                     ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
-                if entry.get("kind") == "sheet_contour" and not suppressed:
-                    features.fill_sheet_contour_rule(finished("its sheet metal rule"), entry)
+                if "_contour" in entry:
+                    snapshot = contour_flange.settle(finished("its sheet metal rule and faces"), entry, ctx)
+                    if snapshot:
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "_width" in entry and not suppressed:
                     # The bend the width is measured from only exists after the feature.
                     features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)

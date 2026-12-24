@@ -237,7 +237,7 @@ def test_curved_primitive_schema(kind):
     ({'body_name': ''}, 'the name of the body it makes'),
     ({'_ends_on_model': True}, 'where its through-all side ends'),
     ({'kind': 'sheet_face'}, 'its sheet metal rule'),
-    ({'kind': 'sheet_contour'}, 'its sheet metal rule'),
+    ({'_contour': None}, 'its sheet metal rule and faces'),
     ({'_width': True}, 'its flange width'),
     ({'kind': 'split'}, 'the bodies it makes'),
 ])
