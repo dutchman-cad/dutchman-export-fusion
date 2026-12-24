@@ -1349,9 +1349,10 @@ def _two_distances(first, second):
 
     The shape runs from the first distance to the second one with its sign turned, whichever of them
     is negative: 15 and 5 run from -5 to 15, 15 and -5 from 5 to 15, 5 and -15 the same, -5 and 15
-    from -15 to -5, and -15 and -5 from -15 to 5.
+    from -15 to -5, and -15 and -5 from -15 to 5. With one side at 0, it runs from the profile to the
+    other side: -12 and 0 from -12 to 0.
     """
-    if not first or not second:
+    if first is None or second is None:
         return None, 0.0
     low, high = sorted((first, -second))
     if high - low <= 1e-6:

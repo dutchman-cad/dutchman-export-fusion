@@ -2572,6 +2572,8 @@ def test_negative_second_distance_starts_the_extrude_inside_the_first_side():
     (1.5, -.5, 5, 10), (.5, -1.5, 5, 10),
     # The barrels of a hinge, 7 mm wide: Fusion drew them from -44 to -37 mm and from -22 to -15 mm.
     (-4.4, 3.7, -44, 7), (-1.5, 2.2, -22, 7),
+    # One side without any height: a printed carriage has -12 and 0 mm.
+    (-1.2, 0, -12, 12), (0, 1.2, -12, 12), (0, -1.2, 0, 12), (1.2, 0, 0, 12),
 ])
 def test_two_distances_on_one_side_of_the_sketch_run_from_the_nearer_to_the_farther(first, second, start, length):
     entry = two_distances(first, second)
@@ -2589,6 +2591,8 @@ def test_two_negative_distances_run_to_both_sides_the_other_way_round():
 
 @pytest.mark.parametrize('first,second,taper,reason', [
     (.5, -.5, 0, 'it has no thickness'),
+    (0, 0, 0, 'it has no thickness'),
+    (-1.2, 0, 5, 'together with a taper'),
     (1.5, -.5, 5, 'together with a taper'),
     (-1.5, -.5, 5, 'together with a taper'),
 ])
