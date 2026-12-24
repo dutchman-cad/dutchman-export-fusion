@@ -872,6 +872,12 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
     return model
 
 
+# How a note says that a part or a step came over as finished shape: the add-in's words, and the comparison's.
+_AS_STORED = ("kept as stored geometry", "kept as stored shape")
+# Notes about a step that is exported, with a small difference. Nothing is skipped there.
+_EXPORTED_ANYWAY = ("SolidCraft a pointed corner",)
+
+
 def export_summary(model):
     """Render the diagnostics stored in the bundle, once, grouped by component."""
     assembly = model.get("assembly")
@@ -895,9 +901,11 @@ def export_summary(model):
     for group, notes in groups:
         for note in notes:
             identity = (group, note.removeprefix("Info: ").split(":", 1)[0])
-            if note.startswith("Info:") and not any(word in note for word in ("; skipped", "left native", "kept as stored geometry")):
+            as_stored = any(words in note for words in _AS_STORED)
+            if any(words in note for words in _EXPORTED_ANYWAY) or (
+                    note.startswith("Info:") and not as_stored and "; skipped" not in note and "left native" not in note):
                 infos.add((group, note))
-            elif "kept as stored geometry" in note:
+            elif as_stored:
                 stored.add(identity)
             else:
                 skipped.add(identity)

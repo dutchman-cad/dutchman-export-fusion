@@ -59,3 +59,16 @@ def test_summary_counts_items_once_and_separates_info():
     text = export_summary({'warnings': ['Item: first; skipped', 'Item: second; skipped',
                                       'Info: metadata omitted']})
     assert '1 items skipped, 0 kept as stored geometry, 1 Info notices' in text
+
+
+def test_summary_counts_a_part_that_the_comparison_replaced():
+    # The notes of a real export: the add-in names the corner, then the comparison keeps the part's finished shape.
+    from extract.features import flat_corner_note
+    corner = flat_corner_note('Chamfer2')
+    replaced = ("Blocks: kept as stored shape: its steps give another shape: body Body2 area is 5026.70 mm2, not 5024.95 "
+                "(0.035% off). Its sketches (2) are still in the timeline, before the stored shape")
+    text = export_summary({'source': {'document': 'Blocks'}, 'warnings': [corner, replaced]})
+    assert '0 items skipped, 1 kept as stored geometry, 1 Info notices' in text
+    assert corner in text and replaced in text
+    text = export_summary({'warnings': [corner]})
+    assert '0 items skipped, 0 kept as stored geometry, 1 Info notices' in text
