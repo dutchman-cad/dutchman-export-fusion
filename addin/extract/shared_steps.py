@@ -15,7 +15,7 @@ from .common import component_key, items, native, type_name
 # Items that make and change no shape of a body that is already there.
 _NO_SHAPE = {"Sketch", "ConstructionPlane", "ConstructionAxis", "ConstructionPoint", "Occurrence",
              "Joint", "AsBuiltJoint", "JointOrigin", "Snapshot", "RigidGroup", "MotionLink", "Canvas", "Decal",
-             "UserCoordinateSystem"}
+             "UserCoordinateSystem", "TangentRelationship"}
 _SAME = 1e-7  # how much a volume or area may differ, as a share, and still be unchanged
 
 _MOVED = 1e-5  # cm that a center of mass may differ and still be in place; Fusion's vary by less than 1e-6
