@@ -178,6 +178,11 @@ A selection set comes over with its name and its bodies, faces, edges, construct
 and points. Its sketches, steps, and components are left out, and so is what belongs to a part that
 stands in several places. A note says how many entries are missing.
 
+## Configurations
+
+A design with configurations comes over as its active one. A note names the others and counts them.
+To export another one, make it the active one in Fusion and export again.
+
 ## Timeline groups
 
 A timeline group comes over with its name and its steps, and so do the names you gave the steps. In

@@ -472,6 +472,26 @@ def selection_sets(design, warn, parts=None):
     return rows
 
 
+def note_configurations(design, warn):
+    """Name the configurations that aren't exported. The model holds the design as it stands, which
+    is the active one."""
+    if read(design, "isConfiguredDesign") is not True:
+        return
+    try:
+        table = design.configurationTopTable
+        names = [str(row.name) for row in items(table.rows)]
+        active = str(table.activeRow.name)
+    except Exception as exc:
+        warn(f"the design has configurations, but Fusion couldn't list them: {exc}. Only the active one is exported")
+        return
+    others = list(names)
+    if active in others:
+        others.remove(active)
+    if others:
+        warn(f"only the active configuration {active} is exported. Other configurations of the design: {len(others)} "
+             f"({listed(others)})")
+
+
 def attach(model, design, parts=None):
     """Add what the whole design has to its model. Call it when everything else is read, with the
     timeline marker where the user left it. `parts` has the document key of each component key in an
@@ -489,6 +509,7 @@ def attach(model, design, parts=None):
             continue
         if value:
             found[key] = value
+    note_configurations(design, warn)
     if found:
         model["design_data"] = found
     if "assembly" in model:

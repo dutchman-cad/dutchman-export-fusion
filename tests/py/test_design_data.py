@@ -299,3 +299,23 @@ def test_a_hidden_bodies_folder_hides_its_bodies():
     design, _ = box_design()
     design.allComponents[0].isBodiesFolderLightBulbOn = False
     assert [body["visible"] for body in exported(design)["bodies"]] == [False]
+
+
+def configured(names, active):
+    design, _ = box_design()
+    design.isConfiguredDesign = True
+    design.configurationTopTable = NS(rows=[NS(name=name) for name in names], activeRow=NS(name=active))
+    return design
+
+
+def test_the_other_configurations_are_named():
+    assert exported(configured(["Short", "Long", "Wide"], "Long"))["warnings"] == [
+        "only the active configuration Long is exported. Other configurations of the design: 2 (Short, Wide)"]
+    assert exported(configured(["Short"], "Short"))["warnings"] == []
+
+
+def test_configurations_that_fusion_refuses_are_said():
+    design = configured(["Short"], "Short")
+    design.configurationTopTable = Refusing(refused=("rows",))
+    assert exported(design)["warnings"] == [
+        "the design has configurations, but Fusion couldn't list them: 3 : no rows. Only the active one is exported"]
