@@ -5027,7 +5027,7 @@ def test_mirror_of_a_holes_faces_mirrors_the_hole(gained, reason):
         assert '_mirrored_faces' not in entry
 
 
-def _solid(name, xs, volume=1.0, center=(1, 0, 0)):
+def _plate_body(name, xs, volume=1.0, center=(1, 0, 0)):
     """A body with a round wall at each of `xs`."""
     return NS(name=name, faces=[_hole_wall(x) for x in xs],
               physicalProperties=NS(volume=volume, centerOfMass=pt(*center)))
@@ -5046,9 +5046,9 @@ def _order(before, after, operations=(1,), combine=False, cut=('Plate',)):
 
 def test_the_copies_show_whether_bodies_or_features_are_mirrored_first():
     # The hole at x = 1 cm of a plate across the plane x = 2 cm has its image at 3 cm.
-    before, both = [_solid('Plate', [1])], _solid('Plate', [1, 3])
-    assert _order(before, [both, _solid('Copy', [1, 3])]) == ('features', ['Copy'])
-    assert _order(before, [both, _solid('Copy', [3])]) == ('bodies', ['Copy'])
+    before, both = [_plate_body('Plate', [1])], _plate_body('Plate', [1, 3])
+    assert _order(before, [both, _plate_body('Copy', [1, 3])]) == ('features', ['Copy'])
+    assert _order(before, [both, _plate_body('Copy', [3])]) == ('bodies', ['Copy'])
 
 
 @pytest.mark.parametrize('copy, operations, reason', [
@@ -5058,7 +5058,7 @@ def test_the_copies_show_whether_bodies_or_features_are_mirrored_first():
 ])
 def test_an_order_that_the_copies_do_not_show_is_refused(copy, operations, reason):
     with pytest.raises(features.Unsupported, match=reason):
-        _order([_solid('Plate', [1])], [_solid('Plate', [1, 3]), _solid('Copy', copy)], operations)
+        _order([_plate_body('Plate', [1])], [_plate_body('Plate', [1, 3]), _plate_body('Copy', copy)], operations)
 
 
 @pytest.mark.parametrize('volume, center, operations, cut, reason', [
@@ -5070,7 +5070,7 @@ def test_an_order_that_the_copies_do_not_show_is_refused(copy, operations, reaso
     (2.0, (2, 0, 0), (1,), ('Plate',), 'lies in its original'),
 ])
 def test_joined_copies_need_a_body_of_just_two_halves(volume, center, operations, cut, reason):
-    before, after = [_solid('Plate', [1])], [_solid('Plate', [1, 3], volume, center)]
+    before, after = [_plate_body('Plate', [1])], [_plate_body('Plate', [1, 3], volume, center)]
     if reason:
         with pytest.raises(features.Unsupported, match=reason):
             _order(before, after, operations, True, cut)
