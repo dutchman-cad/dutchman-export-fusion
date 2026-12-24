@@ -249,8 +249,9 @@ cylinder are refused by name.
 A split face is exported when one plane, flat face, or straight sketch line cuts right across
 flat faces of one body. Other splitting tools are refused by name, with the tool's Fusion type.
 
-Loft end conditions export exactly only when every section reports free continuity.
-Missing condition state and non-free conditions produce a named refusal identifying
+Loft ends that are tangent or have a direction are exported only when the finished loft proves them
+([docs/fusion-loft-ends.md](docs/fusion-loft-ends.md)). Smooth ends are not.
+Missing condition state and other conditions produce a named refusal identifying
 whether the start, end, or an interior section needs evaluation. SolidCraft's end
 continuity uses the normal extrusion of the section as its reference; a Fusion
 continuity value alone cannot establish that reference or its direction and weight.

@@ -182,6 +182,77 @@ def test_mixed_component_body_mirror_still_refused():
     assert not any('mirror of components skipped' in warning for warning in model['warnings'])
 
 
+def mirror_in_timeline(design, leaf, inputs, readable=True, stuck=False):
+    """A mirror at the end of the timeline that states its inputs only just before it, as Fusion does."""
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    at = len(entries)
+
+    class Mirror:
+        objectType, entityToken, parentComponent = 'adsk::fusion::MirrorFeature', 'mirror-1', leaf
+        mirrorPlane = NS(geometry=NS(origin=fakes.pt(0, 0, 0), normal=fakes.pt(1, 0, 0)))
+
+        @property
+        def inputEntities(self):
+            if not readable or design.timeline.markerPosition != at:
+                raise RuntimeError("3 : Didn't roll editing feature back.")
+            return inputs
+
+    class Stuck(fakes.Timeline):
+        __slots__ = ('left',)
+
+        @property
+        def markerPosition(self):
+            return self.left
+
+        @markerPosition.setter
+        def markerPosition(self, value):
+            if getattr(self, 'left', None) == at:
+                raise RuntimeError('3 : the marker stays')
+            self.left = value
+
+    design.timeline = (Stuck if stuck else fakes.Timeline)(entries + [fakes.timeline_object(Mirror(), 'Mirror1')])
+    return at + 1
+
+
+def test_a_mirror_states_its_inputs_just_before_it():
+    design, leaf = assembly_design()
+    end = mirror_in_timeline(design, leaf, [fakes.obj('BRepBody', name='Body1')])
+    model = extract_design(fakes.fake_app(), design)
+    part, = model['assembly']['documents'].values()
+    assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude', 'mirror']
+    assert part['timeline'][-1]['bodies'] == ['Body1']
+    assert not any('Mirror1' in warning for warning in model['warnings'])
+    assert design.timeline.markerPosition == end
+    validate(model)
+
+
+def test_a_mirror_of_components_states_its_inputs_just_before_it():
+    design, leaf = assembly_design()
+    end = mirror_in_timeline(design, leaf, [fakes.obj('Occurrence', component=leaf)])
+    model = extract_design(fakes.fake_app(), design)
+    part, = model['assembly']['documents'].values()
+    assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude']
+    assert any('Mirror1: mirror of components skipped' in warning for warning in model['warnings'])
+    assert design.timeline.markerPosition == end
+
+
+def test_a_mirror_whose_inputs_stay_unreadable_is_refused_in_its_component():
+    design, leaf = assembly_design()
+    end = mirror_in_timeline(design, leaf, [], readable=False)
+    model = extract_design(fakes.fake_app(), design)
+    part, = model['assembly']['documents'].values()
+    assert any('Mirror1' in warning and "Didn't roll editing feature back" in warning for warning in part['warnings'])
+    assert not any('component ownership is unavailable' in warning for warning in model['warnings'])
+    assert design.timeline.markerPosition == end
+
+
+def test_an_export_stops_when_the_marker_stays_before_a_mirror():
+    design, leaf = assembly_design()
+    mirror_in_timeline(design, leaf, [fakes.obj('BRepBody', name='Body1')], stuck=True)
+    with pytest.raises(Exception, match="couldn't put its timeline marker back after Mirror1"):
+        extract_design(fakes.fake_app(), design)
+
+
 def test_unreadable_captured_position_keeps_warning():
     class UnreadableEntry:
         name = 'Position1'
@@ -864,6 +935,21 @@ def linked_fixture():
     linked.timeline = ReadOnlyTimeline(host.timeline)
     host.timeline = fakes.Timeline([])
     return host, leaf, linked
+
+
+def test_an_offset_in_a_linked_part_stays_a_step_with_the_place_its_face_had():
+    host, leaf, linked = linked_fixture()
+    # The block is 10 mm high here, after an offset of 2 mm and another of 1 mm.
+    top = fakes.obj('BRepFace', pointOnFace=fakes.pt(2, 1.5, 1), geometry=fakes.obj('Plane'), edges=[],
+                    evaluator=NS(getNormalAtPoint=lambda at: (True, fakes.pt(0, 0, 1))))
+    for name, distance in (('Offset1', .2), ('Offset2', .1)):
+        step = fakes.obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[top], parentComponent=leaf)
+        linked.timeline.entries.append(fakes.timeline_object(step, name))
+    model = extract_design(fakes.fake_app(), host)
+    validate(model)
+    part = linked_part(model)
+    assert [(row['kind'], row.get('faces')) for row in part['timeline'][2:]] == [
+        ('offset_faces', [pytest.approx([20, 15, 7])]), ('offset_faces', [pytest.approx([20, 15, 9])])]
 
 
 def test_linked_twice_reads_own_timeline_once_without_rollback():
@@ -1743,7 +1829,7 @@ def test_a_joint_that_names_no_placement_is_refused_for_two_placements(monkeypat
         'position in each is unknown')
 
 
-@pytest.mark.parametrize('kind', ['RigidGroup', 'MotionLink', 'Canvas', 'Decal'])
+@pytest.mark.parametrize('kind', ['RigidGroup', 'MotionLink', 'Canvas', 'Decal', 'UserCoordinateSystem'])
 @pytest.mark.parametrize('owner', ['leaf', 'root', None])
 def test_items_without_shape_keep_component_features(kind, owner):
     design, leaf = assembly_design()
@@ -1774,6 +1860,237 @@ def test_linked_part_with_a_rigid_group_keeps_its_features():
     assert all(note.startswith('Info:') for part in model['assembly']['documents'].values()
                for note in part['warnings'])
     assert any("Group1: the rigid group isn't carried over" in w for w in model['warnings'])
+
+
+def with_group(design, members, owner=None, name='Group1', **more):
+    """Put a rigid group of these occurrences at the end of the design's timeline."""
+    group = fakes.obj('RigidGroup', name=name, parentComponent=owner or design.rootComponent,
+                      occurrences=NS(count=len(members), item=lambda i: members[i]))
+    entries = [design.timeline.item(i) for i in range(design.timeline.count)]
+    design.timeline = fakes.Timeline(entries + [fakes.timeline_object(group, name, **more)])
+    return group
+
+
+def seen_in(context, occurrence):
+    """An occurrence as Fusion names it from the design that places `context`."""
+    return NS(name=occurrence.name, component=occurrence.component, assemblyContext=context)
+
+
+def pairs(joints):
+    return [(j['name'], j['a']['occurrence'], j['b']['occurrence']) for j in joints]
+
+
+def lost_group(design, label='Root/Group1'):
+    """The reason in the one warning about a group that isn't exported."""
+    joints, notes = exported(design)
+    assert joints == []
+    lead = f"{label}: the rigid group isn't carried over; its components keep their places, but nothing holds them together ("
+    found = [note for note in notes if note.startswith(lead)]
+    assert len(found) == 1 and found[0].endswith(')')
+    return found[0][len(lead):-1]
+
+
+def four_blocks(grounded=None):
+    design, leaf = assembly_design()
+    design.rootComponent.occurrences = [
+        at(f'Block:{n}', leaf, matrix, grounded=n == grounded)
+        for n, matrix in enumerate((TURN_Z, STILL, TURN_X, shifted(STILL, x=9)), 1)]
+    return design, leaf
+
+
+def test_a_rigid_group_holds_its_parts_where_they_stand():
+    design, _ = four_blocks()
+    before = extract_design(fakes.fake_app(), design)['assembly']
+    with_group(design, design.rootComponent.occurrences[:3])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    after = dict(model['assembly'])
+    joints = after.pop('joints')
+    # Nothing but the joints is new: every placement is the same.
+    assert after == before
+    frame = dict(point=[100, 20, 30], z=[0, 0, 1], x=[0, 1, 0])
+    assert joints == [
+        dict(name=name, type='rigid', as_built=True, a=dict(frame, occurrence='Block:1'), b=dict(frame, occurrence=part))
+        for name, part in (('Group1', 'Block:2'), ('Group1 (2)', 'Block:3'))]
+    assert model['warnings'] == ['Info: Group1: the rigid group holds 3 parts; rigid joints written for it: 2']
+
+
+def test_the_grounded_part_of_a_rigid_group_is_the_fixed_side():
+    design, _ = four_blocks(grounded=3)
+    with_group(design, design.rootComponent.occurrences[:3])
+    joints, _ = exported(design)
+    assert pairs(joints) == [('Group1', 'Block:3', 'Block:1'), ('Group1 (2)', 'Block:3', 'Block:2')]
+    assert joints[0]['a']['point'] == [5, 0, 0]
+
+
+def test_a_part_inside_a_grounded_subassembly_is_the_fixed_side():
+    design, leaf = four_blocks()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Block:1', leaf)])
+    root = design.rootComponent
+    root.occurrences.append(at('Outer:1', outer, TURN_X, grounded=True))
+    with_group(design, [root.occurrences[0], seen_in(root.occurrences[-1], outer.occurrences[0])])
+    assert pairs(exported(design)[0]) == [('Group1', 'Outer:1/Block:1', 'Block:1')]
+
+
+@pytest.mark.parametrize('kind, expected', [
+    (0, [('Fix', 'Block:2', 'Block:1'), ('Group1', 'Block:1', 'Block:3'), ('Group2', 'Block:3', 'Block:4')]),
+    (1, [('Fix', 'Block:2', 'Block:1'), ('Group1', 'Block:1', 'Block:2'), ('Group1 (2)', 'Block:1', 'Block:3'),
+         ('Group2', 'Block:3', 'Block:4')])])
+def test_a_pair_with_a_rigid_joint_gets_no_second_one(kind, expected):
+    design, _ = four_blocks()
+    blocks = design.rootComponent.occurrences
+    design.rootComponent.asBuiltJoints = [NS(
+        name='Fix', occurrenceOne=blocks[0], occurrenceTwo=blocks[1], geometry=None if kind == 0 else frame_at(0, 0, 0, entityOne=NS(assemblyContext=blocks[1])),
+        jointMotion=NS(jointType=kind, rotationLimits=FREE, rotationValue=0))]
+    blocks[0].transform2 = blocks[1].transform2
+    with_group(design, blocks[:3])
+    with_group(design, blocks[2:], name='Group2')
+    with_group(design, blocks[1::-1], name='Group3')
+    assert pairs(exported(design)[0]) == expected
+
+
+def test_a_rigid_group_takes_the_copy_that_fusion_names():
+    design, leaf = four_blocks()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
+    root = design.rootComponent
+    root.occurrences += [at('Outer:1', outer), at('Outer:2', outer, TURN_Z)]
+    with_group(design, [root.occurrences[0], seen_in(root.occurrences[-1], outer.occurrences[1])])
+    assert pairs(exported(design)[0]) == [('Group1', 'Block:1', 'Outer:2/Block:2')]
+
+
+@pytest.mark.parametrize('seen', [True, False])
+def test_a_rigid_group_in_a_component_holds_every_placement(seen):
+    design, leaf, frame, _ = frame_with_hinge()
+    frame.joints = []
+    placed = [at('Frame:1', frame, TURN_X), at('Frame:2', frame, TURN_Z)]
+    design.rootComponent.occurrences = placed
+    # Named from the component itself, or through one placement of it.
+    with_group(design, [seen_in(placed[1], o) for o in frame.occurrences] if seen else frame.occurrences, owner=frame)
+    joints, _ = exported(design)
+    assert pairs(joints) == [(f'{f}/Group1', f'{f}/Block:1', f'{f}/Block:2') for f in ('Frame:1', 'Frame:2')]
+    assert [j['a']['point'] for j in joints] == [[5, 0, 0], [100, 20, 30]]
+
+
+@pytest.mark.parametrize('own_body', [True, False])
+def test_a_rigid_group_can_hold_the_component_it_is_in(own_body):
+    design, leaf, frame, _ = frame_with_hinge()
+    frame.joints = []
+    if own_body:
+        frame.bRepBodies = leaf.bRepBodies
+    placed = [at('Frame:1', frame, TURN_X), at('Frame:2', frame, TURN_Z)]
+    design.rootComponent.occurrences = placed
+    # Fusion names the component itself through one placement of it, and so its parts.
+    with_group(design, [placed[1], *(seen_in(placed[1], o) for o in frame.occurrences)], owner=frame)
+    held = pairs(exported(design)[0])
+    if own_body:
+        assert held == [(f'{f}/Group1{more}', f'{f}/Frame geometry', f'{f}/Block:{n}') for f in ('Frame:1', 'Frame:2')
+                        for n, more in ((1, ''), (2, ' (2)'))]
+    else:
+        assert held == [(f'{f}/Group1', f'{f}/Block:1', f'{f}/Block:2') for f in ('Frame:1', 'Frame:2')]
+
+
+def test_a_rigid_group_of_a_linked_design_holds_each_copy():
+    design, leaf, linked = linked_fixture()
+    frame = NS(name='Frame', entityToken='frame', bRepBodies=[], occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
+    fakes.component_document([frame, leaf], 'linked')
+    frame.parentDesign.rootComponent = frame
+    group = fakes.obj('RigidGroup', name='Group1', parentComponent=frame, occurrences=frame.occurrences)
+    behind = fakes.timeline_object(group, 'Group2')
+    behind.isRolledBack = True
+    frame.parentDesign.timeline = ReadOnlyTimeline(fakes.Timeline(
+        linked.timeline.entries + [fakes.timeline_object(group, 'Group1'), behind]))
+    design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
+    joints, notes = exported(design)
+    assert pairs(joints) == [(f'{f}/Group1', f'{f}/Block:1', f'{f}/Block:2') for f in ('Frame:1', 'Frame:2')]
+    assert 'Info: Frame/Group2: rolled back past the timeline marker; skipped' in notes
+
+
+@pytest.mark.parametrize('seen_by_the_assembly', [True, False])
+def test_an_opened_linked_design_says_a_rigid_group_once(monkeypatch, seen_by_the_assembly):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    with_group(own, [], owner=own.rootComponent)
+    if seen_by_the_assembly:
+        linked = leaf.parentDesign
+        group = fakes.obj('RigidGroup', name='Group1', parentComponent=leaf, occurrences=[])
+        linked.timeline = ReadOnlyTimeline(fakes.Timeline(
+            linked.timeline.entries + [fakes.timeline_object(group, 'Group1')]))
+    said = [note for note in open_and_extract(app, host)['warnings'] if 'rigid group' in note]
+    assert len(said) == 1
+    assert ('Fusion names none of its members' if seen_by_the_assembly else 'only in its own design') in said[0]
+
+
+def test_a_subassembly_in_a_rigid_group_needs_its_parts_named():
+    design, leaf = four_blocks()
+    outer = NS(name='Outer', entityToken='outer', bRepBodies=[], occurrences=[at('Block:1', leaf), at('Block:2', leaf)])
+    root = design.rootComponent
+    root.occurrences.append(at('Outer:1', outer))
+    placed = root.occurrences[-1]
+    inner = [seen_in(placed, o) for o in outer.occurrences]
+    entries = list(design.timeline._items)
+    with_group(design, [root.occurrences[0], placed, *inner])
+    assert pairs(exported(design)[0]) == [('Group1', 'Block:1', 'Outer:1/Block:1'), ('Group1 (2)', 'Block:1', 'Outer:1/Block:2')]
+    for named, count in (([], 2), (inner[:1], 3)):
+        design.timeline = fakes.Timeline(entries)
+        with_group(design, [root.occurrences[0], placed, *named])
+        assert lost_group(design) == (
+            f"1 of its {count} members can't be told: the group doesn't name every part inside it: Outer:1")
+
+
+@pytest.mark.parametrize('case, reason', [
+    ('mirrored', "1 of its 3 members can't be told: mirrored placement: Block:2"),
+    ('suppressed', "1 of its 3 members can't be told: suppressed placement: Block:2"),
+    ('gone', "1 of its 3 members can't be told: missing occurrence: Block:9"),
+    ('same name', "1 of its 3 members can't be told: cannot be tied to one placed part, two occurrences share the name: Block:1"),
+    ('nameless', "1 of its 3 members can't be told: Fusion names no part for it"),
+    ('one', 'it names 1 placed part, and holding takes two'),
+    ('none', 'Fusion names none of its members'),
+    ('unreadable', 'its members could not be read: Fusion refused')])
+def test_a_rigid_group_with_a_member_that_cannot_be_told_keeps_its_note(case, reason):
+    design, leaf = four_blocks()
+    blocks = design.rootComponent.occurrences
+    members = blocks[:3]
+    if case == 'mirrored':
+        blocks[1].transform2 = NS(asArray=lambda: MIRROR)
+    elif case == 'suppressed':
+        blocks[1].isSuppressed = True
+    elif case == 'gone':
+        members = [blocks[0], at('Block:9', leaf), blocks[2]]
+    elif case == 'same name':
+        blocks[3].name = 'Block:1'
+    elif case == 'nameless':
+        members = [*blocks[:2], None]
+    elif case in ('one', 'none'):
+        members = blocks[:1] if case == 'one' else []
+    group = with_group(design, members)
+    if case == 'unreadable':
+        class Refuses:
+            objectType = group.objectType
+            parentComponent = group.parentComponent
+
+            @property
+            def occurrences(self):
+                raise RuntimeError('Fusion refused')
+        design.timeline.item(design.timeline.count - 1).entity = Refuses()
+    assert lost_group(design) == reason
+
+
+@pytest.mark.parametrize('on_entry', [True, False])
+def test_a_suppressed_rigid_group_holds_nothing(on_entry):
+    design, _ = four_blocks()
+    group = with_group(design, design.rootComponent.occurrences[:3], **({'suspended': True} if on_entry else {}))
+    group.isSuppressed = not on_entry
+    joints, notes = exported(design)
+    assert joints == [] and notes == ['Info: Root/Group1: suppressed RigidGroup skipped']
+
+
+def test_a_design_without_a_timeline_keeps_its_rigid_groups():
+    design, _ = four_blocks()
+    design.designType = 0
+    design.rootComponent.parentDesign = design
+    design.rootComponent.rigidGroups = [NS(name='Group1', parentComponent=design.rootComponent,
+                                           occurrences=design.rootComponent.occurrences[:2])]
+    joints, _ = exported(design)
+    assert pairs(joints) == [('Group1', 'Block:1', 'Block:2')]
 
 
 def free_hinge(one, two, side_one, side_two, **more):
@@ -2146,6 +2463,45 @@ def test_design_without_a_timeline_exports_its_parts_as_finished_shapes(monkeypa
     assert part['warnings'] == ['Info: Block: the design has no timeline in Fusion (direct modeling), so its shapes are '
                                 'exported without steps']
     assert model['warnings'] == [] and written == [('host manager', 'Block')]
+
+
+def test_a_single_part_without_a_timeline_keeps_the_names_and_colors_of_its_bodies(monkeypatch):
+    record_steps(monkeypatch)
+    red, blue = ([NS(objectType='adsk::core::ColorProperty', value=NS(red=r, green=0, blue=b, opacity=255))]
+                 for r, b in ((200, 0), (0, 200)))
+    monkeypatch.setattr(features, '_isolated_step_text', lambda manager, design, body, path: 'STEP of ' + body.name)
+    monkeypatch.setattr(features, '_colored_step_text', lambda *args: None)
+    root = fakes.obj('Component', name='Block', token='root', occurrences=[])
+    bodies = []
+    for token, name, look in (('b1', 'Lid', red), ('b2', 'Base', blue)):
+        body = fakes.fake_body(name, 1, 6, (0, 0, 0))
+        body.entityToken, body.faces, body.parentComponent = token, [], root
+        body.appearance = NS(name=name, id=name, appearanceProperties=look)
+        body.faces = [NS(appearance=body.appearance)]
+        bodies.append(body)
+    root.bRepBodies = bodies
+    source = fakes.obj('Design', rootComponent=root, allComponents=[root])
+    direct = root.parentDesign = NoHistory(source, 'manager')
+    model = extract_design(fakes.fake_app(), direct)
+    assert [(row['kind'], row['step_bodies']) for row in model['timeline']] == [('base_step', [
+        {'name': 'Lid', 'step_text': 'STEP of Lid'}, {'name': 'Base', 'step_text': 'STEP of Base'}])]
+    assert [(row['name'], row['color']) for row in model['bodies']] == [('Lid', [200, 0, 0]), ('Base', [0, 0, 200])]
+    assert model['warnings'] == ['Info: the design has no timeline in Fusion (direct modeling), so its shapes are '
+                                 'exported without steps']
+
+
+def test_a_component_that_fails_without_a_timeline_does_not_stop_the_others(monkeypatch):
+    from extract.model import _extract_part
+    written = record_steps(monkeypatch)
+    parts = []
+    for name in ('Good', 'Bad'):
+        part = fakes.obj('Component', name=name, token=name, occurrences=[], bRepBodies=[stored_body()])
+        parts.append(part)
+    source = fakes.obj('Design', rootComponent=parts[0], allComponents=parts)
+    parts[0].parentDesign = NoHistory(source, 'manager')  # the other one names no design to export it
+    model = _extract_part(fakes.fake_app(), parts[0].parentDesign)
+    assert [row['name'] for row in model['timeline']] == ['Good'] and written == [('manager', 'Good')]
+    assert any(note.startswith('Bad: its finished shape could not be exported: ') for note in model['warnings'])
 
 
 def test_linked_design_without_a_timeline_is_exported_through_the_open_design(monkeypatch):
@@ -3568,3 +3924,60 @@ def test_each_step_of_a_component_that_is_not_written_is_named(case):
     assert [w for w in model['warnings'] if "isn't exported" in w] == [
         f"Block/{name}: {kind} isn't exported: its component Block isn't written to any part"
         for name, kind in (('Sketch1', 'Sketch'), ('Extrude1', 'ExtrudeFeature'))]
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_two_linked_designs_with_one_appearance_name_keep_their_own_looks(order):
+    """In both orders of reading, with the same ID and name and another color and transparency."""
+    host, first, _ = linked_fixture()
+    second = box_design()[0].allComponents[0]
+    second.name, second.entityToken, second.occurrences = 'Other', 'block', []
+    source = fakes.component_document([second], 'other')
+    source.rootComponent, source.timeline = second, ReadOnlyTimeline(fakes.Timeline([]))
+    leaves = [first, second]
+    for leaf, color, transparency in zip(leaves, (RED, BLUE), (0.0, 0.7)):
+        look = shade(*color)
+        look.id = look.name = 'Paint'
+        look.appearanceProperties.append(NS(id='generic_transparency', name='Transparency', value=transparency))
+        leaf.bRepBodies[0].appearance = look
+    root = host.rootComponent
+    root.occurrences = root.allOccurrences = [occurrence(f'{leaves[i].name}:1', leaves[i], 4 * i) for i in order]
+    parts = extract_design(fakes.fake_app(), host)['assembly']['documents'].values()
+    looks = {part['source']['document']: (part['bodies'][0]['color'], part['bodies'][0].get('opacity', 1))
+             for part in parts}
+    assert looks == {'Block': (RED, 1), 'Other': (BLUE, pytest.approx(0.3))}
+
+
+class Refusing(NS):
+    """A joint of which Fusion fails to give one value."""
+    refused = None
+
+    def __getattribute__(self, name):
+        if name != 'refused' and name == object.__getattribute__(self, 'refused'):
+            raise RuntimeError(f'2 : InternalValidationError : {name}')
+        return super().__getattribute__(name)
+
+
+def refusing(design, member):
+    joints = design.rootComponent.joints
+    joints[0] = Refusing(**vars(joints[0]), refused=member)
+    return design
+
+
+@pytest.mark.parametrize('member', ['offsetX', 'offsetY', 'angleX', 'angleY'])
+def test_a_joint_is_exported_when_fusion_refuses_its_sideways_values(member):
+    joints, notes = exported(refusing(top_joint(NS(jointType=0)), member))
+    assert notes == [] and [joint['type'] for joint in joints] == ['rigid']
+
+
+@pytest.mark.parametrize('member', ['offset', 'angle', 'isFlipped', 'jointMotion'])
+def test_a_joint_that_fusion_cannot_state_is_skipped_and_the_export_goes_on(member):
+    joints, notes = exported(refusing(top_joint(NS(jointType=0)), member))
+    assert joints == [] and len(notes) == 1
+    assert notes[0].endswith('; skipped') and 'InternalValidationError' in notes[0]
+
+
+def test_the_note_of_a_skipped_joint_names_the_sideways_value_that_fusion_refuses():
+    joints, notes = exported(refusing(top_joint(turn(bounds()), moved=(.3, 0, 0)), 'angleX'))
+    assert joints == []
+    assert notes[0].endswith("does not match where the parts stand; Fusion doesn't give its angleX; skipped")

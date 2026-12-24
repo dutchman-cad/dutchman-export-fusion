@@ -86,8 +86,9 @@ def unstated(kinds, read_only=False, suppressed=False):
     return item
 
 
-def test_an_unstated_thread_on_plain_faces_is_cosmetic():
-    item = unstated(['Cylinder', 'Cone'])
+@pytest.mark.parametrize('read_only', [False, True])
+def test_an_unstated_thread_on_plain_faces_is_cosmetic(read_only):
+    item = unstated(['Cylinder', 'Cone'], read_only)
     assert item['thread']['modeled'] is False
     assert item['diameter_mm'] == pytest.approx(8.526, abs=1e-9)
 
@@ -95,12 +96,65 @@ def test_an_unstated_thread_on_plain_faces_is_cosmetic():
 @pytest.mark.parametrize('kinds, options, reason', [
     (['Cylinder', 'NurbsSurface'], {}, 'its faces are Cylinder, NurbsSurface'),
     ([], {}, 'the diameter|its faces are not given'),
-    (['Cylinder'], {'read_only': True}, 'modeled or unknown'),
+    (['Cylinder', 'NurbsSurface'], {'read_only': True}, 'its faces are Cylinder, NurbsSurface'),
     (['Cylinder'], {'suppressed': True}, 'modeled or unknown'),
 ])
 def test_an_unstated_thread_that_nothing_shows_is_cosmetic_is_refused(kinds, options, reason):
     with pytest.raises(Unsupported, match=reason):
         unstated(kinds, **options)
+
+
+def cut_volume(item, thickness):
+    """The volume in mm3 that the hole of `item` takes out of a block, worked out from its own numbers."""
+    r = item['diameter_mm'] / 2
+    through = item['extent']['type'] == 'through_all'
+    deep = thickness if through else item['extent']['distance_mm']  # to where the hole is still full width
+    volume = math.pi * r * r * deep
+    if not through and item['tip_angle_deg'] < 180:
+        volume += math.pi * r ** 3 / math.tan(math.radians(item['tip_angle_deg'] / 2)) / 3
+    if 'counterbore_diameter_mm' in item:
+        wide = item['counterbore_diameter_mm'] / 2
+        volume += math.pi * (wide * wide - r * r) * item['counterbore_depth_mm']
+    if 'countersink_diameter_mm' in item:
+        wide = item['countersink_diameter_mm'] / 2
+        tall = (wide - r) / math.tan(math.radians(item['countersink_angle_deg'] / 2))
+        volume += math.pi * tall * (wide * wide + wide * r + r * r) / 3 - math.pi * r * r * tall
+    return volume
+
+
+BLIND = obj('DistanceExtentDefinition', distance=fakes.param(1.2))
+THROUGH = obj('AllExtentDefinition')
+M6, M10 = ('M6x1', .5, .5035, .25175), ('M10x1.5', .85, .8526, .4263)
+
+
+@pytest.mark.parametrize('size, faces, options, before, after', [
+    # Fusion's own faces and volumes (cm3) of a 12 x 3 x 2 cm block, one hole after the other.
+    (M6, [('Cylinder', .25175), ('Cone', .12546421238256236)], dict(extentDefinition=BLIND), 72.0, 71.75103086310507),
+    (M6, [('Plane', None), ('Cylinder', .25175)], dict(extentDefinition=BLIND, tipAngle=fakes.param(math.pi)),
+     71.75103086310507, 71.51210119644655),
+    (M10, [('Cylinder', .4263)], dict(extentDefinition=THROUGH), 71.51210119644655, 70.37024731198959),
+    (M6, [('Cylinder', .5), ('Plane', None), ('Cylinder', .25175)],
+     dict(extentDefinition=THROUGH, holeType=1, counterboreDiameter=fakes.param(1.0), counterboreDepth=fakes.param(.4)),
+     70.37024731198959, 69.73751515775257),
+    (M6, [('Cone', .375), ('Cylinder', .25175)],
+     dict(extentDefinition=THROUGH, holeType=2, countersinkDiameter=fakes.param(1.0),
+          countersinkAngle=fakes.param(math.pi / 2)), 69.73751515775257, 69.27453641187356),
+], ids=['drill tip', 'flat bottom', 'through', 'counterbore', 'countersink'])
+@pytest.mark.parametrize('read_only', [False, True])
+def test_a_tapped_hole_takes_out_what_fusion_takes_out(size, faces, options, before, after, read_only):
+    name, drill, minor, radius = size
+    made = [NS(geometry=obj(kind, **({} if r is None else {'radius': r}))) for kind, r in faces]
+    feature = hole(**{'tipAngle': fakes.param(math.radians(118)), **options}, holeTapType=2, faces=made,
+                   sideFaces=[f for f in made if getattr(f.geometry, 'radius', None) == radius],
+                   tappedHoleInfo=NS(threadType='ISO Metric profile', threadDesignation=name, threadClass='6H',
+                                     isRightHanded=True, minorDiameter=minor))
+    feature.holeDiameter = fakes.param(drill)  # the tap drill, which Fusion doesn't cut
+    context = Context()
+    context.read_only = read_only
+    item = extract_hole(feature, 't1', 'Tap1', False, context)
+    settle_tapped_hole(feature, item, item.pop('_tapped'), read_only)
+    assert item['diameter_mm'] == pytest.approx(20 * radius, abs=1e-9)
+    assert cut_volume(item, 20) == pytest.approx((before - after) * 1000, rel=1e-8)
 
 
 def test_taper_tapped_hole_refused():
@@ -332,3 +386,49 @@ def test_a_hole_at_center_that_is_not_proven_stays_out(feature, suppressed, reas
     with pytest.raises(Unsupported) as refused:
         extract_hole(feature, 'h1', 'Hole1', suppressed, Context())
     assert 'AtCenterHolePositionDefinition' in str(refused.value) and reason in str(refused.value)
+
+
+def by_offsets(position=(1, 0.5, 2), direction=(0, 0, -1), **changed):
+    """A hole on the plane z = 2 cm, 1 cm from an edge along Y and 0.5 cm from one along X."""
+    def edge(a, b, kind='Line3D'):
+        return obj('BRepEdge', geometry=obj(kind, startPoint=point(*a), endPoint=point(*b)))
+    names = {'planarEntity': obj('BRepFace', geometry=obj('Plane', origin=point(3, 3, 2), normal=point(0, 0, 1))),
+             'edgeOne': edge((0, 0, 2), (0, 4, 2)), 'offsetOne': fakes.param(1),
+             'edgeTwo': edge((0, 0, 2), (4, 0, 2)), 'offsetTwo': fakes.param(-0.5), **changed}
+    definition = obj('PlaneAndOffsetsHolePositionDefinition',
+                     **{key: value for key, value in names.items() if value is not None})
+    return obj('HoleFeature', holeType=0, holePositionDefinition=definition, position=point(*position),
+               direction=point(*direction), holeDiameter=fakes.param(0.4),
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)))
+
+
+@pytest.mark.parametrize('changed', [
+    {}, {'edgeTwo': None, 'offsetTwo': None},
+    {'planarEntity': obj('ConstructionPlane', geometry=obj('Plane', origin=point(0, 0, 2), normal=point(0, 0, -1)))},
+])
+def test_a_hole_by_offsets_is_placed_where_they_put_it(changed):
+    entry = extract_hole(by_offsets(**changed), 'h1', 'Hole1', False, Context())
+    assert (entry['positions'], entry['direction']) == ([[10, 5, 20]], [0, 0, -1])
+
+
+SLANTED = obj('BRepEdge', geometry=obj('Line3D', startPoint=point(0, 0, 2), endPoint=point(0, 4, 3)))
+ROUND = obj('BRepEdge', geometry=circle())
+
+
+@pytest.mark.parametrize('feature, suppressed, reason', [
+    (by_offsets(position=(1.1, 0.5, 2)), False, "stated distance from the first edge"),
+    (by_offsets(position=(1, 0.6, 2)), False, "stated distance from the second edge"),
+    (by_offsets(position=(1, 0.5, 1)), False, "isn't on the plane"),
+    (by_offsets(direction=(1, 0, 0)), False, "square to the plane"),
+    (by_offsets(edgeOne=ROUND), False, "first edge isn't straight"),
+    (by_offsets(edgeOne=SLANTED), False, "first edge isn't parallel"),
+    (by_offsets(planarEntity=obj('BRepFace', geometry=obj('Cylinder'))), False, "isn't flat"),
+    (by_offsets(planarEntity=None), False, "doesn't give the plane"),
+    (by_offsets(edgeOne=None), False, "doesn't give its first edge"),
+    (by_offsets(offsetTwo=None), False, "doesn't give the distance from its second edge"),
+    (by_offsets(), True, 'just before the step'),
+])
+def test_a_hole_by_offsets_that_is_not_proven_stays_out(feature, suppressed, reason):
+    with pytest.raises(Unsupported) as refused:
+        extract_hole(feature, 'h1', 'Hole1', suppressed, Context())
+    assert 'PlaneAndOffsetsHolePositionDefinition' in str(refused.value) and reason in str(refused.value)

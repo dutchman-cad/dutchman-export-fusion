@@ -1,0 +1,221 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XZ",
+        "name": "Wedge outline"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "e0"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            -30
+          ]
+        ],
+        "ids": [
+          "e1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            -30
+          ],
+          [
+            0,
+            -10
+          ]
+        ],
+        "ids": [
+          "e2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            -10
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "e3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Wedge outline",
+        "name": "Wedge",
+        "body_name": "Block",
+        "operation": "new",
+        "profiles": [
+          {
+            "curves": [
+              "e0",
+              "e1",
+              "e2",
+              "e3"
+            ]
+          }
+        ],
+        "distance": 20,
+        "direction": "positive"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "offset": 50,
+        "name": "Post outline"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            10,
+            5
+          ],
+          [
+            20,
+            5
+          ]
+        ],
+        "ids": [
+          "e0"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            20,
+            5
+          ],
+          [
+            20,
+            15
+          ]
+        ],
+        "ids": [
+          "e1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            20,
+            15
+          ],
+          [
+            10,
+            15
+          ]
+        ],
+        "ids": [
+          "e2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            10,
+            15
+          ],
+          [
+            10,
+            5
+          ]
+        ],
+        "ids": [
+          "e3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Post outline",
+        "name": "Post",
+        "operation": "join",
+        "taper2": 0,
+        "targets": [
+          "Block"
+        ],
+        "distance2": 5,
+        "to": [
+          15,
+          10,
+          17.5
+        ],
+        "extend_to_face": false,
+        "profiles": [
+          {
+            "curves": [
+              "e0",
+              "e1",
+              "e2",
+              "e3"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

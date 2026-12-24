@@ -102,16 +102,20 @@ NOT_CARRIED_OVER = {
                   "but nothing holds them together",
     "MotionLink": "the motion link isn't carried over; the joints it links move independently",
     "Canvas": "the canvas isn't carried over; its image is missing from the export",
+    "UserCoordinateSystem": "the coordinate system isn't carried over; sketches and steps that use it "
+                            "keep their places, but no longer follow it",
     "Decal": "the decal isn't carried over; the faces under it come out without its image",
 }
 
 
-def no_shape_notes(kind, label, suppressed):
+def no_shape_notes(kind, label, suppressed, why=None):
     """The Info note for a skipped item of NOT_CARRIED_OVER, and the warning for what is lost.
-    A suppressed item has no effect in Fusion either, so nothing is lost with it."""
+    A suppressed item has no effect in Fusion either, so nothing is lost with it. `why` is the reason,
+    where there is one to give."""
     if suppressed:
         return f"Info: {label}: suppressed {kind} skipped", None
-    return f"Info: {label}: {kind} carries no geometry; skipped", f"{label}: {NOT_CARRIED_OVER[kind]}"
+    return (f"Info: {label}: {kind} carries no geometry; skipped",
+            f"{label}: {NOT_CARRIED_OVER[kind]}" + (f" ({why})" if why else ""))
 
 
 _PLACED_TYPES = ("Occurrence", "Joint", "AsBuiltJoint", "JointOrigin")
@@ -180,6 +184,11 @@ class Context:
         self.entity_ids = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}
+        # (timeline id, curve id) of a line shorter than a corner is wide -> (its length in mm,
+        # whether both ends are on one other point, whether a region of the sketch uses it)
+        self.tiny_lines = {}
+        # timeline id of a sketch -> its curves by id, to find the one under a piece of a region
+        self.curve_rows = {}
         # Base-feature BRepEdge token -> (generated sketch id, curve id).
         self.base_edge_refs = {}
         # Exported base flange entries, in timeline order.
@@ -189,7 +198,7 @@ class Context:
         # The bodies of this part that such a step changes, else None.
         self.cut_bodies = None
         # Fusion feature name -> the names of the steps it was split into, or None when a
-        # pattern can't name them.
+        # pattern can't name them, or a text that says why it can't be repeated.
         self.split_steps = {}
         # Set once a copied body stands in the place of its source: "same component" or "other component".
         self.body_copies = None
@@ -201,6 +210,16 @@ class Context:
         # each body they made -> the mirror's name, and the names of the mirrors.
         self.mirrored_bodies = {}
         self.split_mirrors = set()
+        # Places in the timeline of the steps that this reading refuses (see versions.py).
+        self.without = frozenset()
+        # The place in the timeline of the step being read, and the place of each step by its id.
+        self.place = None
+        self.step_places = {}
+        # (where, place, body name) -> the stored shape of a body at that position of the timeline.
+        # Every reading of one part shares them, so each is written once.
+        self.shapes = {}
+        # How many STEP files this reading wrote.
+        self.step_files = 0
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):

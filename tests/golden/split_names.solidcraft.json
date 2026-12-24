@@ -126,7 +126,8 @@
             0,
             0
           ]
-        }
+        },
+        "body_name": "__split_2_1"
       }
     },
     {
@@ -134,13 +135,6 @@
       "params": {
         "body": "Body1",
         "name": "__split_2_0"
-      }
-    },
-    {
-      "command": "body.rename",
-      "params": {
-        "body": "Body1 (1)",
-        "name": "__split_2_1"
       }
     },
     {

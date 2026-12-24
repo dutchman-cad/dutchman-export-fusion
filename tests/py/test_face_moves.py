@@ -1,12 +1,14 @@
 """Steps that move faces, worked out from the bodies just before and just after them."""
 
 import math
+import sys
 
 import pytest
 
 import fakes
 from fakes import NS, obj, pt
-from extract import extract_design
+from extract import extract_design, face_moves, features
+from extract.features import Unsupported, inner_point
 from test_extract import box_design, validate
 
 
@@ -197,8 +199,8 @@ def test_a_box_that_grows_more_than_the_move_is_refused():
     assert 'the box of Body1 changes by more than the move' in refusal(block(), after)
 
 
-def pressed(before, after, picked=4):
-    step = obj('OffsetFacesFeature', distance=fakes.param(.5), inputFaces=[before.faces[picked]])
+def pressed(before, after, picked=4, distance=.5):
+    step = obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[before.faces[picked]])
     for each in before.faces:
         each.body = before
     before.pointContainment = after.pointContainment = lambda at: 0
@@ -348,3 +350,474 @@ def post(drop=0.0):
 
 def test_a_lowered_post_top_and_chamfer_are_refused_because_neither_offset_can_go_first():
     assert 'different distances and meet or pass each other' in refusal(post(), post(drop=.4))
+
+
+@pytest.fixture
+def fusion(monkeypatch):
+    """Fusion's own modules, as far as a point is looked up on a body."""
+    core = NS(Point3D=NS(create=pt), Point2D=NS(create=lambda x, y: NS(x=x, y=y)))
+    api = NS(PointContainment=NS(PointOnPointContainment=1))
+    monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=api))
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    monkeypatch.setitem(sys.modules, 'adsk.fusion', api)
+
+
+def named(name, *size, **options):
+    """A block whose faces know their body, and which knows whether a point is on it."""
+    made = block(*size, **options)
+    made.name = name
+    low, high = made.boundingBox.minPoint, made.boundingBox.maxPoint
+
+    def place(p):
+        gaps = [v for k in 'xyz' for v in (getattr(p, k) - getattr(low, k), getattr(high, k) - getattr(p, k))]
+        return 2 if min(gaps) < -1e-9 else 1 if min(gaps) < 1e-9 else 0
+    made.pointContainment = place
+    for each in made.faces:
+        each.body = made
+    return made
+
+
+def pushed(before, after, *picks):
+    """An offset by 5 mm of the faces (body, number) in `picks`; the extrude named only Body1."""
+    return stepped(obj('OffsetFacesFeature', distance=fakes.param(.5),
+                       inputFaces=[before[i].faces[n] for i, n in picks]), before, after)['timeline'][2:]
+
+
+def touching():
+    return [named('Body1', 0, 4), named('Other', 4, 6)]  # both have a face at x = 4 cm
+
+
+def test_an_offset_names_its_body_where_another_body_touches_the_face(fusion):
+    row, = pushed(touching(), [named('Body1', 0, 4.5), named('Other', 4, 6)], (0, 5))
+    assert (row['kind'], row['faces'], row['body']) == ('offset_faces', [[40, 15, 5]], 'Body1')
+
+
+def test_an_offset_on_a_body_without_a_name_is_refused_only_where_another_one_touches_the_face(fusion):
+    row, = pushed(touching(), [named('Body1', 0, 4), named('Other', 3.5, 6)], (1, 4))
+    assert row['kind'] == 'unsupported' and 'the face it picks on Other also touches Body1' in row['reason']
+    row, = pushed(touching(), [named('Body1', 0, 4), named('Other', 4, 6.5)], (1, 5))
+    assert (row['kind'], row['faces'], 'body' in row) == ('offset_faces', [[60, 15, 5]], False)
+
+
+def test_an_offset_of_faces_on_two_bodies_is_one_step_for_each(fusion):
+    rows = pushed(touching(), [named('Body1', -.5, 4), named('Other', 4, 6.5)], (0, 4), (1, 5))
+    assert [(row['id'], row['name'], row['faces'], row.get('body')) for row in rows] == [
+        ('t3', 'Step1_b1', [[0, 15, 5]], 'Body1'), ('t3_b2', 'Step1_b2', [[60, 15, 5]], None)]
+    assert not any(key.startswith('_') for row in rows for key in row)
+
+
+def test_an_offset_whose_picked_face_is_not_there_before_it_is_refused(fusion):
+    # Fusion gave a face as it is after the step.
+    before, after = [named('Body1', 0, 4)], [named('Body1', 0, 4.5)]
+    after[0].faces[5].body = before[0]
+    row, = stepped(obj('OffsetFacesFeature', distance=fakes.param(.5), inputFaces=[after[0].faces[5]]),
+                   before, after)['timeline'][2:]
+    assert row['kind'] == 'unsupported' and "isn't on its body just before it" in row['reason']
+
+
+def test_a_moved_face_of_a_body_without_a_name_is_refused_where_another_body_touches_it(fusion):
+    row, = moved(touching(), [named('Body1', 0, 4), named('Other', 3.5, 6)])
+    assert row['kind'] == 'unsupported' and 'the face it picks on Other also touches Body1' in row['reason']
+    row, = moved(touching(), [named('Body1', 0, 4.5), named('Other', 4, 6)])
+    assert (row['kind'], row['body']) == ('offset_faces', 'Body1')
+
+
+def square(given, hole=None, side=4.0):
+    """A flat face from (0, 0) to (4, `side`) with an optional square hole (x0, y0, x1, y1)."""
+    def chain(x0, y0, x1, y1):
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        return [NS(evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                getStrokes=lambda low, high, tolerance, a=a, b=b: (True, [pt(*a), pt(*b)])))
+                for a, b in zip(corners, corners[1:] + corners[:1])]
+
+    def on(p):
+        return (0 <= p.x <= 4 and 0 <= p.y <= side
+                and not (hole and hole[0] < p.x < hole[2] and hole[1] < p.y < hole[3]))
+    return NS(pointOnFace=pt(*given), edges=chain(0, 0, 4, side) + (chain(*hole) if hole else []),
+              evaluator=NS(getParameterAtPoint=lambda p: (True, p), isParameterOnFace=on,
+                           getPointAtParameter=lambda p: (True, pt(p.x, p.y)),
+                           parametricRange=lambda: NS(minPoint=NS(x=0, y=0), maxPoint=NS(x=4, y=side))))
+
+
+@pytest.mark.parametrize('given, hole, kept', [
+    ((1, 1), None, True), ((4, 2), None, False), ((2, 2), (1, 1, 3, 3), False), ((1, 2), (1, 1, 3, 3), False)],
+    ids=['inside', 'on an edge', 'in a hole', 'on the edge of a hole'])
+def test_a_picked_point_is_inside_its_face(fusion, given, hole, kept):
+    found = inner_point(square(given, hole))
+    assert ((found.x, found.y) == given) == kept
+    assert .1 < found.x < 3.9 and .1 < found.y < 3.9
+    assert not hole or not (.9 < found.x < 3.1 and .9 < found.y < 3.1)
+
+
+def test_a_face_without_room_for_a_point_is_refused(fusion):
+    with pytest.raises(Unsupported, match='so narrow'):
+        inner_point(square((1, 0), side=1e-3))
+
+
+def linked(shape, distance, picked=5, later=()):
+    """An offset by `distance` cm in a linked design, whose body `shape` is as the last step left it."""
+    from extract.features import extract_offset_faces
+    for each in shape.faces:
+        each.body = shape
+        for edge in each.edges:
+            edge.pointOnEdge = pt(0, 0, 0)  # every normal here is the same all over its face
+    shape.pointContainment = lambda at: 1
+    pick = NS(read_only=True, later_steps=lambda: [
+        obj('OffsetFacesFeature', distance=fakes.param(d), inputFaces=[shape.faces[n]]) for d, n in later],
+        body_copies=None)
+    feature = obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[shape.faces[picked]],
+                  parentComponent=NS(bRepBodies=[shape]))
+    return extract_offset_faces(feature, 't3', 'Step1', False, pick)
+
+
+@pytest.mark.parametrize('distance, x', [(.5, 35), (-.5, 45)])
+def test_a_flat_face_of_a_linked_design_is_picked_where_it_was_before_its_offset(distance, x):
+    entry = linked(block(), distance)
+    assert (entry['distance_mm'], entry['faces']) == (distance * 10, [pytest.approx([x, 15, 5])])
+
+
+def test_a_face_of_a_linked_design_goes_back_over_the_later_offsets_of_it_too():
+    # The last of the three is on another face.
+    entry = linked(block(), .5, later=[(.25, 5), (.1, 5), (2, 4)])
+    assert (entry['distance_mm'], entry['faces']) == (5, [pytest.approx([31.5, 15, 5])])
+
+
+def test_the_wall_of_a_hole_in_a_linked_design_goes_back_to_its_old_radius():
+    # An offset by 2 mm takes 2 mm off the radius of a hole: 7 mm before, 5 mm now.
+    entry = linked(block(holes=[(1, 1, .5)]), .2, picked=6)
+    assert entry['faces'] == [pytest.approx([17, 10, 5])]
+
+
+def alone(kind, point, normal, **shape):
+    """A round face without sides, on a body of its own."""
+    return NS(name='Body1', faces=[face(0, kind, point, normal, 1, (0, 0, 0), (1, 1, 1), shape)])
+
+
+@pytest.mark.parametrize('made, before', [
+    (lambda: alone('Cylinder', (.7, 0, .5), (1, 0, 0), origin=(0, 0, 0), axis=(0, 0, 1), radius=.7), [5, 0, 5]),
+    (lambda: alone('Cone', (1, 0, 1), (math.sqrt(.5), 0, -math.sqrt(.5)), origin=(0, 0, 0), axis=(0, 0, 1)),
+     [10 - math.sqrt(2), 0, 10 + math.sqrt(2)]),
+    (lambda: alone('Sphere', (0, 0, .7), (0, 0, 1), origin=(0, 0, 0), radius=.7), [0, 0, 5]),
+    (lambda: alone('Torus', (2, 0, .5), (0, 0, 1), origin=(0, 0, 0), axis=(0, 0, 1), majorRadius=2,
+                   minorRadius=.5), [20, 0, 3]),
+], ids=['cylinder', 'cone', 'sphere', 'torus'])
+def test_a_round_face_of_a_linked_design_goes_back_along_its_normal(made, before):
+    assert linked(made(), .2, picked=0)['faces'] == [pytest.approx(before)]
+
+
+@pytest.mark.parametrize('made, distance, reason', [
+    (lambda: alone('NurbsSurface', (0, 0, 0), (0, 0, 1)), .2, 'freeform face'),
+    (lambda: alone('Cylinder', (.5, 0, 0), (1, 0, 0), origin=(0, 0, 0), axis=(0, 0, 1), radius=.5), .5, 'no size'),
+    (lambda: alone('Torus', (2, 0, .5), (0, 0, 1), origin=(0, 0, 0), axis=(0, 0, 1), majorRadius=2,
+                   minorRadius=.5), .6, 'no size'),
+], ids=['freeform', 'cylinder that began at its axis', 'torus that began at its middle'])
+def test_a_face_of_a_linked_design_that_cannot_be_traced_back_is_refused(made, distance, reason):
+    with pytest.raises(Unsupported, match=reason):
+        linked(made(), distance, picked=0)
+
+
+def test_an_offset_with_tangent_faces_in_a_linked_design_is_still_refused():
+    made = rounded()
+    made.faces[5].evaluator = made.faces[4].evaluator
+    with pytest.raises(Unsupported, match='runs smoothly into another one'):
+        linked(made, .5, picked=4)
+
+
+def test_a_later_offset_that_cannot_be_read_stops_an_earlier_one_in_a_linked_design():
+    from extract.features import _moved_since
+    with pytest.raises(Unsupported, match='which faces a later offset moved'):
+        _moved_since(block().faces[5], [obj('OffsetFacesFeature', distance=fakes.param(1), inputFaces=[])])
+
+
+def leaning(lean, side=4.0):
+    """A flat face with a hole-free square outline, beside sides that lean by `lean` (the sine)."""
+    top = square((.05, side / 2), side=side)
+    top.objectType, top.geometry = 'adsk::fusion::BRepFace', obj('Plane')
+    top.entityToken = 'top'
+    top.evaluator.getNormalAtPoint = lambda at: (True, pt(0, 0, 1))
+    beside = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda at: (True, pt(math.sqrt(1 - lean * lean), 0, lean))))
+    for edge in top.edges:
+        edge.faces = [top, beside]
+    return NS(name='Body1', faces=[top])
+
+
+def test_a_flat_face_between_leaning_sides_gets_a_point_that_was_inside_it_too(fusion):
+    # Moved up 5 mm between sides at 45 degrees, its outline shifted by 5 mm: 0.5 mm from an edge
+    # is inside the face now, and wasn't before.
+    x, y, z = linked(leaning(math.sqrt(.5)), .5, picked=0)['faces'][0]
+    assert 5 < x < 35 and 5 < y < 35 and z == pytest.approx(-5)
+    x, y, z = linked(leaning(0), .5, picked=0)['faces'][0]
+    assert (x, y, z) == pytest.approx((.5, 20, -5))
+    with pytest.raises(Unsupported, match='too small to tell'):
+        linked(leaning(math.sqrt(.5), side=.9), .5, picked=0)
+
+
+def slanted(depth=3.0, degrees=60, radius=1.0, east=0.0, slip=0.0):
+    """A 1 cm high block whose side from (4, 0) leans at `degrees` to its face y = depth, with the
+    corner between the two rounded. `east` pushes the leaning side out, and `slip` puts the
+    round's axis that far along x from where it belongs."""
+    angle = math.radians(degrees)
+    sine, cosine = math.sin(angle), math.cos(angle)
+    level = 4 * sine + east
+    foot = level / sine
+    cy = depth - radius
+    cx = (level - radius + cosine * cy) / sine
+    ex, ey = cx + radius * sine, cy - radius * cosine  # where the round meets the leaning side
+    corner = foot + depth / math.tan(angle)
+    cap = (foot + corner) / 2 * depth - radius * radius * (1 / math.tan(angle / 2) - (math.pi - angle) / 2)
+    turn = (math.pi - angle) / 2
+    nx, ny = math.sin(turn), math.cos(turn)
+    low, high = (0, 0, 0), (max(foot, cx + radius), depth, 1)
+    side = math.hypot(ex - foot, ey)
+    faces = [plane(0, 2, 0, -1, low, high, cap), plane(1, 2, 1, 1, low, high, cap),
+             plane(2, 1, 0, -1, low, (foot, depth, 1), foot), plane(3, 0, 0, -1, low, high, depth),
+             plane(4, 1, depth, 1, low, (cx, depth, 1), cx),
+             face(5, 'Cylinder', (cx + radius * nx, cy + radius * ny, .5), (nx, ny, 0), radius * 2 * turn,
+                  (cx, min(cy, ey), 0), (cx + radius, depth, 1),
+                  dict(origin=(cx + slip, cy, 0), axis=(0, 0, 1), radius=radius)),
+             face(6, 'Plane', ((foot + ex) / 2, ey / 2, .5), (sine, -cosine, 0), side,
+                  (min(foot, ex), 0, 0), (max(foot, ex), ey, 1), dict(origin=(foot, 0, 0), normal=(sine, -cosine, 0)))]
+    pairs = [(end, one) for end in (0, 1) for one in (2, 3, 4, 5, 6)]
+    return body(faces, pairs + [(2, 3), (3, 4), (4, 5), (5, 6), (6, 2)], cap)
+
+
+@pytest.mark.parametrize('degrees', [30, 60, 120])
+def test_a_round_that_slides_along_a_slanted_neighbor_travels_with_the_pushed_face(degrees):
+    before, after = slanted(degrees=degrees), slanted(depth=3.5, degrees=degrees)
+    way = [getattr(after.faces[5].geometry.origin, k) - getattr(before.faces[5].geometry.origin, k) for k in 'xy']
+    assert math.hypot(*way) == pytest.approx(.5 / math.sin(math.radians(degrees)))
+    middle = [pytest.approx(before.faces[4].pointOnFace.x * 10), 30, 5]
+    entry = pressed(before, after)
+    assert (entry['kind'], entry['distance_mm'], entry['faces']) == ('offset_faces', 5, [middle])
+    row, = moved(before, after)
+    assert (row['kind'], row['distance_mm'], row['faces']) == ('offset_faces', pytest.approx(5), [middle])
+
+
+@pytest.mark.parametrize('after,reason', [
+    # 0.001 mm away from where the two planes put the round.
+    (slanted(depth=3.5, slip=1e-4), 'moved another way than the pushed flat face beside it'),
+    # The leaning side was pushed as well, by the same distance and by another one.
+    (slanted(depth=3.5, east=.5), 'moved another way than the pushed flat face beside it'),
+    (slanted(depth=3.5, east=.2), 'a Plane face was offset by 2 mm'),
+    (slanted(depth=3.5, radius=1.2), 'neither an offset nor a straight move'),
+])
+def test_a_round_beside_a_slanted_neighbor_that_is_not_where_it_belongs_is_refused(after, reason):
+    entry = pressed(slanted(), after)
+
+
+def chamfered(chamfer=.2, top=1.0):
+    """The 4 x 3 x 1 block with the edge between its top and the face x = 4 chamfered."""
+    made = block(z1=top)
+    slant = math.sqrt(.5)
+    made.faces[1] = plane(1, 2, top, 1, (0, 0, 0), (4 - chamfer, 3, 0), (4 - chamfer) * 3)
+    made.faces[5] = plane(5, 0, 4, 1, (0, 0, 0), (4, 3, top - chamfer), 3 * (top - chamfer))
+    middle = (4 - chamfer / 2, 1.5, top - chamfer / 2)
+    made.faces.append(face(6, 'Plane', middle, (slant, 0, slant), 3 * chamfer / slant,
+                           (4 - chamfer, 0, top - chamfer), (4, 3, top), dict(origin=middle, normal=(slant, 0, slant))))
+    for each in made.faces:
+        each.edges = []
+    pairs = [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 6), (6, 5), (6, 2), (6, 3),
+             (2, 4), (2, 5), (3, 4), (3, 5)]
+    return body(made.faces, pairs, 12 * top - 1.5 * chamfer * chamfer)
+
+
+def with_edges(made):
+    """Each edge gets a point, and the body knows the points that its faces give."""
+    for each in made.faces:
+        each.body = made
+        for edge in each.edges:
+            edge.pointOnEdge = pt(0, 0, 0)  # the faces here are flat, so any point does
+    made.pointContainment = lambda at: int(any(
+        math.dist([getattr(at, k) for k in 'xyz'], [getattr(each.pointOnFace, k) for k in 'xyz']) < 1e-6
+        for each in made.faces))
+    return made
+
+
+def taken_along(before, after, distance, picked=1):
+    step = obj('OffsetFacesFeature', distance=fakes.param(distance), inputFaces=[with_edges(before).faces[picked]])
+    return stepped(step, before, with_edges(after))['timeline'][2:]
+
+
+def test_a_chamfer_that_fusion_moves_with_a_lowered_face_goes_first(fusion):
+    # Measured in Fusion: 7 faces before and after, and the volume goes from 11940 to 5940 mm3.
+    before, after = chamfered(), chamfered(top=.5)
+    assert (before.volume, after.volume) == (pytest.approx(11.94), pytest.approx(5.94))
+    rows = taken_along(before, after, -.5)
+    assert [(row['kind'], row['distance_mm'], row['faces']) for row in rows] == [
+        ('offset_faces', pytest.approx(-5 * math.sqrt(.5)), [[39, 15, 9]]), ('offset_faces', -5, [[19, 15, 10]])]
+    assert [(row['id'], row['name']) for row in rows] == [('t3', 'Step1'), ('t3_2', 'Step1_2')]
+
+
+def test_a_chamfer_that_fusion_moves_with_a_raised_face_goes_last(fusion):
+    rows = taken_along(chamfered(), chamfered(top=1.5), .5)
+    assert [(row['distance_mm'], row['faces']) for row in rows] == [
+        (5, [[19, 15, 10]]), (pytest.approx(5 * math.sqrt(.5)), [[39, 15, 9]])]
+
+
+def test_a_chamfer_that_stays_is_no_step_of_its_own(fusion):
+    # As when only the far end of the block is pushed.
+    before, after = chamfered(), chamfered()
+    after.faces[4] = plane(4, 0, -.5, -1, (0, 0, 0), (4, 3, 1), 3)
+    row, = taken_along(before, after, .5, picked=4)
+    assert (row['distance_mm'], row['faces']) == (5, [[0, 15, 5]])
+
+
+@pytest.mark.parametrize('before,after,distance,reason', [
+    # The chamfer became wider, or went along by another distance.
+    (chamfered(), chamfered(.3, top=.5), -.5, "isn't a chamfer that moved with the face beside it"),
+    # Before the top is lowered, the chamfer would cut past the middle of it.
+    (chamfered(top=4), chamfered(top=1), -3, 'would use up the face'),
+    # The chamfer is gone.
+    (chamfered(), block(z1=.5), -.5, 'faces appeared or vanished'),
+])
+def test_a_chamfer_beside_a_pushed_face_that_is_not_explained_is_refused(fusion, before, after, distance, reason):
+    row, = taken_along(before, after, distance)
+    assert row['kind'] == 'unsupported'
+    assert 'whether it moved the chamfers' in row['reason'] and reason in row['reason']
+
+
+def test_the_chamfer_around_a_wide_post_goes_with_its_lowered_top(fusion):
+    def wide(top):
+        big, narrow, foot, slant = 1.0, .97, top - .03, math.sqrt(.5)
+        low, high = (-big, -big, 0), (big, big, top)
+        faces = [plane(0, 2, 0, -1, low, high, math.pi),
+                 face(1, 'Cylinder', (big, 0, foot / 2), (1, 0, 0), 2 * math.pi * foot, low, (big, big, foot),
+                      dict(origin=(0, 0, 0), axis=(0, 0, 1), radius=big)),
+                 face(2, 'Cone', (big - .015, 0, top - .015), (slant, 0, slant), math.pi * 1.97 * .03 / slant,
+                      (-big, -big, foot), high, dict(origin=(0, 0, foot), axis=(0, 0, 1))),
+                 plane(3, 2, top, 1, (-narrow, -narrow, 0), (narrow, narrow, top), math.pi * narrow * narrow)]
+        made = body(faces, [(0, 1), (1, 2), (2, 3)],
+                    math.pi * (foot + .01 * (1 + narrow + narrow * narrow)))
+        return made
+    shapes = [face_moves.shapes_of([wide(top)]) for top in (1.6, 1.2)]
+    rows = face_moves.with_chamfers(*shapes, -.4, ('Body1', 3), [0, 0, 1.6])
+    assert [row['distance_mm'] for row, _ in rows] == [pytest.approx(-4 * math.sqrt(.5)), -4]
+
+
+def compared(before, after, picked, distance):
+    """What the faces before and after an offset show, or why they show nothing."""
+    try:
+        return face_moves.offset_faces(*(face_moves.shapes_of([shape]) for shape in (before, after)), distance,
+                                       [('Body1', picked)])
+    except Unsupported as why:
+        return str(why)
+
+
+def steps(pushed=False):
+    """A block with a high half (x < 2, 20 mm) and two lower quarters, 10 and 5 mm high. `pushed`
+    has the 10 mm one raised level with the high half, so that both tops are one face."""
+    low, high = (0, 0, 0), (4, 3, 2)
+    faces = [plane(0, 2, 0, -1, low, high, 12),
+             plane(1, 2, 2, 1, low, high if pushed else (2, 3, 2), 9 if pushed else 6),
+             plane(2, 2, 1, 1, (2, 0, 0), (4, 1.5, 0), 3),
+             plane(3, 2, .5, 1, (2, 1.5, 0), high, 3),
+             plane(4, 1, 0, -1, low, high, 8 if pushed else 6), plane(5, 1, 3, 1, low, high, 5),
+             plane(6, 0, 0, -1, low, high, 6),
+             plane(7, 0, 4, 1, low, high if pushed else (4, 3, 1), 3.75 if pushed else 2.25),
+             plane(8, 0, 2, 1, (2, 1.5, .5) if pushed else (2, 0, .5), high, 2.25 if pushed else 3.75),
+             plane(9, 1, 1.5, 1, (2, 0, .5), (4, 3, 2 if pushed else 1), 3 if pushed else 1)]
+    pairs = [(0, 4), (0, 5), (0, 6), (0, 7), (1, 4), (1, 5), (1, 6), (1, 8), (3, 5), (3, 7), (3, 8), (3, 9),
+             (4, 6), (5, 6), (4, 7), (5, 7), (5, 8), (7, 9), (8, 9)]
+    pairs += [(1, 7), (1, 9)] if pushed else [(2, 4), (2, 7), (2, 8), (2, 9), (4, 8)]
+    made = body(faces, pairs, 19.5 if pushed else 16.5)
+    if pushed:
+        del made.faces[2]
+    return made
+
+
+def test_a_selected_face_that_merges_with_a_coplanar_neighbor_keeps_its_offset():
+    # Measured in Fusion: 10 faces become 9, and the volume goes from 16500 to 19500 mm3.
+    assert compared(steps(), steps(pushed=True), 2, 1) == [('Body1', [30, 7.5, 10])]
+
+
+def merging(before, after, distance=1):
+    """(the state before the step, its picked shelf, face_moves.merged_straight's answer)"""
+    face = next(f for f in before.faces if f.tempId == 2)
+    was, now = face_moves.shapes_of([before]), face_moves.shapes_of([after])
+    picked = [('Body1', face_moves.face_key(face))]
+    assert face_moves.lands_on(was['Body1'].faces, was['Body1'].faces[was['Body1'].keys[picked[0][1]]], distance)
+    return was, picked, face_moves.merged_straight(was, now, distance, picked)
+
+
+def test_a_merging_face_between_square_walls_is_written_as_an_extrude():
+    was, picked, straight = merging(steps(), steps(pushed=True))
+    assert straight
+    sketch, regions = {"id": "t3_profile"}, [{"loops": []}]
+    entry = {"id": "t3", "name": "Offset1", "kind": "offset_faces", "distance_mm": 10, "faces": [[30, 7.5, 10]],
+             "_tangent": {}}
+    state = dict(before=was, picked=picked, distance=1, way=-1, outline=(sketch, regions), component=None)
+    feature = NS(parentComponent=NS(bRepBodies=[steps(pushed=True)]))
+    assert features.settle_merge(feature, entry, state) is sketch
+    assert entry == {"id": "t3", "name": "Offset1", "kind": "extrude", "sketch": "t3_profile", "profiles": regions,
+                     "operation": "join", "extent": {"type": "distance", "distance_mm": 10, "direction": "negative"},
+                     "taper_deg": 0.0, "start_offset_mm": 0.0, "body_name": None, "targets": ["Body1"]}
+
+
+def test_a_merging_face_beside_a_leaning_wall_stays_an_offset():
+    before = steps()
+    wall = next(f for f in before.faces if f.tempId == 7)
+    normal = [math.cos(.1), 0, math.sin(.1)]
+    wall.evaluator = NS(getNormalAtPoint=lambda point: (True, pt(*normal)))
+    wall.geometry.normal = pt(*normal)
+    face = next(f for f in before.faces if f.tempId == 2)
+    was, now = face_moves.shapes_of([before]), face_moves.shapes_of([steps(pushed=True)])
+    assert not face_moves.merged_straight(was, now, 1, [('Body1', face_moves.face_key(face))])
+
+
+def with_faces(made, **changes):
+    """`made` with values set on its faces, given as f<number>={name: value}."""
+    for each in made.faces:
+        for key, value in changes.get(f'f{each.tempId}', {}).items():
+            setattr(each, key, value)
+    return made
+
+
+def shelf():
+    """A block with a high half and a low half, 10 mm lower."""
+    faces = [plane(0, 2, 0, -1, (0, 0, 0), (4, 3, 0), 12), plane(1, 2, 2, 1, (0, 0, 0), (2, 3, 0), 6),
+             plane(2, 1, 0, -1, (0, 0, 0), (4, 0, 2), 6), plane(3, 1, 3, 1, (0, 0, 0), (4, 0, 2), 6),
+             plane(4, 0, 0, -1, (0, 0, 0), (0, 3, 2), 6), plane(5, 0, 4, 1, (0, 0, 0), (0, 3, 1), 3),
+             plane(6, 2, 1, 1, (2, 0, 0), (4, 3, 0), 6), plane(7, 0, 2, 1, (0, 0, 1), (0, 3, 2), 3)]
+    pairs = [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 7), (6, 7), (6, 2), (6, 3), (6, 5),
+             (7, 2), (7, 3), (2, 4), (2, 5), (3, 4), (3, 5)]
+    return body(faces, pairs, 18)
+
+
+def test_two_gone_faces_are_refused_and_named_by_kind():
+    # Raised level with the high half, the shelf merges with it and the wall between them is gone too.
+    assert compared(shelf(), block(z1=2), 6, 1).endswith(
+        'Body1 has 8 faces before it and 6 after it, so faces appeared or vanished, and only one gone face can be '
+        'explained; without a match: 2 Plane')
+
+
+@pytest.mark.parametrize('before,after,picked,distance,reason', [
+    # The top went down by another distance than the step states.
+    (chamfered(), block(z1=.6), 1, -.5, 'without a match: 2 Plane'),
+    # Fusion moves a chamfer along, so one that is gone is nothing we have seen a push do.
+    (chamfered(), block(z1=.5), 1, -.5, "a Plane face that it doesn't select is gone"),
+    # The volume, or a face away from the push, disagrees.
+    (steps(), steps(pushed=True), 2, 1, None),
+    (steps(), with_faces(steps(pushed=True), f6=dict(area=11)), 2, 1, 'away from the moved faces changed'),
+    (steps(), with_faces(steps(pushed=True), f1=dict(area=6)), 2, 1, "a selected Plane face is gone, and it didn't merge"),
+    (steps(), apart(steps(pushed=True), 0, 5), 2, 1, "a selected Plane face is gone, and it didn't merge"),
+])
+def test_a_gone_face_beside_anything_unexplained_is_refused(before, after, picked, distance, reason):
+    if reason is None:
+        after.volume += .1  # 3 % more than the face and its way make
+        reason = 'the volume of Body1 changes'
+    assert reason in compared(before, after, picked, distance)
+
+
+def test_a_hole_that_reaches_its_counterbore_merges_with_the_cylinder_on_the_same_axis():
+    def stub(kind, area, beside, **shape):
+        return NS(kind=kind, area=area, beside=set(beside), centroid=[0, 0, 0], point=[0, 0, 0],
+                  box=[[-1, -1, 0], [1, 1, 1]], normal=[1, 0, 0], **shape)
+
+    def bore(radius, area, beside):
+        return stub('Cylinder', area, beside, origin=[0, 0, 0], axis=[0, 0, 1], radius=radius, sense=-1.0)
+    end = dict(level=0)
+    was = NS(faces=[bore(.4, 1, [1]), bore(.5, 2, [0, 2]), stub('Plane', 5, [1], **end)])
+    now = NS(faces=[bore(.5, 3.25, [1]), stub('Plane', 5, [0], **end)])
+    found, gone, merged = face_moves._match_one_gone(was, now, 'Body1', -.1, {0})
+    assert (found, gone) == ({1: 0, 2: 1}, 0)
+    assert merged.motion == ('offset', pytest.approx(-.1)) and merged.b.area == 1.25

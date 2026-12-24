@@ -154,6 +154,26 @@ with the frame of the second occurrence. Solving the joint then moves nothing.
 Any other joint with axes that aren't parallel, or a rigid one with its origins apart, is
 skipped with "joint axes are not parallel where the parts stand".
 
+## Rigid groups
+
+A rigid group becomes rigid as-built joints from one of its parts to each other one, so a
+group of N parts gets N - 1 joints. All of them use the frame of that one part, taken from
+its placement, so no part moves. The one part is the first that is grounded, or that sits in
+a grounded subassembly. Without one it's the first member. The joints are named after the
+group: `Group1`, `Group1 (2)`, and so on. Two parts that already have a rigid joint get no
+second one.
+
+A group inside a component or a linked design holds its parts in every placement of that
+component. A group of the top design holds the one copy that Fusion names.
+
+A group is written whole or not at all. It keeps its warning, with the number of members
+that can't be told, when a member is mirrored, suppressed, missing, or not exported, when
+two occurrences share its name, or when it's a subassembly with parts that the group doesn't
+name. SolidCraft gets the parts of a subassembly without the subassembly. A guess about which
+of them the group holds could free a part that Fusion holds. It could also lock one that moves.
+Fusion's list holds occurrences only, so a member that is the top component itself wouldn't
+show there.
+
 ## Limits and rest values
 
 A joint limit in the model has both a minimum and a maximum, or it isn't there. When Fusion

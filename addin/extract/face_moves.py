@@ -10,6 +10,11 @@ A cone that moves along its axis, as a chamfer does, is offset by less than a fl
 the same way, and faces that need different distances take one offset each. The solid between two
 offsets has to exist, so faces that need different distances must be apart: lowering the top of a
 post by 4 mm before its 0.3 mm chamfer would remove the chamfer.
+
+A flat face can still go with the chamfers beside it (with_chamfers), when it is wide enough.
+
+An Offset Face states its faces and distance itself, so there a selected face may also be gone, when
+it merged with a face on the surface that it reached.
 """
 
 import math
@@ -17,7 +22,7 @@ from types import SimpleNamespace
 
 from . import geometry, units
 from .common import items, token, type_name
-from .features import NothingHere, Unsupported
+from .features import NothingHere, Unsupported, inner_point
 
 _LENGTH = 1e-6   # cm
 _TURN = 1e-9
@@ -247,6 +252,131 @@ def _motion(a, b):
                       "nor a straight move")
 
 
+def _kinds(faces):
+    counts = {}
+    for face in faces:
+        counts[face.kind] = counts.get(face.kind, 0) + 1
+    return ", ".join(f"{number} {kind or 'unknown surface'}" for kind, number in sorted(counts.items()))
+
+
+def _reaches(a, b, distance):
+    """The motion from one surface to the other when it is an offset by `distance`, else None."""
+    try:
+        motion = _motion(a, b) if a.kind == b.kind else None
+    except Unsupported:
+        return None
+    return motion if motion and motion[0] == "offset" and abs(motion[1] - distance) <= 1e-5 else None
+
+
+def _travels(a, b, distance):
+    """Whether a round went straight by at most `distance`. _offset_fit proves what it went along with."""
+    if a.kind != b.kind or a.kind not in ("Cylinder", "Sphere"):
+        return False
+    try:
+        motion = _motion(a, b)
+    except Unsupported:
+        return False
+    return motion[0] == "shift" and math.sqrt(sum(v * v for _, v in motion[1])) <= abs(distance) + 1e-5
+
+
+def _pair_moved(was, now, distance, picks):
+    """{face before: face after} for the faces that stayed, went out by `distance`, or traveled."""
+    found, taken = {}, set()
+    same = sorted((math.dist(a.centroid, b.centroid), i, j)
+                  for i, a in enumerate(was.faces) if i not in picks
+                  for j, b in enumerate(now.faces) if _same_surface(a, b))
+    for _, i, j in same:
+        if i not in found and j not in taken:
+            found[i] = j
+            taken.add(j)
+    rest = [i for i in range(len(was.faces)) if i not in found]
+    if len(rest) > _MOST:
+        raise Unsupported(f"more than {_MOST} faces changed")
+    open_pairs = []
+    for i in rest:
+        for j, b in enumerate(now.faces):
+            if j in taken:
+                continue
+            offset = _reaches(was.faces[i], b, distance) is not None
+            if offset or i not in picks and _travels(was.faces[i], b, distance):
+                open_pairs.append((i, j, offset))
+    while open_pairs:
+        def score(pair):
+            i, j, offset = pair
+            images = {found[n] for n in was.faces[i].beside if n in found}
+            return (i not in picks, not offset, -len(images & now.faces[j].beside),
+                    math.dist(was.faces[i].centroid, now.faces[j].centroid), i, j)
+        i, j, _ = min(open_pairs, key=score)
+        found[i] = j
+        open_pairs = [pair for pair in open_pairs if pair[0] != i and pair[1] != j]
+    return found
+
+
+def _neighbors_fit(was, now, found, gone, partner):
+    """Whether faces only gained or lost a neighbor where both of them were beside the gone face."""
+    loose = {found[n] for n in was.faces[gone].beside} | {found[partner]}
+    for i, j in found.items():
+        differ = {found[n] for n in was.faces[i].beside if n != gone} ^ now.faces[j].beside
+        if differ and (j not in loose or not differ <= loose):
+            return False
+    return True
+
+
+def _match_one_gone(was, now, name, distance, picks):
+    """(_match's answer without the gone face, the gone face, its change) for a selected face that
+    merged. Raises Unsupported, naming the kinds of the faces, when one isn't explained."""
+    lead = (f"{name} has {len(was.faces)} faces before it and {len(now.faces)} after it, "
+            "so faces appeared or vanished")
+    found = _pair_moved(was, now, distance, picks)
+    rest = [i for i in range(len(was.faces)) if i not in found]
+    if len(rest) != 1:
+        raise Unsupported(f"{lead}, and only one gone face can be explained; without a match: "
+                          f"{_kinds(was.faces[i] for i in rest)}")
+    gone = rest[0]
+    a = was.faces[gone]
+    source = {j: i for i, j in found.items()}
+    # The faces that stayed on the surface which the gone face would have reached.
+    landed = [j for j in source if _same_surface(was.faces[source[j]], now.faces[j])
+              and _reaches(a, now.faces[j], distance)]
+    if gone in picks:
+        for j in landed:
+            b, partner = now.faces[j], source[j]
+            # What the merged face has beyond the one that stayed is where the selected one went.
+            area = b.area - was.faces[partner].area
+            if area > _SHARE * b.area and _neighbors_fit(was, now, found, gone, partner):
+                end = SimpleNamespace(**{**vars(b), "area": area, "box": a.box})
+                return found, gone, SimpleNamespace(body=name, index=gone, a=a, b=end, partner=partner, still=[],
+                                                    motion=_reaches(a, b, distance))
+        raise Unsupported(f"{lead}; a selected {a.kind} face is gone, and it didn't merge with a face that stayed")
+    raise Unsupported(f"{lead}; a {a.kind} face that it doesn't select is gone")
+
+
+def _changes_one_gone(before, after, distance, picked):
+    """_changes for a step after which one face is gone, and that face as (body name, index)."""
+    short = [name for name in before if len(before[name].faces) > len(after[name].faces)]
+    if len(short) > 1:
+        raise Unsupported("faces of several bodies appeared or vanished: " + ", ".join(short))
+    name = short[0]
+    others = [{key: shape for key, shape in side.items() if key != name} for side in (before, after)]
+    changed, matched = _changes(*others)
+    picks = {before[name].keys.get(key) for body, key in picked if body == name}
+    found, gone, merged = _match_one_gone(before[name], after[name], name, distance, picks)
+    matched[name] = found
+    for i, j in sorted(found.items()):
+        a, b = before[name].faces[i], after[name].faces[j]
+        if not _same_surface(a, b):
+            changed.append(SimpleNamespace(body=name, index=i, a=a, b=b, motion=_motion(a, b),
+                                           still=_still(before[name], after[name], found, i)))
+    changed.append(merged)
+    return changed, matched, (name, gone)
+
+
+def _still(was, now, found, index):
+    """The (face before, face after) of each neighbor of a face that stayed where it was."""
+    beside = [(was.faces[n], now.faces[found[n]]) for n in sorted(was.faces[index].beside) if n in found]
+    return [pair for pair in beside if _same_surface(*pair)]
+
+
 def _changes(before, after):
     """The faces whose surface differs, and the matching of each body."""
     if set(before) != set(after):
@@ -257,7 +387,8 @@ def _changes(before, after):
         for i, j in sorted(matched[name].items()):
             a, b = before[name].faces[i], after[name].faces[j]
             if not _same_surface(a, b):
-                changed.append(SimpleNamespace(body=name, index=i, a=a, b=b, motion=_motion(a, b)))
+                changed.append(SimpleNamespace(body=name, index=i, a=a, b=b, motion=_motion(a, b),
+                                               still=_still(before[name], after[name], matched[name], i)))
     return changed, matched
 
 
@@ -268,6 +399,65 @@ def _touches(face, flat):
     if face.kind not in ("Cylinder", "Sphere"):
         return False
     return abs(abs(geometry.dot(flat.normal, face.origin) - flat.level) - face.radius) <= 1e-5
+
+
+def _slid(c, flats):
+    """Whether a round of unchanged radius between a pushed flat face and an unmoved one is where
+    those two put it. Its axis slides along the unmoved face, so it goes further than the pushed one."""
+    if c.a.kind != "Cylinder" or c.motion[0] != "shift":
+        return False
+    pushed = [f for f in flats if f.body == c.body and f.index in c.a.beside and _touches(c.a, f.a)]
+    still = [(a, b) for a, b in c.still if a.kind == "Plane" and _touches(c.a, a)]
+    if len(pushed) != 1 or not still:
+        return False
+    flat = pushed[0]
+    for was, now in still:
+        # The axis keeps its distance from both planes, each read before and after the step.
+        one, other = flat.b.normal, now.normal
+        cosine = geometry.dot(one, other)
+        share = 1 - cosine * cosine
+        if share <= 1e-6:
+            return False
+        out = flat.b.level + geometry.dot(flat.a.normal, c.a.origin) - flat.a.level - geometry.dot(one, c.a.origin)
+        along = now.level + geometry.dot(was.normal, c.a.origin) - was.level - geometry.dot(other, c.a.origin)
+        due = _add([(out - along * cosine) / share * n for n in one], other, (along - out * cosine) / share)
+        if _length(_across(_sub(_sub(c.b.origin, c.a.origin), due), c.b.axis)) > 1e-5:
+            return False
+    return True
+
+
+def _slid_by_cylinder(c, offsets):
+    """The same for a round between a pushed cylinder and a flat face that stays. The round keeps its
+    distance to the flat face and stays tangent to the cylinder, whose radius changed."""
+    if c.a.kind != "Cylinder" or c.motion[0] != "shift":
+        return False
+
+    def gap(one, other):
+        return _length(_across(_sub(one.origin, other.origin), other.axis))
+
+    pushed = []
+    for f in offsets:
+        if f.body == c.body and f.a.kind == "Cylinder" and f.index in c.a.beside and _parallel(f.a.axis, c.a.axis):
+            for way in (1, -1):  # beside the cylinder, or within it
+                if abs(gap(c.a, f.a) - abs(f.a.radius + way * c.a.radius)) <= 1e-5:
+                    pushed.append((f, way))
+    still = [(a, b) for a, b in c.still if a.kind == "Plane" and _touches(c.a, a)]
+    if len(pushed) != 1 or not still:
+        return False
+    f, way = pushed[0]
+    reach = f.b.radius + way * c.b.radius
+    for was, now in still:
+        # Seen along the axis: `high` over the middle of the cylinder, at the round's distance from the
+        # flat face, and on the side where the round was.
+        high = now.level + geometry.dot(was.normal, c.a.origin) - was.level - geometry.dot(now.normal, f.b.origin)
+        rest = reach * reach - high * high
+        side = _across(_across(_sub(c.a.origin, f.a.origin), f.a.axis), now.normal)
+        if reach <= 0 or rest <= 1e-6 or _length(side) <= 1e-3:
+            return False
+        due = _add(_add(f.b.origin, now.normal, high), side, math.sqrt(rest) / _length(side))
+        if _length(_across(_sub(c.b.origin, due), c.b.axis)) > 1e-5:
+            return False
+    return True
 
 
 def _joined(flat, travel):
@@ -312,12 +502,13 @@ def _offset_fit(changed, stated=None):
     travel = [c for c in changed if c.motion[0] == "shift"]
     joined = [(f, _joined(f, travel)) for f in flats]
     for c in travel:
-        # A round beside a pushed flat face moves as far as that face, and stays tangent to it.
+        # A round beside a pushed flat face moves as far as that face, and stays tangent to it, or
+        # slides along a neighbor that stays. So does one beside a pushed cylinder.
         # One that only happens to touch the face's plane elsewhere would stay put in SolidCraft.
         beside = [f for f, reached in joined if f.body == c.body and c.index in reached]
         touched = [f for f in beside if _touches(c.a, f.a)]
         if any(all(abs(distance * geometry.dot(u, f.a.normal) - v) <= 1e-5 for u, v in c.motion[1])
-               for f in touched):
+               for f in touched) or _slid(c, flats) or _slid_by_cylinder(c, offsets):
             continue
         if not beside:
             why = "doesn't run on from a pushed flat face"
@@ -385,13 +576,18 @@ def _volume_change(c):
     return 0.0, a.area * _moved(c)
 
 
-def _prove(before, after, changed, matched):
-    """The finished volume, the box, and the faces away from the move have to agree with it."""
+def _prove(before, after, changed, matched, gone=None):
+    """The finished volume, the box, and the faces away from the move have to agree with it.
+    `gone` is the (body name, index) of a face that merged with another one."""
     for name in before:
         was, now = before[name], after[name]
         here = [c for c in changed if c.body == name]
         near = {c.index for c in here}
         near |= {n for c in here for n in c.a.beside}
+        short = gone is not None and gone[0] == name
+        if short:
+            near |= was.faces[gone[1]].beside
+            near |= {c.partner for c in here if c.index == gone[1]}  # the face it merged with grew
         for i, j in matched[name].items():
             a, b = was.faces[i], now.faces[j]
             if i not in near and (abs(a.area - b.area) > _SHARE * a.area
@@ -525,10 +721,16 @@ def _seen(changed):
     return ", ".join(rows[:8]) + more
 
 
-def offset_faces(before, after, distance, picked):
-    """The points of the faces that an offset by `distance` cm moved, the `picked` ones first.
-    `picked` holds (body name, face key) of the faces Fusion lists."""
-    changed, matched = _changes(before, after)
+def offset_faces(before, after, distance, picked, made=None):
+    """(body name, point) of each face that an offset by `distance` cm moved, the `picked` ones first.
+    `picked` holds (body name, face key) of the faces Fusion lists as picked. `made`, when given,
+    holds the same of the faces it lists for the result, as they are after the step; every face
+    that moved has to be one of them."""
+    gone = None
+    if set(before) == set(after) and any(len(before[n].faces) > len(after[n].faces) for n in before):
+        changed, matched, gone = _changes_one_gone(before, after, distance, picked)
+    else:
+        changed, matched = _changes(before, after)
     found, why = _offset_fit(changed, distance)
     if not found or abs(found[0] - distance) > 1e-5:
         why = why or f"a {found[1][0].a.kind} face was offset by {round(units.cm_to_mm(found[0]), 4):g} mm"
@@ -541,9 +743,125 @@ def offset_faces(before, after, distance, picked):
         if index is None or (name, index) not in faces:
             raise Unsupported(f"a face it selects didn't move by its distance: {_seen(changed)}")
         chosen.append((name, index))
-    _prove(before, after, changed, matched)
+    _prove(before, after, changed, matched, gone)
+    if made is not None:
+        unread = [name for name, _ in made if name not in after]
+        if unread:
+            raise Unsupported(f"Fusion lists a face of {unread[0]} for the step, which isn't a solid body, so "
+                              "it isn't compared")
+        listed = {(name, after[name].keys.get(key)) for name, key in made}
+        if any((name, matched[name][index]) not in listed for name, index in faces):
+            raise Unsupported(f"a face that moved isn't among the faces Fusion lists for the step: {_seen(changed)}")
     others = [where for where in faces if where not in chosen]
-    return [_mm(faces[where].a.point) for where in chosen + others]
+    return [(where[0], _mm(faces[where].a.point)) for where in chosen + others]
+
+
+def lands_on(faces, picked, distance):
+    """Whether a flat face reaches the plane of another face that looks the same way."""
+    level = picked.level + distance
+    return any(face is not picked and face.kind == "Plane" and geometry.dot(face.normal, picked.normal) > 1 - _TURN
+               and abs(geometry.dot(picked.normal, face.point) - level) <= _LENGTH for face in faces)
+
+
+def merged_straight(before, after, distance, picked):
+    """Whether the one picked flat face merged with another one after going straight between walls
+    that are all square to it. An extrude of its outline does the same then."""
+    (name, key), = picked
+    was, now = before[name], after[name]
+    if len(was.faces) != len(now.faces) + 1:
+        return False
+    face = was.faces[was.keys[key]]
+    for wall in (was.faces[i] for i in face.beside):
+        if wall.kind == "Plane":
+            square = abs(geometry.dot(wall.normal, face.normal)) <= 1e-9
+        else:
+            square = wall.kind == "Cylinder" and _parallel(wall.axis, face.normal)
+        if not square:
+            return False
+    changed = _changes_one_gone(before, after, distance, picked)[0]
+    return (len(changed) == 1 and abs(changed[0].b.area - face.area) <= _SHARE * face.area
+            and abs(now.volume - was.volume - face.area * distance) <= 1e-7 * abs(was.volume) + 1e-6)
+
+
+def _outside(surface, point):
+    """How far a point is outside a flat face's plane or a cone, in cm; negative on the solid's side."""
+    if surface.kind == "Plane":
+        return geometry.dot(surface.normal, point) - surface.level
+
+    def value(at, way):
+        out = _sub(at, surface.apex)
+        return (way * math.sqrt(max(0.0, 1 - surface.slope ** 2)) * _length(_across(out, surface.axis))
+                + surface.slope * geometry.dot(out, surface.axis))
+    # Its outside looks away from the axis or toward it: one of the two is zero on the face.
+    way = min((1, -1), key=lambda w: abs(value(surface.point, w)))
+    return value(point, way)
+
+
+def with_chamfers(before, after, distance, picked, point):
+    """The rows (fields, body name) of an offset by `distance` cm of one flat face that took the
+    chamfers beside it along. `picked` is its (body name, face key), and `point` a point well inside it.
+
+    A chamfer goes by less than the face, so each distance is an offset of its own. SolidCraft takes
+    no chamfer along. The solid between the offsets has to exist: a face that goes out goes first,
+    and one that goes in goes last, after the chamfers have cut deeper into it."""
+    changed, matched = _changes(before, after)
+    name, key = picked
+    index = before[name].keys.get(key) if name in before else None
+    top = next((c for c in changed if c.body == name and c.index == index), None)
+    if top is None or top.a.kind != "Plane" or top.motion[0] != "offset" or abs(top.motion[1] - distance) > 1e-5:
+        raise Unsupported(f"the face it selects isn't a flat one that moved by its distance: {_seen(changed)}")
+    chamfers = [c for c in changed if c is not top]
+    way = [distance * n for n in top.a.normal]
+    for c in chamfers:
+        move = _translation([top, c]) if c.motion[0] == "offset" and c.a.kind in ("Plane", "Cone") else None
+        if c.body != name or c.index not in top.a.beside or move is None or not _near(move, way, 1e-5):
+            raise Unsupported(f"a {c.a.kind} face isn't a chamfer that moved with the face beside it: {_seen(changed)}")
+    if not chamfers:
+        raise Unsupported("no chamfer moved")
+    # The face while the chamfers cut deepest into it: it has to be there, and what else ends on it
+    # has to be clear of them.
+    was = before[name]
+    if distance > 0:
+        cuts, there = [c.a for c in chamfers], _add(point, top.a.normal, distance)
+    else:
+        cuts, there = [c.b for c in chamfers], list(point)
+    if any(_outside(c.a, point) > -_LENGTH or _outside(cut, there) > -_LENGTH for c, cut in zip(chamfers, cuts)):
+        raise Unsupported("the chamfers beside it would use up the face it selects before it moves")
+    for n in top.a.beside - {c.index for c in chamfers}:
+        face = was.faces[n]
+        if face.kind == "Plane" and abs(geometry.dot(face.normal, top.a.normal)) <= 1e-6 and _outside(face, point) < 0:
+            continue
+        corners = [[x, y, z] for x in (face.box[0][0], face.box[1][0]) for y in (face.box[0][1], face.box[1][1])
+                   for z in (face.box[0][2], face.box[1][2])]
+        level = geometry.dot(top.a.normal, there)
+        if face.kind != "Cylinder" or face.sense > 0 or not _parallel(face.axis, top.a.normal) or any(
+                _outside(cut, _add(at, top.a.normal, level - geometry.dot(top.a.normal, at))) > -_LENGTH
+                for cut in cuts for at in corners):
+            raise Unsupported(f"a {face.kind} face beside the face it selects is too near to a chamfer that moved")
+    _prove(before, after, changed, matched)
+    groups = []
+    for c in chamfers:
+        same = next((g for g in groups if abs(g[0].motion[1] - c.motion[1]) <= _LENGTH), None)
+        if same:
+            same.append(c)
+        else:
+            groups.append([c])
+    rows = [(_offset_row(group[0].motion[1], group), name) for group in groups]
+    own = ({"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance), "faces": [_mm(point)]}, name)
+    return [own, *rows] if distance > 0 else [*rows, own]
+
+
+def inner_points(entry, bodies):
+    """Move the picked points of a face move well inside their faces, with the marker just before it."""
+    faces = [face for body in bodies for face in items(body.faces)]
+    for step in [entry, *entry.get("_more_steps", [])]:
+        def inside(point):
+            here = [face for face in faces if math.dist(_mm(_xyz(face.pointOnFace)), point) < 1e-6]
+            return _mm(_xyz(inner_point(here[0]))) if here else point
+        if "face" in step:
+            step["face"] = inside(step["face"])
+        else:
+            step["faces"] = [inside(point) for point in step["faces"]]
 
 
 def extract_face_move(feature, tid, name, suppressed, ctx):
@@ -562,7 +880,7 @@ def extract_face_move(feature, tid, name, suppressed, ctx):
             "_face_move": (component, before)}
 
 
-def settle_face_move(entry, state):
+def settle_face_move(entry, state, feature=None):
     """Make `entry` the move that the step made, read with the marker just after it. Returns the
     names of the bodies it moved faces of."""
     component, before = state
@@ -580,12 +898,18 @@ def settle_face_move(entry, state):
         raise
     except Unsupported as why:
         raise Unsupported(f"{_PLAIN}it isn't a face move that can be worked out: {why}") from why
+    return fill_steps(entry, rows, len(before) > 1)
+
+
+def fill_steps(entry, rows, several):
+    """Make `entry` the steps of `rows`, which are (fields, body name). `several` says that the part
+    has more than one body, so each step names its own. Returns the bodies they move faces of."""
     steps = []
     for number, (row, body) in enumerate(rows, start=1):
         step = {"id": entry["id"] if number == 1 else f"{entry['id']}_{number}",
                 "name": entry["name"] if number == 1 else f"{entry['name']}_{number}",
                 "suppressed": False, **row}
-        if len(before) > 1:
+        if several:
             step["body"] = body
         steps.append(step)
     entry.clear()

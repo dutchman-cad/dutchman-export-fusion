@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from . import units
 from .appearance import MAX_FACE_COLORS, body_look, colored_faces, face_looks
 from .common import component_key, items
+from .screen_colors import ScreenColors
 
 
 def _properties(body):
@@ -112,16 +113,29 @@ def _face_colors(body, component, color, opacity, opacities, colors, placements)
     return entries, notes
 
 
-def placed_looks(component, placements):
-    """Each solid body's (opacity, color, face colors) as the exported assembly shows it, by name,
-    and the names of the bodies whose placed copies show different colors."""
+def _look(body, component, opacities, colors, placements, screen):
+    """(opacity, color, whether placements differ, face colors, notes, whether the colors come from
+    the screen) of a body. `screen` has the colors that Fusion's API can't tell."""
+    opacity, color, differs = body_look(body, component, opacities, colors, placements)
+    if not screen.unsure(body, component, placements):
+        faces, notes = _face_colors(body, component, color, opacity, opacities, colors, placements)
+        return opacity, color, differs, faces, notes, False
+    color, found, notes, differs = screen.look(body, component, placements, colors)
+    faces = [{"color": list(shown), "points_mm": points, **({"opacity": opacity} if opacity < 1 else {})}
+             for shown, points in found]
+    return opacity, color, differs, faces, notes, True
+
+
+def placed_looks(component, placements, screen):
+    """Each solid body's (opacity, color, face colors, whether these are from the screen) as the
+    exported assembly shows it, by name, and the names of the bodies whose placed copies show
+    different colors."""
     looks, uneven, opacities, colors = {}, [], {}, {}
     for body in items(getattr(component, "bRepBodies", None)):
         try:
             if getattr(body, "isSolid", True):
-                opacity, color, differs = body_look(body, component, opacities, colors, placements)
-                faces, _ = _face_colors(body, component, color, opacity, opacities, colors, placements)
-                looks[str(body.name)] = opacity, color, faces
+                opacity, color, differs, faces, _, read = _look(body, component, opacities, colors, placements, screen)
+                looks[str(body.name)] = opacity, color, faces, read
                 if differs:
                     uneven.append(str(body.name))
         except Exception:
@@ -134,10 +148,10 @@ def apply_looks(rows, looks):
     for row in rows:
         if row.get("kind") == "mesh" or row.get("name") not in looks:
             continue
-        opacity, color, faces = looks[row["name"]]
+        opacity, color, faces, *read = looks[row["name"]]
         # Which faces differ depends on the body's look. A stored shape's faces aren't listed.
         before = row.get("opacity", 1), tuple(row.get("color") or ())
-        if "step_text" not in row and before != (opacity, tuple(color or before[1])):
+        if "step_text" not in row and (any(read) or before != (opacity, tuple(color or before[1]))):
             row.pop("face_colors", None)
             if faces:
                 row["face_colors"] = faces
@@ -153,11 +167,16 @@ def extract_bodies(design, ctx):
     if len(components) > 1:
         ctx.warn("the design has more than one component; body properties are in each component's own space")
     out = []
-    opacities, colors = {}, {}
+    # Two designs can each have an appearance with the same ID and name, so each gets its own caches.
+    caches = {}
     # A part of an assembly states where the assembly places it, by component key.
     placements = getattr(design, "placements", None)
+    # The parts of an assembly share the files that the colors on screen are read from.
+    shared = getattr(design, "screen", None)
+    screen = shared or ScreenColors(design)
     for comp in components:
         here = placements.get(component_key(comp)) if placements else None
+        opacities, colors = caches.setdefault(component_key(comp)[0], ({}, {}))
         uneven = []
         for body in items(comp.bRepBodies):
             if not getattr(body, "isSolid", True):
@@ -173,7 +192,7 @@ def extract_bodies(design, ctx):
                     "area_mm2": float(props.area) * units.CM2_TO_MM2,
                     "center_of_mass_mm": [units.cm_to_mm(v) for v in center],
                 }
-                opacity, color, differs = body_look(body, comp, opacities, colors, here)
+                opacity, color, differs, faces, notes, _ = _look(body, comp, opacities, colors, here, screen)
                 if opacity < 1:
                     row["opacity"] = opacity
                 if color:
@@ -183,7 +202,6 @@ def extract_bodies(design, ctx):
                 bounds = _bounds(body)
                 if bounds:
                     row["bounds_mm"] = bounds
-                faces, notes = _face_colors(body, comp, color, opacity, opacities, colors, here)
                 if faces:
                     row["face_colors"] = faces
                 out.append(row)
@@ -195,6 +213,9 @@ def extract_bodies(design, ctx):
                 ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
         if uneven:
             ctx.warn(uneven_note(comp.name, uneven))
+    if shared is None:
+        for note in screen.notes():
+            ctx.warn(note)
     return out
 
 

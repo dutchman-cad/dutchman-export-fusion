@@ -105,6 +105,22 @@
         }
       }
     },
+    "other": {
+      "description": "Other versions of the part's steps, for a SolidCraft that refuses one of them. The converter tries one when SolidCraft stops at a step that it does without, or when the steps give another shape, and then uses its timeline and warnings in place of the part's own. Several are ordered by how many steps stay editable, most first.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/version"
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/version"
+          }
+        }
+      ]
+    },
     "require_complete_timeline": {
       "type": "boolean",
       "description": "When true, any active timeline translation failure refuses emission instead of producing a partial model. Suppressed items may still be skipped. Inventor exports set this flag."
@@ -181,6 +197,134 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "version": {
+      "type": "object",
+      "required": [
+        "timeline",
+        "warnings",
+        "without"
+      ],
+      "properties": {
+        "timeline": {
+          "type": "array",
+          "description": "Like the part's own timeline. A stored body can name a body with the same STEP text instead of having the text.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/timelineItem"
+              },
+              {
+                "$ref": "#/$defs/sharedBaseStep"
+              }
+            ]
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "All warnings of the part when this version is used.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "without": {
+          "type": "array",
+          "description": "The names of the steps that were left out on purpose. Every step up to the last of them is part of the stored shape.",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "sharedBaseStep": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "suppressed",
+        "step_bodies"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "base_step"
+        },
+        "suppressed": {
+          "type": "boolean"
+        },
+        "step_bodies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "step_text"
+                ]
+              },
+              {
+                "required": [
+                  "same_as"
+                ]
+              }
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "step_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "same_as": {
+                "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                "type": "object",
+                "required": [
+                  "row",
+                  "body"
+                ],
+                "properties": {
+                  "row": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "color": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          }
+        }
+      }
+    },
     "sweep": {
       "type": "object",
       "required": [
@@ -622,6 +766,11 @@
                   "step_text": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The name the shape has in step_text, when the part gets the body under another one."
                   },
                   "color": {
                     "type": "array",
@@ -1221,6 +1370,11 @@
                   "type": "number",
                   "description": "Signed termination offset in mm along the sweep direction."
                 },
+                "distance2_mm": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Two sides: how far the second side runs, the other way from the object."
+                },
                 "extend_to_face": {
                   "type": "boolean"
                 }
@@ -1379,7 +1533,7 @@
         },
         "tangent_chain": {
           "type": "boolean",
-          "description": "False selects exactly the evaluated edges, without expanding tangent chains."
+          "description": "False selects exactly the evaluated edges, without expanding tangent chains. True with a variable radius runs its radii along the whole open tangent chain of the edge."
         },
         "kind": {
           "const": "fillet"
@@ -1562,6 +1716,11 @@
         "edges"
       ],
       "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The body whose edges the points select."
+        },
         "kind": {
           "const": "chamfer"
         },
@@ -2528,6 +2687,44 @@
               }
             }
           }
+        },
+        "continuity": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "enum": [
+              "g0",
+              "g1",
+              "g2",
+              "g3"
+            ]
+          },
+          "description": "How the loft meets the straight extrusion of its first and its last section: g0 only passes through the section, and g1 leaves it square to its plane."
+        },
+        "leave": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "angle": {
+                "type": "number",
+                "minimum": -85,
+                "maximum": 85
+              },
+              "strength": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 3
+              }
+            }
+          },
+          "description": "How the loft leaves its first section and arrives at its last one, against the loft without it: degrees that it turns outward, and a factor on its length. Null is as without it. Not together with a continuity above g0."
         }
       }
     },

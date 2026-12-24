@@ -2,7 +2,7 @@
 
 import math
 
-from . import geometry, units
+from . import geometry, region, units
 from .common import component_key, curve_weights, items, token, type_name
 
 _CONSTRAINT_REFS = (
@@ -146,6 +146,43 @@ def mark_hidden_sketches(timeline, owners, components):
             entry["visible"] = False
 
 
+_SPLINE_KINDS = ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
+                 "sketchControlPointSplines", "sketchConicCurves", "sketchFixedSplines")
+
+
+def _other_curves(sketch, ids, ctx):
+    """The curves of the sketch that are in none of the collections read above."""
+    every = sketch.sketchCurves
+    if not (hasattr(every, "count") or hasattr(every, "__iter__")):
+        return []
+    known = sum(len(items(getattr(every, collection, None)))
+                for collection in ("sketchLines", "sketchArcs", "sketchCircles", *_SPLINE_KINDS))
+    found = items(every)
+    if len(found) <= known:
+        return []
+    return [curve for curve in found
+            if ctx.resolve(ids, curve) is None and ctx.resolve(ctx.curve_refusals, curve) is None]
+
+
+def _left_out(curve, why, name, ctx):
+    """Name a curve that isn't written."""
+    label = str(getattr(curve, "name", "") or type_name(curve) or "a curve")
+    built = bool(getattr(curve, "isConstruction", False))
+    ctx.warn(f"{'Info: ' if built else ''}sketch {name}: the "
+             f"{'construction curve' if built else 'curve'} {label} isn't written: {why}")
+
+
+def _note_tiny_lines(sketch, tiny, ends, tid, ctx):
+    """Keep what drop_tiny_lines needs to know about the lines that are next to nothing."""
+    if not tiny:
+        return
+    used = region.lines_of_profiles(sketch, [(eid, line) for eid, line, *_rest in tiny], ctx)
+    for eid, _line, a, b in tiny:
+        on_point = any(math.dist(point, a) <= region.JOIN_MM and math.dist(point, b) <= region.JOIN_MM
+                       for owner, point in ends if owner != eid)
+        ctx.tiny_lines[tid, eid] = (math.dist(a, b), on_point, used is None or eid in used)
+
+
 def extract_sketch(sketch, tid, name, suppressed, ctx):
     """Return the neutral sketch item and register its entity ids in ctx."""
     # Sketch coordinates in this exporter are two dimensional. Never discard Z.
@@ -162,6 +199,8 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
 
     lines, arcs, circles, points = [], [], [], []
     occupied = []
+    # (curve id, point) for every end and center, and the lines that are next to nothing.
+    ends, tiny = [(None, [0.0, 0.0])], []
 
     for i, ln in enumerate(items(sketch.sketchCurves.sketchLines), 1):
         in_plane(ln.startSketchPoint, ln.endSketchPoint)
@@ -171,6 +210,9 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         ids[token(ln)] = eid
         lines.append({"id": eid, "start": a, "end": b, "construction": bool(ln.isConstruction)})
         occupied += [a, b]
+        ends += [(eid, a), (eid, b)]
+        if math.dist(a, b) < region.JOIN_MM:
+            tiny.append((eid, ln, a, b))
 
     for i, arc in enumerate(items(sketch.sketchCurves.sketchArcs), 1):
         in_plane(arc.centerSketchPoint, arc.startSketchPoint, arc.endSketchPoint)
@@ -181,6 +223,8 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             normal_z = arc.geometry.normal.z
         except Exception:
             normal_z = 1.0
+            ctx.warn(f"sketch {name}: Fusion couldn't say which way arc a{i} at {center} mm turns, "
+                     "so it may be written as the rest of its circle")
         eid = f"a{i}"
         ids[token(arc)] = eid
         arcs.append({
@@ -190,6 +234,7 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             "construction": bool(arc.isConstruction),
         })
         occupied += [center, a, b]
+        ends += [(eid, a), (eid, b), (eid, center)]
 
     for i, circ in enumerate(items(sketch.sketchCurves.sketchCircles), 1):
         in_plane(circ.centerSketchPoint)
@@ -202,21 +247,28 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             "construction": bool(circ.isConstruction),
         })
         occupied.append(center)
+        ends.append((eid, center))
 
     splines = []
-    for collection in ("sketchEllipses", "sketchEllipticalArcs", "sketchFittedSplines",
-                       "sketchControlPointSplines", "sketchConicCurves", "sketchFixedSplines"):
+    for collection in _SPLINE_KINDS:
         for curve in items(getattr(sketch.sketchCurves, collection, None)):
             eid = f"s{len(splines)+1}"
             spline, why = _exact_spline(curve, eid)
             if spline is None:
                 ctx.curve_refusals[token(curve)] = why
+                _left_out(curve, why, name, ctx)
                 continue
             splines.append(spline)
             ids[token(curve)] = eid
             # A fixed spline's inner control points are no sketch points, so one there is free.
             points_of = spline["points"]
             occupied.extend([points_of[0], points_of[-1]] if collection == "sketchFixedSplines" else points_of)
+            ends += [(eid, points_of[0]), (eid, points_of[-1])]
+
+    for curve in _other_curves(sketch, ids, ctx):
+        why = "the exporter doesn't know this kind of curve"
+        ctx.curve_refusals[token(curve)] = why
+        _left_out(curve, why, name, ctx)
 
     candidates = []
     origin_pt = getattr(sketch, "originPoint", None)
@@ -226,6 +278,8 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
         candidates.append((f"p{i}", units.point2_mm(pt.geometry)))
     for pid, pos in geometry.free_points(candidates, occupied):
         points.append({"id": pid, "position": pos})
+        ends.append((pid, pos))
+    _note_tiny_lines(sketch, tiny, ends, tid, ctx)
 
     constraints = []
     for c in items(getattr(sketch, "geometricConstraints", None)):

@@ -84,10 +84,10 @@ def test_a_piece_names_the_line_it_lies_on():
         return result['timeline'][1]['profiles'][0]['loops'][0]['curves']
 
     assert names() == ['l%d' % i for i in range(1, 9)]
-    # Two lines over the piece don't say which one it is: Fusion's name stays.
+    # Two lines over the piece: the first of them is named, not Fusion's, which doesn't reach it.
     sketch.sketchCurves.sketchLines.append(obj('SketchLine', isConstruction=False,
         startSketchPoint=lines[4].startSketchPoint, endSketchPoint=lines[4].endSketchPoint, geometry=lines[4].geometry))
-    assert names()[4] == 'l1'
+    assert names()[4] == 'l5'
 
 
 def text_model(sketch, *profiles, **changes):

@@ -4,7 +4,8 @@
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, parts, SINGLE_PART};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Relative tolerance for volume, area and center of mass.
@@ -452,28 +453,48 @@ fn check_box(
 /// Put the built bodies in the model's order: SolidCraft lists them in its own. Gives the
 /// body built for each expected one, and the bodies left over.
 fn in_model_order(
+    model: &Value,
     expected: &[Value],
     mut actual: Vec<Value>,
     apart: fn(&Value, &Value) -> f64,
 ) -> (Vec<Option<Value>>, Vec<Value>) {
     let mut order: Vec<Option<Value>> = vec![None; expected.len()];
-    // Exact matches first, so that one wrong body does not take a right one's partner.
-    for pass in [TOLERANCE, f64::INFINITY] {
+    // Exact matches first, so that one wrong body does not take a right one's partner. Then the
+    // bodies of the same part, so that it doesn't take another wrong body's partner either.
+    for (pass, own) in [
+        (TOLERANCE, false),
+        (f64::INFINITY, true),
+        (f64::INFINITY, false),
+    ] {
+        let parts: Vec<Option<&str>> = actual
+            .iter()
+            .filter(|_| own)
+            .map(|body| part_of_name(model, body["name"].as_str().unwrap_or("")))
+            .collect();
+        let mut left: Vec<usize> = (0..actual.len()).collect();
         for (slot, e) in order.iter_mut().zip(expected) {
             if slot.is_some() {
                 continue;
             }
-            let best = actual
+            let part = e.get("part").and_then(Value::as_str);
+            let best = left
                 .iter()
                 .enumerate()
-                .map(|(i, a)| (i, apart(e, a)))
+                .filter(|(_, i)| {
+                    !own || part.is_some() && parts.get(**i).copied().flatten() == part
+                })
+                .filter_map(|(at, i)| Some((at, apart(e, actual.get(*i)?))))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((i, d)) = best {
+            if let Some((at, d)) = best {
                 if d <= pass {
-                    *slot = Some(actual.remove(i));
+                    *slot = actual.get(left.remove(at)).cloned();
                 }
             }
         }
+        actual = left
+            .into_iter()
+            .filter_map(|i| actual.get(i).cloned())
+            .collect();
     }
     (order, actual)
 }
@@ -505,9 +526,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         };
     }
     let built = actual.len();
-    let (matched, extra) = in_model_order(&expected, actual, distance);
+    let (matched, extra) = in_model_order(model, &expected, actual, distance);
     let (matched_sheets, mut extra_sheets) =
-        in_model_order(&sheets, built_sheets, surface_distance);
+        in_model_order(model, &sheets, built_sheets, surface_distance);
     extra_sheets.retain(|body| {
         let name = body.get("name").and_then(Value::as_str).unwrap_or("?");
         lists_surfaces(model, part_of_name(model, name))
@@ -645,6 +666,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
     }
 }
 
+/// A volume below this, in mm3, is one that Fusion didn't measure.
+const NO_VOLUME_MM3: f64 = 1e-6;
+
 /// The most differences named for one part.
 const DIFFERENCES_NAMED: usize = 3;
 
@@ -665,12 +689,27 @@ fn body_differences(body: &Value) -> Vec<String> {
         return vec![format!("SolidCraft did not build {kind} {name}")];
     }
     let mut found = Vec::new();
+    // Fusion can state 0 for the volume of a solid, and then its center means nothing either.
+    let unmeasured = body["volume_mm3"]["expected"]
+        .as_f64()
+        .is_some_and(|volume| volume.abs() < NO_VOLUME_MM3)
+        && body["volume_mm3"]["actual"]
+            .as_f64()
+            .is_some_and(|volume| volume.abs() >= NO_VOLUME_MM3);
+    if unmeasured {
+        found.push(format!(
+            "Fusion gives no volume and no usable center of mass for {kind} {name}"
+        ));
+    }
     let off = |value: &Value| {
         value["rel_error"]
             .as_f64()
             .filter(|error| *error > TOLERANCE)
     };
     for (key, label, unit) in [("volume_mm3", "volume", "mm3"), ("area_mm2", "area", "mm2")] {
+        if unmeasured && key == "volume_mm3" {
+            continue;
+        }
         let value = &body[key];
         if let (Some(error), Some(expected), Some(actual)) = (
             off(value),
@@ -685,7 +724,7 @@ fn body_differences(body: &Value) -> Vec<String> {
     }
     let center = &body["center_of_mass_mm"];
     if let (Some(_), Some(expected), Some(actual)) = (
-        off(center),
+        off(center).filter(|_| !unmeasured),
         vec3(center.get("expected")),
         vec3(center.get("actual")),
     ) {
@@ -785,6 +824,7 @@ pub fn run(
     script: &Path,
     cli: Option<&Path>,
     part_of_component: &BTreeMap<String, String>,
+    keep: Option<&Path>,
 ) -> Result<Report, String> {
     let model_text = std::fs::read_to_string(model)
         .map_err(|e| format!("cannot read {}: {e}", model.display()))?;
@@ -799,31 +839,77 @@ pub fn run(
     let cli = find_cli(cli);
     let folder = script.parent().unwrap_or_else(|| Path::new(""));
     crate::imports::read_ahead(&read_script(script), folder, &cli);
+    if let Some(design) = keep {
+        if let Some(mut eval) = crate::kept::measure(script, &cli, design) {
+            join_lumps(&read_script(script), &mut eval);
+            return Ok(compare(&model_json, &eval));
+        }
+    }
+    // Hiding a body changes no shape, and SolidCraft's name for the body of a copy isn't always
+    // known, so the comparison goes without those commands. The add-in hides them by their place.
+    let script_json = read_script(script);
+    let hides = hiding_steps(&script_json);
+    let shown = match &hides {
+        Some(range) => Some(without_steps(script, &script_json, range)?),
+        None => None,
+    };
+    let measured = shown.as_deref().unwrap_or(script);
     // SolidCraft reads a script's stored-geometry STEP files relative to its
     // working folder, so run it from the script's folder.
     let mut command = Command::new(&cli);
     command.arg("eval");
-    match (script.parent(), script.file_name()) {
+    match (measured.parent(), measured.file_name()) {
         (Some(folder), Some(name)) if !folder.as_os_str().is_empty() => {
             command.current_dir(folder).arg(name);
         }
         _ => {
-            command.arg(script);
+            command.arg(measured);
         }
     }
-    let output = command
-        .output()
-        .map_err(|e| format!("cannot run {cli}: {e}"))?;
+    let output = command.output();
+    if let Some(shown) = &shown {
+        let _ = std::fs::remove_file(shown);
+    }
+    let output = output.map_err(|e| format!("cannot run {cli}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let script_json = read_script(script);
-        return Ok(failed(&model_json, &script_json, &output.stdout, &stderr));
+        let left_out = hides.unwrap_or(0..0);
+        return Ok(failed(
+            &model_json,
+            &script_json,
+            &output.stdout,
+            &stderr,
+            &left_out,
+        ));
     }
     let eval: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("solidcraft-cli eval printed invalid JSON: {e}"))?;
     let mut eval = eval;
-    join_lumps(&read_script(script), &mut eval);
+    join_lumps(&script_json, &mut eval);
     Ok(compare(&model_json, &eval))
+}
+
+/// The commands of an assembly's script that only hide bodies, for a SolidCraft that can't hide them
+/// by their place. The add-in leaves them out too (see `_hide_by_path` in runner.py).
+fn hiding_steps(script: &Value) -> Option<Range<usize>> {
+    let visibility = script.get("occurrence_visibility")?;
+    let start = usize::try_from(visibility["fallback_start"].as_u64()?).ok()?;
+    let end = usize::try_from(visibility["fallback_end"].as_u64()?).ok()?;
+    let hides = script["commands"].as_array()?.get(start..end)?;
+    let only_hides = hides.iter().all(|c| c["command"] == "browser.visibility");
+    (!hides.is_empty() && only_hides).then_some(start..end)
+}
+
+/// Write `script` without the commands in `range` beside it, and give the new file.
+fn without_steps(path: &Path, script: &Value, range: &Range<usize>) -> Result<PathBuf, String> {
+    let mut commands = list(script, "commands");
+    commands.drain(range.clone());
+    let mut name = path.as_os_str().to_owned();
+    name.push(".measured.json");
+    let measured = PathBuf::from(name);
+    std::fs::write(&measured, json!({ "commands": commands }).to_string())
+        .map_err(|e| format!("cannot write {}: {e}", measured.display()))?;
+    Ok(measured)
 }
 
 fn read_script(script: &Path) -> Value {
@@ -912,8 +998,15 @@ fn joined(bodies: Vec<Value>, first: &HashMap<String, String>) -> Vec<Value> {
 }
 
 /// The report of an `eval` that failed. A failing feature still leaves a measurement to
-/// compare; a step that stops the script leaves only its number.
-fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report {
+/// compare; a step that stops the script leaves only its number. `left_out` are the commands of
+/// `script` that weren't run, so the steps after them have a higher number in `script`.
+fn failed(
+    model: &Value,
+    script: &Value,
+    stdout: &[u8],
+    stderr: &str,
+    left_out: &Range<usize>,
+) -> Report {
     let problem = format!("solidcraft-cli eval failed: {}", stderr.trim());
     let measured = serde_json::from_slice::<Value>(stdout)
         .ok()
@@ -923,7 +1016,13 @@ fn failed(model: &Value, script: &Value, stdout: &[u8], stderr: &str) -> Report 
             eval
         });
     let step = if measured.is_none() {
-        failed_step(stderr)
+        failed_step(stderr).map(|step| {
+            if step > left_out.start {
+                step + left_out.len()
+            } else {
+                step
+            }
+        })
     } else {
         None
     };
@@ -1155,7 +1254,7 @@ mod tests {
         assert_eq!(part_of_name(&model, "\"Body1 (Block)\"@occ[7]"), Some("c1"));
         let stderr = "error: step 4 (face.delete): invalid input: Delete Face";
         assert_eq!(
-            failed(&model, &script, b"", stderr).json["parts"],
+            failed(&model, &script, b"", stderr, &(0..0)).json["parts"],
             json!(["c2"])
         );
     }
@@ -1198,6 +1297,46 @@ mod tests {
         // Two bodies at one place are not a match for bodies at two places.
         let report = compare(&model, &built(&[[20.0, 15.0, 5.0], [20.0, 15.0, 5.0]]));
         assert!(!report.ok);
+    }
+
+    #[test]
+    fn a_wrong_body_is_compared_with_the_one_of_its_own_part() {
+        let part = |name: &str, volume: f64, x: f64| {
+            json!({"source": {"document": name}, "bodies": [{"name": "Body1", "volume_mm3": volume,
+                "area_mm2": 3800.0, "center_of_mass_mm": [x, 15.0, 5.0]}]})
+        };
+        let place = |key: &str| {
+            json!({"name": format!("{key}:1"), "document": key, "suppressed": false,
+                "matrix_mm": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]})
+        };
+        // Fusion states no volume for the first part, so the other part's body is nearer to it.
+        let model = json!({"assembly": {
+            "documents": {"c1": part("Motor", 1e-3, 20.0), "c2": part("Jig", 5000.0, 20.0)},
+            "occurrences": [place("c1"), place("c2")]}});
+        let mut eval = built(&[[20.0, 15.0, 5.0], [20.0, 15.0, 5.0]]);
+        for (at, name, volume) in [(0, "Body1 (Motor)", 12000.0), (1, "Body1 (Jig)", 5010.0)] {
+            eval["bodies"][at]["name"] = json!(name);
+            eval["bodies"][at]["volume_mm3"] = json!(volume);
+        }
+        let report = compare(&model, &eval);
+        for (at, volume) in [(0, 12000.0), (1, 5010.0)] {
+            let body = &report.json["bodies"][at];
+            assert_eq!(body["volume_mm3"]["actual"], json!(volume), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_fusion_gives_no_volume_for_is_named_without_a_percentage() {
+        let mut model = model();
+        model["bodies"][0]["volume_mm3"] = json!(1e-12);
+        model["bodies"][0]["center_of_mass_mm"] = json!([0.0, 0.0, 0.0]);
+        let report = compare(&model, &eval(12000.0));
+        assert!(!report.ok);
+        let said = &differences(&report.json).parts[SINGLE_PART];
+        assert_eq!(
+            said,
+            "Fusion gives no volume and no usable center of mass for body Body1"
+        );
     }
 
     #[test]
@@ -1246,6 +1385,7 @@ mod tests {
             &script,
             b"",
             "error: step 2 (solid.fillet): no edge",
+            &(0..0),
         );
         assert_eq!(report.json["parts"], json!(["c1"]));
         assert_eq!(report.json["failed_step"], json!(2));
@@ -1254,8 +1394,69 @@ mod tests {
             &script,
             b"",
             "error: step 3 (component.activate): no",
+            &(0..0),
         );
         assert_eq!(report.json["parts"], json!([]));
+    }
+
+    fn hiding_script() -> Value {
+        json!({"commands": [
+            {"command": "component.create", "params": {"name": "Block"}},
+            {"command": "solid.fillet", "params": {}},
+            {"command": "browser.visibility", "params": {"items": ["Body1 (Block:2)"], "visible": false}},
+            {"command": "browser.visibility", "params": {"items": ["Body1 (Block:3)"], "visible": false}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "joint.create", "params": {}}],
+            "occurrence_visibility": {"fallback_start": 2, "fallback_end": 4}})
+    }
+
+    #[test]
+    fn only_the_commands_that_hide_bodies_are_left_out() {
+        let mut script = hiding_script();
+        assert_eq!(hiding_steps(&script), Some(2..4));
+        script["commands"][3]["command"] = json!("solid.remove");
+        assert_eq!(hiding_steps(&script), None);
+        script["occurrence_visibility"]["fallback_end"] = json!(9);
+        assert_eq!(hiding_steps(&script), None);
+        assert_eq!(hiding_steps(&json!({"commands": []})), None);
+    }
+
+    #[test]
+    fn a_step_after_the_hiding_ones_keeps_its_number_in_the_script() {
+        let model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        let step = |stderr: &str| {
+            failed(&model, &hiding_script(), b"", stderr, &(2..4)).json["failed_step"].clone()
+        };
+        assert_eq!(step("error: step 2 (solid.fillet): no edge"), json!(2));
+        assert_eq!(step("error: step 4 (joint.create): no"), json!(6));
+    }
+
+    /// A stand-in `solidcraft-cli` that doesn't know the name of any hidden body.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_that_cannot_be_hidden_by_name_does_not_stop_the_comparison() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let cli = write(
+            "fake-cli",
+            &r#"#!/bin/sh
+if grep -q browser.visibility "$2"; then echo "error: step 3 (browser.visibility): no body" >&2; exit 1; fi
+echo 'MEASURED'
+"#
+            .replace("MEASURED", &eval(1000.0).to_string()),
+        );
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = write("model.json", &model().to_string());
+        let script = write("part.json", &hiding_script().to_string());
+        let report = run(&model, &script, Some(&cli), &BTreeMap::new(), None).unwrap();
+        assert_eq!(report.json["compared"], json!(true), "{}", report.json);
+        assert!(!dir.path().join("part.json.measured.json").exists());
+        assert_eq!(read_script(&script), hiding_script());
     }
 
     fn surface_model() -> Value {

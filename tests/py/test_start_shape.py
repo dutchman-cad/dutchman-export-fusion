@@ -10,7 +10,7 @@ import sys
 import pytest
 
 import fakes
-from extract import extract_design, features, shared_steps
+from extract import extract_design, features, shared_steps, versions
 from extract.runner import extract_preserving_design
 from fakes import NS, obj, pt
 from test_extract import validate
@@ -359,8 +359,10 @@ def rows(part):
 
 
 def said(part):
-    """The part's notes, without the one each refused step gets where it is read."""
-    return [note for note in part['warnings'] if not note.endswith(' is not supported yet')]
+    """The part's notes, without the one each refused step gets where it is read, and without what
+    another reading of the part cost."""
+    return [note for note in part['warnings']
+            if not note.endswith(' is not supported yet') and ' timeline moves and ' not in note]
 
 
 def boxed(*steps, body='Body1'):
@@ -562,6 +564,123 @@ def test_a_shape_that_cannot_be_stored_at_the_cut_keeps_the_finished_shape():
     finished(part, ('Body1', '3'))
     assert said(part) == ["Info: Plate/Odd1: the steps after it couldn't be kept: no STEP file",
                           f'Plate/Odd1: {REASON}; kept as stored geometry']
+
+
+# SolidCraft can refuse a face offset that the exporter wrote, so the part is read again without it.
+
+def rounded(volume, name, target='Body1'):
+    """A fillet of one edge of the body, which it leaves at `volume`."""
+    return lambda body: (name, Late('FilletFeature', edgeSets=lambda: [obj(
+        'ConstantRadiusFilletEdgeSet', radius=fakes.param(.25), isTangentChain=False,
+        edges=[obj('BRepEdge', body=body(target)(), pointOnEdge=pt(1, 0, 0))])]),
+        'Plate', {('Plate', target): volume})
+
+
+def without(name, gone, after):
+    """The note about the cut in a version that does without the step."""
+    return (f"Plate/{name}: OffsetFacesFeature {name}: {versions.WITHOUT}; {gone} step{'s' * (gone != 1)} up to and "
+            f"including this one {'is' if gone == 1 else 'are'} kept as stored geometry, and the {after} "
+            f"step{'s' * (after != 1)} after it {'stays' if after == 1 else 'stay'} editable")
+
+
+def test_a_part_with_an_offset_and_a_later_step_gets_a_version_without_the_offset():
+    part = exported(plate(grow(2), rounded(3, 'Round1')))
+    assert kinds(part) == ['base_step', 'offset_faces', 'fillet']
+    other = part['other']
+    assert other['without'] == ['Offset1']
+    assert rows(other) == [('base_step', 'Offset1 start'), ('fillet', 'Round1')]
+    assert volumes(other['timeline'][0]) == [('Body1', '2')]  # as it is just after the offset
+    assert without('Offset1', 1, 1) in other['warnings']
+    # The part itself says nothing of that, only what the second reading cost.
+    assert not any(versions.WITHOUT in note for note in part['warnings'])
+    cost, = [note for note in part['warnings'] if 'timeline moves' in note]
+    assert cost.startswith('Info: Plate: its steps were read 1 more time(s)') and '1 STEP file(s)' in cost
+    assert cost in other['warnings']
+
+
+@pytest.mark.parametrize('steps', [
+    [grow(2)], [rounded(2, 'Round1'), grow(3)], [rounded(2, 'Round1'), rounded(3, 'Round2')],
+    [grow(2), lambda body: ('Sketch2', fakes.box_sketch('late'), 'Plate', {})]])
+def test_a_part_without_a_step_after_an_offset_gets_no_version(steps):
+    part = exported(plate(*steps))
+    assert 'other' not in part
+    assert not any('timeline moves' in note for note in part['warnings'])
+
+
+def test_two_offsets_give_a_version_behind_each_with_the_most_steps_first():
+    part = exported(plate(grow(2), rounded(3, 'Round1'), grow(4, 'Offset2'), rounded(5, 'Round2')))
+    first, second = part['other']
+    assert (first['without'], second['without']) == (['Offset1'], ['Offset1', 'Offset2'])
+    assert rows(first) == [('base_step', 'Offset1 start'), ('fillet', 'Round1'), ('offset_faces', 'Offset2'),
+                           ('fillet', 'Round2')]
+    assert rows(second) == [('base_step', 'Offset2 start'), ('fillet', 'Round2')]
+    assert [volumes(version['timeline'][0]) for version in (first, second)] == [[('Body1', '2')], [('Body1', '4')]]
+    assert without('Offset1', 1, 3) in first['warnings']
+    assert without('Offset2', 3, 1) in second['warnings']
+
+
+def test_of_many_offsets_the_versions_that_lose_the_fewest_steps_are_read():
+    cuts = [(place, f'Offset{place}', left) for place, left in enumerate((10, 9, 8, 2, 1))]
+    assert [cut[0] for cut in versions._chosen(cuts)] == [0, 2, 4]
+    assert versions._chosen(cuts[:3]) == cuts[:3]
+
+
+def test_a_sketch_from_before_the_offset_stays_in_the_version_that_uses_it():
+    sketch = fakes.box_sketch()
+    part = exported(plate(lambda body: ('Sketch1', sketch, 'Plate', {}), grow(2),
+                          lambda body: ('Cut1', cut(body(), sketch=sketch), 'Plate', {('Plate', 'Body1'): 1.5})))
+    assert kinds(part) == ['sketch', 'base_step', 'offset_faces', 'extrude']
+    assert kinds(part['other']) == ['sketch', 'base_step', 'extrude']
+    assert part['other']['timeline'][2]['sketch'] == part['other']['timeline'][0]['id']
+
+
+def test_a_shape_that_both_versions_store_is_written_once():
+    design = plate(grow(2), lambda body: ('Extrude2', elsewhere(), 'Arm', {('Plate', 'Late'): 7}),
+                   rounded(8, 'Round1', 'Late'))
+    part = exported(design)
+    assert kinds(part) == ['base_step', 'offset_faces', 'base_step', 'fillet']
+    start, late, _ = part['other']['timeline']
+    # No later step changes Body1, so behind the offset it has its finished shape already.
+    assert start['step_bodies'] == [{'name': 'Body1', 'same_as': {'row': 'stored', 'body': 'Body1'}}]
+    assert ('Body1', '2') in volumes(part['stored'])
+    assert late['step_bodies'] == [{'name': 'Late', 'same_as': {'row': part['timeline'][2]['id'], 'body': 'Late'}}]
+    assert sum(text.endswith('volume 7') for text in design.stored) == 1
+
+
+def test_a_problem_in_the_second_reading_costs_only_the_version(monkeypatch):
+    from extract.start_shape import StartShapes
+    store = StartShapes.store_cut
+
+    def busy(self, timeline):
+        if self.ctx.without:
+            raise RuntimeError('Fusion is busy')
+        return store(self, timeline)
+    monkeypatch.setattr(StartShapes, 'store_cut', busy)
+    part = exported(plate(grow(2), rounded(3, 'Round1')))
+    assert kinds(part) == ['base_step', 'offset_faces', 'fillet']
+    assert 'other' not in part
+    assert 'Info: Plate: it has no version without Offset1: Fusion is busy' in part['warnings']
+
+
+def test_a_part_without_components_inside_gets_its_version_too():
+    design = plate(lambda body: ('Offset1', offset(body('Body1', 'Root')), 'Root', {('Root', 'Body1'): 2}),
+                   lambda body: ('Offset2', offset(body('Body1', 'Root')), 'Root', {('Root', 'Body1'): 3}),
+                   first=('Occurrence1', obj('Occurrence'), None, {('Root', 'Body1'): 1}), parts=())
+    design.timeline._items[0].entity = obj('Snapshot')
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['other']['without'] == ['Offset1']
+    assert rows(model['other']) == [('base_step', 'Offset1 start'), ('offset_faces', 'Offset2')]
+
+
+def test_a_linked_design_that_is_only_read_in_place_gets_no_version():
+    from extract.model import _extract_part
+    design = plate(grow(2), rounded(3, 'Round1'), parts=('Plate', 'Arm'))
+    proxy = NS(timeline=design.timeline, allComponents=[design.parts['Plate']], userParameters=[], allParameters=[])
+    first = versions.Reading()
+    part = _extract_part(fakes.fake_app(), proxy, read_only=True, reading=first)
+    versions.add(part, design.parts['Plate'], first, lambda _: pytest.fail('a linked design was read again'))
+    assert 'other' not in part
 
 
 def test_a_linked_design_that_is_only_read_in_place_is_not_cut():
@@ -1031,11 +1150,11 @@ def with_on(step, **attrs):
 
 @pytest.mark.parametrize('sides, kept', [([LEFT, RIGHT], True), ([LEFT, FRONT], False)])
 def test_worked_out_chamfer_edges_that_meet_need_the_default_corner(sides, kept):
-    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=1))
+    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=2))
     shaped(design, 4, 'chamfer', *sides)
     part = exported(design)
     assert kinds(part) == (['sketch', 'extrude', 'chamfer'] if kept else ['base_step'])
-    assert any("default corner" in note for note in part['warnings']) is not kept
+    assert any("neither the default nor the mitered kind" in note for note in part['warnings']) is not kept
 
 
 def test_a_rule_fillet_of_the_other_part_only_gives_this_part_no_empty_fillet():
@@ -1432,3 +1551,242 @@ def test_a_shared_cut_of_a_part_moved_without_a_captured_position_is_refused():
     part = guarded(design)
     assert any('Step1' in note and 'without a captured position' in note for note in part['warnings']), \
         part['warnings']
+
+
+# A Combine changes its target in one component and takes its tools from others.
+
+def combine(target, *tools, operation=1, keep=True):
+    """A Combine on bodies stated as (component, body name)."""
+    return lambda body: Late('CombineFeature', targetBody=lambda: body(*target), operation=operation,
+                             toolBodies=lambda: [body(*tool) for tool in tools], isKeepToolBodies=keep)
+
+
+def maker(name, part, body, volume):
+    """The two steps of `part` that make the body."""
+    sketch = fakes.box_sketch('sk' + name)
+    sketch.name = 'Sketch' + name
+    extrude = Late('ExtrudeFeature', profile=fakes.profile_for(sketch), operation=3, hasTwoExtents=False,
+                   bodies=lambda: [NS(name=body)], taperAngle=fakes.param(0),
+                   extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(1)))
+    return [('Sketch' + name, sketch, part, {}), ('Own' + name, extrude, part, {(part, body): volume})]
+
+
+def combined(*steps, bodies=(('Plate', 'Body1', 4), ('Arm', 'Body1', 3)), parts=('Plate', 'Arm'), **places):
+    """Parts that make their own bodies, then `steps`: (name, make(body), owner, changes)."""
+    holder = []
+    body = lambda part, name='Body1': holder[0].body(part, name)
+    made = [row for n, (part, name, volume) in enumerate(bodies) for row in maker(str(n), part, name, volume)]
+    holder.append(Design(parts, made + [(name, make(body), owner, changes) for name, make, owner, changes in steps]))
+    design = holder[0]
+    for occurrence in design.root.occurrences:
+        cells = places.get(occurrence.component.name, CELLS)
+        occurrence.transform2 = NS(asArray=lambda cells=cells: cells)
+    return design
+
+
+PLATE, ARM = ('Plate', 'Body1'), ('Arm', 'Body1')
+COPY = 'Arm Body1 tool'
+
+
+@pytest.mark.parametrize('owner', ['Plate', 'Arm', 'Root'])
+@pytest.mark.parametrize('operation, word', [(0, 'join'), (1, 'cut'), (2, 'intersect')])
+def test_a_combine_with_a_kept_tool_of_another_component(owner, operation, word):
+    design = combined(('Combine1', combine(PLATE, ARM, operation=operation), owner, {PLATE: 3.5}))
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', 'base_step', 'combine'], part['warnings']
+    stored, row = part['timeline'][2:]
+    assert volumes(stored) == [(COPY, '3')]
+    assert stored['step_bodies'][0]['label'] == 'Body1'
+    assert (row['target'], row['tools'], row['operation'], row['keep_tools']) == ('Body1', [COPY], word, False)
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch', 'extrude'], arm['warnings']
+
+
+@pytest.mark.parametrize('owner', ['Plate', 'Arm', 'Root'])
+def test_a_combine_that_uses_up_a_tool_removes_it_from_its_own_part(owner):
+    design = combined(('Combine1', combine(PLATE, ARM, keep=False), owner, {PLATE: 3.5, ARM: None}),
+                      bodies=(('Plate', 'Body1', 4), ('Arm', 'Body1', 3), ('Arm', 'Body2', 2)))
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', 'base_step', 'combine'], part['warnings']
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch', 'extrude', 'sketch', 'extrude', 'remove'], arm['warnings']
+    assert arm['timeline'][-1]['bodies'] == ['Body1']
+
+
+def test_a_component_whose_only_body_is_used_up_is_named_without_a_warning():
+    design = combined(('Combine1', combine(PLATE, ARM, keep=False), 'Arm', {PLATE: 3.5, ARM: None}))
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch']
+    said = [note for note in arm['warnings'] if 'Combine1' in note]
+    assert said and all(note.startswith('Info: ') for note in said)
+    model = extract_preserving_design(fakes.fake_app(), design)
+    assert not any('Combine1' in note for note in model['warnings'])
+
+
+def test_the_tool_is_stored_as_it_is_just_before_the_step_for_each_combine():
+    grown = lambda body: offset(lambda: body('Arm'))
+    design = combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5}), ('Offset1', grown, 'Arm', {ARM: 5}),
+                      ('Combine2', combine(PLATE, ARM), 'Plate', {PLATE: 3.2}), ('Offset2', grown, 'Arm', {ARM: 6}))
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', 'base_step', 'combine', 'base_step', 'combine'], part['warnings']
+    assert volumes(part['timeline'][2]) == [(COPY, '3')]
+    assert volumes(part['timeline'][4]) == [(COPY + ' 2', '5')]
+    assert part['timeline'][5]['tools'] == [COPY + ' 2']
+
+
+def test_tools_of_several_components_and_of_the_part_itself():
+    tools = [('Plate', 'Body2'), ARM, ('Leg', 'Body1')]
+    design = combined(('Combine1', combine(PLATE, *tools), 'Plate', {PLATE: 3.5}), parts=('Plate', 'Arm', 'Leg'),
+                      bodies=(('Plate', 'Body1', 4), ('Plate', 'Body2', 1), ('Arm', 'Body1', 3), ('Leg', 'Body1', 2)))
+    part = exported(design)
+    assert kinds(part)[4:] == ['base_step', 'base_step', 'combine', 'remove'], part['warnings']
+    row, gone = part['timeline'][-2:]
+    assert (row['tools'], row['keep_tools']) == (['Body2', COPY, 'Leg Body1 tool'], True)
+    assert gone['bodies'] == [COPY, 'Leg Body1 tool']
+
+
+def put(matrix, point):
+    return [sum(matrix[r][k] * point[k] for k in range(3)) + matrix[r][3] for r in range(3)]
+
+
+def test_a_tool_of_a_turned_component_is_moved_to_where_it_stands():
+    part = exported(combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5}), Arm=TURNED))
+    assert kinds(part) == ['sketch', 'extrude', 'base_step', 'move', 'combine'], part['warnings']
+    move = part['timeline'][3]
+    assert move['bodies'] == [COPY]
+    assert put(move['matrix'], [10, 0, 0]) == pytest.approx([50, 30, 30])
+
+
+def test_a_tool_is_moved_into_the_space_of_a_turned_target():
+    part = exported(combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5}), Plate=TURNED))
+    assert put(part['timeline'][3]['matrix'], [50, 30, 30]) == pytest.approx([10, 0, 0])
+
+
+def test_a_tool_of_a_mirrored_placement_is_mirrored_and_then_moved():
+    flipped = [1, 0, 0, 5, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    part = exported(combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5}), Arm=flipped))
+    assert kinds(part)[2:] == ['base_step', 'mirror', 'remove', 'move', 'combine'], part['warnings']
+    stored, image, original, move, row = part['timeline'][2:]
+    raw = stored['step_bodies'][0]['name']
+    assert (image['bodies'], image['body_names'], original['bodies']) == ([raw], [COPY], [raw])
+    assert image['plane'] == {'origin': [0, 0, 0], 'normal': [1, 0, 0]}
+    # A point of the tool, mirrored about the YZ plane and moved, is where the placement puts it.
+    assert put(move['matrix'], [-10, 20, 30]) == pytest.approx([60, -20, 30])
+    assert row['tools'] == [COPY]
+
+
+@pytest.mark.parametrize('which', ['target', 'tool'])
+@pytest.mark.parametrize('said', [True, False])
+def test_a_component_placed_twice_needs_the_placement_the_step_works_through(which, said):
+    """The step is written in the component, so every placement of a changed target shows it."""
+    part_name = 'Plate' if which == 'target' else 'Arm'
+    seen = []
+
+    def make(body):
+        def picked(part):
+            if not said or part != part_name:
+                return body(part)
+            return obj('BRepBody', name='Body1', parentComponent=seen[0].component, assemblyContext=seen[0],
+                       nativeObject=body(part))
+        return Late('CombineFeature', targetBody=lambda: picked('Plate'), toolBodies=lambda: [picked('Arm')],
+                    operation=1, isKeepToolBodies=True)
+    design = combined(('Combine1', make, 'Root', {PLATE: 3.5}))
+    second = NS(name=part_name + ':2', component=design.parts[part_name], transform2=NS(asArray=lambda: TURNED),
+                isLightBulbOn=True, isGrounded=False)
+    design.root.occurrences.append(second)
+    design.root.allOccurrences = design.root.occurrences
+    seen.append(second)
+    part = exported(design)
+    if not said:
+        assert kinds(part) == ['base_step']
+        assert any('Combine1' in note and f'component {part_name} is placed 2 times' in note
+                   for note in part['warnings']), part['warnings']
+        return
+    assert kinds(part)[2:] == ['base_step', 'move', 'combine'], part['warnings']
+    there, here = ([10, 0, 0], [50, 30, 30]) if which == 'tool' else ([50, 30, 30], [10, 0, 0])
+    assert put(part['timeline'][3]['matrix'], there) == pytest.approx(here)
+
+
+def test_a_combine_of_two_bodies_of_one_part_that_stands_in_another_component():
+    design = combined(('Combine1', combine(PLATE, ('Plate', 'Body2'), keep=False), 'Arm',
+                       {PLATE: 3.5, ('Plate', 'Body2'): None}),
+                      bodies=(('Plate', 'Body1', 4), ('Plate', 'Body2', 1), ('Arm', 'Body1', 3)))
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude', 'combine'], part['warnings']
+    assert (part['timeline'][-1]['tools'], part['timeline'][-1]['keep_tools']) == (['Body2'], False)
+    assert kinds(exported(design, 'Arm')) == ['sketch', 'extrude']
+
+
+def test_a_combine_that_leaves_a_second_piece_is_refused():
+    design = combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 2, ('Plate', 'Body1 (1)'): 1}))
+    part = exported(design)
+    assert kinds(part) == ['base_step']
+    assert any('Combine1' in note and 'Body1 (1)' in note for note in part['warnings']), part['warnings']
+
+
+def test_a_combine_whose_target_shows_no_change_is_refused_where_the_tool_is():
+    arm = exported(combined(('Combine1', combine(PLATE, ARM), 'Arm', {})), 'Arm')
+    assert kinds(arm) == ['base_step']
+    assert any('Combine1' in note and 'showed no change of that body' in note for note in arm['warnings'])
+
+
+def test_a_combine_with_a_component_moved_without_a_captured_position_is_refused():
+    design = stand(combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5})), loose={'Arm': AT_END})
+    part = guarded(design)
+    assert kinds(part) == ['base_step']
+    assert any('Combine1' in note and 'without a captured position' in note for note in part['warnings'])
+
+
+def test_a_tool_takes_the_place_it_has_at_the_step():
+    design = stand(combined(('Combine1', combine(PLATE, ARM), 'Plate', {PLATE: 3.5}),
+                            ('Offset1', lambda body: offset(lambda: body('Plate')), 'Plate', {PLATE: 3.6})),
+                   Arm=moved_after(5, TURNED, AT_END))
+    part = guarded(design)
+    assert kinds(part)[2:5] == ['base_step', 'move', 'combine'], part['warnings']
+    assert put(part['timeline'][3]['matrix'], [10, 0, 0]) == pytest.approx([50, 30, 30])
+
+
+@pytest.mark.parametrize('case', ['the step', 'the tool'])
+def test_a_combine_across_components_in_a_linked_design_is_refused(case):
+    from extract import combine_across
+    from extract.common import Context
+    parts = [NS(name=name, entityToken=name) for name in ('Plate', 'Arm')]
+    fakes.component_document(parts[:1], 'file-a')
+    fakes.component_document(parts[1:], 'file-a' if case == 'the step' else 'file-b')
+    target, tool = (obj('BRepBody', name='Body1', parentComponent=part) for part in parts)
+    starts = NS(component=parts[0], read_only=case == 'the step', lent=set(), notes=[], key=None,
+                _elsewhere=lambda body: body is tool, _present=lambda: [target])
+    feature = obj('CombineFeature', targetBody=target, toolBodies=[tool], parentComponent=parts[0])
+    entry = dict(id='t1', name='Combine1', kind='combine', target='Body1', tools=['Body1'], keep_tools=True)
+    with pytest.raises(features.Unsupported, match="linked design's timeline is never rolled"
+                       if case == 'the step' else 'linked from another design'):
+        combine_across.divide(starts, feature, entry, None, Context(), set())
+
+
+@pytest.mark.parametrize('top, spots', [
+    (None, {('S:1',): 5}),          # only inside the step's own subassembly
+    (5, {('S:1',): 5}),             # from the top too, at the same place
+    (9, {}),                        # from the top at another place: Fusion doesn't say which one it means
+])
+def test_a_path_that_leads_to_two_places_is_not_guessed(monkeypatch, top, spots):
+    from extract import combine_across, places
+
+    def at(x):
+        return [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0]
+    rows = [(('S:1', 'B:1'), at(5)), (('S:1', 'B:2'), at(7))] + ([] if top is None else [(('B:1',), at(top))])
+    monkeypatch.setattr(places, 'placed', lambda root, component: rows)
+    root, tool, owner = (NS(name=name, entityToken=name) for name in ('Root', 'B', 'S'))
+    found = combine_across._spots(root, tool, ('B:1',), [('S:1',)], owner)
+    assert {above: row[1][3] for above, row in found.items()} == spots
+
+
+def test_a_combine_on_a_body_that_later_moved_into_a_component_goes_with_it():
+    top = ('Root', 'Body1')
+    design = combined(('Combine1', combine(top, ARM), 'Arm', {top: 3.5}),
+                      ('Plate:1', lambda body: obj('Occurrence'), None, {top: None, PLATE: 3.5}),
+                      ('Offset1', lambda body: offset(lambda: body('Arm')), 'Arm', {ARM: 5}),
+                      bodies=(('Root', 'Body1', 4), ('Arm', 'Body1', 3)))
+    part = exported(design)
+    assert kinds(part) == ['sketch', 'extrude', 'base_step', 'combine'], part['warnings']
+    assert volumes(part['timeline'][2]) == [(COPY, '3')]
+    assert kinds(exported(design, 'Arm')) == ['sketch', 'extrude', 'offset_faces']

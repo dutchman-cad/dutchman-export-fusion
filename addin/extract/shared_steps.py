@@ -14,7 +14,8 @@ from .common import component_key, items, native, type_name
 
 # Items that make and change no shape of a body that is already there.
 _NO_SHAPE = {"Sketch", "ConstructionPlane", "ConstructionAxis", "ConstructionPoint", "Occurrence",
-             "Joint", "AsBuiltJoint", "JointOrigin", "Snapshot", "RigidGroup", "MotionLink", "Canvas", "Decal"}
+             "Joint", "AsBuiltJoint", "JointOrigin", "Snapshot", "RigidGroup", "MotionLink", "Canvas", "Decal",
+             "UserCoordinateSystem"}
 _SAME = 1e-7  # how much a volume or area may differ, as a share, and still be unchanged
 
 _MOVED = 1e-5  # cm that a center of mass may differ and still be in place; Fusion's vary by less than 1e-6
@@ -133,6 +134,15 @@ def _same_space(design):
     return same
 
 
+def _holds_below(component):
+    """Whether a component right below this one holds bodies."""
+    try:
+        return any(items(getattr(each.component, "bRepBodies", None))
+                   for each in items(getattr(component, "occurrences", None)))
+    except (AttributeError, RuntimeError):
+        return False
+
+
 def _shape_steps(entries, marker):
     """(position, timeline item, the component it stands in) for each item that can change a body."""
     steps = []
@@ -176,7 +186,10 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
         return {}
     position = {id(entry): index for index, entry in enumerate(entries)}
     # Parts that are built from steps of their own. Any other part keeps its finished shape anyway.
-    built = {component_key(owner) for _, _, owner in steps if owner is not None} & with_bodies
+    built = owners & with_bodies
+    # The bodies that a component made can be in one below it at the end (Create Components from
+    # Bodies). That one is built from these steps, so it needs what other components' steps did too.
+    handed_down = {key for key in owners - with_bodies if key in at_end and _holds_below(at_end[key])}
 
     last = {}      # component key -> signatures at the last position that could be read
     marks = {}     # component key -> signatures by change mark, at that position
@@ -233,7 +246,9 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
             others = {key for key in changes if key != here}
             if not others or others == {given.get(id(entry))}:
                 continue
-            receivers = [key for key in others if key in built]
+            # A body that is gone was handed down just before this step, which didn't change it.
+            receivers = [key for key in others if key in built
+                         or (key in handed_down and changes[key] & set(last[key]))]
             # The marker is just after the step, so these are the places it was made with. After a
             # step that couldn't be rolled to, they can be a later step's, and aren't used.
             same_space = _same_space(design) if receivers and not late else None
