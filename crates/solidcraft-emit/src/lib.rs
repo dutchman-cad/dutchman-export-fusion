@@ -6179,7 +6179,7 @@ mod body_name_tests {
     #[test]
     fn a_path_pattern_names_its_sketch_and_its_copies() {
         let row = json!({"id": "t9", "name": "Along", "kind": "path_pattern", "suppressed": false,
-            "sketch": "s", "path": ["l1"], "parameters": {
+            "sketch": "s", "path": ["a"], "parameters": {
             "name": "Along", "bodies": ["Block"], "count": 3, "spacing": 12.5, "start": 2.0,
             "flip": true, "orientation": "path", "body_names": ["Block (1)", "Block (2)"]}});
         let steps = [
@@ -6188,8 +6188,8 @@ mod body_name_tests {
             cut_with("Block (2)", "Block"),
         ];
         let [alone, inside] = both_ways(&steps, "solid.pattern.path");
-        assert_eq!(alone[0]["path"], json!(["l1"]));
-        assert_eq!(inside[0]["path"], json!(["l1"]));
+        assert_eq!(alone[0]["path"], json!(["a"]));
+        assert_eq!(inside[0]["path"], json!(["a"]));
         assert_eq!(alone[0]["count"], 3);
         assert_eq!(alone[0]["start"], 2.0);
         assert_eq!(alone[0]["flip"], true);

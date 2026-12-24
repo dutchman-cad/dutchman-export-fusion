@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a Pattern on Path along arcs, circles, ellipses, splines, edges, and several pieces, also when it's symmetric or its copies turn with the path. Export a mirror of all the faces of earlier features, a rectangular pattern that is symmetric in both directions, and a mirror of bodies and features whose finished bodies show which is mirrored first. Each was refused. They still are when Fusion's result doesn't prove the exported one.
 - Export a two-sided extrude whose one side has a distance of exactly 0. It was refused, although it's only a plain extrude to the other side.
 - Export an Offset Face step when Fusion doesn't give its picked faces if the bodies on either side of it in the timeline show which faces moved by the step's distance. Such a step was refused. It's still refused when a face appears or vanishes, or when the faces of the solid bodies show another change.
 - Export as a distance an extrude to an object that Fusion doesn't give, when the finished extrude proves it: flat end faces that are parallel to the sketch, are at one height, and cover the whole profile. Such a step was refused with "target entity is unavailable". A slanted, curved, stepped, or partial end, and an end in a body of another component, are still refused, with the reason.
