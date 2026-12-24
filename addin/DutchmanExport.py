@@ -56,8 +56,9 @@ def _write(ui, model, path):
             left = remove_unfinished(path, before)
             if left:
                 canceled.notes.append("These unfinished files couldn't be deleted: " + ", ".join(left))
-            canceled.notes += _left(model)
-            canceled.unchanged = not any(line.startswith((UNRESTORED, RECOMPUTED)) for line in canceled.notes)
+            canceled.notes += [model["error"]] if model.get("error") else _left(model)
+            canceled.unchanged = not model.get("error") and not any(
+                line.startswith((UNRESTORED, RECOMPUTED)) for line in canceled.notes)
             raise
         design_path, sentence = (save_design(result["script_path"], runner=told.run) if result["emitted"]
                                  else (None, None))
