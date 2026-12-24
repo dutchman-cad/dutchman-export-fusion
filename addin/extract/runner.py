@@ -531,8 +531,12 @@ def restore_marker(design, marker, count):
 
 RECOMPUTED = "Fusion recomputed"
 
-LINKED_MODIFIED = ("Fusion marks linked designs that the export read as modified, because it rolled their timelines "
-                   "back and forward. Close them without saving.")
+LINKED_ASKS = "Fusion may ask to save linked designs."
+_DISCARD = "close the assembly and quit Fusion, choosing \"Don't save\" each time it asks."
+LINKED_MODIFIED = (f"{LINKED_ASKS} The export changed nothing in them, it only moved their timelines back and "
+                   f"forward. Choose \"Don't save\". To get rid of the mark without saving, {_DISCARD}")
+LINKED_UNRESTORED = (LINKED_ASKS + " The export couldn't leave these as they were: {}. To discard the changes, "
+                     + _DISCARD)
 
 LINKED_QUESTION = ("Open linked designs to read their editable steps?\n\n"
                    "Fusion may recompute the linked designs in memory, and this design with them. After the export, "
@@ -763,8 +767,10 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         stuck = put_back(poses, places)
     if isinstance(error, scratch.Lost):
         # No model may come back from this one, as an error model would let the export go on.
-        if stuck:
-            error.args = (f"{error}\n{UNRESTORED}{', '.join(stuck)}",)
+        said = [marker_note] if marker_note else []
+        said += [UNRESTORED + ", ".join(stuck)] if stuck else []
+        if said:
+            error.args = ("\n".join([str(error), *said]),)
         raise error.with_traceback(error.__traceback__)
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.

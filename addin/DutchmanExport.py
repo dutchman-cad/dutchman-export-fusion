@@ -17,7 +17,7 @@ if _here not in sys.path:
     sys.path.insert(0, _here)
 
 from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
-from extract.runner import LINKED_MODIFIED, LINKED_QUESTION, RECOMPUTED, has_linked  # noqa: E402
+from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked  # noqa: E402
 from extract.runner import export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
 from extract.runner import summary_box_text  # noqa: E402
 
@@ -50,7 +50,7 @@ def _export(app, ui):
     if not path:
         # Nothing was saved, but the user still has to know when a part couldn't be put back.
         moved = [line for line in model["warnings"]
-                 if line.startswith((UNRESTORED, RECOMPUTED)) or line in (MODIFIED, LINKED_MODIFIED)]
+                 if line.startswith((UNRESTORED, RECOMPUTED, LINKED_ASKS)) or line == MODIFIED]
         if moved:
             ui.messageBox("\n".join(moved))
         return
@@ -69,6 +69,8 @@ def _export(app, ui):
     elif result["validated"] is False:
         lines.append("SolidCraft rebuilt the script and the bodies do NOT match.")
     lines += result["messages"]
+    # In the box itself: the list below it can be cut off.
+    lines += [line for line in model["warnings"] if line.startswith(LINKED_ASKS)]
     summary = export_summary(model)
     answer = ui.messageBox(summary_box_text(lines, summary),
                            "Export summary", adsk.core.MessageBoxButtonTypes.YesNoButtonType)

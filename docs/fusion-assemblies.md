@@ -17,6 +17,11 @@ opens the linked design in Fusion and reads the part's steps in it, as in any ot
 Fusion may recompute a linked design in memory while its timeline is rolled, and the assembly
 with it. After such an export, close the designs without saving.
 
+Fusion may ask to save linked designs. The export changes nothing in them, it only moves their
+timelines back and forward. Choose "Don't save". To get rid of the mark without saving, close
+the assembly and quit Fusion, choosing "Don't save" each time it asks. When the export couldn't
+leave a design as it was, its message names that design instead.
+
 - **Assembly first:** everything of the assembly is read and checked before any linked design
   is opened. If the assembly differs afterwards, the export is kept, and a warning names the
   first body that differs.
@@ -24,8 +29,9 @@ with it. After such an export, close the designs without saving.
   keep their finished shape, and a warning names the design.
 
 - **Once:** each linked design is opened once, however many of its parts need it. A design
-  you already have open is used as it is and stays open. A design the export opened is closed
-  without saving, and the assembly becomes the active document again.
+  you already have open is used as it is and stays open, and so does one Fusion had already
+  loaded for the assembly. A design the export opened is closed without saving, and the
+  assembly becomes the active document again.
 - **Same version:** the export opens the version the assembly uses, also when a newer one
   exists. The part is matched by its component id, and its bodies must have the same count,
   volume, area, and center of mass as in the assembly.

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- A linked design that Fusion had already loaded is no longer closed by the export, and when the export moved its timeline it now says that Fusion may ask to save it, and to choose "Don't save".
 - In a design without a timeline, leave out only the solid that can't be exported, and name it. The export stops when no body is left.
 - Export designs with many stored solids in much less time. Each solid was copied into new components of the open design, which takes Fusion seconds in a big design. The copies are now made in one unsaved document, which the add-in closes without saving.
 - Measure the center of mass on a mesh of the body when Fusion states one that can't be right: outside the body's box, or at the origin where the body isn't. A right body was then reported as different, or came over as finished shape. A note names the body, also when the mesh couldn't confirm the center.
