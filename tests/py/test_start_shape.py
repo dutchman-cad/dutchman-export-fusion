@@ -10,7 +10,7 @@ import sys
 import pytest
 
 import fakes
-from extract import extract_design, features, shared_steps
+from extract import extract_design, features, shared_steps, versions
 from extract.runner import extract_preserving_design
 from fakes import NS, obj, pt
 from test_extract import validate
@@ -359,8 +359,10 @@ def rows(part):
 
 
 def said(part):
-    """The part's notes, without the one each refused step gets where it is read."""
-    return [note for note in part['warnings'] if not note.endswith(' is not supported yet')]
+    """The part's notes, without the one each refused step gets where it is read, and without what
+    another reading of the part cost."""
+    return [note for note in part['warnings']
+            if not note.endswith(' is not supported yet') and ' timeline moves and ' not in note]
 
 
 def boxed(*steps, body='Body1'):
@@ -562,6 +564,121 @@ def test_a_shape_that_cannot_be_stored_at_the_cut_keeps_the_finished_shape():
     finished(part, ('Body1', '3'))
     assert said(part) == ["Info: Plate/Odd1: the steps after it couldn't be kept: no STEP file",
                           f'Plate/Odd1: {REASON}; kept as stored geometry']
+
+
+# SolidCraft can refuse a face offset that the exporter wrote, so the part is read again without it.
+
+def rounded(volume, name, target='Body1'):
+    """A fillet of one edge of the body, which it leaves at `volume`."""
+    return lambda body: (name, Late('FilletFeature', edgeSets=lambda: [obj(
+        'ConstantRadiusFilletEdgeSet', radius=fakes.param(.25), isTangentChain=False,
+        edges=[obj('BRepEdge', body=body(target)(), pointOnEdge=pt(1, 0, 0))])]),
+        'Plate', {('Plate', target): volume})
+
+
+def without(name, gone, after):
+    """The note about the cut in a version that does without the step."""
+    return (f"Plate/{name}: OffsetFacesFeature {name}: {versions.WITHOUT}; {gone} step{'s' * (gone != 1)} up to and "
+            f"including this one {'is' if gone == 1 else 'are'} kept as stored geometry, and the {after} "
+            f"step{'s' * (after != 1)} after it {'stays' if after == 1 else 'stay'} editable")
+
+
+def test_a_part_with_an_offset_and_a_later_step_gets_a_version_without_the_offset():
+    part = exported(plate(grow(2), rounded(3, 'Round1')))
+    assert kinds(part) == ['base_step', 'offset_faces', 'fillet']
+    other = part['other']
+    assert other['without'] == ['Offset1']
+    assert rows(other) == [('base_step', 'Offset1 start'), ('fillet', 'Round1')]
+    assert volumes(other['timeline'][0]) == [('Body1', '2')]  # as it is just after the offset
+    assert without('Offset1', 1, 1) in other['warnings']
+    # The part itself says nothing of that, only what the second reading cost.
+    assert not any(versions.WITHOUT in note for note in part['warnings'])
+    cost, = [note for note in part['warnings'] if 'timeline moves' in note]
+    assert cost.startswith('Info: Plate: its steps were read 1 more time(s)') and '1 STEP file(s)' in cost
+    assert cost in other['warnings']
+
+
+@pytest.mark.parametrize('steps', [
+    [grow(2)], [rounded(2, 'Round1'), grow(3)], [rounded(2, 'Round1'), rounded(3, 'Round2')],
+    [grow(2), lambda body: ('Sketch2', fakes.box_sketch('late'), 'Plate', {})]])
+def test_a_part_without_a_step_after_an_offset_gets_no_version(steps):
+    part = exported(plate(*steps))
+    assert 'other' not in part
+    assert not any('timeline moves' in note for note in part['warnings'])
+
+
+def test_two_offsets_give_a_version_behind_each_with_the_most_steps_first():
+    part = exported(plate(grow(2), rounded(3, 'Round1'), grow(4, 'Offset2'), rounded(5, 'Round2')))
+    first, second = part['other']
+    assert (first['without'], second['without']) == (['Offset1'], ['Offset1', 'Offset2'])
+    assert rows(first) == [('base_step', 'Offset1 start'), ('fillet', 'Round1'), ('offset_faces', 'Offset2'),
+                           ('fillet', 'Round2')]
+    assert rows(second) == [('base_step', 'Offset2 start'), ('fillet', 'Round2')]
+    assert [volumes(version['timeline'][0]) for version in (first, second)] == [[('Body1', '2')], [('Body1', '4')]]
+    assert without('Offset1', 1, 3) in first['warnings']
+    assert without('Offset2', 3, 1) in second['warnings']
+
+
+def test_of_many_offsets_the_versions_that_lose_the_fewest_steps_are_read():
+    cuts = [(place, f'Offset{place}', left) for place, left in enumerate((10, 9, 8, 2, 1))]
+    assert [cut[0] for cut in versions._chosen(cuts)] == [0, 2, 4]
+    assert versions._chosen(cuts[:3]) == cuts[:3]
+
+
+def test_a_sketch_from_before_the_offset_stays_in_the_version_that_uses_it():
+    sketch = fakes.box_sketch()
+    part = exported(plate(lambda body: ('Sketch1', sketch, 'Plate', {}), grow(2),
+                          lambda body: ('Cut1', cut(body(), sketch=sketch), 'Plate', {('Plate', 'Body1'): 1.5})))
+    assert kinds(part) == ['sketch', 'base_step', 'offset_faces', 'extrude']
+    assert kinds(part['other']) == ['sketch', 'base_step', 'extrude']
+    assert part['other']['timeline'][2]['sketch'] == part['other']['timeline'][0]['id']
+
+
+def test_a_shape_that_both_versions_store_is_written_once():
+    design = plate(grow(2), lambda body: ('Extrude2', elsewhere(), 'Arm', {('Plate', 'Late'): 7}),
+                   rounded(8, 'Round1', 'Late'))
+    part = exported(design)
+    assert kinds(part) == ['base_step', 'offset_faces', 'base_step', 'fillet']
+    start, late, _ = part['other']['timeline']
+    assert volumes(start) == [('Body1', '2')]
+    assert late['step_bodies'] == [{'name': 'Late', 'same_as': {'row': part['timeline'][2]['id'], 'body': 'Late'}}]
+    assert sum(text.endswith('volume 7') for text in design.stored) == 1
+
+
+def test_a_problem_in_the_second_reading_costs_only_the_version(monkeypatch):
+    from extract.start_shape import StartShapes
+    store = StartShapes.store_cut
+
+    def busy(self, timeline):
+        if self.ctx.without:
+            raise RuntimeError('Fusion is busy')
+        return store(self, timeline)
+    monkeypatch.setattr(StartShapes, 'store_cut', busy)
+    part = exported(plate(grow(2), rounded(3, 'Round1')))
+    assert kinds(part) == ['base_step', 'offset_faces', 'fillet']
+    assert 'other' not in part
+    assert 'Info: Plate: it has no version without Offset1: Fusion is busy' in part['warnings']
+
+
+def test_a_part_without_components_inside_gets_its_version_too():
+    design = plate(lambda body: ('Offset1', offset(body('Body1', 'Root')), 'Root', {('Root', 'Body1'): 2}),
+                   lambda body: ('Offset2', offset(body('Body1', 'Root')), 'Root', {('Root', 'Body1'): 3}),
+                   first=('Occurrence1', obj('Occurrence'), None, {('Root', 'Body1'): 1}), parts=())
+    design.timeline._items[0].entity = obj('Snapshot')
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    assert model['other']['without'] == ['Offset1']
+    assert rows(model['other']) == [('base_step', 'Offset1 start'), ('offset_faces', 'Offset2')]
+
+
+def test_a_linked_design_that_is_only_read_in_place_gets_no_version():
+    from extract.model import _extract_part
+    design = plate(grow(2), rounded(3, 'Round1'), parts=('Plate', 'Arm'))
+    proxy = NS(timeline=design.timeline, allComponents=[design.parts['Plate']], userParameters=[], allParameters=[])
+    first = versions.Reading()
+    part = _extract_part(fakes.fake_app(), proxy, read_only=True, reading=first)
+    versions.add(part, design.parts['Plate'], first, lambda _: pytest.fail('a linked design was read again'))
+    assert 'other' not in part
 
 
 def test_a_linked_design_that_is_only_read_in_place_is_not_cut():

@@ -123,3 +123,40 @@ or changes a body. It also does, with a note that says why, when:
 The finished shape is kept in the model beside the steps. The `validate` and
 `complete` commands still use it. Linked designs that are only read in place are never rolled, so
 nothing changes for them.
+
+## A step that SolidCraft refuses
+
+SolidCraft builds the script after Fusion is done, so a step that it refuses
+can't be cut out in Fusion any more. Faces that are offset or moved are the
+steps it refuses most often. A part with such a step, and a later step that
+makes or changes a body, is therefore read again without it, by the rules of the
+section above. What comes of that is in the model under `other`: the timeline,
+the warnings, and the names of the steps left out (`without`).
+
+With several such steps, a version begins behind each of them, so that a refusal
+of the first one doesn't cost the steps up to the last. There are at most three
+versions. Of more steps, the last one is always among them, and the other two
+are those that lose the fewest steps.
+
+When SolidCraft stops at a step of the part, or its steps give another shape
+than Fusion's, `complete` goes on in this order:
+
+1. The versions that do without the step SolidCraft stopped at, the one with the
+   most editable steps first. The first one that builds and matches is used.
+2. The steps before the refused one, followed by the finished shape.
+3. The finished shape alone.
+
+The version that is used takes the place of the part's steps and warnings in the
+saved model. Its note names the step SolidCraft refused, with SolidCraft's words,
+and says how many steps are stored and how many stay editable. A part that is
+placed many times is handled once.
+
+Each version costs one more reading of the part's timeline, and a STEP file for
+each body behind its cut. An Info note of the part gives the timeline moves, the
+STEP files, and the time. A shape that an earlier reading stored at the same
+place in the timeline isn't written again, and a version names a body with the
+same STEP text (`same_as`) instead of holding the text twice. When anything goes
+wrong in such a reading, only the version is dropped, with an Info note.
+
+A linked design that is only read in place gets no version. One that is opened
+for the export does.
