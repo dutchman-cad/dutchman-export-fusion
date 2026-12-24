@@ -97,8 +97,8 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `do` | Fields |
 |---|---|
 | `component` | `id`, `at` (default `[0, 0, 0]`). Later steps with `"in": "<id>"` go into it, and use its own space. |
-| `sketch` | `id`, `on`: `"xy"`, `"xz"`, `"yz"`, `{"plane": "xy", "offset": 5}`, or `{"face": [x, y, z]}` (a flat face, by a point on it); `draw`: a list of `{"line": [a, b]}`, `{"rectangle": [corner, corner]}`, `{"circle": [center, radius]}`, `{"arc": [start, any point between, end]}` |
-| `extrude` | `sketch`, `distance` (negative: the other way), `operation`: `new` (default), `join`, `cut`, `intersect`; `taper`; `symmetric`; `profile`: a number, `"all"`, or a point inside it (default 0) |
+| `sketch` | `id`, `on`: `"xy"`, `"xz"`, `"yz"`, `{"plane": "xy", "offset": 5}`, or `{"face": [x, y, z]}` (a flat face, by a point on it); `draw`: a list of what is in the next table |
+| `extrude` | `sketch`, `distance` (negative: the other way), `operation`: `new` (default), `join`, `cut`, `intersect`; `taper`; `symmetric`; `profile`: a number, `"all"`, a point inside it, or `"text"` for the texts of the sketch (default 0) |
 | `revolve` | `sketch`, `axis`: `"x"`, `"y"`, `"z"`; `angle` (default 360), `operation`, `profile` |
 | `fillet` | `edges`: a point on each, not at a corner; `radius` |
 | `chamfer` | `edges`, `distance`, `distance2` (optional) |
@@ -106,6 +106,21 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 | `rectangular-pattern` | `of`: ids of steps; `axis`, `count`, `spacing`; optional `axis2`, `count2`, `spacing2` |
 | `circular-pattern` | `of`, `axis`, `count`, `angle` (default 360) |
 | `mirror` | `of`, `plane`: `"xy"`, `"xz"`, `"yz"` |
+
+What a sketch's `draw` can hold. Each curve can also have `"construction": true`:
+
+| Entry | Example |
+|---|---|
+| `line`: two points | `{"line": [[0, 0, 0], [40, 0, 0]], "construction": true}` |
+| `rectangle`: two opposite corners | `{"rectangle": [[0, 0, 0], [40, 20, 0]]}` |
+| `circle`: center, radius | `{"circle": [[10, 10, 0], 4]}` |
+| `arc`: start, any point between, end | `{"arc": [[0, 0, 0], [5, 5, 0], [10, 0, 0]]}` |
+| `ellipse`: center, end of one axis, any other point on it | `{"ellipse": [[0, 0, 0], [20, 0, 0], [0, 10, 0]]}` |
+| `spline`: 2 to 100 points that it goes through. For a closed area, close it with a line, an arc, or a second spline. | `{"spline": [[0, 0, 0], [10, 6, 0], [20, 0, 0]]}` |
+| `slot`: the centers of its two round ends, width | `{"slot": [[0, 0, 0], [20, 0, 0], 8]}` |
+| `polygon`: center, one corner, number of sides | `{"polygon": [[0, 0, 0], [10, 0, 0], 6]}` |
+| `point` | `{"point": [5, 5, 0]}` |
+| `text`: `text`, `font` (a font that this computer has), `height`, and two opposite corners `at` and `to` of its box | `{"text": {"text": "AB 12", "font": "Arial", "height": 8, "at": [0, 0, 0], "to": [60, 12, 0]}}` |
 
 ## Heartbeat
 

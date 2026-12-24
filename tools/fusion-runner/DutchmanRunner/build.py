@@ -4,6 +4,7 @@ A job never brings code. It names steps from STEPS below, with numbers in mm and
 else is refused with the reason. The part is saved only as a .f3d file on this computer. It stays
 open, so that it can be exported next.
 """
+import math
 import os
 import re
 
@@ -15,6 +16,8 @@ OPERATIONS = {"new": "NewBodyFeatureOperation", "join": "JoinFeatureOperation",
               "cut": "CutFeatureOperation", "intersect": "IntersectFeatureOperation"}
 PLANES = {"xy": "xYConstructionPlane", "xz": "xZConstructionPlane", "yz": "yZConstructionPlane"}
 AXES = {"x": "xConstructionAxis", "y": "yConstructionAxis", "z": "zConstructionAxis"}
+# What a sketch can hold: how many entries each curve needs, or None for as many as are given.
+CURVES = {"line": 2, "rectangle": 2, "circle": 2, "arc": 3, "ellipse": 3, "polygon": 3, "slot": 3, "spline": None}
 
 
 class Refused(Exception):
@@ -35,9 +38,30 @@ def size(value, what):
     return float(value)
 
 
-def count(value, what):
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 200:
-        raise Refused(f"{what} has to be a whole number from 1 to 200")
+def count(value, what, low=1, high=200):
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise Refused(f"{what} has to be a whole number from {low} to {high}")
+    return value
+
+
+def flag(value, what):
+    if not isinstance(value, bool):
+        raise Refused(f"{what} has to be true or false")
+    return value
+
+
+def words(value, what, most=60):
+    """A short text that is drawn, or that Fusion looks up in a list of its own. It's never a path."""
+    if not isinstance(value, str) or not value.strip() or len(value) > most or not value.isprintable():
+        raise Refused(f"{what} has to be a text of 1 to {most} printable characters")
+    return value
+
+
+def fields(value, what, needed, also=()):
+    """An object that has all of `needed`, and beside them nothing but some of `also`."""
+    if not isinstance(value, dict) or not set(needed) <= set(value) <= set(needed) | set(also):
+        raise Refused(f"{what} has to be an object with the fields: {', '.join(needed)}"
+                      + (f"; it can also have: {', '.join(also)}" if also else ""))
     return value
 
 
@@ -93,9 +117,20 @@ class Builder:
 
     def component(self, step):
         name = step.get("in")
-        if name not in self.components:
-            raise Refused(f"there is no component {name!r} before this step")
-        return self.components[name]
+        return self.components[None] if name is None else self.known(self.components, name, "component")
+
+    @staticmethod
+    def known(table, name, what):
+        if not isinstance(name, str) or name not in table:
+            raise Refused(f"there is no {what} {name!r} before this step")
+        return table[name]
+
+    def own(self, table, name, what, component):
+        """Something that an earlier step of the same component made."""
+        item, owner = self.known(table, name, what)
+        if owner is not component:
+            raise Refused(f"the {what} {name!r} is in another component")
+        return item
 
     def keep(self, step, table, item, component):
         name = step.get("id")
@@ -110,6 +145,17 @@ class Builder:
 
     def real(self, value):
         return self.core.ValueInput.createByReal(value)
+
+    @staticmethod
+    def put(owner, name, value):
+        """Set an option. Python would take a name that Fusion doesn't have without a word."""
+        try:
+            there = hasattr(owner, name)
+        except RuntimeError:  # it is there, and has no value yet
+            there = True
+        if not there:
+            raise Refused(f"this version of Fusion doesn't let an add-in set {name}")
+        setattr(owner, name, value)
 
     def angle(self, degrees):
         return self.core.ValueInput.createByString(f"{degrees!r} deg")
@@ -171,26 +217,32 @@ class Builder:
 
     def profiles(self, step):
         """(what to extrude or revolve, the component it's in)."""
-        name = step.get("sketch")
-        if name not in self.sketches:
-            raise Refused(f"there is no sketch {name!r} before this step")
-        sketch, component = self.sketches[name]
-        if component is not self.component(step):
-            raise Refused(f"the sketch {name!r} is in another component")
-        have, wanted = sketch.profiles, step.get("profile", 0)
+        component = self.component(step)
+        return self.area(component, step), component
+
+    def area(self, component, given):
+        """The areas or the text that the fields sketch and profile name."""
+        name = given.get("sketch")
+        sketch = self.own(self.sketches, name, "sketch", component)
+        have, wanted = sketch.profiles, given.get("profile", 0)
+        if wanted == "text":
+            texts = sketch.sketchTexts
+            if not texts.count:
+                raise Refused(f"the sketch {name!r} has no text")
+            return self.collection([texts.item(n) for n in range(texts.count)])
         if not have.count:
             raise Refused(f"the sketch {name!r} has no closed area")
         if wanted == "all":
-            return self.collection([have.item(n) for n in range(have.count)]), component
+            return self.collection([have.item(n) for n in range(have.count)])
         if isinstance(wanted, list):
             spot = self.flat(sketch, point(wanted, "profile"))
             inside = [have.item(n) for n in range(have.count) if self.in_profile(have.item(n), spot)]
             if len(inside) != 1:
                 raise Refused(f"{len(inside)} areas of the sketch are at that point")
-            return inside[0], component
+            return inside[0]
         if isinstance(wanted, bool) or not isinstance(wanted, int) or not 0 <= wanted < have.count:
-            raise Refused(f"profile has to be \"all\", a point, or a number from 0 to {have.count - 1}")
-        return have.item(wanted), component
+            raise Refused(f"profile has to be \"all\", \"text\", a point, or a number from 0 to {have.count - 1}")
+        return have.item(wanted)
 
     def in_profile(self, profile, spot):
         """Inside the outer loop and outside of the holes: count the crossings of a line to the right."""
@@ -212,7 +264,11 @@ class Builder:
         spot = sketch.modelToSketchSpace(self.at(xyz))
         if abs(spot.z) > NEAR_CM:
             raise Refused(f"{self.mm(xyz)} is {abs(spot.z) * 10:g} mm away from the sketch's plane")
-        return self.core.Point3D.create(spot.x, spot.y, 0.0)
+        return self.paper(spot.x, spot.y)
+
+    def paper(self, x, y):
+        """A point of a sketch, in the sketch's own space and in cm."""
+        return self.core.Point3D.create(x, y, 0.0)
 
     # The steps
 
@@ -243,31 +299,113 @@ class Builder:
         self.keep(step, self.sketches, sketch, component)
 
     def draw(self, sketch, shape):
-        if not isinstance(shape, dict) or len(shape) != 1:
-            raise Refused("each entry of draw has to be one line, rectangle, circle, or arc")
-        (kind, given), curves = next(iter(shape.items())), sketch.sketchCurves
-        wanted = {"line": 2, "rectangle": 2, "circle": 2, "arc": 3}
-        if kind not in wanted:
-            raise Refused(f"draw doesn't know {kind!r}; it knows {', '.join(wanted)}")
-        if not isinstance(given, list) or len(given) != wanted[kind]:
-            raise Refused(f"{kind} needs {wanted[kind]} entries")
-        if kind == "circle":
-            curves.sketchCircles.addByCenterRadius(self.flat(sketch, point(given[0], "center")), size(given[1], "radius") / 10.0)
+        kinds = [key for key in shape if key != "construction"] if isinstance(shape, dict) else []
+        if len(kinds) != 1:
+            raise Refused("each entry of draw has to be an object with one curve, point, or text")
+        kind, given = kinds[0], shape[kinds[0]]
+        if kind in ("point", "text"):
+            if "construction" in shape:
+                raise Refused(f"a {kind} can't be construction geometry")
+            if kind == "text":
+                self.write(sketch, given)
+            else:
+                sketch.sketchPoints.add(self.flat(sketch, point(given, "point")))
             return
-        spots = [self.flat(sketch, point(one, kind)) for one in given]
-        if min(a.distanceTo(b) for n, a in enumerate(spots) for b in spots[:n]) <= NEAR_CM:
+        if kind not in CURVES:
+            raise Refused(f"draw doesn't know {kind!r}; it knows {', '.join(CURVES)}, point, and text")
+        helps = flag(shape.get("construction", False), "construction")
+        drawn = self.curve(sketch, kind, given)
+        if helps:
+            for curve in drawn:
+                curve.isConstruction = True
+
+    def curve(self, sketch, kind, given):
+        """Draw one entry. Gives the curves that Fusion made of it."""
+        curves, needed = sketch.sketchCurves, CURVES[kind]
+        if needed is None:
+            if len(entries(given, kind, 100)) < 2:
+                raise Refused(f"{kind} needs 2 to 100 points")
+        elif not isinstance(given, list) or len(given) != needed:
+            raise Refused(f"{kind} needs {needed} entries")
+        places = given[:-1] if kind in ("circle", "polygon", "slot") else given
+        spots = [self.flat(sketch, point(one, kind)) for one in places]
+        if any(a.distanceTo(b) <= NEAR_CM for n, a in enumerate(spots) for b in spots[:n]):
             raise Refused(f"two points of a {kind} are the same")
+        if kind == "circle":
+            return [curves.sketchCircles.addByCenterRadius(spots[0], size(given[1], "radius") / 10.0)]
         if kind == "line":
             # Lines that meet share a point: only then Fusion sees a closed area.
-            ends = [self.end_at(sketch, spot) for spot in spots]
-            curves.sketchLines.addByTwoPoints(*ends)
-        elif kind == "rectangle":
-            curves.sketchLines.addTwoPointRectangle(*spots)
-        else:
-            curves.sketchArcs.addByThreePoints(self.end_at(sketch, spots[0]), spots[1], self.end_at(sketch, spots[2]))
+            return [curves.sketchLines.addByTwoPoints(*[self.end_at(sketch, spot) for spot in spots])]
+        if kind == "rectangle":
+            return curves.sketchLines.addTwoPointRectangle(*spots)
+        if kind == "arc":
+            return [curves.sketchArcs.addByThreePoints(self.end_at(sketch, spots[0]), spots[1], self.end_at(sketch, spots[2]))]
+        if kind == "spline":
+            ends = [self.end_at(sketch, spots[0]), *spots[1:-1], self.end_at(sketch, spots[-1])]
+            return [curves.sketchFittedSplines.add(self.collection(ends))]
+        if kind == "ellipse":
+            return [self.ellipse(curves, *spots)]
+        if kind == "polygon":
+            return self.polygon(curves.sketchLines, *spots, count(given[2], "the number of sides", 3, 100))
+        return self.slot(curves, *spots, size(given[2], "width") / 20.0)
+
+    @staticmethod
+    def ellipse(curves, center, end, through):
+        half = center.distanceTo(end)
+        x, y = (end.x - center.x) / half, (end.y - center.y) / half
+        along = (through.x - center.x) * x + (through.y - center.y) * y
+        across = (through.y - center.y) * x - (through.x - center.x) * y
+        if abs(along) >= half - NEAR_CM or abs(across) <= NEAR_CM:
+            raise Refused("no ellipse with that axis goes through the third point")
+        return curves.sketchEllipses.add(center, end, through)
+
+    def polygon(self, lines, center, corner, sides):
+        x, y = corner.x - center.x, corner.y - center.y
+        corners = []
+        for n in range(1, sides):
+            turn = 2 * math.pi * n / sides
+            corners.append(self.paper(center.x + x * math.cos(turn) - y * math.sin(turn),
+                                      center.y + x * math.sin(turn) + y * math.cos(turn)))
+        drawn = [lines.addByTwoPoints(corner, corners[0])]
+        for spot in corners[1:]:
+            drawn.append(lines.addByTwoPoints(drawn[-1].endSketchPoint, spot))
+        return [*drawn, lines.addByTwoPoints(drawn[-1].endSketchPoint, drawn[0].startSketchPoint)]
+
+    def slot(self, curves, one, two, radius):
+        """Two lines and two half circles around the centers `one` and `two`."""
+        long = one.distanceTo(two)
+        x, y = (two.x - one.x) / long * radius, (two.y - one.y) / long * radius
+        there = curves.sketchLines.addByTwoPoints(self.paper(one.x + y, one.y - x), self.paper(two.x + y, two.y - x))
+        back = curves.sketchLines.addByTwoPoints(self.paper(two.x - y, two.y + x), self.paper(one.x - y, one.y + x))
+        return [there, back,
+                curves.sketchArcs.addByThreePoints(there.endSketchPoint, self.paper(two.x + x, two.y + y), back.startSketchPoint),
+                curves.sketchArcs.addByThreePoints(back.endSketchPoint, self.paper(one.x - x, one.y - y), there.startSketchPoint)]
+
+    def write(self, sketch, given):
+        """Text in a box, from its left end and its top."""
+        fields(given, "text", ("text", "font", "height", "at", "to"))
+        said, font = words(given["text"], "text", 200), words(given["font"], "font")
+        if re.search(r"[/\\:]", font):
+            raise Refused("font has to be the name of a font, not a file")
+        one, two = self.flat(sketch, point(given["at"], "at")), self.flat(sketch, point(given["to"], "to"))
+        if min(abs(one.x - two.x), abs(one.y - two.y)) <= NEAR_CM:
+            raise Refused("at and to have to be opposite corners of the box that the text is in")
+        make = sketch.sketchTexts.createInput2(said, size(given["height"], "height") / 10.0)
+        across, up = self.core.HorizontalAlignments, self.core.VerticalAlignments
+        if make.setAsMultiLine(one, two, across.LeftHorizontalAlignment, up.TopVerticalAlignment, 0) is False:
+            raise Refused("Fusion refused the box of the text")
+        self.put(make, "fontName", font)
+        drawn = sketch.sketchTexts.add(make)
+        if drawn is None:
+            raise Refused("Fusion made nothing of the text")
+        if drawn.fontName != font:
+            raise Refused(f"Fusion took the font {drawn.fontName!r} instead of {font!r}")
+        if drawn.text != said:
+            raise Refused("Fusion wrote another text than the one given")
 
     def end_at(self, sketch, spot):
-        for group in (sketch.sketchCurves.sketchLines, sketch.sketchCurves.sketchArcs):
+        curves = sketch.sketchCurves
+        for group in (curves.sketchLines, curves.sketchArcs, curves.sketchFittedSplines):
             for curve in group:
                 for end in (curve.startSketchPoint, curve.endSketchPoint):
                     if end.geometry.distanceTo(spot) <= NEAR_CM:
@@ -286,13 +424,11 @@ class Builder:
         taper = self.angle(number(step.get("taper", 0), "taper", -89, 89))
         ways = self.fusion.ExtentDirections
         way = ways.PositiveExtentDirection if distance > 0 else ways.NegativeExtentDirection
-        if step.get("symmetric", False) is True:
+        if flag(step.get("symmetric", False), "symmetric"):
             ok = make.setSymmetricExtent(self.real(abs(distance) / 10.0), True, taper)
-        elif step.get("symmetric", False) is False:
+        else:
             extent = self.fusion.DistanceExtentDefinition.create(self.real(abs(distance) / 10.0))
             ok = make.setOneSideExtent(extent, way, taper)
-        else:
-            raise Refused("symmetric has to be true or false")
         self.made(ok, component.features.extrudeFeatures, make, step, component)
 
     def do_revolve(self, step):
@@ -448,6 +584,9 @@ def build(app, job, base_folder):
                 STEPS[step["do"]][0](builder, step)
             except Refused as why:
                 raise Refused(f"step {place} ({step['do']}): {why}") from None
+            except (AttributeError, TypeError) as why:  # a call that this version doesn't have, or that takes other things
+                raise Refused(f"step {place} ({step['do']}): this version of Fusion doesn't take the step from an add-in: "
+                              + " ".join(str(why).split())) from None
             except RuntimeError as why:  # how Fusion says no
                 raise Refused(f"step {place} ({step['do']}): Fusion says: {' '.join(str(why).split())}") from None
         bodies = measured(design)
