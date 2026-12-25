@@ -2032,9 +2032,13 @@ echo '{"bodies":['"$bodies"']}'
                 ("Cap", cap),
             ])
         };
-        // A step on a body of another part.
+        // A step on a body of another part. Once the part has a body, such a step is refused, as no step
+        // of the part states that name.
         let mut cap = offset_block();
-        cap["timeline"][3]["body"] = json!("Seed (Peg)");
+        let steps = cap["timeline"].as_array_mut().unwrap();
+        let mut round = steps.remove(3);
+        round["body"] = json!("Seed (Peg)");
+        steps.insert(1, round);
         let model = parts(cap);
         let text = solidcraft_emit::emit(&model).unwrap().script.to_string();
         assert!(text.contains("\"body\":\"Seed (Peg)\""), "{text}");
