@@ -1209,7 +1209,7 @@ def test_the_button_says_that_a_canceled_export_left_nothing(button, monkeypatch
         progress.current().stage(progress.STEPS)
         return {"warnings": [], "source": {"document": "part"}}
 
-    def export_files(model, path, runner, again):
+    def export_files(model, path, runner, again, describing):
         with open(str(tmp_path / "part.model.json"), "w") as f:
             f.write("{}")
         progress.current().stage(progress.WRITING)

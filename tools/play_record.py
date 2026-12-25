@@ -138,11 +138,15 @@ class Player:
         return str(facts.get("objectType", "")).rsplit("::", 1)[-1]
 
     def facts(self, key):
-        """The object's properties here; else those of the next place after this one, else of the last before."""
+        """The object's properties here; else those of the next place after this one, else of the last before.
+        A body is read again whenever it changed, so between two readings it's as it was at the first."""
         at = self.places.get(key)
         if not at:
             return {}
-        place = self.marker if key in self.states.get(self.marker, ()) else next((p for p in at if p > self.marker), at[-1])
+        before, after = [p for p in at if p <= self.marker], [p for p in at if p > self.marker]
+        kind = str((self.pool.get(self.states[at[0]][key]) or {}).get("objectType", "")).rsplit("::", 1)[-1]
+        solid = kind.startswith("BRep") or kind == "PhysicalProperties"
+        place = before[-1] if before and (solid or before[-1] == self.marker or not after) else after[0]
         return self.pool.get(self.states[place][key]) or {}
 
     def give(self, value, path):
