@@ -1,0 +1,270 @@
+"""A full record of a design: everything Fusion says about it at every marker place, read once.
+
+The readers of this folder write down what they understand. This one understands nothing: it reads
+every property of every object it meets, so a new reader can be written and tried later, without
+Fusion. `tools/play_record.py` gives the record back as objects for the same readers.
+
+The record is a dict:
+  format, fusion          the version of this layout, and of Fusion
+  pool                    {hash: {property: value}}, each text once, however often it is met
+  states                  one for each marker place read: {"marker": n, "objects": {key: hash}}
+  steps                   {"<body key>|<revision>": {"shape": STEP text, "color": STEP text, "error": text}}
+  cost                    seconds and counts by kind of work
+
+A value is a plain JSON value, or a list with a word in front:
+  ["ref", key]            another object of the same state
+  ["list", [values], own] a collection; `own` holds the hash of the collection's own properties
+  ["error", text]         Fusion refused the property
+A key is the object's token; a face, edge, or vertex has its body's key and its number in the body.
+An object without a token, such as an extent, has its owner's key and the property's name."""
+
+import hashlib
+import json
+import time
+
+FORMAT = 1
+
+# Objects that lead out of the design, or that make something when they are read.
+_CLOSED = {"Application", "UserInterface", "Document", "FusionDocument", "Documents", "Attributes", "DataFile",
+           "DataProject", "DataFolder", "Products", "Materials", "Appearances", "MaterialLibrary", "MeshManager",
+           "ExportManager", "UnitsManager", "FusionUnitsManager", "Preferences", "CustomGraphicsGroups",
+           "Workspaces", "CAMManager", "RenderManager"}
+# Named by key wherever they are met. Only `walk` decides which of them are read.
+_TOPOLOGY = {"BRepFace": "f", "BRepEdge": "e", "BRepVertex": "v"}
+_SKIP = {"this", "thisown", "classType", "isValid", "attributes", "application", "parentDocument", "meshManager",
+         "displayMesh", "thisptr", "isTemporary"}
+# Methods without arguments that readers call. They are kept as if they were properties, with "()".
+_ASK = {"getParameterExtents", "getAsCoordinateSystem", "getEndPoints", "asArray", "getData", "parametricRange",
+        "getContinuity", "asCurves", "areaProperties"}
+# Read at the step that made them and at the end of the timeline, not at every place in between.
+_ELSEWHERE = ("Component", "Occurrence", "Design", "Sketch", "Parameter", "Feature", "Joint", "JointOrigin",
+              "AsBuiltJoint", "RigidGroup", "TimelineObject", "TimelineGroup", "Snapshot", "ConstructionPlane",
+              "ConstructionAxis", "ConstructionPoint")
+# What a step can change about a component. The rest is read at the end.
+_CHANGING = {"Component": ("objectType", "entityToken", "name", "bRepBodies", "parentDesign", "occurrences"),
+             "Design": ("objectType", "rootComponent", "designType", "allComponents")}
+# Worked out by Fusion over the whole assembly, and slow in a big one.
+_SLOW = {"Component": {"physicalProperties"}, "Occurrence": {"physicalProperties"}, "Design": {"physicalProperties"}}
+_PLAIN = (bool, int, float, str, type(None))
+_names = {}
+
+
+def _kind(obj):
+    said = getattr(obj, "objectType", None)
+    return said.rsplit("::", 1)[-1] if isinstance(said, str) else type(obj).__name__
+
+
+def _properties(obj):
+    """The names of an object's properties and of the methods in _ASK. Found once for each class."""
+    kind = type(obj)
+    if hasattr(obj, "__dict__") and kind.__name__ == "SimpleNamespace":  # a stand-in of the tests
+        names = [n for n in vars(obj) if n not in _SKIP]
+        return [n for n in names if not callable(getattr(obj, n))], [n for n in names if n in _ASK]
+    if kind not in _names:
+        plain, asked = [], []
+        for name in dir(kind):
+            if name.startswith("_") or name in _SKIP:
+                continue
+            if isinstance(getattr(kind, name, None), property):
+                plain.append(name)
+            elif name in _ASK:
+                asked.append(name)
+        _names[kind] = plain, asked
+    return _names[kind]
+
+
+class Recorder:
+    """Reads one open design. `check` is called often and may raise to stop the reading."""
+
+    def __init__(self, design, version="", check=lambda: None):
+        self.design = design
+        self.check = check
+        self.pool, self.states, self.steps = {}, [], {}
+        self.kinds, self.refused, self.cost = {}, {}, {"objects": 0, "values": 0, "refused": 0}
+        self.version = version
+        self.end = False  # whether the place read now is the last one, where everything is read
+        self._bodies = {}  # body key: (revision, {key: hash}) of its last full reading
+        self._objects = None
+        self._queue = None
+
+    # --- one value ---------------------------------------------------------------------------------
+    def _put(self, facts):
+        text = json.dumps(facts, sort_keys=True, separators=(",", ":"))
+        name = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+        self.pool.setdefault(name, facts)
+        return name
+
+    def key_of(self, obj):
+        """The object's own key, or None for one that only its owner names."""
+        kind = _kind(obj)
+        where = ""
+        try:
+            context = getattr(obj, "assemblyContext", None)
+            if context is not None:
+                where = "@" + str(context.entityToken)
+        except RuntimeError:
+            pass
+        if kind in _TOPOLOGY:
+            try:
+                return f"{self.key_of(obj.body)}/{_TOPOLOGY[kind]}{obj.tempId}"
+            except (AttributeError, RuntimeError):
+                pass
+        try:
+            token = getattr(obj, "entityToken", None)
+        except RuntimeError:
+            token = None
+        return token + where if token else None
+
+    def value(self, found, path, depth):
+        self.cost["values"] += 1
+        if isinstance(found, _PLAIN):
+            return found if found == found and found not in (float("inf"), float("-inf")) else str(found)
+        if isinstance(found, (list, tuple)) or type(found).__name__.endswith("Vector"):
+            return ["list", [self.value(each, f"{path}[{at}]", depth) for at, each in enumerate(found)], None]
+        kind = _kind(found)
+        if kind in _CLOSED:
+            return ["closed", kind]
+        key = self.key_of(found)
+        if key is not None:
+            if key not in self._objects and (self.end or not kind.endswith(_ELSEWHERE)):
+                self._queue.append((key, found))
+            return ["ref", key]
+        if depth > 6:
+            return ["deep", kind]
+        if hasattr(found, "count") and hasattr(found, "item"):
+            try:
+                inside = [self.value(found.item(at), f"{path}[{at}]", depth + 1) for at in range(found.count)]
+            except (RuntimeError, AttributeError, TypeError) as exc:
+                return ["error", str(exc)[:300]]
+            return ["list", inside, self._put(self.facts(found, path, depth + 1))]
+        self._objects[path] = None  # an object that leads back to itself ends here
+        self._objects[path] = self._put(self.facts(found, path, depth + 1))
+        return ["ref", path]
+
+    def facts(self, obj, path, depth):
+        self.cost["objects"] += 1
+        if self.cost["objects"] % 50 == 0:
+            self.check()
+        kind = _kind(obj)
+        self.kinds[kind] = self.kinds.get(kind, 0) + 1
+        plain, asked = _properties(obj)
+        slow = _SLOW.get(kind, ())
+        plain = [n for n in plain if n not in slow and (self.end or n in _CHANGING.get(kind, plain))]
+        facts = {}
+        for name in plain:
+            try:
+                facts[name] = self.value(getattr(obj, name), f"{path}.{name}", depth)
+            except (RuntimeError, AttributeError, NotImplementedError) as exc:
+                self._refuse(kind, name, facts, exc)
+        for name in asked:
+            try:
+                facts[name + "()"] = self.value(getattr(obj, name)(), f"{path}.{name}()", depth)
+            except (RuntimeError, AttributeError, TypeError, NotImplementedError) as exc:
+                self._refuse(kind, name + "()", facts, exc)
+        return facts
+
+    def _refuse(self, kind, name, facts, exc):
+        facts[name] = ["error", str(exc)[:300]]
+        self.cost["refused"] += 1
+        self.refused[f"{kind}.{name}"] = self.refused.get(f"{kind}.{name}", 0) + 1
+
+    # --- one place of the marker -------------------------------------------------------------------
+    def walk(self, starts):
+        """Read `starts` and everything they lead to, at the place where the marker is now."""
+        self._objects, self._queue = {}, []
+        for obj in starts:
+            key = self.key_of(obj)
+            if key and key not in self._objects:
+                self._queue.append((key, obj))
+            elif not key:
+                self.value(obj, f"start{len(self._objects)}", 0)
+        while self._queue:
+            key, obj = self._queue.pop()
+            if key in self._objects:
+                continue
+            if _kind(obj) == "BRepBody" and self._same_body(key, obj):
+                continue
+            self._objects[key] = None
+            self._objects[key] = self._put(self.facts(obj, key, 0))
+        self._keep_bodies()
+        return self._objects
+
+    def _same_body(self, key, body):
+        """Take a body that Fusion says is unchanged from the reading before."""
+        before = self._bodies.get(key)
+        try:
+            if before is None or before[0] != body.revisionId:
+                return False
+        except (AttributeError, RuntimeError):
+            return False
+        for name, value in before[1].items():
+            self._objects.setdefault(name, value)
+        return True
+
+    def _keep_bodies(self):
+        parts = {}
+        for key, value in self._objects.items():
+            facts = self.pool.get(value) or {}
+            if str(facts.get("objectType", "")).endswith("::BRepBody"):
+                parts[key] = (facts.get("revisionId"), {})
+        for key, value in self._objects.items():
+            home = key if key in parts else key.split("/", 1)[0]
+            if home in parts:
+                parts[home][1][key] = value
+        self._bodies.update(parts)
+
+    def state(self, marker, starts, end=False):
+        began = time.time()
+        self.end = end
+        self.states.append({"marker": marker, "objects": self.walk(starts), "seconds": round(time.time() - began, 3)})
+
+    def bodies(self, bodies, write):
+        """The STEP file of each solid or surface that has none for its present revision."""
+        for body in bodies:
+            name = f"{self.key_of(body)}|{getattr(body, 'revisionId', None)}"
+            if name in self.steps:
+                continue
+            self.check()
+            began = time.time()
+            try:
+                self.steps[name] = write(body)
+            except (RuntimeError, OSError, ValueError) as exc:
+                self.steps[name] = {"error": str(exc)[:300]}
+            self.cost["step files"] = self.cost.get("step files", 0) + 1
+            self.cost["step seconds"] = self.cost.get("step seconds", 0) + time.time() - began
+
+    def record(self):
+        return {"format": FORMAT, "fusion": self.version, "pool": self.pool, "states": self.states, "steps": self.steps,
+                "cost": self.cost, "kinds": self.kinds, "refused": self.refused}
+
+
+def record_design(design, version="", write=None, check=lambda: None):
+    """The full record of `design`. The marker visits each place once and goes back to where it was."""
+    from .common import timeline_of
+    timeline = timeline_of(design)
+    recorder = Recorder(design, version, check)
+    marker, count = timeline.markerPosition, getattr(timeline, "count", 0)
+
+    def here(place, entities):
+        recorder.state(place, [design] + list(design.allComponents) + entities, end=place == marker)
+        if write is not None:
+            recorder.bodies([body for component in design.allComponents for body in component.bRepBodies], write)
+
+    try:
+        for place in range(marker + 1):
+            check()
+            timeline.markerPosition = place
+            # A step's picks can be read just before it, what it made just after it.
+            near = []
+            for at in (place - 1, place):
+                if 0 <= at < count:
+                    item = timeline.item(at)
+                    near.append(item)
+                    try:
+                        near.append(item.entity)
+                    except (RuntimeError, AttributeError):
+                        pass
+            here(place, near)
+    finally:
+        timeline.markerPosition = marker
+    return recorder.record()

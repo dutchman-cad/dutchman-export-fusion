@@ -1,0 +1,80 @@
+"""A full record, played back, gives the readers the same model as the design it was read from."""
+
+import json
+import os
+import sys
+
+import fakes
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
+
+from extract import full_record  # noqa: E402
+from extract.model import extract_design  # noqa: E402
+from play_record import Player  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def stand_ins(monkeypatch):
+    """The stand-ins keep their values as plain attributes, not as properties of their class."""
+    def names(obj):
+        inner = getattr(obj, "_feature", obj) if type(obj).__name__ == "InTimeline" else obj
+        found = [n for n in (vars(inner) if hasattr(inner, "__dict__") else ("count", "markerPosition"))
+                 if not n.startswith("_") and n not in full_record._SKIP]
+        return ([n for n in found if n in ("count", "markerPosition") or not callable(vars(inner)[n])],
+                [n for n in found if n in full_record._ASK])
+    monkeypatch.setattr(full_record, "_properties", names)
+
+
+def box():
+    sketch = fakes.box_sketch()
+    extrude = fakes.obj("ExtrudeFeature", profile=fakes.profile_for(sketch), operation=3,
+                        extentOne=fakes.obj("DistanceExtentDefinition", token=None, distance=fakes.param(2.0)),
+                        extentType=0, name="Extrude1", taperAngleOne=fakes.param(0.0), startExtent=None,
+                        participantBodies=[], bodies=[], startFaces=[], endFaces=[], sideFaces=[], isSolid=True)
+    body = fakes.obj("BRepBody", name="Body1", isSolid=True, revisionId="r1", faces=[], edges=[], vertices=[],
+                     physicalProperties=fakes.NS(volume=24.0, area=52.0, centerOfMass=fakes.pt(2, 1.5, 1)))
+    design = fakes.fake_design([fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Extrude1")], [body])
+    for index, item in enumerate(design.timeline._items):
+        item.index = index
+    design.objectType, design.entityToken = "adsk::fusion::Design", "design"
+    component = design.allComponents[0]
+    component.objectType, component.entityToken, component.name = "adsk::fusion::Component", "root", "Root"
+    design.rootComponent = component
+    return design
+
+
+def played(design):
+    """The record after a trip through a file."""
+    return Player(json.loads(json.dumps(full_record.record_design(design, "2.0.0"))))
+
+
+def test_the_readers_find_the_same_model_in_a_record():
+    live = extract_design(fakes.fake_app(), box())
+    player = played(box())
+    assert extract_design(fakes.fake_app(), player.design) == live
+    assert live["timeline"][1]["kind"] == "extrude"
+
+
+def test_reading_a_record_leaves_the_marker_where_it_was():
+    design = box()
+    design.timeline.markerPosition = 1
+    record = full_record.record_design(design, "2.0.0")
+    assert design.timeline.markerPosition == 1
+    assert [state["marker"] for state in record["states"]] == [0, 1]
+
+
+def test_what_fusion_refuses_stays_refused_with_its_words():
+    player = played(box())
+    extrude = player.design.timeline.item(1).entity
+    with pytest.raises(RuntimeError, match="Didn't roll editing feature back"):
+        extrude.participantBodies
+    player.design.timeline.markerPosition = 1
+    assert list(extrude.participantBodies) == []
+
+
+def test_what_a_record_lacks_is_counted():
+    player = played(box())
+    with pytest.raises(AttributeError):
+        player.design.timeline.item(0).entity.somethingNew
+    assert player.missing == {"Sketch.somethingNew": 1}
