@@ -190,3 +190,28 @@ def test_a_body_is_asked_for_its_token_once_not_for_each_of_its_edges():
     assert facts["nativeObject"] == ["ref", "native/f7"]
     assert {f"body/e{at}" for at in range(50)} <= set(found)
     assert len(asked) < 60  # once for each object's own body, not for each neighbor
+
+
+def test_an_unchanged_body_is_read_once_also_when_a_face_is_met_before_it():
+    # Fusion's tokens begin with a slash and can have more of them.
+    body = fakes.NS(objectType="adsk::fusion::BRepBody", entityToken="/v4B/AAE", name="Body1", revisionId="r1",
+                    boundingBox=fakes.NS(objectType="adsk::core::BoundingBox3D", low=1))
+    body.faces = [fakes.NS(objectType="adsk::fusion::BRepFace", tempId=7, body=body, area=1.0)]
+    recorder = full_record.Recorder(fakes.NS())
+    reads = lambda: recorder.kinds["BRepFace"]
+    first = dict(recorder.walk([body, body.faces[0]]))
+    assert dict(recorder.walk([body, body.faces[0]])) == first and reads() == 1
+    assert dict(recorder.walk([body.faces[0]])) == first and reads() == 1
+    assert {"/v4B/AAE", "/v4B/AAE/f7", "/v4B/AAE.boundingBox"} <= set(first)
+    body.revisionId = "r2"
+    recorder.walk([body])
+    assert reads() == 2
+
+
+def test_a_pool_in_a_file_plays_back_like_one_in_the_record():
+    import io
+    from play_record import with_pool
+    spool = io.StringIO()
+    design = box()
+    record, whole = (full_record.record_design(design, "2.0.0", spool=each) for each in (spool, None))
+    assert record["pool"] == {} and with_pool(record, spool.getvalue().splitlines())["pool"] == whole["pool"]

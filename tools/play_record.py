@@ -333,11 +333,23 @@ def model_of(record):
         return extract_design(app, player.design), player
 
 
-def main(source, target):
+def with_pool(record, lines):
+    """The record with the pool from its `spool` file."""
+    pool = {}
+    for line in lines:
+        name, text = line.split("\t", 1)
+        pool[name] = json.loads(text)
+    return {**record, "pool": pool}
+
+
+def main(source, target, spool=None):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addin"))
     _without_fusion()
     with open(source, encoding="utf-8") as file:
         record = json.load(file)
+    if spool:
+        with open(spool, encoding="utf-8") as file:
+            record = with_pool(record, file)
     model, player = model_of(record)
     with open(target, "w", encoding="utf-8") as file:
         json.dump(model, file)

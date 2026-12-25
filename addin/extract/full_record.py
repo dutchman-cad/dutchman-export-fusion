@@ -6,7 +6,8 @@ Fusion. `tools/play_record.py` gives the record back as objects for the same rea
 
 The record is a dict:
   format, fusion          the version of this layout, and of Fusion
-  pool                    {hash: {property: value}}, each text once, however often it is met
+  pool                    {hash: {property: value}}, each text once, however often it is met. A record with a
+                          `spool` has them in that file, one line each: the hash, a tab, and the JSON
   states                  one for each marker place read: {"marker": n, "objects": {key: hash}, "gone": [key]}, with
                           only what is new, changed, or gone since the state before
   steps                   {"<body key>|<revision>": {"shape": STEP text, "color": STEP text, "error": text}}
@@ -102,8 +103,10 @@ def _is_closed(obj, kind):
 class Recorder:
     """Reads one open design. `check` is called often and may raise to stop the reading."""
 
-    def __init__(self, design, version="", check=lambda: None):
+    def __init__(self, design, version="", check=lambda: None, spool=None):
         self.design = design
+        self.spool = spool  # an open file for the pool, so that a large design doesn't fill the memory
+        self.kept = set()   # the hashes that the pool has
         self.check = check
         self.seconds, self._paused = {}, float("-inf")
         self.pool, self.states, self.steps, self._last = {}, [], {}, {}
@@ -111,6 +114,7 @@ class Recorder:
         self.version = version
         self.end = False  # whether the place read now is the last one, where everything is read
         self._bodies = {}  # body key: (revision, {key: hash}) of its last full reading
+        self._parts, self._settled = {}, {}  # what is read of each body at this place, and whether it's unchanged
         self._objects = None
         self._queue = None
         self._above = frozenset()
@@ -120,8 +124,19 @@ class Recorder:
     def _put(self, facts):
         text = json.dumps(facts, sort_keys=True, separators=(",", ":"))
         name = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
-        self.pool.setdefault(name, facts)
+        if name not in self.kept:
+            self.kept.add(name)
+            if self.spool is None:
+                self.pool[name] = facts
+            else:
+                self.spool.write(f"{name}\t{text}\n")
         return name
+
+    def _hold(self, key, facts):
+        """Note the facts of an object, and which body it belongs to."""
+        self._objects[key] = name = self._put(facts)
+        if self._home:
+            self._parts.setdefault(self._home, {})[key] = name
 
     def key_of(self, obj):
         """The object's own key, or None for one that only its owner names."""
@@ -186,7 +201,7 @@ class Recorder:
             except (RuntimeError, AttributeError, TypeError) as exc:
                 return ["error", str(exc)[:300]]
             return ["list", inside, self._put(self.facts(found, path, depth + 1))]
-        self._objects[path] = self._put(self.facts(found, path, depth + 1))
+        self._hold(path, self.facts(found, path, depth + 1))
         return ["ref", path]
 
     def facts(self, obj, path, depth):
@@ -246,6 +261,7 @@ class Recorder:
     def walk(self, starts):
         """Read `starts` and everything they lead to, at the place where the marker is now."""
         self._objects, self._queue = {}, []
+        self._parts, self._settled = {}, {}
         for obj in starts:
             key = self.key_of(obj)
             if key and key not in self._objects:
@@ -256,40 +272,36 @@ class Recorder:
             key, obj = self._queue.pop()
             if key in self._objects:
                 continue
-            if _kind(obj) == "BRepBody" and self._same_body(key, obj):
+            kind = _kind(obj)
+            # Fusion's tokens have slashes too, so only the last one is before the number in the body.
+            home = key if kind == "BRepBody" else key.rsplit("/", 1)[0] if kind in _TOPOLOGY and "/" in key else None
+            # A face can be met before its body. Either way the body says first whether it changed.
+            if home and self._same_body(home, obj, kind) and key in self._objects:
                 continue
             self._objects[key] = None
-            kind = _kind(obj)
-            self._at = key
-            self._home = key if kind == "BRepBody" else key.rsplit("/", 1)[0] if kind in _TOPOLOGY and "/" in key else None
-            self._objects[key] = self._put(self.facts(obj, key, 0))
+            self._at, self._home = key, home
+            facts = self.facts(obj, key, 0)
+            self._hold(key, facts)
+            if kind == "BRepBody":
+                self._bodies[key] = (facts.get("revisionId"), self._parts[key])
         self._at, self._home = "", None
-        self._keep_bodies()
         return self._objects
 
-    def _same_body(self, key, body):
-        """Take a body that Fusion says is unchanged from the reading before."""
-        before = self._bodies.get(key)
-        try:
-            if before is None or before[0] != body.revisionId:
-                return False
-        except (AttributeError, RuntimeError):
-            return False
-        for name, value in before[1].items():
-            self._objects.setdefault(name, value)
-        return True
-
-    def _keep_bodies(self):
-        parts = {}
-        for key, value in self._objects.items():
-            facts = self.pool.get(value) or {}
-            if str(facts.get("objectType", "")).endswith("::BRepBody"):
-                parts[key] = (facts.get("revisionId"), {})
-        for key, value in self._objects.items():
-            home = key if key in parts else key.split("/", 1)[0]
-            if home in parts:
-                parts[home][1][key] = value
-        self._bodies.update(parts)
+    def _same_body(self, key, obj, kind):
+        """Take a body that Fusion says is unchanged from the reading before, with all that belongs to it."""
+        if key not in self._settled:
+            before, same = self._bodies.get(key), False
+            try:
+                body = obj if kind == "BRepBody" else obj.body
+                same = before is not None and before[0] == body.revisionId
+            except (AttributeError, RuntimeError):
+                pass
+            if same:
+                self._parts[key] = before[1]
+                for name, value in before[1].items():
+                    self._objects.setdefault(name, value)
+            self._settled[key] = same
+        return self._settled[key]
 
     def state(self, marker, starts, end=False):
         began = time.time()
@@ -320,11 +332,12 @@ class Recorder:
                 "seconds": dict(sorted(self.seconds.items(), key=lambda each: -each[1]))}
 
 
-def record_design(design, version="", write=None, check=lambda: None):
-    """The full record of `design`. The marker visits each place once and goes back to where it was."""
+def record_design(design, version="", write=None, check=lambda: None, spool=None):
+    """The full record of `design`. The marker visits each place once and goes back to where it was. With
+    `spool`, an open text file, the pool goes there while it is read."""
     from .common import timeline_of
     timeline = timeline_of(design)
-    recorder = Recorder(design, version, check)
+    recorder = Recorder(design, version, check, spool)
     marker, count = timeline.markerPosition, getattr(timeline, "count", 0)
 
     def here(place, entities):
