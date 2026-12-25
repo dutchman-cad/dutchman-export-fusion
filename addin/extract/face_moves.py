@@ -917,7 +917,7 @@ def _blend_again(top, c, was):
 def _with_blends(offsets, changed, was):
     """The moves of flat faces that took the chamfers and rounds beside them along. SolidCraft moves one
     face at a time, so the blends are deleted, the flat face moves alone, and they come back on its new
-    edges. Gives the rows and the changes they cover."""
+    edges. A cone that the move cuts off anyway isn't deleted: SolidCraft refuses that on imported pins. Gives the rows and the changes they cover."""
     rows, covered = [], []
     for top in offsets:
         if top.a.kind != "Plane":
@@ -936,8 +936,13 @@ def _with_blends(offsets, changed, was):
             same = own.setdefault(tuple(size), row)
             if same is not row:
                 same[edges] += row[edges]
-        rows += [{"kind": "delete_faces", "faces": [_mm(c.a.point) for c in along], "heal": True},
-                 _offset_row(top.motion[1], [top]), *own.values()]
+        # A shorter pin loses its whole chamfer when its end moves, so nothing is left to delete.
+        stays = [c for c, row in zip(along, again) if not (
+            c.a.kind == "Cone" and row["kind"] == "chamfer"
+            and units.cm_to_mm(-top.motion[1]) > row.get("distance2_mm", row["distance_mm"]))]
+        if stays:
+            rows.append({"kind": "delete_faces", "faces": [_mm(c.a.point) for c in stays], "heal": True})
+        rows += [_offset_row(top.motion[1], [top]), *own.values()]
         covered += [top, *along]
     return rows, covered
 

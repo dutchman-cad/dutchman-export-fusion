@@ -136,10 +136,12 @@ def likely(before, after):
     return face_moves.likely_moves(*(face_moves.shapes_of([one]) for one in (before, after)))
 
 
-@pytest.mark.parametrize('drop', [.4, -.2])
+@pytest.mark.parametrize('drop', [.4, .02, -.2])
 def test_the_likely_move_of_a_chamfered_top_is_made_without_the_chamfer_which_comes_back(drop):
-    (gone, _), (move, _), (chamfer, _) = likely(post(), post(drop=drop))
-    assert (gone['kind'], gone['heal'], gone['faces']) == ('delete_faces', True, [pytest.approx([1.804, 0, 15.85])])
+    *gone, (move, _), (chamfer, _) = likely(post(), post(drop=drop))
+    # Moved down by more than its height, the cone is cut off with the end of the post.
+    assert [(row['kind'], row['heal'], row['faces']) for row, _ in gone] == (
+        [] if drop > .03 else [('delete_faces', True, [pytest.approx([1.804, 0, 15.85])])])
     assert (move['kind'], move['faces']) == ('offset_faces', [[0, 0, 16]])
     assert move['distance_mm'] == pytest.approx(-10 * drop)
     # The edge where the wall meets the moved top, not a point on the old chamfer.
