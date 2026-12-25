@@ -103,7 +103,7 @@ def test_sweep_unknown_edge_geometry_refused_by_name(monkeypatch):
 
 
 @pytest.mark.parametrize('field,value,reason', [('taperAngle', 1.6, 'taper'),
-    ('orientation', 2, 'orientation'), ('distanceOne', 1.5, 'partial'), ('twistAngle', 26, '1440'),
+    ('orientation', 2, 'orientation'), ('distanceOne', -.5, 'partial'), ('twistAngle', 26, '1440'),
     ('guideSurface', NS(), 'guide surface')])
 def test_sweep_options_remain_named_refusals(field, value, reason):
     feature = NS(orientation=0)

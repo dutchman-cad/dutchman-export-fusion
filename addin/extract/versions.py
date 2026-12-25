@@ -271,7 +271,7 @@ class Budget:
                 or getattr(component, "parentDesign", None) is None):
             return False
         cuts = _cuts(part["timeline"], ctx.step_places, first.marks.at, first.took)
-        if not cuts and not ctx.tried:
+        if not cuts and not getattr(ctx, "tried", None):
             return False
         self._waiting.append(SimpleNamespace(part=part, first=first, read=read, cuts=cuts,
                                              name=getattr(component, "name", "Component")))
@@ -281,7 +281,7 @@ class Budget:
         """Read the versions of the parts that were added, the part with the most steps to save first."""
         waiting, self._waiting = self._waiting, []
         for each in sorted(waiting, key=lambda each: -each.cuts[0].left if each.cuts else 0):
-            if each.first.ctx.tried:
+            if getattr(each.first.ctx, "tried", None):
                 _read_trial(each, self)
             if each.cuts:
                 _read_versions(each, self)
