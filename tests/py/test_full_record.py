@@ -78,3 +78,29 @@ def test_what_a_record_lacks_is_counted():
     with pytest.raises(AttributeError):
         player.design.timeline.item(0).entity.somethingNew
     assert player.missing == {"Sketch.somethingNew": 1}
+
+
+def test_objects_that_lead_back_to_their_owner_end_there():
+    design = box()
+    face = fakes.NS(objectType="adsk::fusion::BRepFace", entityToken="face", area=1.0)
+    loop = fakes.NS(objectType="adsk::fusion::BRepLoop", isOuter=True, face=face)
+    edges = [fakes.NS(objectType="adsk::fusion::BRepCoEdge", loop=loop) for _ in range(12)]
+    for at, edge in enumerate(edges):
+        edge.next, edge.previous, edge.partner = edges[at - 1], edges[at - 11], edges[at - 6]
+    loop.coEdges, face.loops = edges, [loop]
+    design.allComponents[0].bRepBodies[0].faces = [face]
+    record = full_record.record_design(design, "2.0.0")
+    assert record["kinds"]["BRepCoEdge"] <= 12 * len(record["states"])
+    again = Player(json.loads(json.dumps(record))).design.allComponents[0].bRepBodies[0].faces[0]
+    assert (len(again.loops[0].coEdges), again.loops[0].isOuter, again.loops[0].face.area) == (12, True, 1.0)
+
+
+def test_a_stopped_reading_puts_the_marker_back():
+    design = box()
+
+    def stop():
+        if design.timeline.markerPosition == 1:
+            raise TimeoutError
+    with pytest.raises(TimeoutError):
+        full_record.record_design(design, "2.0.0", check=stop)
+    assert design.timeline.markerPosition == 2

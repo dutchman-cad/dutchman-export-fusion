@@ -15,6 +15,7 @@ A value is a plain JSON value, or a list with a word in front:
   ["ref", key]            another object of the same state
   ["list", [values], own] a collection; `own` holds the hash of the collection's own properties
   ["error", text]         Fusion refused the property
+  ["back", kind]          an object without a token that leads back to one like its owner
 A key is the object's token; a face, edge, or vertex has its body's key and its number in the body.
 An object without a token, such as an extent, has its owner's key and the property's name."""
 
@@ -31,6 +32,9 @@ _CLOSED = {"Application", "UserInterface", "Document", "FusionDocument", "Docume
            "Workspaces", "CAMManager", "RenderManager"}
 # Named by key wherever they are met. Only `walk` decides which of them are read.
 _TOPOLOGY = {"BRepFace": "f", "BRepEdge": "e", "BRepVertex": "v"}
+# Objects without a token that are still one and the same wherever they are met.
+_NAMED = {"Design": "design", "Appearance": "appearance", "Material": "material", "UserParameter": "parameter",
+          "ModelParameter": "parameter"}
 _SKIP = {"this", "thisown", "classType", "isValid", "attributes", "application", "parentDocument", "meshManager",
          "displayMesh", "thisptr", "isTemporary"}
 # Methods without arguments that readers call. They are kept as if they were properties, with "()".
@@ -39,7 +43,7 @@ _ASK = {"getParameterExtents", "getAsCoordinateSystem", "getEndPoints", "asArray
 # Read at the step that made them and at the end of the timeline, not at every place in between.
 _ELSEWHERE = ("Component", "Occurrence", "Design", "Sketch", "Parameter", "Feature", "Joint", "JointOrigin",
               "AsBuiltJoint", "RigidGroup", "TimelineObject", "TimelineGroup", "Snapshot", "ConstructionPlane",
-              "ConstructionAxis", "ConstructionPoint")
+              "ConstructionAxis", "ConstructionPoint", "Appearance", "Material")
 # What a step can change about a component. The rest is read at the end.
 _CHANGING = {"Component": ("objectType", "entityToken", "name", "bRepBodies", "parentDesign", "occurrences"),
              "Design": ("objectType", "rootComponent", "designType", "allComponents")}
@@ -86,6 +90,7 @@ class Recorder:
         self._bodies = {}  # body key: (revision, {key: hash}) of its last full reading
         self._objects = None
         self._queue = None
+        self._above = frozenset()
 
     # --- one value ---------------------------------------------------------------------------------
     def _put(self, facts):
@@ -113,7 +118,17 @@ class Recorder:
             token = getattr(obj, "entityToken", None)
         except RuntimeError:
             token = None
+        if not token and kind in _NAMED:
+            return self._name_of(obj, kind)
         return token + where if token else None
+
+    def _name_of(self, obj, kind):
+        try:
+            if kind == "Design":
+                return "design:" + str(self.key_of(obj.rootComponent))
+            return f"{_NAMED[kind]}:{getattr(obj, 'id', None) or obj.name}"
+        except (AttributeError, RuntimeError):
+            return None
 
     def value(self, found, path, depth):
         self.cost["values"] += 1
@@ -129,23 +144,32 @@ class Recorder:
             if key not in self._objects and (self.end or not kind.endswith(_ELSEWHERE)):
                 self._queue.append((key, found))
             return ["ref", key]
-        if depth > 6:
-            return ["deep", kind]
+        if kind in self._above and kind != "SimpleNamespace":  # that one is a stand-in without a kind
+            return ["back", kind]
         if hasattr(found, "count") and hasattr(found, "item"):
             try:
                 inside = [self.value(found.item(at), f"{path}[{at}]", depth + 1) for at in range(found.count)]
             except (RuntimeError, AttributeError, TypeError) as exc:
                 return ["error", str(exc)[:300]]
             return ["list", inside, self._put(self.facts(found, path, depth + 1))]
-        self._objects[path] = None  # an object that leads back to itself ends here
         self._objects[path] = self._put(self.facts(found, path, depth + 1))
         return ["ref", path]
 
     def facts(self, obj, path, depth):
+        """The properties of one object. `self._above` holds the kinds of the owners it is met through, so
+        an object that leads back to them, such as a face's loop by way of its edges, ends there."""
+        kind = _kind(obj)
+        above = self._above
+        self._above = (above if depth else frozenset()) | {kind}
+        try:
+            return self._facts(obj, kind, path, depth)
+        finally:
+            self._above = above
+
+    def _facts(self, obj, kind, path, depth):
         self.cost["objects"] += 1
         if self.cost["objects"] % 50 == 0:
             self.check()
-        kind = _kind(obj)
         self.kinds[kind] = self.kinds.get(kind, 0) + 1
         plain, asked = _properties(obj)
         slow = _SLOW.get(kind, ())
