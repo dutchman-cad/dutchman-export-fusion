@@ -21,6 +21,7 @@ SKIP = object()
 
 # The steps that another component's part can get: each selects its own edges, or cuts its own bodies.
 _SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
+_SHARED_PICKS = _SHARED_EDGES | {"DeleteFaceFeature"}  # each part gets its own selections
 _SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it changes
 _SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
 _SHARED_LOSSES = {"CutPasteBody"}       # worked out from each part's own bodies too
@@ -264,11 +265,14 @@ class StartShapes:
     def borrowed(self, share, entity, ftype):
         """What a step of another component is read against when the two components don't stand at
         the same place: this part's component, and the occurrence the step reaches it through. None
-        when the step isn't such a one. Only an extrude that changes no other component's body can
-        be moved over; its sketch and targets are then stated in this part's own frame."""
+        when the step isn't such a one. Its sketch and targets are then stated in this part's own
+        frame. An extrude that changes bodies of several components is moved over only when it cuts:
+        each part then takes the cut on its own bodies."""
         if (share is None or ftype != "ExtrudeFeature" or self.read_only or self.component is None
                 or self.above is not None or self.key == share.owner or self.key in share.same_space
-                or share.unsure or set(share.changed) != {self.key}):
+                or share.unsure or self.key not in share.changed):
+            return None
+        if len(share.changed) > 1 and int(native(entity).operation) not in (1, 2):  # cut or intersect
             return None
         mine = ", ".join(sorted(share.changed[self.key]))
         lead = f"it stands in component {share.where} and changes {mine} of this part"
@@ -320,7 +324,7 @@ class StartShapes:
             if ftype in _SHARED_FACES and not alone:
                 raise features.Unsupported(f"{lead}; one face offset that changes bodies of several "
                                            "components can't be split between their parts")
-            if not alone and ftype not in (_SHARED_EDGES | _SHARED_MOVES | _SHARED_LOSSES | _SHARED_CUTS
+            if not alone and ftype not in (_SHARED_PICKS | _SHARED_MOVES | _SHARED_LOSSES | _SHARED_CUTS
                                            | _SHARED_COMBINES | _SHARED_BODIES):
                 raise features.Unsupported(f"{lead}, and this kind of step can't be split")
             if ftype in _SHARED_CUTS and self.key in share.strayed and not moved:
@@ -331,7 +335,7 @@ class StartShapes:
                 also = f"; it changes bodies of {', '.join(others)} too" if others and mine else ""
                 raise features.Unsupported(f"{lead}, and the two components don't stand at the same "
                                            f"place, so its sketch can't be carried over{also}")
-        return self.key if ftype in _SHARED_EDGES | _SHARED_BODIES else None
+        return self.key if ftype in _SHARED_PICKS | _SHARED_BODIES else None
 
     def changed_bodies(self):
         """The part's bodies, at the timeline's position, that the shared step `share` changes."""
@@ -623,7 +627,7 @@ class StartShapes:
                 self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
                                   "the step is exported with that part")
                 return SKIP
-            edges = theirs and kind in ("fillet", "chamfer")
+            edges = theirs and kind in ("fillet", "chamfer", "delete_faces")
             cuts = self.takes_cut(entry)
             moves = theirs and kind == "move" and not entry.get("copy")
             if not used or not (edges or cuts or moves):
@@ -644,8 +648,9 @@ class StartShapes:
                 self.notes.append(f"Info: {name}: it also moves bodies of another component ({names}); only the move "
                                   "of the bodies of this part is exported")
             else:
+                what = "faces" if kind == "delete_faces" else "edges" if edges else "cut"
                 self.notes.append(f"Info: {name}: it also {'changes' if edges else 'cuts'} bodies of another "
-                                  f"component ({names}); only the {'edges' if edges else 'cut'} in this part "
+                                  f"component ({names}); only the {what} in this part "
                                   f"{'are' if edges else 'is'} exported")
         elif id(tobj) in self.given and self.ctx.body_copies:
             raise features.Unsupported("after a copied body, the model can't state which body a face offset "

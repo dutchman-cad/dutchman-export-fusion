@@ -1719,14 +1719,34 @@ def test_a_cut_through_two_parts_cuts_each_in_its_own_part():
         assert part['timeline'][-1]['targets'] == ['Body1']
 
 
-def test_a_cut_between_components_that_stand_apart_keeps_the_finished_shape():
-    design = two_parts(through, 3.5, 2.5)
+def drawn_in_arm(design):
+    """The sketch of `through` as one of the component the step stands in."""
+    design.steps[-1][1].profile.parentSketch.parentComponent = design.parts['Arm']
+    return design
+
+
+def test_a_cut_between_components_that_stand_apart_is_moved_over_with_its_sketch():
+    design = drawn_in_arm(two_parts(through, 3.5, 2.5))
     apart = [1, 0, 0, 5, *CELLS[4:]]
     design.root.occurrences[1].transform2 = NS(asArray=lambda: apart)
-    part = exported(design)
-    assert kinds(part) == ['base_step']
-    assert volumes(part['timeline'][0]) == [('Body1', '3.5')]
-    assert any('same place' in note and 'component Arm' in note for note in part['warnings'])
+    for document, x in (('Plate', 50), ('Arm', 0)):
+        part = exported(design, document)
+        assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude'], part['warnings']
+        assert part['timeline'][2]['plane']['origin'] == pytest.approx([x, 0, 0])
+        assert part['timeline'][3]['targets'] == ['Body1']
+
+
+def test_deleted_faces_on_two_parts_go_to_the_part_each_is_on():
+    def deleting(*picks):
+        return lambda body: Late('DeleteFaceFeature', deletedFaces=lambda: [
+            obj('BRepFace', body=body(part), pointOnFace=pt(x, 1, 1)) for part, x in picks])
+    design = two_parts(deleting(('Plate', 1), ('Arm', 2)))
+    for document, x in (('Plate', 10), ('Arm', 20)):
+        part = exported(design, document)
+        assert kinds(part) == ['sketch', 'extrude', 'delete_faces'], part['warnings']
+        assert part['timeline'][2]['faces'] == [[x, 10, 10]]
+    notes = exported(two_parts(deleting(('Arm', 2))))['warnings']
+    assert any('Step1' in note and 'none of its faces is on this part' in note for note in notes), notes
 
 
 def test_a_step_that_cannot_be_split_is_named_and_later_steps_stay():
@@ -1994,14 +2014,28 @@ def test_a_sketch_that_two_parts_use_is_copied_into_each():
     assert_moved_into_the_turned_part(arm['timeline'][2])
 
 
-def test_a_step_that_changes_two_moved_parts_is_refused_by_name():
+def test_a_cut_through_two_moved_parts_is_a_cut_of_its_own_in_each():
     sketch = top_sketch()
     design, _ = from_top(('Cut1', top_cut(sketch, 'Arm', 'Plate'), {'Arm': 2.5, 'Plate': 3.5}),
+                         ('Round1', rounding('fillet', ('Arm', 1)), {'Arm': 2.4}),
+                         sketch=sketch, turned=('Arm', 'Plate'))
+    for document in ('Plate', 'Arm'):
+        part = exported(design, document)
+        assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude'] + ['fillet'] * (document == 'Arm')
+        moved, row = part['timeline'][2:4]
+        assert_moved_into_the_turned_part(moved)
+        assert (row['sketch'], row['operation'], row['targets']) == (moved['id'], 'cut', ['Body1'])
+        assert any('only its cut is exported' in note for note in part['warnings'])
+
+
+def test_a_join_that_changes_two_moved_parts_is_refused_by_name():
+    sketch = top_sketch()
+    design, _ = from_top(('Join1', top_cut(sketch, 'Arm', 'Plate', operation=0), {'Arm': 3.5, 'Plate': 4.5}),
                          sketch=sketch, turned=('Arm', 'Plate'))
     for document, other in (('Plate', 'Arm'), ('Arm', 'Plate')):
         part = exported(design, document)
         assert kinds(part) == ['base_step']
-        assert any('Cut1' in note and f'changes bodies of {other} too' in note
+        assert any('Join1' in note and f'changes bodies of {other} too' in note
                    for note in part['warnings']), part['warnings']
 
 
@@ -2206,13 +2240,12 @@ def test_parts_that_stand_apart_only_later_keep_their_shared_cut():
             part['warnings']
 
 
-def test_parts_that_stand_together_only_later_do_not_share_a_cut():
+def test_parts_that_stand_together_only_later_take_the_cut_where_they_stood():
     apart = [1, 0, 0, 5, *CELLS[4:]]
-    design = stand(two_parts(through, 3.5, 2.5, later=[
-        lambda body: ('Round2', rounding('fillet', ('Plate', 5))(body), 'Plate', {('Plate', 'Body1'): 3.4})]),
-        Arm=moved_after(5, apart, CELLS))
+    design = drawn_in_arm(two_parts(through, 3.5, 2.5))
+    design = stand(design, Arm=moved_after(5, apart, CELLS))
     part = guarded(design)
-    assert any('Step1' in note and 'same place' in note for note in part['warnings']), part['warnings']
+    assert part['timeline'][2]['plane']['origin'] == pytest.approx([50, 0, 0]), part['warnings']
 
 
 def test_a_shared_cut_of_a_part_moved_without_a_captured_position_is_refused():

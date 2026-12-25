@@ -6796,6 +6796,11 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
     except Exception as exc:
         why = ("a linked design's timeline isn't rolled" if getattr(ctx, "read_only", False) else str(exc))
         raise Unsupported(f"DeleteFaceFeature: the deleted faces can't be read just before the step ({why})") from None
+    if getattr(ctx, "own_part", None) is not None:
+        points = [point for point, face in zip(points, owned) if own_picks([face], ctx)]
+        owned = own_picks(owned, ctx)
+        if not points:
+            raise Unsupported("DeleteFaceFeature: it changes this part, but none of its faces is on this part")
     heal = None
     for key in ("isHealing", "heal", "isHeal"):
         try:
