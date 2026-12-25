@@ -4745,8 +4745,9 @@ def test_a_model_face_boundary_lies_in_its_plane_as_closely_as_fusion_states(awa
         assert f"leaves its plane by {away * 10:.2g} mm" in entry['reason']
 
 
-def axis_beside(origin, x, y, start=(0, 0), end=(0, 2)):
+def axis_beside(origin, x, y, start=(0, 0), end=(0, 2), reading=None):
     """The box's profile, revolved about the first line of a second sketch: both sketches have an l1."""
+    from extract.model import _extract_part
     line = fakes.sketch_line(start, end, "guide")
     guide = fakes.fake_sketch("skg", lines=[line])
     guide.transform = fakes.transform(origin, x, y, geometry_cross(x, y))
@@ -4756,7 +4757,8 @@ def axis_beside(origin, x, y, start=(0, 0), end=(0, 2)):
                angleOne=fakes.param(math.pi))
     design.timeline = fakes.Timeline([fakes.timeline_object(own, "Sketch1"), fakes.timeline_object(guide, "Guide"),
                                       fakes.timeline_object(turn, "Revolve1")])
-    return extract_design(fakes.fake_app(), design)
+    return extract_design(fakes.fake_app(), design) if reading is None else _extract_part(
+        fakes.fake_app(), design, reading=reading)
 
 
 def geometry_cross(a, b):
@@ -4783,6 +4785,27 @@ def test_a_revolve_axis_in_another_sketch_is_not_taken_for_a_line_of_the_profile
 def test_a_revolve_axis_in_another_sketch_must_lie_in_the_profile_plane(origin, x, y):
     entry = axis_beside(origin, x, y)["timeline"][-1]
     assert entry["kind"] == "unsupported" and "does not lie in the profile plane" in entry["reason"]
+
+
+@pytest.mark.parametrize("y", [(0, 1, 0), (0, 0.8, 0.6)])
+def test_a_revolve_axis_beside_the_profile_plane_is_tried_where_it_falls_onto_it(y):
+    from extract import versions
+    plain, trial = versions.Reading(), versions.Reading(trying=True)
+    assert axis_beside((-1, 0, 1), (1, 0, 0), y, reading=plain)["timeline"][-1]["kind"] == "unsupported"
+    assert plain.ctx.tried == ["Revolve1"]
+    own, _guide, entry = axis_beside((-1, 0, 1), (1, 0, 0), y, reading=trial)["timeline"]
+    assert entry["kind"] == "revolve", entry
+    line = next(row for row in own["lines"] if row["id"] == entry["axis"]["entity"])
+    assert line["start"] == pytest.approx([-10, 0]) and line["end"] == pytest.approx([-10, 1])
+    assert entry["axis"]["point"] == pytest.approx([-10, 0, 0])
+    assert entry["axis"]["direction"] == pytest.approx([0, 1, 0])
+
+
+def test_a_revolve_axis_square_to_the_profile_plane_isnt_tried():
+    from extract import versions
+    trial = versions.Reading(trying=True)
+    assert axis_beside((-1, 0, 1), (1, 0, 0), (0, 0, 1), reading=trial)["timeline"][-1]["kind"] == "unsupported"
+    assert trial.ctx.tried == []
 
 
 def test_nonplanar_model_face_extrude_refuses():

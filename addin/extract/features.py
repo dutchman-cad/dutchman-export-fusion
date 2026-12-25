@@ -1909,10 +1909,17 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
         normal = [x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0]]
         delta = [a-b for a, b in zip(point, plane["origin"])]
         dot = lambda a, b: sum(u*v for u, v in zip(a, b))
-        if abs(dot(delta, normal)) > 1e-6 or abs(dot(direction, normal)) > 1e-8:
-            raise Unsupported("revolve axis does not lie in the profile plane")
         start = [dot(delta, x), dot(delta, y)]
-        end = [start[0]+dot(direction, x), start[1]+dot(direction, y)]
+        along = [dot(direction, x), dot(direction, y)]
+        if abs(dot(delta, normal)) > 1e-6 or abs(dot(direction, normal)) > 1e-8:
+            # Most likely the profile turns about the axis as it falls square onto the plane. SolidCraft has to prove it.
+            why = "revolve axis does not lie in the profile plane"
+            if math.hypot(*along) < 1e-6 or not ctx.tries(name, why):
+                raise Unsupported(why)
+            along = [v / math.hypot(*along) for v in along]
+            point = [o + start[0] * a + start[1] * b for o, a, b in zip(plane["origin"], x, y)]
+            direction = [along[0] * a + along[1] * b for a, b in zip(x, y)]
+        end = [start[0] + along[0], start[1] + along[1]]
         axis_id = "axis_" + tid
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
         ctx.still_sketches.add(sketch_id)  # the axis isn't the sketch's own, and stays where it is
