@@ -24,12 +24,13 @@ from . import describe, progress, versions
 from .start_shape import _changes_body, _makes_only
 
 # How often the converter runs on a model in all, the first time included.
-RUNS = 4
+RUNS = 8
 # How many steps of a part are tried when its steps give another shape and SolidCraft names none.
 GUESSES = 2
 # The most seconds that all of this may add to an export. The converter's next run is taken to last as
-# long as the longest one so far, and doesn't begin when it wouldn't end in time.
-SECONDS = 600.0
+# long as the longest one so far, and doesn't begin when it wouldn't end in time. The window shows what is
+# being done, and Cancel keeps the best result.
+SECONDS = 1800.0
 
 
 def _number(step):
