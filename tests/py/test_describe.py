@@ -10,7 +10,7 @@ from fakes import NS, curve3d, obj, param, pt, straight
 from extract import describe, runner
 from extract.common import timeline_of
 
-SECRETS = ("Secret bracket", "Clip arm", "Rounding of the lid", "Lid", "depth_of_lid", "Acme order 17", "client.f3d")
+SECRETS = ("Secret bracket", "Clip arm", "Rounding of the lid", "Lid", "depth_of_lid", "Acme order 17", "client.f3d", "Acme", "exports", "v2")
 
 
 def plane_face(at, area, normal=(0, 0, 1), edges=()):
@@ -58,6 +58,7 @@ class Picks:
         self.objectType, self.parentComponent, self.name = "adsk::fusion::PuffFeature", component, "Rounding of the lid"
         self.entityToken, self.operation, self.label = "token", 0, "Acme order 17"
         self.height = NS(value=.2, unit="mm", expression="depth_of_lid / 2", name="d7")
+        self.info = obj("ThreadInfo", threadDesignation="M3x0.5", threadType="ISO Metric profile", note="for Acme")
         self.tilt = NS(value=0.5235987755982988, unit="deg", expression="30 deg", name="d8")
         self.source = obj("ExtrudeFeature", name="Base", token="other")
 
@@ -104,7 +105,7 @@ def model(*names, refused=()):
     return {"source": {"document": "Secret bracket"}, "warnings": [],
             "timeline": [{"id": f"t{n}", "name": name, "kind": "extrude"} for n, name in enumerate(names, 1)],
             "check": {"fell_back": [{"part": "part", "refused": [
-                {"step": "t2", "name": name, "why": f'step 4 ({name}): "Lid" in /home/mike/x/client.f3d fails'} for name in refused]}]}}
+                {"step": "t2", "name": name, "why": f'step 4 ({name}): "Lid" in /home/mike/x/client.f3d fails, see exports/lid v2.step'} for name in refused]}]}}
 
 
 def test_a_step_is_described_with_its_settings_picks_and_what_it_did(design):
@@ -117,6 +118,8 @@ def test_a_step_is_described_with_its_settings_picks_and_what_it_did(design):
     assert settings["operation"] == "join"
     assert (settings["height"], settings["tilt"], settings["spacing"]) == ("2.0 mm", "30.0 deg", 3.0)
     assert settings["source"] == {"another step": "ExtrudeFeature"}
+    assert settings["info"] == {"kind": "ThreadInfo", "threadDesignation": "M3x0.5", "threadType": "ISO Metric profile",
+                                "note": "a text of 8 characters"}
     face, = settings["inputFaces"]
     assert (face["face"], face["area"], face["pointOnFace"]) == ({"surface": "Plane"}, 1600.0, [0.0, 0.0, 0.0])
     edge, = face["edges"]

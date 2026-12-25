@@ -192,12 +192,12 @@ class Recorder:
         for name in plain:
             try:
                 facts[name] = self.value(getattr(obj, name), f"{path}.{name}", depth)
-            except (RuntimeError, AttributeError, NotImplementedError) as exc:
+            except (RuntimeError, AttributeError, TypeError, ValueError, NotImplementedError) as exc:
                 self._refuse(kind, name, facts, exc)
         for name in asked:
             try:
                 facts[name + "()"] = self.value(getattr(obj, name)(), f"{path}.{name}()", depth)
-            except (RuntimeError, AttributeError, TypeError, NotImplementedError) as exc:
+            except (RuntimeError, AttributeError, TypeError, ValueError, NotImplementedError) as exc:
                 self._refuse(kind, name + "()", facts, exc)
         return facts
 

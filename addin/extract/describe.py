@@ -45,7 +45,10 @@ _NOT_SETTINGS = {
     "appearance", "material", "attributes", "isSuppressed", "isParametric", "dependentParameters", "dependencyParameters",
     "parentSketch", "parentDesign", "parentFeature", "evaluator", "role", "isFavorite", "userParameters"}
 # Objects that lead away from the step.
-_ELSEWHERE = {"Component", "Occurrence", "Design", "TimelineObject", "TimelineGroup", "Sketch", "UserParameter"}
+_ELSEWHERE = {"Application", "Component", "DataComponent", "DataFile", "DataFolder", "DataProject", "Design", "Document",
+              "FusionDocument", "Occurrence", "Sketch", "TimelineGroup", "TimelineObject", "UserInterface", "UserParameter"}
+# Texts that Fusion picks from a list of its own. Every other text can be the user's.
+_FROM_A_LIST = {"fontName", "threadClass", "threadDesignation", "threadSize", "threadType"}
 
 _steps = {}  # (document, timeline place) -> {"name", "type", "by", "said"}
 _refused = {}  # (linked design's name or None, component name, step name) -> SolidCraft's words
@@ -187,6 +190,11 @@ def linked_designs(design, model):
     return found
 
 
+# A file name or a relative path: what ends in a dot and a known ending.
+_FILE = re.compile(r"\b[A-Za-z_][\w.-]*(?:[\\/][\w.-]+)+|[^\s\"'<>|:;,()]+\.(?:f3d|f3z|f2d|json|sc|step|stp|stl|3mf|iges|igs|sat|smt|dxf|svg|obj|ipt|iam|"
+                   r"sldprt|sldasm|py|txt|log|tmp)\b", re.IGNORECASE)
+
+
 class _Names:
     """Replaces every name of the design in a text."""
 
@@ -229,6 +237,7 @@ class _Names:
 
     def hide(self, text):
         text = re.sub(r"(?:[A-Za-z]:[\\/]|\\\\|/(?=\w+/))[^\s\"'<>|]*", "<path>", " ".join(str(text).split()))
+        text = _FILE.sub("<path>", text)
         if self._found:
             text = self._found.sub(lambda hit: self._known[hit[0]], text)
         # A name can be given in quotes that isn't in the design any more.
@@ -421,6 +430,8 @@ class _Reader:
         if isinstance(found, float):
             return _round(found)
         if isinstance(found, str):
+            if name in _FROM_A_LIST:
+                return found[:80]
             return f"a text of {len(found)} characters" if found else None
         if isinstance(found, (list, tuple)):
             return self.few(list(found), lambda each: self.value(each, name, depth + 1)) or None
@@ -484,7 +495,7 @@ class _Reader:
         if depth == 0:
             return said, refused
         if refused:
-            said["not readable"] = sorted(refused)
+            said["not readable"] = refused
         return said
 
 
