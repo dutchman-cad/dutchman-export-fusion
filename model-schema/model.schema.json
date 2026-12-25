@@ -147,6 +147,9 @@
         }
       ]
     },
+    "trial": {
+      "$ref": "#/$defs/trial"
+    },
     "check": {
       "$ref": "#/$defs/check"
     },
@@ -3866,6 +3869,47 @@
         "without": {
           "type": "array",
           "description": "The names of the steps that were left out on purpose. Every step up to the last of them is part of the stored shape.",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "trial": {
+      "type": "object",
+      "description": "The part with steps that Fusion says too little about to be certain of them. The converter builds the part from it alone, and takes it in place of the part's own steps only when every body matches Fusion's. Without SolidCraft it isn't used.",
+      "required": [
+        "timeline",
+        "warnings",
+        "tries"
+      ],
+      "properties": {
+        "timeline": {
+          "type": "array",
+          "description": "Like the timeline of a version.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/timelineItem"
+              },
+              {
+                "$ref": "#/$defs/sharedBaseStep"
+              }
+            ]
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "All warnings of the part when the trial is used.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tries": {
+          "type": "array",
+          "description": "The names of the steps that only the trial has.",
           "minItems": 1,
           "items": {
             "type": "string"

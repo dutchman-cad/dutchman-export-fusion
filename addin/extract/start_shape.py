@@ -428,8 +428,10 @@ class StartShapes:
             return
         try:
             present, names = self._bodies_at_cut()
-            if names != self.cut.names:
-                raise features.Unsupported("Fusion showed other bodies just after it the second time")
+            if set(names) != set(self.cut.names):  # their order can differ
+                other = sorted(set(names) ^ set(self.cut.names))
+                raise features.Unsupported("Fusion showed other bodies just after it the second time: "
+                                           + ", ".join(other[:4]) + (", …" if other[4:] else ""))
             if present:
                 self.cut.start = self._store(present, self.cut.tid + "_start", self.cut.name + " start",
                                              ("after", self.cut.place))

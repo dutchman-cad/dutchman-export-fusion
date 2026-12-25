@@ -208,7 +208,7 @@ fn candidates<'a>(model: &'a Value, whole: &'a Emitted) -> Vec<(&'a str, Vec<&'a
 
 /// `model` with the part `key` alone. The other parts only keep their names, and every placement
 /// stays, so that all names are those of the whole design. `names` are the parameters' there.
-fn model_of(model: &Value, names: &ParameterNames, key: &str) -> Value {
+pub fn model_of(model: &Value, names: &ParameterNames, key: &str) -> Value {
     let documents: Map<String, Value> = solidcraft_emit::parts(model)
         .into_iter()
         .map(|(other, document)| {
@@ -306,7 +306,7 @@ fn build(
 }
 
 /// `cli` for a run in another folder: a path is relative to where this program was started.
-fn from_anywhere(cli: &str) -> PathBuf {
+pub fn from_anywhere(cli: &str) -> PathBuf {
     let path = PathBuf::from(cli);
     if path.components().count() < 2 {
         return path;

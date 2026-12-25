@@ -9,6 +9,7 @@ mod install;
 mod kept;
 mod runs;
 mod surfaces;
+mod trials;
 mod validate;
 mod versions;
 
@@ -411,6 +412,7 @@ fn complete_with(
         .as_object_mut()
         .is_some_and(|fields| fields.remove(CHECK).is_some());
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
+    let had_trials = trials::settle(&mut model, output, cli, &forced, runs.max(1));
     let start = || Found {
         forced: forced.clone(),
         ..Found::default()
@@ -503,7 +505,7 @@ fn complete_with(
     emitted.warnings.extend(notes);
     let text = summary(&model, &emitted, &report.json);
     let check = check_of(&model, &emitted, &report.json, &found.forced, &versions);
-    let changed = had_check || check.is_some() || versions.any_in_use();
+    let changed = had_check || had_trials || check.is_some() || versions.any_in_use();
     if let (Some(check), Some(fields)) = (check, model.as_object_mut()) {
         fields.insert(CHECK.into(), check);
     }

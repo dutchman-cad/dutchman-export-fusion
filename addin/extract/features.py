@@ -2152,7 +2152,8 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     for number, (edge_set, fields) in enumerate(sets, 1):
         label = f"{type_name(edge_set)} {number}"
         # A set with a changing radius can be several chains, which are one step each.
-        edges = ([row.edge for row in fields["_law"][1]] if "_law" in fields
+        chain = fields.get("_law") or fields.get("_guess")
+        edges = ([row.edge for row in chain[1]] if chain
                  else _fillet_set_edges(edge_set, feature, label, ctx))
         ends = []
         for edge in edges:
@@ -2881,10 +2882,16 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
     for chain in chains:
         picked = next(edge for edge in edges if any(edge is known.edge for known in chain))
         radius, law = _law_fields(radii, chain[0].start, chain[-1].end)
-        proof = _chain_proof(chain, radii, len(chains) > 1, suppressed, ctx)
+        guess = None
+        try:
+            proof = _chain_proof(chain, radii, len(chains) > 1, suppressed, ctx)
+        except Unsupported as why:
+            if suppressed or getattr(ctx, "read_only", False) or not ctx.tries(str(feature.name), str(why)):
+                raise
+            proof, guess = None, (radii, chain)
         found.append((units.point3_mm(picked.pointOnEdge), radius, {
             "fillet_type": "variable", "tangent_chain": len(chain) > 1, **law,
-            **({"_law": proof} if proof else {})}))
+            **({"_law": proof} if proof else {}), **({"_guess": guess} if guess else {})}))
     return found
 
 
@@ -3075,7 +3082,30 @@ def _prove_radii(chain, radii, borders):
                               f"is only known to be from {low:.4f} to {high:.4f} mm: {why}"))
 
 
-def settle_variable_fillets(feature, entry):
+def _law_ways(step, radii, chain):
+    """The other ways to run the radii of a variable fillet: from the other end, and changing smoothly."""
+    ways, start, end = [], chain[0].start, chain[-1].end
+    for smooth in (False, True) if len(radii) > 2 else (False,):
+        for ends in ((start, end), (end, start)):
+            own = {key: value for key, value in step.items()
+                   if key not in ("mid", "smooth", "start", "radius2_mm", "other_ways", "_more_steps", "_guess")}
+            radius, law = _law_fields(radii, *ends)
+            own["edge_sets"] = [{**step["edge_sets"][0], "radius_mm": radius}]
+            own.update(law, **({"smooth": True} if smooth else {}))
+            ways.append({"steps": [own], "if_shape_differs": True,
+                         "note": f"Info: {step['name']}: its radii run another way than read first"})
+    return ways[1:]
+
+
+def guess_variable_fillets(entry):
+    """Give each variable fillet that nothing proves the other ways its radii can run."""
+    for step in (entry, *entry.get("_more_steps", [])):
+        guess = step.pop("_guess", None)
+        if guess:
+            step["other_ways"] = _law_ways(step, *guess)
+
+
+def settle_variable_fillets(feature, entry, ctx=None):
     """Prove from the finished round where the radii of each variable set in `entry` are, and from
     which end they run. The marker is just after the step. Where the proof isn't needed, a round
     that shows nothing leaves the set as it is. Returns the notes for the report.
@@ -3093,9 +3123,11 @@ def settle_variable_fillets(feature, entry):
     for step, (radii, chain, needed) in steps:
         try:
             backward, smooth = _prove_radii(chain, radii, borders)
-        except Unsupported:
+        except Unsupported as why:
             if needed:
-                raise
+                if ctx is None or not ctx.tries(entry["name"], str(why)):
+                    raise
+                step["_guess"] = radii, chain
             continue
         ends = (chain[0].start, chain[-1].end)
         for key in ("mid", "smooth"):
@@ -3336,8 +3368,10 @@ def _in_pick_order(feature, separate, entry, ctx):
                         continue
                     height, reach = found
                     if reach >= height - 1e-6:
-                        raise Unsupported("the rounds of two edges overlap on the wall between them, and the first "
-                                          "one uses up the whole wall")
+                        why = ("the rounds of two edges overlap on the wall between them, and the first one uses up "
+                               "the whole wall")
+                        if not ctx.tries(entry["name"], why):
+                            raise Unsupported(why)
                     clash |= {sooner, later}
                     turn[later] = max(turn[later], turn[sooner] + 1)
     if not clash:
@@ -6999,7 +7033,7 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
     # A part that got another component's step looks at its own bodies, not at that component's.
     part = getattr(ctx, "offset_part", None)
     return {"distance": distance, "picked": len(faces), "rows": rows, "flat": flat, "keys": keys,
-            "before": before, "blind": blind, "component": part}
+            "before": before, "blind": blind, "component": part, "ctx": ctx}
 
 
 def _xyz(point):
@@ -7117,7 +7151,12 @@ def settle_offset_faces(feature, entry, state, read_only):
     try:
         after = face_moves.shapes_of(body for body in items(component.bRepBodies)
                                      if str(body.name) in state["before"])
-        found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        try:
+            found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        except Unsupported as why:
+            if not state["ctx"].tries(entry["name"], f"{_NO_TANGENT}: {why}"):
+                raise
+            return  # the picked faces alone: SolidCraft takes tangent neighbors along where it has to
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
         raise Unsupported(f"{_NO_TANGENT}: {why}") from None
     # The picked ones come first, and their points are known to be well inside them.
@@ -7140,10 +7179,17 @@ def _settle_chamfers(entry, state, bodies):
             if len(state["keys"]) != 1:
                 raise
             point = [v / units.CM_TO_MM for v in entry["faces"][0]]
+            chamfers = lambda certain: face_moves.with_chamfers(
+                state["before"], after, state["distance"], state["keys"][0], point, certain)
             try:
-                rows = face_moves.with_chamfers(state["before"], after, state["distance"], state["keys"][0], point)
+                rows = chamfers(True)
             except Unsupported as other:
-                raise Unsupported(f"{why}; {other}") from None
+                try:
+                    rows = chamfers(False)
+                except Unsupported:
+                    rows = None
+                if rows is None or not state["ctx"].tries(entry["name"], f"{why}; {other}"):
+                    raise Unsupported(f"{why}; {other}") from None
             named = "body" in entry
             face_moves.fill_steps(entry, rows, named)
             return

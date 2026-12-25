@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try steps that Fusion says too little about to be certain of them. The part is read once more with the most likely step, SolidCraft builds it, and the step is only kept when every body matches Fusion's. That covers moved faces, offsets beside chamfers and rounds, fillets with changing radii, and rounds that overlap.
+- Keep a sweep that is set to more than its whole path, when its end faces show where it stops.
+- Give a part its steps back when Fusion lists the same bodies in another order the second time.
 - Keep a move editable that takes bodies of several components along. Each part gets the move of its own bodies, and only when they stand where that move puts them.
 - Keep a move editable when it names a point, an axis, or an edge of another component that stands elsewhere. Where the moved bodies stand after the step shows in which component's space Fusion states the move, and every face has to be there. Such a move cost its part all the steps up to it.
 - Keep the bodies of a component whose name is a plain number, such as `0`, in that component. SolidCraft took the name for an id, so its bodies landed in another component or in the design itself. It's called `0 (2)` in SolidCraft now.

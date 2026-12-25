@@ -225,6 +225,10 @@ class Context:
         self.until = None
         # The versions.Without of a reading that does without steps that SolidCraft refused, else None.
         self.without = None
+        # Whether this reading may take a step that only SolidCraft can prove, and the names of the steps
+        # where that would help or did (see `tries`).
+        self.trying = False
+        self.tried = []
         # The place in the timeline of the step being read, and the place of each step by its id.
         self.place = None
         self.step_places = {}
@@ -249,6 +253,17 @@ class Context:
 
     def warn(self, text):
         self.warnings.append(text)
+
+    def tries(self, name, why):
+        """Whether the most likely reading of the step `name` may be taken, although `why` says that Fusion
+        doesn't prove it. Only a trial of the part may: the converter keeps that one only when SolidCraft
+        builds exactly Fusion's bodies from it (see versions.py)."""
+        if name not in self.tried:
+            self.tried.append(name)
+        if self.trying:
+            self.warn(f"Info: {name}: {why}. The most likely reading is used, because the part SolidCraft builds "
+                      "with it matches Fusion's")
+        return self.trying
 
 
 def curve_weights(curve):

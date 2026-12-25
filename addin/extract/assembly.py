@@ -324,7 +324,7 @@ def extract_assembly(app, design, later=None, again=None):
     def refuse_component_patterns(part):
         # Assembly occurrences are exported at their evaluated placements. Replaying
         # their pattern as a part edit would duplicate instances and lose identity.
-        for item in [row for each in (part, *versions.of(part)) for row in each['timeline']]:
+        for item in [row for each in versions.every(part) for row in each['timeline']]:
             if item.get('parameters', {}).get('components'):
                 item.update(kind='unsupported', reason=(
                     item['name'] + ': circular pattern Occurrence selections: '
@@ -369,7 +369,7 @@ def extract_assembly(app, design, later=None, again=None):
         """A part without body rows still has its stored shapes shown as Fusion shows them."""
         if any(row.get('kind') != 'mesh' for row in part['bodies']):
             return
-        every = [part, *versions.of(part)]
+        every = versions.every(part)
         shapes = [shape for item in [part.get('stored'), *(row for each in every for row in each['timeline'])]
                   if item and item.get('kind') == 'base_step' for shape in item.get('step_bodies', [])]
         if not shapes:
@@ -1363,7 +1363,7 @@ def extract_assembly(app, design, later=None, again=None):
             budget.run()
             if tl.count > marker:
                 for part in unread:
-                    for each in (part, *versions.of(part)):
+                    for each in versions.every(part):
                         each['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
             unread.clear()
         read.finish = finish
@@ -1382,12 +1382,12 @@ def extract_assembly(app, design, later=None, again=None):
                 apply_looks(value['bodies'], row.get('looks', {}))
                 if row.get('uneven'):
                     note = uneven_note(row['name'], row['uneven'])
-                    for each in (value, *versions.of(value)):
+                    for each in versions.every(value):
                         if note not in each['warnings']:
                             each['warnings'].append(note)
                 hidden = row.get('hidden_sketches')
                 if hidden is not None:
-                    for item in [item for each in (value, *versions.of(value)) for item in each['timeline']]:
+                    for item in [item for each in versions.every(value) for item in each['timeline']]:
                         # A profile taken from a face is no sketch of the design and stays hidden.
                         if item.get('kind') == 'sketch' and item['name'] != 'Model face profile':
                             item.pop('visible', None)

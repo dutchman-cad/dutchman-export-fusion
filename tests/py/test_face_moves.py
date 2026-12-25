@@ -132,6 +132,28 @@ def test_a_pushed_flat_face_is_an_offset():
                      'distance_mm': 5.0, 'faces': [[20, 15, 10]]}]
 
 
+def likely(before, after):
+    return face_moves.likely_moves(*(face_moves.shapes_of([one]) for one in (before, after)))
+
+
+def test_the_likely_move_of_faces_that_meet_takes_the_ones_that_grow_the_body_first():
+    down = [row for row, _ in likely(post(), post(drop=.4))]
+    assert [(row['kind'], round(row['distance_mm'], 6), len(row['faces'])) for row in down] == [
+        ('offset_faces', round(-4 * math.sqrt(.5), 6), 1), ('offset_faces', -4, 1)]
+    up = [row for row, _ in likely(post(drop=.4), post())]
+    assert [round(row['distance_mm'], 6) for row in up] == [4, round(4 * math.sqrt(.5), 6)]
+
+
+def test_the_likely_move_leaves_out_a_face_that_is_gone():
+    rows = likely(block(holes=[(1, 1, .5)]), block(z1=1.5))
+    assert [(row['distance_mm'], row['faces'], name) for row, name in rows] == [(5, [[20, 15, 10]], 'Body1')]
+
+
+def test_nothing_that_moved_gives_no_likely_move():
+    with pytest.raises(Unsupported, match='no step'):
+        likely(block(holes=[(1, 1, .5)]), block())
+
+
 def test_a_round_beside_a_pushed_face_travels_along():
     rows = moved(rounded(), rounded(depth=3.5))
     assert [(row['kind'], row['distance_mm'], row['faces']) for row in rows] == [
@@ -926,7 +948,7 @@ def test_bodies_that_cannot_be_compared_say_why(bodies, why):
                                      NS(starts=NS(component=None)))
     entry = {'id': 't3', 'name': 'Step1'}
     with pytest.raises(Unsupported, match="the bodies just after it can't be read: " + why):
-        face_moves.settle_face_move(entry, (NS(bRepBodies=bodies), {}))
+        face_moves.settle_face_move(entry, (NS(bRepBodies=bodies), {}, None))
     assert entry == {'id': 't3', 'name': 'Step1'}
 
 

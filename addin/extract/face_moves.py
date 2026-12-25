@@ -797,13 +797,101 @@ def _outside(surface, point):
     return value(point, way)
 
 
-def with_chamfers(before, after, distance, picked, point):
+NO_STEP = "no step"  # never shown: the refusal of the proven reading is
+
+
+def _loose_pairs(was, now):
+    """(the changed faces, those that are gone) of a body whose faces can't be matched one to one: each
+    changed face goes with the nearest one of its kind that it reaches by an offset or a straight move."""
+    found, taken = {}, set()
+    same = sorted((math.dist(a.centroid, b.centroid), i, j)
+                  for i, a in enumerate(was.faces) for j, b in enumerate(now.faces) if _same_surface(a, b))
+    for _, i, j in same:
+        if i not in found and j not in taken:
+            found[i] = j
+            taken.add(j)
+    rest = [i for i in range(len(was.faces)) if i not in found]
+    if not rest or len(rest) > _MOST:
+        raise Unsupported(NO_STEP)
+    pairs = {}
+    for i in rest:
+        for j, b in enumerate(now.faces):
+            if j in taken or b.kind != was.faces[i].kind:
+                continue
+            try:
+                motion = _motion(was.faces[i], b)
+            except Unsupported:
+                continue
+            if motion[0] != "turn":
+                pairs[i, j] = motion
+    changed = []
+    while pairs:
+        def score(pair):
+            i, j = pair
+            images = {found[n] for n in was.faces[i].beside if n in found}
+            return (-len(images & now.faces[j].beside), math.dist(was.faces[i].centroid, now.faces[j].centroid), i, j)
+        i, j = min(pairs, key=score)
+        changed.append(SimpleNamespace(index=i, a=was.faces[i], b=now.faces[j], motion=pairs[i, j]))
+        found[i] = j
+        pairs = {pair: motion for pair, motion in pairs.items() if pair[0] != i and pair[1] != j}
+    # A face that landed in the plane of another one merged with it. One move of all faces shows where.
+    move = _translation(changed) if changed else None
+    if move is not None:
+        for i in rest:
+            a = was.faces[i]
+            distance = geometry.dot(move, a.normal)
+            if i in found or a.kind != "Plane" or abs(distance) <= _LENGTH:
+                continue
+            if any(b.kind == "Plane" and geometry.dot(a.normal, b.normal) > 1 - _TURN
+                   and abs(b.level - a.level - distance) <= _LENGTH for b in now.faces):
+                changed.append(SimpleNamespace(index=i, a=a, b=a, motion=("offset", distance)))
+                found[i] = -1
+    return changed, [i for i in rest if i not in found]
+
+
+def likely_moves(before, after):
+    """The rows (fields, body name) of the most likely move of faces, without a proof that they give what
+    Fusion made: the faces that grow the body go first, all that go equally far in one step."""
+    if set(before) != set(after):
+        raise Unsupported(NO_STEP)
+    rows = []
+    for name in before:
+        was, now = before[name], after[name]
+        if (len(was.faces) == len(now.faces) and abs(was.volume - now.volume) <= 1e-9 * abs(was.volume)
+                and _near(was.box[0], now.box[0]) and _near(was.box[1], now.box[1])):
+            continue
+        changed, _ = _loose_pairs(was, now)
+        offsets = [c for c in changed if c.motion[0] == "offset"]
+        for c in changed:
+            c.body = name
+        travel = [c for c in changed if c.motion[0] == "shift"]
+        groups = []
+        for c in sorted(offsets, key=lambda c: -c.motion[1]):
+            if groups and abs(groups[-1][0].motion[1] - c.motion[1]) <= _LENGTH:
+                groups[-1].append(c)
+            else:
+                groups.append([c])
+        steps = [(_offset_row(group[0].motion[1], group), name) for group in groups]
+        # A round that goes with a flat face beside it moves on its own then.
+        pushed = {n for c in offsets for n in c.a.beside}
+        steps += [({"kind": "move_face", "face": _mm(c.a.point), "translate": _mm(_translation([c]))}, name)
+                  for c in travel if c.index not in pushed]
+        if not steps:
+            raise Unsupported(NO_STEP)
+        rows += steps
+    if not rows:
+        raise Unsupported(NO_STEP)
+    return rows
+
+
+def with_chamfers(before, after, distance, picked, point, certain=True):
     """The rows (fields, body name) of an offset by `distance` cm of one flat face that took the
     chamfers beside it along. `picked` is its (body name, face key), and `point` a point well inside it.
 
     A chamfer goes by less than the face, so each distance is an offset of its own. SolidCraft takes
     no chamfer along. The solid between the offsets has to exist: a face that goes out goes first,
-    and one that goes in goes last, after the chamfers have cut deeper into it."""
+    and one that goes in goes last, after the chamfers have cut deeper into it. That isn't looked at
+    without `certain`."""
     changed, matched = _changes(before, after)
     name, key = picked
     index = before[name].keys.get(key) if name in before else None
@@ -825,9 +913,9 @@ def with_chamfers(before, after, distance, picked, point):
         cuts, there = [c.a for c in chamfers], _add(point, top.a.normal, distance)
     else:
         cuts, there = [c.b for c in chamfers], list(point)
-    if any(_outside(c.a, point) > -_LENGTH or _outside(cut, there) > -_LENGTH for c, cut in zip(chamfers, cuts)):
+    if certain and any(_outside(c.a, point) > -_LENGTH or _outside(cut, there) > -_LENGTH for c, cut in zip(chamfers, cuts)):
         raise Unsupported("the chamfers beside it would use up the face it selects before it moves")
-    for n in top.a.beside - {c.index for c in chamfers}:
+    for n in top.a.beside - {c.index for c in chamfers} if certain else ():
         face = was.faces[n]
         if face.kind == "Plane" and abs(geometry.dot(face.normal, top.a.normal)) <= 1e-6 and _outside(face, point) < 0:
             continue
@@ -877,13 +965,13 @@ def extract_face_move(feature, tid, name, suppressed, ctx):
     except (AttributeError, RuntimeError, ValueError) as exc:
         raise Unsupported(f"{_PLAIN}the bodies just before it can't be read: {exc}") from exc
     return {"id": tid, "name": name, "kind": "offset_faces", "suppressed": False,
-            "_face_move": (component, before)}
+            "_face_move": (component, before, ctx)}
 
 
 def settle_face_move(entry, state, feature=None):
     """Make `entry` the move that the step made, read with the marker just after it. Returns the
     names of the bodies it moved faces of."""
-    component, before = state
+    component, before, ctx = state
     try:
         after = shapes_of(items(component.bRepBodies))
     except (AttributeError, RuntimeError, ValueError) as exc:
@@ -897,7 +985,13 @@ def settle_face_move(entry, state, feature=None):
     except NothingHere:
         raise
     except Unsupported as why:
-        raise Unsupported(f"{_PLAIN}it isn't a face move that can be worked out: {why}") from why
+        refusal = f"{_PLAIN}it isn't a face move that can be worked out: {why}"
+        try:
+            rows = likely_moves(before, after)
+        except Unsupported:
+            rows = None
+        if rows is None or not ctx.tries(entry["name"], refusal):
+            raise Unsupported(refusal) from why
     return fill_steps(entry, rows, len(before) > 1)
 
 

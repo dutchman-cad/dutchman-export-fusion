@@ -729,6 +729,39 @@ def test_a_part_with_an_offset_and_a_later_step_gets_a_version_without_the_offse
     assert cost in other['warnings']
 
 
+def moved_faces(*later):
+    """Plate makes a post, moves its top and the chamfer around that down, and goes on with `later`."""
+    from test_face_moves import post
+    sketch, extrude = own_box()
+    design = plate(lambda body: extrude,
+                   lambda body: ('MoveFace1', obj('Feature'), 'Plate', {('Plate', 'Body1'): 2}), *later, first=sketch)
+    was, now = post(), post(drop=.4)
+    design.shapes['Plate', 'Body1'] = lambda marker: ([], (was if marker <= 2 else now).faces)
+    design.body('Plate', 'Body1').boundingBox = was.boundingBox
+    return design
+
+
+def test_a_step_that_fusion_does_not_prove_is_tried():
+    part = exported(moved_faces(rounded(3, 'Round1')))
+    assert rows(part) == [('base_step', 'MoveFace1 start'), ('fillet', 'Round1')]
+    assert any('MoveFace1' in note and 'meet or pass each other' in note for note in part['warnings'])
+    trial = part['trial']
+    assert rows(trial) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('offset_faces', 'MoveFace1'),
+                           ('offset_faces', 'MoveFace1_2'), ('fillet', 'Round1')]
+    assert trial['tries'] == ['MoveFace1']
+    said, = [note for note in trial['warnings'] if note.startswith('Info: MoveFace1:')]
+    assert 'meet or pass each other' in said and "matches Fusion's" in said
+
+
+def test_a_trial_that_goes_wrong_costs_nothing_else(monkeypatch):
+    first = versions.Reading
+    monkeypatch.setattr(versions, 'Reading', lambda *args, trying=False, **more: (
+        1 / 0 if trying else first(*args, **more)))
+    part = exported(moved_faces(rounded(3, 'Round1')))
+    assert 'trial' not in part and rows(part)[-1] == ('fillet', 'Round1')
+    assert any("its steps that Fusion doesn't prove couldn't be tried" in note for note in part['warnings'])
+
+
 @pytest.mark.parametrize('steps', [
     [grow(2)], [rounded(2, 'Round1')], [grow(2), lambda body: ('Sketch2', fakes.box_sketch('late'), 'Plate', {})]])
 def test_a_part_without_a_step_after_the_one_that_can_be_refused_gets_no_version(steps):

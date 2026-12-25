@@ -712,8 +712,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     finished("which edges it changed")
                     features.settle_rounding(entry, starts.changed_bodies())
                 if any("_law" in row for row in (entry, *entry.get("_more_steps", []))):
-                    for note in features.settle_variable_fillets(finished("where its radii are"), entry):
+                    for note in features.settle_variable_fillets(finished("where its radii are"), entry, ctx):
                         ctx.warn(note)
+                features.guess_variable_fillets(entry)
                 if "_sides" in entry:
                     try:
                         made = finished("which face gets which size")
@@ -871,10 +872,11 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
     from .common import items
     ctx = Context()
     if reading is not None:
-        ctx.shapes, ctx.until = reading.shapes, reading.until
+        ctx.shapes, ctx.until, ctx.trying = reading.shapes, reading.until, reading.trying
         reading.ctx = ctx
     ctx.design = design
     ctx.without = without
+    ctx.trying = ctx.trying or bool(without)  # that version is held against Fusion's bodies as well
     ctx.read_only = read_only
     ctx.host_design = host if read_only else None
     if reading is not None and reading.part is not None:
@@ -894,7 +896,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
         parameters = []
         ctx.warn(f"parameters: {exc}; left native")
     said, began = len(ctx.warnings), versions.now()
-    if reading is not None and not read_only:
+    if reading is not None and not read_only and not reading.trying:
         ctx.marks = reading.marks
     timeline = (_extract_timeline(design, ctx, timeline_of(design).count, read_only=True)
                 if read_only else extract_timeline(design, ctx))
