@@ -30,6 +30,8 @@ const STORED_AREA_TOLERANCE: f64 = 1e-3;
 
 /// Where [`run`] puts the part of each component into the assembly it checks.
 const COMPONENTS: &str = "part_of_component";
+/// The parts whose bodies the script writes as finished shapes, whatever steps the model has for them.
+const STORED: &str = "stored_parts";
 
 /// Names the folder where SolidCraft keeps the files it read.
 const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
@@ -962,8 +964,12 @@ fn document_of<'a>(model: &'a Value, part: Option<&str>) -> Option<&'a Value> {
         .map(|(_, document)| document)
 }
 
-/// Whether a part has no step that builds its bodies, only finished shapes from Fusion.
+/// Whether the bodies of a part are finished shapes from Fusion, and no step builds them.
 fn only_stored(model: &Value, part: Option<&str>) -> bool {
+    let key = part.unwrap_or(SINGLE_PART);
+    if list(model, STORED).iter().any(|stored| stored == key) {
+        return true;
+    }
     let rows = document_of(model, part).and_then(|document| document["timeline"].as_array());
     let mut stored = false;
     for row in rows.into_iter().flatten() {
@@ -1186,7 +1192,8 @@ pub fn find_cli(explicit: Option<&Path>) -> String {
 }
 
 /// Run `solidcraft-cli eval` on `script` and compare with `model`. `part_of_component` gives the
-/// part of each component of the script; it is empty for a script that is read from a file.
+/// part of each component of the script; it is empty for a script that is read from a file. `stored`
+/// names the parts whose bodies the script writes as finished shapes.
 ///
 /// With `alone`, other SolidCrafts run at the same time. SolidCraft keeps the last files it read in one
 /// folder, where such runs would push out each other's, so this one gets a new folder of its own.
@@ -1195,6 +1202,7 @@ pub fn run(
     script: &Path,
     cli: Option<&Path>,
     part_of_component: &BTreeMap<String, String>,
+    stored: &[&String],
     keep: Option<&Path>,
     alone: bool,
 ) -> Result<Report, String> {
@@ -1207,6 +1215,9 @@ pub fn run(
         .and_then(Value::as_object_mut)
     {
         assembly.insert(COMPONENTS.to_string(), json!(part_of_component));
+    }
+    if let Some(model) = model_json.as_object_mut() {
+        model.insert(STORED.to_string(), json!(stored));
     }
     if let Some(why) = runs::too_many(&read_script(script)) {
         return Ok(not_built(&why));
@@ -2034,6 +2045,17 @@ echo 'MEASURED'
         assert!(report.ok, "{}", report.json);
         assert!(notes(&report.json)[0].contains("0.0500% off"));
         assert!(!compared(&model, vec![surface(1000.5, 25.0)]).ok);
+        assert!(!compared(&model, vec![surface(1002.0, 20.0)]).ok);
+    }
+
+    #[test]
+    fn a_part_that_was_switched_to_its_finished_shape_is_compared_as_one() {
+        let mut model = surface_model();
+        model["timeline"] = json!([{"id": "t1", "name": "Pull", "kind": "extrude"}]);
+        assert!(!compared(&model, vec![surface(1000.5, 20.0)]).ok);
+        model[STORED] = json!([SINGLE_PART]);
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        assert!(report.ok, "{}", report.json);
         assert!(!compared(&model, vec![surface(1002.0, 20.0)]).ok);
     }
 

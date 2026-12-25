@@ -604,6 +604,8 @@ fn run_rounds(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Resul
         }
         // The script is written, so the export goes on even if it can't be checked.
         let mut failed = BTreeSet::new();
+        // The bodies of these are finished shapes, also where sketches or steps are kept before them.
+        let stored: Vec<&String> = forced.keys().collect();
         let report = loop {
             let earlier = job.stopped.borrow().clone();
             let report = match earlier {
@@ -613,6 +615,7 @@ fn run_rounds(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Resul
                     output,
                     cli,
                     &emitted.part_of_component,
+                    &stored,
                     job.keep,
                     job.only.is_some(),
                 )
@@ -1203,6 +1206,7 @@ fn run() -> Result<ExitCode, String> {
                 &script,
                 solidcraft_cli.as_deref(),
                 &BTreeMap::new(),
+                &[],
                 None,
                 false,
             )?;
