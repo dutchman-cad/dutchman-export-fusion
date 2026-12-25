@@ -1045,7 +1045,18 @@ class Converter:
 
     def __init__(self, refused=(), differs=(), spoiled=None):
         self.refused, self.differs, self.spoiled = refused, differs, spoiled
-        self.models = []
+        self.models, self.tried = [], False
+
+    def settle(self, key, part):
+        """Put the part's trial in the place of its steps, or say which step of it is refused."""
+        trial = part.pop('trial', None)
+        self.tried = self.tried or trial is not None
+        for row in trial['timeline'] if trial else ():
+            if row['name'] in self.refused:
+                return dict(part=key, refused=[dict(step=row['id'], name=row['name'], why='no solid')])
+        if trial:
+            part.update(timeline=trial['timeline'], warnings=trial['warnings'])
+        return None
 
     def build(self, key, part):
         said = []
@@ -1076,12 +1087,14 @@ class Converter:
             model = json.load(source)
         validate(model)
         self.models.append(copy.deepcopy(model))
+        trials = [said for key, part in model['assembly']['documents'].items() if (said := self.settle(key, part))]
         built = [self.build(key, part) for key, part in model['assembly']['documents'].items()]
         lost = [said for _, said in built if said]
         wrong = [0] if len(self.models) == self.spoiled else []
-        if lost:
+        if lost or trials or self.tried:
             model['check'] = dict(compared=True, wrong_bodies=wrong, extra_bodies=[],
-                                  editable_steps=sum(steps for steps, _ in built), fell_back=lost)
+                                  editable_steps=sum(steps for steps, _ in built), fell_back=lost,
+                                  trials=trials)
         with open(path, 'w', encoding='utf-8') as target:
             json.dump(model, target)
         name = os.path.basename(script)
@@ -1100,13 +1113,13 @@ def looked(monkeypatch, tmp_path):
     as when its time has run out."""
     monkeypatch.setattr(versions, 'OFTEN_REFUSED', {})
 
-    def look(converter, theirs=()):
+    def look(converter, theirs=(), steps=None):
         for name in theirs:
             (tmp_path / name).mkdir()
             (tmp_path / name / 'notes.txt').write_text('mine')
         app = fakes.fake_app()
         document = app.activeDocument
-        design = plate(*[rounded(n + 1, f'Round{n}') for n in range(1, 7)])
+        design = plate(*(steps or [rounded(n + 1, f'Round{n}') for n in range(1, 7)]))
         before = (design.timeline.markerPosition, design.timeline.count, len(design.root.occurrences))
         model = extract_preserving_design(app, design)
         result = runner.export_files(model, str(tmp_path / 'part.solidcraft.json'), runner=converter, environ={},
@@ -1168,6 +1181,37 @@ def test_two_refused_steps_in_one_part_take_two_more_rounds(looked):
     # The version that still had the second refused step isn't built again.
     part = next(each for each in converter.models[-1]['assembly']['documents'].values() if 'other' in each)
     assert part['other']['without'] == ['Round2', 'Round4']
+
+
+def unproven(monkeypatch, name):
+    """The rounding `name` is one that Fusion doesn't prove, so only a trial of the part has it."""
+    from extract import features, model
+    read = model._FEATURES['FilletFeature']
+
+    def reader(feature, tid, called, suppressed, ctx, **options):
+        if called == name and not ctx.tries(called, 'nothing proves it'):
+            raise features.Unsupported('nothing proves it')
+        return read(feature, tid, called, suppressed, ctx, **options)
+    monkeypatch.setitem(model._FEATURES, 'FilletFeature', reader)
+
+
+def test_a_trial_is_read_again_from_behind_a_step_that_solidcraft_refuses(looked, monkeypatch):
+    unproven(monkeypatch, 'Round5')
+    converter = Converter(refused=['Round1', 'Round2'])
+    made = looked(converter)
+    # Without the trial only Round6 is left. The two refused steps cost one more run each.
+    assert made.steps == ['Round3', 'Round4', 'Round5', 'Round6']
+    assert (made.result['validated'], made.run, len(converter.models)) == (True, 3, 3)
+    assert any('keeps 3 more step(s) editable' in line for line in made.result['messages'])
+
+
+@pytest.mark.parametrize('refused, runs', [(['Round5'], 1), (['Round2', 'Round6'], 1)])
+def test_a_trial_that_would_keep_no_more_steps_than_the_part_is_not_built_again(looked, monkeypatch, refused, runs):
+    unproven(monkeypatch, 'Round5')
+    converter = Converter(refused=refused)
+    made = looked(converter)
+    assert made.steps == ([] if 'Round6' in refused else ['Round6'])
+    assert 'trial' not in made.part and len(converter.models) >= runs
 
 
 def test_a_design_that_takes_long_to_check_is_not_read_again(looked, monkeypatch):

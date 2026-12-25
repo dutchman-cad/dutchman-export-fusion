@@ -314,6 +314,10 @@ def _read_trial(each, budget):
             own = [note for note in part["warnings"] if note not in first.said and note not in trial["warnings"]]
             part["trial"] = {"timeline": trial["timeline"], "warnings": trial["warnings"] + own,
                              "tries": list(reading.ctx.tried)}
+        elif reading.ctx.tried:
+            part["warnings"].append(f"Info: {each.name}: trying the most likely reading of "
+                                    f"{', '.join(reading.ctx.tried)} keeps no more steps editable, because a step "
+                                    "after it can't be exported")
     except OutOfTime:
         budget.out_of_time()
     except Exception as exc:

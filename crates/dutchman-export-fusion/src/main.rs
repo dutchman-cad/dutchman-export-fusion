@@ -412,7 +412,7 @@ fn complete_with(
         .as_object_mut()
         .is_some_and(|fields| fields.remove(CHECK).is_some());
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
-    let had_trials = trials::settle(&mut model, output, cli, &forced, runs.max(1));
+    let trials = trials::settle(&mut model, output, cli, &forced, runs.max(1));
     let start = || Found {
         forced: forced.clone(),
         ..Found::default()
@@ -491,6 +491,9 @@ fn complete_with(
             ));
         }
     }
+    for lost in trials.iter().flatten() {
+        emitted.infos.extend(trials::note(&model, lost));
+    }
     emitted.infos.extend(validate::notes(&report.json));
     let outcome = if report.ok {
         Outcome::Matches
@@ -504,7 +507,15 @@ fn complete_with(
     let notes = verdict(&model, &emitted, &report.json, outcome);
     emitted.warnings.extend(notes);
     let text = summary(&model, &emitted, &report.json);
-    let check = check_of(&model, &emitted, &report.json, &found.forced, &versions);
+    let had_trials = trials.is_some();
+    let check = check_of(
+        &model,
+        &emitted,
+        &report.json,
+        &found.forced,
+        &versions,
+        trials,
+    );
     let changed = had_check || had_trials || check.is_some() || versions.any_in_use();
     if let (Some(check), Some(fields)) = (check, model.as_object_mut()) {
         fields.insert(CHECK.into(), check);
@@ -519,13 +530,15 @@ const CHECK: &str = "check";
 /// What the add-in needs to ask Fusion for a part again: the parts that lost steps because SolidCraft
 /// stopped at one of them, or because they gave another shape. With it comes what a later run is held
 /// against: the bodies that are wrong, by their place in the comparison, and how many steps can be
-/// edited. `model` has the versions in use already. None when no part lost anything that way.
+/// edited. `model` has the versions in use already. `trials` is what SolidCraft refused in the trials that
+/// weren't taken. None when no part lost anything that way and there was no trial.
 fn check_of(
     model: &Value,
     emitted: &Emitted,
     report: &Value,
     forced: &BTreeMap<String, String>,
     versions: &Versions,
+    trials: Option<Vec<Value>>,
 ) -> Option<Value> {
     let parts = solidcraft_emit::parts(model);
     let fell_back: Vec<Value> = parts
@@ -539,7 +552,7 @@ fn check_of(
             lost.then_some(said)
         })
         .collect();
-    if fell_back.is_empty() {
+    if fell_back.is_empty() && trials.is_none() {
         return None;
     }
     let editable: usize = parts
@@ -557,7 +570,8 @@ fn check_of(
     let extra: Vec<&Value> = listed("extra").iter().map(|body| &body["name"]).collect();
     Some(
         json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
-        "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back}),
+        "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back,
+        "trials": trials.unwrap_or_default()}),
     )
 }
 

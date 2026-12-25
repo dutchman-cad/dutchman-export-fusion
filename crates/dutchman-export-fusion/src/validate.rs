@@ -1974,7 +1974,16 @@ echo 'MEASURED'
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let model = write("model.json", &model().to_string());
         let script = write("part.json", &hiding_script().to_string());
-        let report = run(&model, &script, Some(&cli), &BTreeMap::new(), None, false).unwrap();
+        let report = run(
+            &model,
+            &script,
+            Some(&cli),
+            &BTreeMap::new(),
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(report.json["compared"], json!(true), "{}", report.json);
         assert!(!dir.path().join("part.json.measured.json").exists());
         assert_eq!(read_script(&script), hiding_script());

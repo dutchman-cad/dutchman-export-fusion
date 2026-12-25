@@ -5,6 +5,9 @@
 //! such a part is built alone from the trial. Only when all its bodies match Fusion's does the trial take
 //! the place of the part's own steps. Those become a version of the part, so they are still there when
 //! the whole design comes out differently.
+//!
+//! A trial begins further ahead than the part does, so SolidCraft can refuse a step of it that the part never
+//! had. What it refused goes back to the add-in, which reads the trial again from behind that step.
 
 use crate::runs::Folder;
 use crate::{alone, run_rounds, validate, versions, Found, Job};
@@ -19,21 +22,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const TRIAL: &str = "trial";
 
 /// Build every trial, at most `runs` at the same time, and put those that match in the place of the
-/// part's steps. The others are dropped. Gives whether there was any.
+/// part's steps. The others are dropped. Gives what SolidCraft refused in those, or None when the design
+/// has no trial at all.
 pub fn settle(
     model: &mut Value,
     output: &Path,
     cli: Option<&Path>,
     forced: &BTreeMap<String, String>,
     runs: usize,
-) -> bool {
+) -> Option<Vec<Value>> {
     let keys: Vec<String> = solidcraft_emit::parts(model)
         .into_iter()
         .filter(|(_, document)| document.get(TRIAL).is_some())
         .map(|(key, _)| key.to_string())
         .collect();
     if keys.is_empty() {
-        return false;
+        return None;
     }
     let wanted: Vec<&String> = keys
         .iter()
@@ -43,18 +47,18 @@ pub fn settle(
     let names = solidcraft_emit::parameter_names(model);
     let next = AtomicUsize::new(0);
     let whole = &*model;
-    let right: Vec<String> = std::thread::scope(|scope| {
+    let came: Vec<(String, Came)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..runs.min(wanted.len()))
             .map(|_| {
                 scope.spawn(|| {
-                    let mut right = Vec::new();
+                    let mut came = Vec::new();
                     while let Some(key) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let name = output.file_name().unwrap_or(OsStr::new("trial.json"));
-                        if matches(whole, &names, key, name, &cli) == Some(true) {
-                            right.push((*key).clone());
+                        if let Some(one) = build(whole, &names, key, name, &cli) {
+                            came.push(((*key).clone(), one));
                         }
                     }
-                    right
+                    came
                 })
             })
             .collect();
@@ -65,10 +69,51 @@ pub fn settle(
     });
     for key in &keys {
         if let Some(document) = crate::document_mut(model, key) {
-            take(document, right.contains(key));
+            let right = came
+                .iter()
+                .any(|(of, one)| of == key && matches!(one, Came::Right));
+            take(document, right);
         }
     }
-    true
+    let mut refused: Vec<(String, Value)> = came
+        .into_iter()
+        .filter_map(|(key, one)| match one {
+            Came::Refused(said) => Some((key, said)),
+            Came::Right => None,
+        })
+        .collect();
+    refused.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(refused.into_iter().map(|(_, said)| said).collect())
+}
+
+/// What came of building a trial.
+enum Came {
+    /// Its bodies are exactly Fusion's.
+    Right,
+    /// What SolidCraft refused in it, as [`versions::Versions::fell_back`] says it.
+    Refused(Value),
+}
+
+/// What to say about a trial that wasn't taken, from what [`settle`] gives. None when no step is named.
+pub fn note(model: &Value, lost: &Value) -> Option<String> {
+    let refused = lost["refused"].as_array()?;
+    let step = refused.iter().find(|step| step["name"].is_string())?;
+    let key = lost["part"].as_str()?;
+    let (_, part) = solidcraft_emit::parts(model)
+        .into_iter()
+        .find(|(known, _)| *known == key)?;
+    let tries: Vec<&str> = lost["tries"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    Some(format!(
+        "{}: the most likely reading of {} wasn't used, because SolidCraft refused {} in it: {}",
+        crate::part_name(part),
+        tries.join(", "),
+        step["name"].as_str()?,
+        step["why"].as_str().unwrap_or("it gave no reason")
+    ))
 }
 
 /// Drop the trial of a part, or put it in the place of its steps when it is `right`.
@@ -113,15 +158,15 @@ fn with_trial(document: &Value, keep: bool) -> Value {
     part
 }
 
-/// Whether the trial of the part `key`, built alone, gives exactly Fusion's bodies. None when it can't
-/// be built or compared.
-fn matches(
+/// Build the trial of the part `key` alone. None when it can't be built or compared, and SolidCraft names
+/// no step for that.
+fn build(
     model: &Value,
     names: &ParameterNames,
     key: &str,
     name: &OsStr,
     cli: &Path,
-) -> Option<bool> {
+) -> Option<Came> {
     let single = model.get("assembly").is_none();
     let mut model = if single {
         model.clone()
@@ -129,6 +174,7 @@ fn matches(
         alone::model_of(model, names, key)
     };
     let document = crate::document_mut(&mut model, key)?;
+    let tries = document[TRIAL]["tries"].clone();
     *document = with_trial(document, false);
     let folder = Folder::new("trial").ok()?;
     let model_path = folder.path().join("model.json");
@@ -155,7 +201,12 @@ fn matches(
     let from_steps = found.forced.is_empty()
         && found.history.is_empty()
         && !done.emitted.stored.iter().any(|part| part.key == key);
-    Some(done.report.ok && done.report.json["compared"] == json!(true) && from_steps)
+    if done.report.ok && done.report.json["compared"] == json!(true) && from_steps {
+        return Some(Came::Right);
+    }
+    let mut said = found.versions.fell_back(key)?;
+    said["tries"] = tries;
+    Some(Came::Refused(said))
 }
 
 #[cfg(test)]
@@ -188,6 +239,22 @@ mod tests {
         );
         assert_eq!(document["other"][1]["without"], json!(["Move1"]));
         assert_eq!(document["other"][1]["timeline"], part()["timeline"]);
+    }
+
+    #[test]
+    fn a_trial_that_was_refused_is_named_with_the_step_and_the_reason() {
+        let mut model = part();
+        model["source"] = json!({"document": "Block"});
+        let lost = json!({"part": "part", "tries": ["Move1"],
+            "refused": [{"step": "t3", "name": "Round1", "why": "no solid"}]});
+        assert_eq!(
+            note(&model, &lost).unwrap(),
+            "Block: the most likely reading of Move1 wasn't used, because SolidCraft refused Round1 in it: no solid"
+        );
+        // A trial that only gives another shape names no step.
+        let differs =
+            json!({"part": "part", "tries": ["Move1"], "refused": [{"why": "another shape"}]});
+        assert_eq!(note(&model, &differs), None);
     }
 
     #[test]
