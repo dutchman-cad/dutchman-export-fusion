@@ -289,9 +289,9 @@ def _side_faces(feature, frame):
     found = []
     try:
         faces = _step_faces(feature, "sideFaces")
-        if not faces:
-            faces = [face for face in _step_faces(feature, "faces")
-                     if type_name(face.geometry) != "Plane" or lean(face.geometry.normal) < 1 - 1e-8]
+        # Of a wall along open curves, Fusion lists the bottom and the top among the side faces as well.
+        faces = [face for face in faces or _step_faces(feature, "faces")
+                 if type_name(face.geometry) != "Plane" or lean(face.geometry.normal) < 1 - 1e-8]
         for face in faces:
             shape = face.geometry
             row = SimpleNamespace(kind=type_name(shape), spots=[flat(point) for point in (

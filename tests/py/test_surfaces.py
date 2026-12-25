@@ -268,6 +268,22 @@ def test_the_inside_of_an_open_line(locations, points, outlines, wall):
     assert entry["thin"]["side"] == wall
 
 
+def with_caps(part):
+    """What Fusion lists as the side faces of a wall along open curves: its bottom and its top as well."""
+    faces = side_faces(part, CORNER_WALLS["inside"])
+    for z in (0.0, 1.0):
+        faces.append(obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, z), normal=pt(0, 0, 1 if z else -1)),
+                         pointOnFace=pt(2, 0.1, z), edges=[], body=NS(parentComponent=part),
+                         vertices=[NS(geometry=pt(*spot, z)) for spot in CORNER_WALLS["inside"][0]]))
+    return faces
+
+
+def test_the_bottom_and_top_of_an_open_wall_do_not_count_as_side_faces(locations):
+    _model, entry = thin([], faces=with_caps)
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert entry["thin"]["side"] == "inside"
+
+
 def test_centered_thin_walls(locations):
     _model, entry = thin(CORNER_WALLS["center"], side="center")
     assert entry["kind"] == "extrude", entry.get("reason")

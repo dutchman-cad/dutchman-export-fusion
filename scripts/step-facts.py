@@ -254,8 +254,7 @@ ASSUMED = (
     "Features.draftFeatures", "Features.sweepFeatures", "Features.ribFeatures", "Features.webFeatures",
     "Features.embossFeatures",
     "Features.threadFeatures", "Features.flangeFeatures", "RigidGroup.deleteMe",
-    "FilletFeatures.createFullRoundFilletInput", "FilletFeatureInput.addFullRoundEdgeSet",
-    "FilletFeatureInput.addFullRoundFaceSet",
+    "FilletFeatures.createFullRoundFilletInput", "FilletFeatures.addFullRoundFillet", "FullRoundFilletFaceSets.add",
     # Only read. One that is missing is written down as "no such property".
     "ExtendFeature.isChainingEnabled", "SweepFeature.profileScaling", "ThreadInfo.threadSize", "ThreadInfo.isInternal",
     "ThreadInfo.isTapered", "ThreadInfo.majorDiameter", "ThreadInfo.minorDiameter", "ThreadInfo.pitchDiameter",
@@ -341,10 +340,10 @@ def members(owner):
 
 
 def calls(owner):
-    """The calls of a class, or of an object's class, with their descriptions, for a step that couldn't be made."""
+    """The calls and properties of a class, or of an object's class, with their descriptions, for a step that couldn't be made."""
     owner = owner if isinstance(owner, type) else type(owner)
-    return {name: " ".join(str(getattr(getattr(owner, name), "__doc__", "")).split())[:900]
-            for name in members(owner) if callable(getattr(owner, name, None))}
+    return {name: " ".join(str(getattr(getattr(owner, name), "__doc__", "")).split())[:2500]
+            for name in members(owner)}
 
 
 def out_of(face):
@@ -1810,6 +1809,8 @@ def thin_wall(part, closed, side):
     right = {name: found for name, found in known.items() if (name == "center") == (side == "center")}
     wrong = {name: found for name, found in known.items() if name not in right}
     rows = lists["sideFaces"]
+    if isinstance(rows, list):  # of an open wall, the list has its bottom and its top as well
+        rows = [row for row in rows if abs(row["normal"][2]) < 0.5]
     part.check("where its side faces are", places_of(rows) if isinstance(rows, list) else rows,
                {name: found[0] for name, found in right.items()}, {name: found[0] for name, found in wrong.items()})
     part.check("volume", sum(row["volume"] for row in after), {name: found[1] for name, found in right.items()},
@@ -1847,8 +1848,11 @@ def tell_fillet(part, feature):
         part.tell(f"step just {when}", everything(feature))
         part.tell(f"sets just {when}", told(lambda: [{"kind": kind(one), **everything(one)} for one in each(feature.edgeSets)]))
         for name in members(feature):
-            if "settings" in name.lower():
+            if "settings" in name.lower() or name.endswith("Sets"):
                 part.tell(f"{name} just {when}", told(lambda: everything(getattr(feature, name))))
+            if name.endswith("Sets"):
+                part.tell(f"each of {name} just {when}", told(lambda: [
+                    {"kind": kind(one), **everything(one)} for one in each(getattr(feature, name))]))
     read("after")
     feature.timelineObject.rollTo(True)
     read("before")
@@ -1879,22 +1883,25 @@ def full_round_rib(part):
     wall, one, other = (part.facing_at(body, way, spot) for way, spot in (
         ((0, 0, 1), (2.5, 2, 3)), ((-1, 0, 0), (2, 2, 2)), ((1, 0, 0), (3, 2, 2))))
 
-    def made(start, *given):
-        """The step of an input that `start` gives, filled by a call when it has one for this."""
-        made_input = start()
-        for name in ("addFullRoundEdgeSet", "addFullRoundFaceSet"):
-            if name in dir(made_input):
-                getattr(made_input, name)(*given)
-                break
-        return part.add(fillets, made_input)
-    sides = (group(wall), group(one), group(other))
+    fillets_input = fillets.createFullRoundFilletInput()
+    # The input's collection of face sets, whatever this Fusion calls it.
+    found = [name for name in members(fillets_input) if "Set" in name and hasattr(getattr(fillets_input, name), "add")]
+    part.tell("input", everything(fillets_input))
+    part.tell("collections of the input", found)
+    if not found:
+        raise NotMade("the input of a full round has no collection with an add()")
+
+    def made(*given):
+        """The step of a new input with one set, so that a refused way leaves nothing behind."""
+        fresh = fillets.createFullRoundFilletInput()
+        if not getattr(fresh, found[0]).add(*given):
+            raise NotMade("the set was refused")
+        return fillets.addFullRoundFillet(fresh)
     feature = part.first_of("full round", [
-        ("createFullRoundFilletInput(wall)", lambda: part.add(fillets, fillets.createFullRoundFilletInput(sides[0]))),
-        ("createFullRoundFilletInput(side, wall, side)", lambda: part.add(
-            fillets, fillets.createFullRoundFilletInput(sides[1], sides[0], sides[2]))),
-        ("createInput, then a set of the wall", lambda: made(fillets.createInput, sides[0], False)),
-        ("createInput, then a set of side, wall, side", lambda: made(
-            fillets.createInput, sides[1], sides[0], sides[2]))])
+        ("add(wall, [side], [side], False)", lambda: made(wall, [one], [other], False)),
+        ("add(wall, [side], [side], True)", lambda: made(wall, [one], [other], True)),
+        ("add(wall, [side], [side])", lambda: made(wall, [one], [other])),
+        ("add(wall, [], [], True)", lambda: made(wall, [], [], True))])
     check_full_round(part, feature)
     part.check("kind of fillet", told(lambda: int(feature.filletFeatureType)), {"2, a full round": 2})
     try:
@@ -1983,6 +1990,9 @@ def through_all(part, how, volume, pocket=False):
     made = extrudes.createInput(sketch.profiles.item(0), operation("cut"))
     through = adsk.fusion.ThroughAllExtentDefinition.create()
     if how in ("ahead", "back"):
+        # The direction of setOneSideExtent doesn't turn a through-all: Fusion 2707 cut ahead with either one.
+        through.isPositiveDirection = how == "ahead"
+        part.tell("isPositiveDirection of the new definition", told(lambda: through.isPositiveDirection))
         way = ways.PositiveExtentDirection if how == "ahead" else ways.NegativeExtentDirection
         taken = made.setOneSideExtent(through, way)
     else:
