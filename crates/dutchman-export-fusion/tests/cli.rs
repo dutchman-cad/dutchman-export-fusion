@@ -802,9 +802,10 @@ fn assembly_of(documents: Value, occurrences: Value) -> Value {
 
 #[test]
 fn a_model_file_that_is_cut_off_is_refused_with_a_message() {
-    let whole = std::fs::read(repo_root().join("tests/models/box.json")).unwrap();
-    // The last two characters are the closing bracket and the line break behind it.
-    for end in [0, 1, 20, whole.len() / 3, whole.len() / 2, whole.len() - 2] {
+    let text = std::fs::read_to_string(repo_root().join("tests/models/box.json")).unwrap();
+    // Without the line break, which can be two characters, the last one is the closing bracket.
+    let whole = text.trim_end().as_bytes();
+    for end in [0, 1, 20, whole.len() / 3, whole.len() / 2, whole.len() - 1] {
         let dir = tempfile::tempdir().unwrap();
         let (code, text) = emit_bytes(dir.path(), &whole[..end], &[]);
         assert_eq!(code, 2, "cut at {end}: {text}");

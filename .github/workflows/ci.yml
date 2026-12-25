@@ -81,7 +81,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - name: Build the release program
         run: cargo build --release -p dutchman-export-fusion
       - name: Verify release packaging with the built program
@@ -126,7 +126,7 @@ jobs:
           echo "SOLIDCRAFT_CLI=$CLI" >> "$GITHUB_ENV"
           "$CLI" --version || true
       - name: Test with SOLIDCRAFT_CLI set
-        run: cargo test --workspace -- --nocapture
+        run: cargo test --workspace --no-fail-fast -- --nocapture
       - name: Read hidden parts back from saved designs
         run: python3 scripts/check-hidden-parts.py target/debug/dutchman-export-fusion "$SOLIDCRAFT_CLI"
       - name: Build the golden scripts in SolidCraft
