@@ -1,5 +1,8 @@
 # Assemblies and linked components
 
+New to this? Start with [Assemblies and joints: first steps](fusion-assemblies-first-steps.md) and
+[Linked designs](fusion-linked-designs.md).
+
 Linked components from other designs export with their own features. Nested links
 are included, and repeated placements share one component document. Each linked
 design's timeline is read once, with features assigned to their owning components.

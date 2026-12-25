@@ -155,6 +155,15 @@ which version it used. It needs SolidCraft 0.62 or newer. Set `SOLIDCRAFT_CLI` t
 editable or leaves it as finished shape. It also covers joints, components,
 linked designs, colors, hidden things, and sketches.
 
+## Guides
+
+- [How to read the notes after an export](docs/fusion-reading-the-notes.md)
+- [What each message means, and what you can do](docs/fusion-warnings.md)
+- [What "kept as stored shape" means](docs/fusion-stored-shape.md)
+- [Assemblies and joints: first steps](docs/fusion-assemblies-first-steps.md)
+- [Linked designs](docs/fusion-linked-designs.md)
+- [Colors](docs/fusion-colors.md)
+
 ## Linked components
 
 Linked components from other designs export with their own features. Nested
@@ -194,7 +203,6 @@ control-point splines, fixed splines, ellipses, elliptical arcs, and conics expo
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, knot vectors that aren't
 clamped, unequal weights above degree 2, a fixed spline that is only part of its NURBS curve,
 and construction splines receive named profile refusals that say what is missing.
-See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, and validation limits.
 
 An extrude of sketch text exports the outlines Fusion made for its letters, with their holes, in a
 sketch of their own. The shape doesn't depend on the fonts of the computer that opens it, but the
@@ -280,7 +288,6 @@ Suppressed joints are skipped with an Info note, including as-built joints.
 Base flange profiles retain exact sketch loop selections when Fusion cannot evaluate
 an optional centroid or curve evaluator before the feature. Rule values are read
 with the timeline immediately after the flange. No feature bodies are required.
-See docs/fusion-bundle-6.md for the API assumptions that still need a live Fusion check.
 
 ## Build and test
 

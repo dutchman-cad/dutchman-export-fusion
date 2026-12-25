@@ -98,7 +98,8 @@ profiles that are left, so repair steps with a warning before you export.
 Rigid, revolute, slider, cylindrical, pin-slot, planar, and ball joints come over as joints, with
 their limits when both a minimum and a maximum are set. A rest value doesn't come over. Some are
 skipped, and the export list says why: ball joints away from rest, for example, or a joint whose
-position doesn't fit where its parts stand. [Details](fusion-assemblies.md#joints-inside-a-component).
+position doesn't fit where its parts stand. [First steps](fusion-assemblies-first-steps.md), and
+[the details](fusion-assemblies.md#joints-inside-a-component).
 
 A rigid group comes over as rigid joints from one of its parts to each other one, so the parts are
 held where they stand. When a member can't be told, such as a mirrored part, or a subassembly whose
@@ -131,15 +132,16 @@ is refused.
 A linked part is read at the end of its own design's timeline. When that isn't enough for a step,
 the part keeps its finished shape. The add-in offers to open the linked designs and read them like
 any other. That is off unless you say Yes, because Fusion may recompute designs in memory. Save
-your own changes first. [Details](fusion-assemblies.md#opening-a-linked-design).
+your own changes first. [What to answer](fusion-linked-designs.md), and
+[the details](fusion-assemblies.md#opening-a-linked-design).
 
 ## Colors
 
 Each body gets the color and see-through setting that Fusion shows. A face with an appearance of its
 own keeps its color too, up to 2,000 such faces for each body. A note names the faces whose color
-can't be placed. Placements of one part with different colors get the most common one of the first eight, and a note
-names the bodies. When those placements differ in how see-through they are, the part keeps its own setting. Decals and
-canvases don't come over.
+can't be placed. Placements of one part with different colors get the most common one of the first
+eight, and a note names the bodies. When those placements differ in how see-through they are, the part
+keeps its own setting. Decals and canvases don't come over. [More about colors](fusion-colors.md).
 
 An imported STEP file can give a design many appearances with the same internal ID, and so can
 copies of one library appearance. Fusion's API can then name the wrong one for a part of a linked
