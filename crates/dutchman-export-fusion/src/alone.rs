@@ -455,7 +455,8 @@ mod tests {
             }
             all
         };
-        let mut script = json!({"commands": [part("A"), part("B")].concat()});
+        let commands = [part("A"), part("B")].concat();
+        let mut script = json!({"commands": commands});
         let keys = BTreeMap::from([("A", "a"), ("B", "b")].map(|(a, b)| (a.into(), b.into())));
         let labels = Labels {
             key: "b".into(),

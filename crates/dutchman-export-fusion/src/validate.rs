@@ -1421,7 +1421,8 @@ mod tests {
             ]
         };
         let count = |script: &Value| script["commands"].as_array().unwrap().len();
-        let mut script = json!({"commands": [sketch("A"), sketch("B")].concat()});
+        let commands = [sketch("A"), sketch("B")].concat();
+        let mut script = json!({"commands": commands});
         let mut failed = BTreeSet::new();
         // Drawing a line says something about the shape.
         assert_eq!(
