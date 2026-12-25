@@ -553,8 +553,10 @@ fn check_of(
         .map(|body| &body["index"])
         .collect();
     let extra: Vec<&Value> = listed("extra").iter().map(|body| &body["name"]).collect();
-    Some(json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
-        "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back}))
+    Some(
+        json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
+        "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back}),
+    )
 }
 
 /// Build in rounds until every body matches or nothing is left to switch. `found` is where they begin

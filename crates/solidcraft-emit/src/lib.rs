@@ -7606,7 +7606,9 @@ mod wire_tests {
             &json!({"name":"Ellipse", "plane":{"standard":"XY"},
             "points":[{"id":"p2","position":[0,0]}],
             "splines":[{"id":"s1","degree":2,"points":[[0,0],[1,1],[2,0]],"knots":[0,0,0,1,1,1]}]}),
+            &[],
             &mut out,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(out[1]["command"], "sketch.point");
