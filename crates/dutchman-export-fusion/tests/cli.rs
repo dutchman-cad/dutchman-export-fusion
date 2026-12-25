@@ -665,3 +665,363 @@ fn release_exports_match_fusion_in_solidcraft() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(checked >= 32, "only {checked} exports in tests/release");
 }
+
+/// Run the program on a model file with this content: the exit code and what it printed as an
+/// error or a warning. A crash fails the test, whatever the model holds.
+fn emit_bytes(folder: &std::path::Path, content: &[u8], options: &[&str]) -> (i32, String) {
+    let model = folder.join("model.json");
+    std::fs::write(&model, content).unwrap();
+    let out = bin()
+        .arg("emit")
+        .arg(&model)
+        .arg("-o")
+        .arg(folder.join("design.json"))
+        .args(options)
+        .output()
+        .unwrap();
+    without_crash(&out)
+}
+
+fn without_crash(out: &std::process::Output) -> (i32, String) {
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    // Rust's own exit code for a panic is 101. A program ended by a signal has none.
+    let code = out.status.code().unwrap_or(101);
+    assert!(
+        code != 101 && !text.contains("panicked"),
+        "the program crashed: {text}"
+    );
+    (code, text)
+}
+
+fn sample(name: &str) -> Value {
+    let path = repo_root().join(format!("tests/models/{name}.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn written(folder: &std::path::Path) -> Value {
+    let text = std::fs::read_to_string(folder.join("design.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// A placement of `document` at the origin, or a group when `document` is null.
+fn placed(name: &str, document: Value, children: Value) -> Value {
+    serde_json::json!({"name": name, "document": document, "children": children,
+        "suppressed": false, "grounded": false, "visible": true,
+        "matrix_mm": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]})
+}
+
+fn assembly_of(documents: Value, occurrences: Value) -> Value {
+    serde_json::json!({"schema": "dutchman-export.model/1", "timeline": [], "bodies": [],
+        "assembly": {"documents": documents, "occurrences": occurrences, "refusals": []}})
+}
+
+#[test]
+fn a_model_file_that_is_cut_off_is_refused_with_a_message() {
+    let whole = std::fs::read(repo_root().join("tests/models/box.json")).unwrap();
+    // The last two characters are the closing bracket and the line break behind it.
+    for end in [0, 1, 20, whole.len() / 3, whole.len() / 2, whole.len() - 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, text) = emit_bytes(dir.path(), &whole[..end], &[]);
+        assert_eq!(code, 2, "cut at {end}: {text}");
+        assert!(text.contains("is not valid JSON"), "cut at {end}: {text}");
+        assert!(!dir.path().join("design.json").exists(), "cut at {end}");
+    }
+}
+
+#[test]
+fn a_file_that_is_no_model_is_refused_with_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(&[u8], &str); 9] = [
+        (b"\xff\xfe{}", "cannot read"),
+        (b"null", "unsupported model schema"),
+        (b"[]", "unsupported model schema"),
+        (b"5", "unsupported model schema"),
+        (b"\"model\"", "unsupported model schema"),
+        (b"{}", "unsupported model schema"),
+        (b"{\"schema\": 1}", "unsupported model schema"),
+        (b"{\"schema\": \"another/1\"}", "unsupported model schema"),
+        (b"{\"error\": \"the export stopped\"}", "the export stopped"),
+    ];
+    for (content, reason) in cases {
+        let (code, text) = emit_bytes(dir.path(), content, &[]);
+        assert_eq!(code, 2, "{text}");
+        assert!(text.starts_with("error: ") && text.contains(reason), "{text}");
+        assert!(!dir.path().join("design.json").exists(), "{text}");
+    }
+}
+
+#[test]
+fn entries_of_a_wrong_type_are_named_as_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = sample("box");
+    let steps = model["timeline"].as_array_mut().unwrap();
+    steps.extend([
+        serde_json::json!(5),
+        Value::Null,
+        serde_json::json!("Sketch"),
+        serde_json::json!([]),
+        serde_json::json!({"kind": 5, "name": "Number"}),
+        serde_json::json!({"kind": "extrude", "name": "Words", "sketch": "t1",
+            "extent": {"type": "distance", "distance_mm": "ten"}}),
+        serde_json::json!({"kind": "fillet", "name": "Flat", "edge_sets": {"radius_mm": 1}}),
+        serde_json::json!({"kind": "split", "name": "Half", "body": [], "plane": 1}),
+    ]);
+    let (code, text) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    assert_eq!(code, 0, "{text}");
+    for name in ["Number", "Words", "Flat", "Half"] {
+        let line = text.lines().find(|line| line.contains(name));
+        assert!(
+            line.is_some_and(|line| line.ends_with("; skipped")),
+            "{name}: {text}"
+        );
+    }
+    // The four entries that aren't even objects have no name to give.
+    let unnamed = text.lines().filter(|line| line.contains(" ?: "));
+    assert_eq!(unnamed.count(), 4, "{text}");
+    let script = written(dir.path());
+    assert!(script["commands"].as_array().is_some_and(|c| !c.is_empty()));
+
+    let model = assembly_of(
+        serde_json::json!({"c1": sample("box"), "c2": 7}),
+        serde_json::json!([5, null, {"name": 3}, placed("Bad:1", "c2".into(), Value::Null),
+            placed("Block:1", "c1".into(), "none".into())]),
+    );
+    let (code, text) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    assert_eq!(code, 0, "{text}");
+    let skipped = text.lines().filter(|line| line.ends_with("; skipped"));
+    assert_eq!(skipped.count(), 3, "{text}");
+    assert!(text.contains("Bad:1: unsupported model schema"), "{text}");
+}
+
+/// Expected to fail: `arr_of` reads anything but a list as an empty one, so a timeline of another
+/// type gives an empty script and no word about it.
+#[test]
+#[should_panic(expected = "nothing was said")]
+fn a_timeline_that_is_no_list_is_not_silently_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = sample("box");
+    model["timeline"] = "Sketch1, Extrude1".into();
+    let (_, text) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    assert!(!text.trim().is_empty(), "nothing was said");
+}
+
+#[test]
+fn numbers_past_every_limit_end_with_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = sample("box").to_string();
+    let too_large = model.replacen("40.0", "1e400", 1);
+    assert_ne!(too_large, model);
+    let (code, text) = emit_bytes(dir.path(), too_large.as_bytes(), &[]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("is not valid JSON"), "{text}");
+
+    // Each number is still one, but the two placements together are not.
+    let huge = serde_json::json!([1e200, 0, 0, 0, 0, 1e200, 0, 0, 0, 0, 1e200, 0]);
+    let mut part = placed("Block:1", "c1".into(), serde_json::json!([]));
+    part["matrix_mm"] = huge.clone();
+    let mut group = placed("Group:1", Value::Null, serde_json::json!([part]));
+    group["matrix_mm"] = huge;
+    let model = assembly_of(
+        serde_json::json!({"c1": sample("box")}),
+        serde_json::json!([group]),
+    );
+    let (code, text) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("expected finite row-major 3x4 matrix"), "{text}");
+}
+
+#[test]
+fn names_with_quotes_and_line_breaks_stay_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "Lid \"A\" 'B'\nC\\";
+    let mut model = sample("base_step");
+    model["source"]["document"] = name.into();
+    let body = &mut model["timeline"][0]["step_bodies"][0];
+    let text = body["step_text"].as_str().unwrap();
+    let label = format!("BREP('{}',", name.replace('\'', "''"));
+    let text = text.replacen("BREP('Seed',", &label, 1);
+    assert!(text.contains(&label));
+    body["name"] = name.into();
+    body["step_text"] = text.into();
+    let (code, said) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    assert_eq!(code, 0, "{said}");
+    let moved = |script: &Value| -> Vec<Value> {
+        let commands = script["commands"].as_array().unwrap();
+        commands
+            .iter()
+            .filter(|command| command["command"] == "component.move_bodies")
+            .map(|command| command["params"]["bodies"].clone())
+            .collect()
+    };
+    assert_eq!(moved(&written(dir.path())), [serde_json::json!([name])]);
+
+    // In an assembly the part's name follows the body's, and both hold the same signs.
+    let model = assembly_of(
+        serde_json::json!({ "c1": model }),
+        serde_json::json!([placed(name, "c1".into(), serde_json::json!([]))]),
+    );
+    let (code, said) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    assert_eq!(code, 0, "{said}");
+    let body = format!("{name} ({name})");
+    assert_eq!(moved(&written(dir.path())), [serde_json::json!([body])]);
+    let file = dir.path().join("design.json.document-1/base-0-0.step");
+    let file = std::fs::read_to_string(file).unwrap();
+    let label = format!("BREP('{}',", body.replace('\'', "''"));
+    assert!(file.contains(&label));
+}
+
+#[test]
+fn two_parts_with_one_name_stay_two_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut block = sample("box");
+    block["source"]["document"] = "Block".into();
+    let model = assembly_of(
+        serde_json::json!({"c1": block, "c2": block}),
+        serde_json::json!([
+            placed("Block:1", "c1".into(), serde_json::json!([])),
+            placed("Block:1", "c2".into(), serde_json::json!([]))
+        ]),
+    )
+    .to_string();
+    let (code, text) = emit_bytes(dir.path(), model.as_bytes(), &[]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("renamed duplicate occurrence"), "{text}");
+    let script = written(dir.path());
+    let names: Vec<&str> = script["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|command| command["command"] == "component.create")
+        .filter_map(|command| command["params"]["name"].as_str())
+        .collect();
+    assert_eq!(names, ["Block", "Block (2)"]);
+
+    // The name alone doesn't say which of them to store.
+    let (code, text) = emit_bytes(dir.path(), model.as_bytes(), &["--stored", "Block"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("several parts are named"), "{text}");
+}
+
+#[test]
+fn a_part_that_contains_itself_is_built_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut block = sample("box");
+    block["source"]["document"] = "Block".into();
+    let occurrences = serde_json::json!([placed("Block:1", "c1".into(), serde_json::json!([]))]);
+    // The part's own record holds the assembly that places the part.
+    let inner = assembly_of(serde_json::json!({"c1": block}), occurrences.clone());
+    block["assembly"] = inner["assembly"].clone();
+    let model = assembly_of(serde_json::json!({ "c1": block }), occurrences);
+    let (code, text) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    assert_eq!(code, 0, "{text}");
+    let script = written(dir.path());
+    let commands = script["commands"].as_array().unwrap();
+    let made = commands
+        .iter()
+        .filter(|command| command["command"] == "component.create");
+    assert_eq!(made.count(), 1);
+}
+
+#[test]
+fn groups_inside_groups_without_end_are_refused_with_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = |levels: usize| -> String {
+        let mut item = placed("Block:1", "c1".into(), serde_json::json!([]));
+        for _ in 0..levels {
+            item = placed("Group:1", Value::Null, serde_json::json!([item]));
+        }
+        assembly_of(
+            serde_json::json!({"c1": sample("box")}),
+            serde_json::json!([item]),
+        )
+        .to_string()
+    };
+    let (code, text) = emit_bytes(dir.path(), nested(40).as_bytes(), &[]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = emit_bytes(dir.path(), nested(100).as_bytes(), &[]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("is not valid JSON"), "{text}");
+}
+
+/// Expected to fail: a placement with a part of its own is written as that part alone. What is
+/// placed under it is left out, and nothing says so. The add-in doesn't write such a placement.
+#[test]
+#[should_panic(expected = "nothing names the lost part")]
+fn a_part_placed_under_a_part_is_not_lost_without_a_word() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut peg = sample("box");
+    peg["source"]["document"] = "Peg".into();
+    let inner = serde_json::json!([placed("Peg:1", "c2".into(), serde_json::json!([]))]);
+    let model = assembly_of(
+        serde_json::json!({"c1": sample("box"), "c2": peg}),
+        serde_json::json!([placed("Block:1", "c1".into(), inner)]),
+    );
+    let (_, text) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    let known = text.contains("Peg") || written(dir.path()).to_string().contains("Peg");
+    assert!(known, "nothing names the lost part");
+}
+
+/// Expected to fail: `merged` in `step_file.rs` numbers the records of a second file from the
+/// highest number of the first one plus one. At the highest number there is, a debug build stops
+/// with an overflow, and a release build starts again at 0 and gives two records one number.
+#[test]
+#[should_panic(expected = "the program crashed")]
+fn a_stored_shape_with_the_highest_record_number_is_kept() {
+    let shape = |name: &str| -> Value {
+        let text = format!(
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n\
+             #0=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#2),#6);\n\
+             #1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#3),#6);\n\
+             #2=STYLED_ITEM('',(#5),#3);\n\
+             #3=MANIFOLD_SOLID_BREP('{name}',#4);\n\
+             #4=CLOSED_SHELL('',());\n\
+             #5=COLOUR_RGB('',1.,0.,0.);\n\
+             #6=(LENGTH_UNIT()SI_UNIT(.MILLI.,.METRE.));\n\
+             #{}=APPLICATION_CONTEXT('');\n\
+             ENDSEC;\nEND-ISO-10303-21;\n",
+            u64::MAX
+        );
+        serde_json::json!({"name": name, "step_text": text})
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let model = serde_json::json!({"schema": "dutchman-export.model/1", "timeline": [
+        {"kind": "base_step", "name": "Base", "step_bodies": [shape("Case"), shape("Lid")]}]});
+    emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|end| end == "step") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.matches("\n#0=").count() <= 1,
+                "the program crashed or gave two records the number 0"
+            );
+        }
+    }
+}
+
+/// Expected to fail: `expected_bodies` and `placed_bodies` in `validate.rs` write the part into
+/// each body row of the model, and a row that is text or a number can't hold it.
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "the program crashed")]
+fn a_body_row_that_is_no_object_does_not_stop_the_check() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("fake-cli");
+    std::fs::write(&cli, "#!/bin/sh\necho '{\"bodies\":[]}'\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut model = sample("box");
+    model["bodies"] = serde_json::json!(["Block"]);
+    let path = dir.path().join("model.json");
+    std::fs::write(&path, model.to_string()).unwrap();
+    let out = bin()
+        .arg("complete")
+        .arg(&path)
+        .arg("-o")
+        .arg(dir.path().join("design.json"))
+        .arg("--solidcraft-cli")
+        .arg(&cli)
+        .output()
+        .unwrap();
+    without_crash(&out);
+}
