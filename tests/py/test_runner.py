@@ -179,6 +179,41 @@ def test_a_body_that_the_first_roll_really_changes_is_named_with_the_amount():
     assert 'body thread of part a part (area 100.00 to 150.00 mm2, +50%)' in said[0]
 
 
+@pytest.mark.parametrize('later', [False, True])
+def test_cancel_after_the_first_roll_changed_a_body_says_so(later):
+    from extract import progress
+    design, body = _recomputing_design()
+    design.timeline = _RecomputingTimeline(body, 1.5)
+    app = NS(version='2', activeDocument=NS(name='box', isModified=False))
+
+    def cancel(*_):
+        app.activeDocument.isModified = True
+        raise progress.Canceled()
+
+    def read(app, design, later=None):
+        if later is None:
+            cancel()
+        later.append(cancel)
+        return {'warnings': []}
+    with pytest.raises(progress.Canceled) as canceled:
+        runner.extract_preserving_design(app, design, read, open_linked=later)
+    said = canceled.value.message()
+    assert 'as it was before' not in said and runner.MODIFIED not in said
+    assert said.count(runner.RECOMPUTED) == 1 and '100.00 to 150.00 mm2' in said
+    assert 'Close this design without saving.' in said
+
+
+def test_an_error_after_the_first_roll_changed_a_body_says_so():
+    design, body = _recomputing_design()
+    design.timeline = _RecomputingTimeline(body, 1.5)
+
+    def fail(app, design):
+        raise RuntimeError('3 : no luck')
+    with pytest.raises(runner.ExportStopped) as stopped:
+        runner.extract_preserving_design(NS(version='2', activeDocument=NS(name='box', isModified=False)), design, fail)
+    assert 'no luck' in str(stopped.value) and '100.00 to 150.00 mm2' in str(stopped.value)
+
+
 def test_a_body_that_goes_does_not_make_the_ones_after_it_look_changed():
     at = (0, 0, 0)
     before = [('Part', 'A', (1, 6, at)), ('Part', 'B', (2, 9, at)), ('Part', 'C', (3, 12, at))]

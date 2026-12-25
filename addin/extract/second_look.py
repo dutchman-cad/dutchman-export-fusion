@@ -13,6 +13,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 import time
 from types import SimpleNamespace
 
@@ -167,12 +168,17 @@ def _files_of(script_path):
     return [each for each in sorted(names) if os.path.lexists(os.path.join(folder, each))]
 
 
+def _own_folder(script_path):
+    """A new folder beside the script. Its name is one that nothing has, so only our own is ever deleted."""
+    home, name = os.path.split(script_path)
+    return tempfile.mkdtemp(prefix=name + ".again-", dir=home or None)
+
+
 def _swap_in(folder, script_path):
     """Put the files in `folder` in the place of the script's own. When one can't be moved, all are where
     they were before."""
-    home, kept = os.path.dirname(script_path), script_path + ".before"
-    old, new = _files_of(script_path), sorted(os.listdir(folder))
-    os.mkdir(kept)
+    home, old, new = os.path.dirname(script_path), _files_of(script_path), sorted(os.listdir(folder))
+    kept = _own_folder(script_path)
     moved = []
     try:
         for start, end, names in ((home, kept, old), (folder, home, new)):
@@ -185,6 +191,11 @@ def _swap_in(folder, script_path):
         os.rmdir(kept)
         raise
     shutil.rmtree(kept, ignore_errors=True)
+
+
+def _why(exc):
+    """The words of an error, without the path that one about a file holds: the notes can be shared."""
+    return (exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)) or type(exc).__name__
 
 
 def _reading(count):
@@ -203,7 +214,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
     told = progress.current()
     told.check()  # a click during the first run still cancels the export
     script = result["script_path"]
-    aside = script + ".again"
+    aside = None
     best = latest = first = SimpleNamespace(validated=result["validated"], messages=result["messages"],
                                             model=model, check=model.get("check"))
     known, notes, said, parts = {}, [], [], set()
@@ -232,8 +243,9 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 continue  # another step may be left to try
             for key, version in found["versions"].items():
                 _add(_part_of(source, key), version, known[key])
-            shutil.rmtree(aside, ignore_errors=True)
-            os.mkdir(aside)
+            if aside is not None:
+                shutil.rmtree(aside, ignore_errors=True)
+            aside = _own_folder(script)
             start = clock()
             tried = complete(source, os.path.join(aside, os.path.basename(script)))
             took = max(took, clock() - start)
@@ -254,9 +266,10 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
         said.append("Reading the parts again was canceled. The result from before that is kept.")
     except Exception as exc:
         said.append("Reading the parts again without the steps that SolidCraft refused stopped, so the result from "
-                    f"before that is kept: {str(exc) or type(exc).__name__}")
+                    f"before that is kept: {_why(exc)}")
     finally:
-        shutil.rmtree(aside, ignore_errors=True)
+        if aside is not None:
+            shutil.rmtree(aside, ignore_errors=True)
     if best is not first:
         more = best.check["editable_steps"] - first.check["editable_steps"]
         said.insert(0, f"SolidCraft refused steps of {len(parts)} part(s). They were read again without those steps, "

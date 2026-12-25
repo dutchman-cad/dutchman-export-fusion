@@ -1100,7 +1100,10 @@ def looked(monkeypatch, tmp_path):
     as when its time has run out."""
     monkeypatch.setattr(versions, 'OFTEN_REFUSED', {})
 
-    def look(converter):
+    def look(converter, theirs=()):
+        for name in theirs:
+            (tmp_path / name).mkdir()
+            (tmp_path / name / 'notes.txt').write_text('mine')
         app = fakes.fake_app()
         document = app.activeDocument
         design = plate(*[rounded(n + 1, f'Round{n}') for n in range(1, 7)])
@@ -1115,8 +1118,9 @@ def looked(monkeypatch, tmp_path):
         with open(result['script_path'], encoding='utf-8') as source:
             run = json.load(source)['run']
         # Only the files of the result that stays are there, and the saved model is the one in memory.
-        assert sorted(os.listdir(tmp_path)) == [
-            'part.model.json', 'part.solidcraft.json', 'part.solidcraft.json.bodies']
+        assert sorted(os.listdir(tmp_path)) == sorted([
+            'part.model.json', 'part.solidcraft.json', 'part.solidcraft.json.bodies', *theirs])
+        assert all((tmp_path / name / 'notes.txt').read_text() == 'mine' for name in theirs)
         assert os.listdir(tmp_path / 'part.solidcraft.json.bodies') == [f'run{run}.step']
         with open(result['model_path'], encoding='utf-8') as source:
             assert json.load(source) == model
@@ -1138,6 +1142,22 @@ def test_a_refused_step_in_the_middle_gives_the_steps_behind_it_back(looked):
     for part in second['assembly']['documents'].values():
         part.pop('other', None)
     assert first == second
+
+
+@pytest.mark.parametrize('refused, runs', [(['Round3'], 2), ([], 1)])
+def test_a_folder_that_was_there_before_the_export_is_never_deleted(looked, refused, runs):
+    made = looked(Converter(refused=refused), theirs=['part.solidcraft.json.again', 'part.solidcraft.json.before'])
+    assert (made.run, made.result['validated']) == (runs, True)
+
+
+def test_the_note_about_a_file_error_holds_no_path(looked, monkeypatch):
+    from extract import second_look
+
+    def full(script_path):
+        raise OSError(28, 'No space left on device', script_path)
+    monkeypatch.setattr(second_look, '_own_folder', full)
+    said = '\n'.join(looked(Converter(refused=['Round3'])).model['warnings'])
+    assert 'is kept: No space left on device' in said and 'part.solidcraft.json' not in said
 
 
 def test_two_refused_steps_in_one_part_take_two_more_rounds(looked):
