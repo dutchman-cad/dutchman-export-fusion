@@ -42,6 +42,12 @@ class Vector:
     def vectorTo(self, other):
         return Vector(*(b - a for a, b in zip(self, other)), kind="Vector3D")
 
+    def normalize(self):
+        size = self.length
+        if size:
+            self.x, self.y, self.z = self.x / size, self.y / size, self.z / size
+        return size > 0
+
 
 class Several(list):
     """A collection: a list with Fusion's count and item, and with its own properties."""
@@ -173,3 +179,83 @@ class Player:
     def _do_rollTo(self, item, before):
         self.marker = item.index + (0 if before else 1)
         return True
+
+    # An evaluator's answers depend on what it is asked, so they are worked out from the recorded shape. What
+    # needs more than a plain formula counts as missing.
+    def _owner(self, evaluator):
+        """The face, edge, curve, or surface that an evaluator belongs to, and its geometry."""
+        owner = Thing(self, evaluator._key.rsplit(".evaluator", 1)[0])
+        kind = str(owner.objectType).rsplit("::", 1)[-1]
+        shape = owner.geometry if kind in ("BRepFace", "BRepEdge") else owner
+        return owner, shape, str(shape.objectType).rsplit("::", 1)[-1]
+
+    def _lacks(self, what):
+        self.missing[what] += 1
+        raise RuntimeError(f"not in the record: {what}")
+
+    def _do_getNormalAtPoint(self, evaluator, point):
+        owner, shape, kind = self._owner(evaluator)
+        if kind == "Plane":
+            normal = tuple(shape.normal)
+        elif kind == "Sphere":
+            normal = tuple(shape.origin.vectorTo(point))
+        elif kind in ("Cylinder", "Cone", "Torus"):
+            axis = tuple(shape.axis)
+            away = tuple(shape.origin.vectorTo(point))
+            along = sum(a * b for a, b in zip(axis, away))
+            out = [a - along * b for a, b in zip(away, axis)]
+            size = math.hypot(*out)
+            if size < 1e-12:
+                self._lacks(f"the normal on the axis of a {kind}")
+            out = [v / size for v in out]
+            normal = out
+            if kind == "Cone":
+                normal = [o * math.cos(shape.halfAngle) - a * math.sin(shape.halfAngle) for o, a in zip(out, axis)]
+            elif kind == "Torus":
+                normal = [w - shape.majorRadius * o for w, o in zip(away, out)]
+        else:
+            self._lacks(f"the normal of a {kind}")
+        size = math.hypot(*normal) * (-1 if getattr(owner, "isParamReversed", False) else 1)
+        return True, Vector(*(v / size for v in normal), kind="Vector3D")
+
+    def _do_getPointAtParameter(self, evaluator, at):
+        _, shape, kind = self._owner(evaluator)
+        if kind in ("Line3D", "Circle3D", "Arc3D"):
+            _, low, high = evaluator.getParameterExtents()
+            _, start, end = evaluator.getEndPoints()
+        if kind == "Line3D":
+            share = (at - low) / (high - low)
+            return True, Vector(*(a + share * (b - a) for a, b in zip(start, end)))
+        if kind in ("Circle3D", "Arc3D"):
+            center, normal = tuple(shape.center), shape.normal
+            first = [(a - c) / shape.radius for a, c in zip(start, center)]
+            second = tuple(normal.crossProduct(Vector(*first)))
+            turn = at - low
+            return True, Vector(*(c + shape.radius * (math.cos(turn) * f + math.sin(turn) * s)
+                                  for c, f, s in zip(center, first, second)))
+        if kind == "NurbsCurve3D":
+            return True, Vector(*_on_spline(shape.getData(), at))
+        self._lacks(f"a point on a {kind}")
+
+    def _do_getStrokes(self, evaluator, low, high, tolerance):
+        _, _, kind = self._owner(evaluator)
+        count = 1 if kind == "Line3D" else 64
+        return True, [self._do_getPointAtParameter(evaluator, low + (high - low) * at / count)[1]
+                      for at in range(count + 1)]
+
+
+def _on_spline(data, at):
+    """The point of a spline at a parameter, by de Boor's scheme. `data` is what getData of the curve gives."""
+    _, points, degree, knots, rational, weights, _ = data
+    count = len(points)
+    span = max(degree, min(count - 1, sum(1 for knot in knots if knot <= at) - 1))
+    weights = list(weights) if rational else [1.0] * count
+    row = [[*(v * weights[i] for v in points[i]), weights[i]] for i in range(span - degree, span + 1)]
+    for level in range(1, degree + 1):
+        for j in range(degree, level - 1, -1):
+            i = span - degree + j
+            width = knots[i + degree - level + 1] - knots[i]
+            share = (at - knots[i]) / width if width else 0.0
+            row[j] = [(1 - share) * a + share * b for a, b in zip(row[j - 1], row[j])]
+    *point, weight = row[degree]
+    return [v / weight for v in point]

@@ -1,6 +1,7 @@
 """A full record, played back, gives the readers the same model as the design it was read from."""
 
 import json
+import math
 import os
 import sys
 
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 
 from extract import full_record  # noqa: E402
 from extract.model import extract_design  # noqa: E402
-from play_record import Player  # noqa: E402
+from play_record import Player, _on_spline  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -104,3 +105,12 @@ def test_a_stopped_reading_puts_the_marker_back():
     with pytest.raises(TimeoutError):
         full_record.record_design(design, "2.0.0", check=stop)
     assert design.timeline.markerPosition == 2
+
+
+def test_evaluators_are_worked_out_from_the_recorded_shapes():
+    # A quarter of a circle as a rational spline.
+    half = math.sqrt(.5)
+    data = True, [(1, 0, 0), (1, 1, 0), (0, 1, 0)], 2, [0, 0, 0, 1, 1, 1], True, [1, half, 1], False
+    for at in (0, .25, .5, 1):
+        assert math.hypot(*_on_spline(data, at)) == pytest.approx(1)
+    assert _on_spline(data, .5) == pytest.approx([half, half, 0])
