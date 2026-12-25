@@ -71,11 +71,18 @@ def _is_lost(feature, kind):
 
 
 def _rule_is_lost(feature):
-    """The same for a rule fillet with one radius. It holds faces and features, and no edge sets."""
+    """Whether a constant rule needs its edges proven from the bodies around it.
+
+    A topology filter gives faces and features, not the subset of their edges that it rounds.
+    Recover that subset with the same complete shape checks as missing selections; no numeric
+    topology value is assumed to mean convex or concave.
+    """
     try:
         settings = feature.ruleFilletSettings
         if settings.isConstantRadius is not True:
             return False
+        if int(settings.topologyType) != 0:
+            return True
         keys = ("facesOrFeatures",) if int(settings.ruleType) == 0 else ("facesOrFeaturesOne", "facesOrFeaturesTwo")
     except _UNREADABLE:
         return False

@@ -2714,10 +2714,12 @@ def _variable_radii(edge_set):
     if len(positions) != len(between):
         raise Unsupported(f"{_VARIABLE}Fusion doesn't give one position for each radius between the ends "
                           f"(radii: {len(between)}, positions: {len(positions)})")
+    if not all(math.isfinite(value) for value in (first, last, *between, *positions)):
+        raise Unsupported(_VARIABLE + "its radii and their positions must be finite")
     if min(first, last, *between) < 0 or max(first, last) <= 0:
         raise Unsupported(_VARIABLE + "at least one of its ends needs a radius above 0")
     if all(abs(r - first) <= 1e-9 for r in (last, *between)):
-        return [(0.0, first)]
+        return [(0.0, formulas.only((first, last, *between)))]
     if any(r <= 0 for r in between):
         raise Unsupported(_VARIABLE + "a radius of 0 between the ends isn't supported, only one at an end")
     radii = [(0.0, first), *sorted(zip(positions, between)), (1.0, last)]
@@ -3187,8 +3189,6 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                                             distance=formulas.only(distances)))
         if not corners:
             raise Unsupported("setback fillet: no evaluated setback vertices")
-    if options and len(items(feature.edgeSets)) != 1:
-        raise Unsupported("setback fillet with several radius sets: only one set can be exported")
     sets, separate, picked_faces = [], [], False
     for es in items(feature.edgeSets):
         fields, radii = {}, None
@@ -3199,13 +3199,15 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if type_name(es) not in ("ConstantRadiusFilletEdgeSet", "VariableRadiusFilletEdgeSet"):
             raise Unsupported(_OTHER_FILLETS.get(type_name(es)) or f"{type_name(es)}: unknown kind of fillet")
         if variable:
-            if options:
-                raise Unsupported("variable radius fillet with setback corners: not supported yet")
             if getattr(ctx, "own_part", None) is not None and not own_picks(
                     items(getattr(es, "edges", None) or getattr(es, "entities", None)), ctx):
                 continue  # the set is on another part
             radii = _variable_radii(es)
             variable = len(radii) > 1  # one radius all along is a constant round
+            if options and variable:
+                if len(items(feature.edgeSets)) > 1:
+                    raise Unsupported("setback fillet with several radius sets: only one set can be exported")
+                raise Unsupported("variable radius fillet with setback corners: not supported yet")
         if bool(getattr(es, "isChordLength", False)) and len(items(feature.edgeSets)) != 1:
             raise Unsupported("chord-length fillet multiple edge sets")
         edges = []
@@ -3244,6 +3246,22 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
         if getattr(ctx, "own_part", None) is not None and items(feature.edgeSets):
             raise NothingHere("it rounds no edge of this part")
         raise Unsupported("a fillet with no edge sets")
+    if options and len(sets) > 1:
+        # Several sets of exactly the same radius are one constant set. Expand each set's own
+        # tangent chain first, so joining the sets doesn't change which edges are rounded.
+        radii = [row["radius_mm"] for row in sets]
+        if not all(math.isfinite(radius) and radius > 0 and radius == radii[0] for radius in radii) or any(
+                getattr(es, "isChordLength", False) for es, _ in separate):
+            raise Unsupported("setback fillet with several radius sets: only one set can be exported")
+        found = []
+        for es, _ in separate:
+            for edge in _fillet_set_edges(es, feature, "setback fillet", ctx):
+                if not any(_same_entity(edge, known) for known in found):
+                    found.append(edge)
+        sets = [{"radius_mm": formulas.only(radii),
+                 "edges": [{"point": units.point3_mm(edge.pointOnEdge)} for edge in found]}]
+        separate = [(None, {"edge_sets": sets})]
+        options["tangent_chain"] = False
     entry = {"id": tid, "name": name, "kind": "fillet", "suppressed": suppressed}
     if picked_faces:
         if any(fields.keys() - {"edge_sets"} for _es, fields in separate) or any(
@@ -5579,8 +5597,27 @@ def _check_chamfer_corners(feature, sets, ctx=None):
     return _edges_meet(ends, 3)
 
 
+def _equal_face_chamfer(edge_set):
+    """Two equal distances don't need a reference face, also when the selection is a face."""
+    if type_name(edge_set) != "TwoDistancesChamferEdgeSet":
+        return edge_set
+    try:
+        edges = items(_read(edge_set, "edges"))
+        if not any(type_name(pick) == "BRepFace" for pick in edges):
+            return edge_set
+        first, second = (param_value(_read(edge_set, key)) for key in ("distanceOne", "distanceTwo"))
+        if (first is None or second is None or not math.isfinite(first) or not math.isfinite(second)
+                or first <= 0 or first != second):
+            return edge_set  # the ordinary reader refuses it with the reason
+        return SimpleNamespace(objectType="adsk::fusion::EqualDistanceChamferEdgeSet", edges=edges,
+                               distance=SimpleNamespace(value=formulas.only((first, second))),
+                               isTangentChain=getattr(edge_set, "isTangentChain", None))
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        raise Unsupported(f"chamfer of picked faces: its two distances or selections can't be read: {exc}") from exc
+
+
 def extract_chamfer(feature, tid, name, suppressed, ctx):
-    sets = items(getattr(feature, "edgeSets", None))
+    sets = [_equal_face_chamfer(es) for es in items(getattr(feature, "edgeSets", None))]
     if sets and getattr(ctx, "own_part", None) is not None:
         sets = [es for es in sets if own_picks(items(getattr(es, "edges", None)), ctx)]
         if not sets:

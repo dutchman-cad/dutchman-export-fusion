@@ -400,6 +400,36 @@ def test_a_rule_fillet_that_lost_its_faces():
     assert 'around the step' not in refusal(rule(.2, constant=False), prism(BOX), after)
 
 
+@pytest.mark.parametrize('topology', [1, 2])
+@pytest.mark.parametrize('corner, point', [(2, [20, 30, 10]), (3, [20, 20, 10])])
+def test_a_topology_rule_with_readable_faces_uses_only_the_proven_edges(topology, corner, point):
+    before = prism(STEP)
+    feature = rule(.2)
+    feature.ruleFilletSettings.topologyType = topology
+    feature.ruleFilletSettings.facesOrFeatures = before.faces
+    row, = steps(feature, before, prism(*cut(STEP, {corner: (.2, .2)}, rounded=True)))
+    assert row['kind'] == 'fillet' and row['tangent_chain'] is False
+    assert row['edge_sets'] == [{'radius_mm': pytest.approx(2), 'edges': [{'point': point}]}]
+
+
+def test_a_topology_rule_still_refuses_a_different_radius_or_an_ambiguous_shape():
+    before = prism(BOX)
+    feature = rule(.3)
+    feature.ruleFilletSettings.topologyType = 1
+    feature.ruleFilletSettings.facesOrFeatures = before.faces
+    assert 'Fusion states 3' in refusal(feature, before, prism(*cut(BOX, {2: (.2, .2)}, rounded=True)))
+    # Removing a whole face leaves more than one possible set of edges.
+    assert 'gone after it or changed its surface' in refusal(feature, before, prism(BOX[:-1]))
+
+
+def test_a_topology_rule_with_two_offsets_stays_refused():
+    before = prism(BOX)
+    feature = rule(.2, constant=False)
+    feature.ruleFilletSettings.topologyType = 1
+    feature.ruleFilletSettings.facesOrFeatures = before.faces
+    assert 'two different offsets' in refusal(feature, before, prism(*cut(BOX, {2: (.2, .2)}, rounded=True)))
+
+
 def test_two_radii_of_one_fillet_stay_one_step():
     row, = steps(fillet(radius(.2), radius(.3)), prism(BOX),
                  prism(*cut(BOX, {2: (.2, .2), 3: (.3, .3)}, rounded=True)))
