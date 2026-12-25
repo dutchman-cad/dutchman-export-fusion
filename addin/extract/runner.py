@@ -701,6 +701,11 @@ def _advice(was_modified):
             "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
 
 
+def _first_roll(changed, was_modified, more=""):
+    return (f"{RECOMPUTED} this design when the export first rolled its timeline: {changed}.{more} "
+            f"{_advice(was_modified)}")
+
+
 def _changed_by_linked(design, named, marker, count, places, poses, was_modified):
     """The warning when reading the linked designs left the assembly different, else None."""
     from .common import timeline_of
@@ -949,22 +954,28 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
         # The joints and placements are put back even when the marker can't be.
         marker_note = restore_marker(design, marker, count)
         stuck = put_back(poses, places)
+    # What is measured from here on starts behind the first roll, so what that changed is said on every way out.
+    first = _first_roll(at_first, was_modified) if at_first else None
+    if first and isinstance(error, progress.Canceled):
+        error.unchanged = False
+        error.notes.append(first)
     if isinstance(error, scratch.Lost):
         # No model may come back from this one, as an error model would let the export go on.
-        said = [marker_note] if marker_note else []
+        said = [note for note in (marker_note, first) if note]
         said += [UNRESTORED + ", ".join(stuck)] if stuck else []
         if said:
             error.args = ("\n".join([str(error), *said]),)
         raise error.with_traceback(error.__traceback__)
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.
-        raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, marker_note) from error
+        note = "\n".join([marker_note] + ([first] if first and not isinstance(error, progress.Canceled) else []))
+        raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, note) from error
     after = design_state(design)
     if before is None:
         # The recompute itself failed: only the marker can be compared, and the error is raised below.
         before = (marker,) + after[1:]
     if error is not None and stuck and isinstance(error, (Exception, progress.Canceled)):
-        raise ExportStopped(error, stuck) from error
+        raise ExportStopped(error, stuck, None if isinstance(error, progress.Canceled) else first) from error
     if stuck or after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
         changed = [label for label, a, b in zip(labels, before, after) if a != b]
@@ -1004,10 +1015,10 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
                 "timeline": [], "bodies": [], "warnings": [message], "error": message}
 
     if error is not None:
-        if stuck and isinstance(error, Exception):
-            # The user must learn what stayed moved, not only why the export failed.
-            raise ExportStopped(error, stuck) from error
-        if isinstance(error, progress.Canceled) and was_modified is False and _modified(app):
+        if (stuck or first) and isinstance(error, Exception):
+            # The user must learn what stayed moved or changed, not only why the export failed.
+            raise ExportStopped(error, stuck, first) from error
+        if isinstance(error, progress.Canceled) and not first and was_modified is False and _modified(app):
             error.notes.append(MODIFIED)
         raise error.with_traceback(error.__traceback__)
     recomputed = None
@@ -1022,11 +1033,12 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
             canceled = exc
         recomputed = _changed_by_linked(design, named, marker, count, places, poses, was_modified)
         if canceled is not None:
-            canceled.unchanged = not recomputed
+            canceled.unchanged = not recomputed and not first
+            canceled.notes += [first] if first else []
             canceled.notes += [note for note in model["warnings"] if note not in said]
             if recomputed:
                 canceled.notes.append(recomputed.replace(" The export was read before that.", ""))
-            elif was_modified is False and _modified(app):
+            elif not first and was_modified is False and _modified(app):
                 canceled.notes.append(MODIFIED)
             raise canceled
         if recomputed:
@@ -1034,9 +1046,9 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
     if outermost and isinstance(model, dict):
         said = on_screen.notes()
         if at_first:
-            said.insert(0, f"{RECOMPUTED} this design when the export first rolled its timeline: {at_first}. Linked "
-                           "parts are compared with what was on screen before that. The design's own parts are "
-                           f"exported as Fusion computed them now. {_advice(was_modified)}")
+            said.insert(0, _first_roll(at_first, was_modified,
+                                       " Linked parts are compared with what was on screen before that. The design's "
+                                       "own parts are exported as Fusion computed them now."))
         if said:
             model.setdefault("warnings", []).extend(said)
     if stuck and isinstance(model, dict):

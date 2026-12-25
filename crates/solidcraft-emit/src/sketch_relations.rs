@@ -1078,6 +1078,8 @@ impl Quantity {
     }
 }
 
+const MOST_BRACKETS: usize = 40;
+
 /// Works out a formula the way both programs do, or gives up where they could differ.
 struct Formula<'a> {
     rest: &'a str,
@@ -1086,6 +1088,10 @@ struct Formula<'a> {
 
 impl Formula<'_> {
     fn work_out(text: &str, names: &HashMap<String, Quantity>) -> Option<Quantity> {
+        // Each open bracket goes one call deeper, so a formula with very many would use up the stack.
+        if text.matches('(').count() > MOST_BRACKETS {
+            return None;
+        }
         let mut formula = Formula { rest: text, names };
         let found = formula.sum()?;
         formula.rest.trim().is_empty().then_some(found)
@@ -1712,6 +1718,10 @@ mod tests {
         // 20 is 20 of the design's unit, whatever that is.
         assert_eq!(size("Width + 20"), (json!("40 mm"), 1));
         assert_eq!(size("Width * 3"), (json!("40 mm"), 1));
+        // Brackets inside brackets by the thousand would use up the stack.
+        let deep = |count: usize| format!("{}Width * 2{}", "(".repeat(count), ")".repeat(count));
+        assert_eq!(size(&deep(MOST_BRACKETS)), (json!(deep(MOST_BRACKETS)), 0));
+        assert_eq!(size(&deep(1_000_000)), (json!("40 mm"), 1));
     }
 
     #[test]
