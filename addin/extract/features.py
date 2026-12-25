@@ -2142,6 +2142,11 @@ def _fillet_set_edges(edge_set, feature, label, ctx=None):
     return found
 
 
+def _tries(ctx, name, why):
+    """Whether this reading of the part may take a step that Fusion doesn't prove (see Context.tries)."""
+    return hasattr(ctx, "tries") and ctx.tries(name, why)
+
+
 def _split_fillet_sets(feature, sets, entry, ctx):
     """Edge sets that one step can't hold, as one step each.
 
@@ -2682,7 +2687,7 @@ def settle_rounding(entry, bodies, ctx=None):
             if (not gone or len(faces) - before != len(gone) or any(len(hit) != 1 for hit in hits)
                     or len(set().union(*hits)) != len(gone)):
                 said = f"{why}the faces of {name} after it don't prove them"
-                if not gone or ctx is None or not ctx.tries(entry["name"], said):
+                if not gone or not _tries(ctx, entry["name"], said):
                     raise Unsupported(said)
             points += [point for point, _, _ in gone]
     except ImportError:
@@ -2888,7 +2893,7 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
         try:
             proof = _chain_proof(chain, radii, len(chains) > 1, suppressed, ctx)
         except Unsupported as why:
-            if suppressed or getattr(ctx, "read_only", False) or not ctx.tries(str(feature.name), str(why)):
+            if suppressed or getattr(ctx, "read_only", False) or not _tries(ctx, str(getattr(feature, "name", "")), str(why)):
                 raise
             proof, guess = None, (radii, chain)
         found.append((units.point3_mm(picked.pointOnEdge), radius, {
@@ -3127,7 +3132,7 @@ def settle_variable_fillets(feature, entry, ctx=None):
             backward, smooth = _prove_radii(chain, radii, borders)
         except Unsupported as why:
             if needed:
-                if ctx is None or not ctx.tries(entry["name"], str(why)):
+                if not _tries(ctx, entry["name"], str(why)):
                     raise
                 step["_guess"] = radii, chain
             continue
@@ -3372,7 +3377,7 @@ def _in_pick_order(feature, separate, entry, ctx):
                     if reach >= height - 1e-6:
                         why = ("the rounds of two edges overlap on the wall between them, and the first one uses up "
                                "the whole wall")
-                        if not ctx.tries(entry["name"], why):
+                        if not _tries(ctx, entry["name"], why):
                             raise Unsupported(why)
                     clash |= {sooner, later}
                     turn[later] = max(turn[later], turn[sooner] + 1)
@@ -7164,7 +7169,7 @@ def settle_offset_faces(feature, entry, state, read_only):
         try:
             found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
         except Unsupported as why:
-            if not state["ctx"].tries(entry["name"], f"{_NO_TANGENT}: {why}"):
+            if not _tries(state["ctx"], entry["name"], f"{_NO_TANGENT}: {why}"):
                 raise
             return  # the picked faces alone: SolidCraft takes tangent neighbors along where it has to
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
@@ -7198,7 +7203,7 @@ def _settle_chamfers(entry, state, bodies):
                     rows = chamfers(False)
                 except Unsupported:
                     rows = None
-                if rows is None or not state["ctx"].tries(entry["name"], f"{why}; {other}"):
+                if rows is None or not _tries(state["ctx"], entry["name"], f"{why}; {other}"):
                     raise Unsupported(f"{why}; {other}") from None
             named = "body" in entry
             face_moves.fill_steps(entry, rows, named)

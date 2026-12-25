@@ -2358,3 +2358,10 @@ def test_a_combine_on_a_body_that_later_moved_into_a_component_goes_with_it():
     assert kinds(part) == ['sketch', 'extrude', 'base_step', 'combine'], part['warnings']
     assert volumes(part['timeline'][2]) == [(COPY, '3')]
     assert kinds(exported(design, 'Arm')) == ['sketch', 'extrude', 'offset_faces']
+
+
+def test_a_note_about_the_steps_before_a_trial_is_about_none_of_the_versions():
+    from extract import second_look
+    assert second_look._at(['one', 'two'], {'version': 1}) == 'two'
+    assert second_look._at(['one', 'two'], {'version': 2}) is None  # the part's own steps, which a trial replaced
+    assert second_look._at(['one', 'two'], {}) is None

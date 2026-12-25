@@ -18,9 +18,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TRIAL: &str = "trial";
 
-/// How many other versions a part may have.
-const MOST: usize = 4;
-
 /// Build every trial, at most `runs` at the same time, and put those that match in the place of the
 /// part's steps. The others are dropped. Gives whether there was any.
 pub fn settle(
@@ -93,10 +90,7 @@ fn with_trial(document: &Value, keep: bool) -> Value {
     for other in &mut others {
         versions::fill_texts(&mut other["timeline"], document, |_| true);
     }
-    if others.len() >= MOST {
-        // The one that begins last does without the most steps, so it stays.
-        others.remove(others.len() - 2);
-    }
+    // They keep their places: the add-in finds a version by its number.
     others.push(
         json!({"timeline": document["timeline"], "warnings": document["warnings"],
         "without": trial["tries"]}),

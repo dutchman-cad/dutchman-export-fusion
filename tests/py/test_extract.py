@@ -3016,6 +3016,23 @@ def test_chains_that_stay_refused(picks, options, message):
         _variable_round(picks, .1, .2, **options)
 
 
+@pytest.mark.parametrize('picks,options,message', [
+    pytest.param(*case[1:], id=case[0]) for case in _refused_chains() if case[0] in ('corner', 'curved side')])
+def test_a_chain_that_nothing_proves_is_tried_from_both_ends(picks, options, message):
+    from extract.features import guess_variable_fillets
+    said = []
+    ctx = NS(read_only=False, tries=lambda name, why: said.append(why) or True)
+    entry = _variable_round(picks, .1, .2, ctx=ctx, **options)
+    assert message in said[0]
+    guess_variable_fillets(entry)
+    assert '_guess' not in entry
+    way, = entry['other_ways']
+    turned, = way['steps']
+    assert way['if_shape_differs'] and 'run another way' in way['note']
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 2))
+    assert turned['start'] != entry['start'] and 'other_ways' not in turned
+
+
 def _rail(at):
     """An edge of a face through the points at(0) to at(1), in cm."""
     return obj('BRepEdge', evaluator=NS(

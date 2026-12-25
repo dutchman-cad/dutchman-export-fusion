@@ -55,6 +55,12 @@ def _begins(part, version):
     return next((number for number in found if number is not None), 0)
 
 
+def _at(others, said):
+    """The version that a note is about, or None. After a trial, the converter counts the part's own steps
+    as one version more, which begins nowhere."""
+    return others[said["version"]] if said.get("version", len(others)) < len(others) else None
+
+
 class _Known:
     """What SolidCraft refused in one part so far."""
 
@@ -88,8 +94,8 @@ class _Known:
         # A version that gives another shape too has the wrong step behind the place where it begins. One
         # that is right shows that the wrong step stands before that place.
         first = max([0, *(_number(ref["step"]) for ref in self.refused),
-                     *(_begins(part, others[each["version"]]) for each in shapes if "version" in each)])
-        end = _begins(part, others[lost["version"]]) if "version" in lost else math.inf
+                     *(_begins(part, _at(others, each)) for each in shapes if _at(others, each))])
+        end = _begins(part, _at(others, lost)) if _at(others, lost) else math.inf
         steps = _steps(part["timeline"])
         tried = {_number(ref["step"]) for ref in self.guessed} | {_begins(part, other) for other in others}
         fitting = [row for number, row in steps
