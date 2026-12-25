@@ -5899,6 +5899,57 @@ def test_joined_copies_need_a_body_of_just_two_halves(volume, center, operations
         assert _order(before, after, operations, True, cut) == ('joined', None)
 
 
+def test_a_mirror_of_faces_that_an_offset_moved_is_tried_with_the_step_behind_it():
+    hole = {'id': 'h', 'name': 'Hole1', 'kind': 'hole'}
+    push = {'id': 'o', 'name': 'Push1', 'kind': 'offset_faces', 'suppressed': False, 'distance_mm': 2.0,
+            'faces': [[10.0, 2.0, 3.0]], '_tangent': {}}
+    chamfer = {'id': 'c', 'name': 'Chamfer1', 'kind': 'chamfer'}
+    was, now, other = _hole_wall(1), _hole_wall(1), _hole_wall(3)
+    steps = [(None, _made_hole([was]), hole), (None, obj('ChamferFeature', name='Chamfer1', faces=[was]), chamfer)]
+    makers = features.makers_of([was], steps)
+    assert [entry['name'] for *_, entry in makers] == ['Hole1']  # a chamfer can't be repeated
+    moved = (None, obj('OffsetFacesFeature', name='Push1', faces=[now]), push)
+    offsets, rest = features.before_offsets([*steps, moved], [now, other], {'Push1': makers})
+    assert offsets == [(push, makers)] and rest == [other]
+    entry = {'id': 'm', 'name': 'Mirror1', 'kind': 'mirror', 'plane': {'origin': [20, 0, 0], 'normal': [1, 0, 0]}}
+    features.mirror_offsets(entry, [push])
+    assert entry['_more_steps'] == [{'id': 'm_offset1', 'name': 'Mirror1_offset1', 'kind': 'offset_faces',
+                                     'suppressed': False, 'distance_mm': 2.0, 'faces': [[30.0, 2.0, 3.0]]}]
+
+
+def test_a_mirror_of_pushed_faces_becomes_a_mirror_and_an_offset_in_a_trial():
+    from extract import versions
+    from extract.model import _extract_part
+    was, now = _hole_wall(1), _hole_wall(1)
+    was.body = now.body = NS(name='Body1')
+    was.pointOnFace, was.edges = pt(1.2, 1, 0.5), []
+    was.evaluator = NS(getNormalAtPoint=lambda at: (True, pt(-1, 0, 0)))
+
+    class Component:
+        entityToken = 'here'
+
+        @property
+        def bRepBodies(self):
+            past = design.timeline.markerPosition == design.timeline.count
+            return [NS(name='Body1', faces=[now] + ([_hole_wall(3)] if past else []))]
+    part = Component()
+    push = obj('OffsetFacesFeature', name='Push1', inputFaces=[was], distance=fakes.param(0.1), faces=[now],
+               parentComponent=part)
+    mirror = obj('MirrorFeature', inputEntities=[now], parentComponent=part,
+                 mirrorPlane=obj('ConstructionPlane', geometry=NS(origin=pt(2, 0, 0), normal=pt(1, 0, 0))))
+    design, _ = box_design([fakes.timeline_object(_made_hole([was]), 'Hole1'), fakes.timeline_object(push, 'Push1'),
+                            fakes.timeline_object(mirror, 'Mirror1')])
+    plain = versions.Reading()
+    push_row, entry = _extract_part(fakes.fake_app(), design, reading=plain)['timeline'][-2:]
+    assert push_row['kind'] == 'offset_faces', push_row['reason']
+    assert entry['kind'] == 'unsupported' and "can't be repeated as a feature" in entry['reason']
+    assert plain.ctx.tried == ['Mirror1']
+    rows = _extract_part(fakes.fake_app(), design, reading=versions.Reading(trying=True))['timeline']
+    assert [(row['kind'], row['name']) for row in rows[-3:]] == [
+        ('offset_faces', 'Push1'), ('mirror', 'Mirror1'), ('offset_faces', 'Mirror1_offset1')]
+    assert rows[-2]['features'] == ['Hole1'] and rows[-1]['distance_mm'] == 1
+
+
 def _tried_makers(steps, selected):
     """The features a pattern of faces repeats when it is tried, and why it isn't certain."""
     said = []

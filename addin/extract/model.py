@@ -178,7 +178,8 @@ def _roll_after(timeline, obj, marker, what):
                                    f"so {what} can't be read")
 
 
-def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern", tries=lambda why: False):
+def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern", tries=lambda why: False,
+                ctx=None):
     """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
     The marker is just before the pattern, and is there again afterward. `what` says whether it is
     a pattern or a mirror."""
@@ -194,8 +195,16 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="patter
         earlier = [step for step in earlier if getattr(step[1], "parentComponent", None) is None
                    or component_key(step[1].parentComponent) == key]
     # Every move of the timeline makes Fusion's older objects stale, so each one is fetched again.
-    makers = features.face_makers(faces, [(made_by, native(made_by.entity), entry)
-                                          for made_by, _, entry in earlier], what, tries)
+    earlier = [(made_by, native(made_by.entity), entry) for made_by, _, entry in earlier]
+    moved = ctx.offset_makers if ctx is not None and what == "mirror" else None
+    behind, rest = features.before_offsets(earlier, faces, moved) if moved else ([], faces)
+    makers = features.face_makers(rest, earlier, what, tries) if rest else []
+    for _, movers in behind:
+        for step in movers:
+            if all(step[2] is not known[2] for known, _ in makers):
+                makers.append(((step[0], None, step[2]), []))
+    if behind:
+        ctx.repeated_offsets = [entry for entry, _ in behind]
     for (made_by, _, entry), now in makers:
         _roll_after(timeline, made_by, marker, f"the faces {entry['name']} made")
         try:
@@ -414,13 +423,19 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         and not suppressed):
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
                                                    "mirror" if ftype == "MirrorFeature" else "pattern",
-                                                   lambda why, name=name: ctx.tries(name, why))
+                                                   lambda why, name=name: ctx.tries(name, why), ctx)
                     if options["seeds"]:
                         entity = native(tobj.entity)
                 try:
                     entry = (unread.start_extrude(features.Reads(entity), tid, name, lost, ctx, share is not None)
                              if lost else
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
+                    if ctx.trying and entry.get("kind") == "offset_faces":
+                        ctx.offset_makers[name] = features.makers_of(
+                            [native(face) for face in features._picked_faces(entity) or ()], done)
+                    if ctx.repeated_offsets:
+                        features.mirror_offsets(entry, ctx.repeated_offsets)
+                        ctx.repeated_offsets = []
                     # The faces of an extrude that lost its whole profile are compared below instead.
                     trouble = None if suppressed or lost or ftype not in _TAKES_PROFILES else troubles.get(i)
                     if trouble and _says_profile_lost(trouble):

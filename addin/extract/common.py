@@ -203,6 +203,10 @@ class Context:
         self.own_part = None
         # The bodies of this part that such a step changes, else None.
         self.cut_bodies = None
+        # Name of an offset of faces -> the rows of `done` whose faces it moved, only in a trial (see `tries`).
+        self.offset_makers = {}
+        # The entries of the offsets that the mirror being read has to repeat.
+        self.repeated_offsets = []
         # Fusion feature name -> the names of the steps it was split into, or None when a
         # pattern can't name them, or a text that says why it can't be repeated.
         self.split_steps = {}
