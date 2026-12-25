@@ -111,6 +111,9 @@ class Thing:
             raise AttributeError(name)
         return self._player.read(self, name)
 
+    def recorded_properties(self):
+        return [name for name in self._player.facts(self._key) if not name.endswith("()") and name != "objectType"]
+
     def __setattr__(self, name, value):
         raise RuntimeError("a record can't be changed: " + name)
 

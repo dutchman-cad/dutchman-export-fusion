@@ -70,6 +70,8 @@ def _properties(obj):
     if hasattr(obj, "__dict__") and kind.__name__ == "SimpleNamespace":  # a stand-in of the tests
         names = [n for n in vars(obj) if n not in _SKIP]
         return [n for n in names if not callable(getattr(obj, n))], [n for n in names if n in _ASK]
+    if hasattr(kind, "recorded_properties"):  # an object that is played back from a record
+        return obj.recorded_properties(), []
     if kind not in _names:
         plain, asked = [], []
         for name in dir(kind):

@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import (boundary_fill, chamfer_sides, combine_across, contour_flange, draft_faces, emboss,
+from . import (boundary_fill, chamfer_sides, combine_across, contour_flange, describe, draft_faces, emboss,
                extrude_ends, extrude_taper, face_moves, face_split, failed_step, features, flange_options,
                formulas, full_round, loft_ends, mirror_proof, object_end, path_patterns, placed_copies,
                places, primitive_operation, progress, region, surfaces, sweep_kinds, thickening, thin_walls,
@@ -266,6 +266,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         timeline.append(entry)
         if entry["suppressed"]:
             return
+        if not read_only and versions.WITHOUT not in entry["reason"]:
+            describe.note(design, getattr(tobj, "index", ctx.place), entry["name"], entry["fusion_type"], entry["reason"])
         if kept:
             ctx.warn(f"Info: {entry['name']}: it failed in Fusion, but it can't be left out: {kept}")
         if read_only:

@@ -14,6 +14,7 @@ STEPS = "Reading steps"
 SHAPES = "Reading shapes"
 COLORS = "Fusion is writing the colors (this can take several minutes)"
 WRITING = "Writing the SolidCraft file"
+DESCRIBING = "Describing the steps that aren't editable"
 
 TITLE = "Export to SolidCraft"
 # A part with fewer steps than this is read too fast for a count of its own.

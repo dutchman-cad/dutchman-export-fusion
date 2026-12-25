@@ -16,7 +16,7 @@ import shutil
 import time
 from types import SimpleNamespace
 
-from . import progress, versions
+from . import describe, progress, versions
 from .start_shape import _changes_body, _makes_only
 
 # How often the converter runs on a model in all, the first time included.
@@ -242,6 +242,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                              "body that was right before is right then. The result from before that is kept")
                 break
             latest = tried
+            describe.learn(tried.model)
             if tried.check["editable_steps"] > best.check["editable_steps"]:
                 _swap_in(aside, script)
                 best = tried

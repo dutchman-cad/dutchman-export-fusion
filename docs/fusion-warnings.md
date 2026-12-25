@@ -48,6 +48,19 @@ The box at the end, and what `dutchman-export-fusion` prints in a terminal.
 | `… is not valid JSON: …`<br>`the emitted script has no command list` | A file isn't what the program expects. It's cut off, empty, or was changed by hand. | Export again from Fusion. |
 | `asked for with --stored`<br>`no part has the key or name …`<br>`several parts are named …; give one of their keys: …`<br>`no stored shape`<br>`the stored shape is not a base_step item` | `--stored` names a part that doesn't exist, that exists several times, or that has no finished shape. | Use one of the names or keys that the message lists. |
 
+### The file about steps that aren't editable
+
+When a step can't stay editable, the add-in writes one more file beside the design, `<design>.steps-to-report.json`. It describes each such step so that somebody else can build a made-up part with the same step: the kind of step, its settings, the picked faces, edges, and profiles as plain geometry, what it did to the bodies, and what Fusion says about it. It holds no names, no texts, and no paths of your design, no other steps, and no whole bodies. It does hold sizes of the step and of the faces beside it. Read it, and share it if you like. Nothing is sent by itself.
+
+| What it says | What it means | What you can do |
+|---|---|---|
+| `… step… couldn't stay editable. … describes … without names, so that … can be rebuilt and fixed. Read it, then share it if you like: nothing is sent by itself.` | The file was written. | Put it in a report, and the step can be fixed without your design. |
+| `The steps that aren't editable couldn't be described: …`<br>`Describing the steps that aren't editable was canceled. The export itself is complete.`<br>`Describing the steps that aren't editable` | Only that file is missing. The last line is what the window shows while the file is made. | Nothing, or export again. |
+| `Steps that didn't stay editable, each described so that a made-up part with the same step can be built. It holds no names, texts, or paths of the design. Read it before you share it: nothing is sent by itself.`<br>`mm, mm2, mm3, and degrees. Positions are relative to the first point in each description. Curves of a profile are in the coordinates of its sketch.` | These stand at the top of the file. | Nothing. |
+| `what it did`<br>`faces that are gone`<br>`faces that are new`<br>`nothing to the bodies of its own component` | How the bodies differ just before and just after the step. | Nothing. |
+| `settings that Fusion doesn't give`<br>`edges in its tangent chain`<br>`a text of … characters` | A setting that Fusion refuses to show, with its reason; how many edges run on smoothly from a picked one; and a text, of which only the length is kept. | Nothing. |
+| `steps left out, because describing them would take too long`<br>`steps that weren't found in the timeline again` | How many steps the file doesn't describe. Steps of a linked design are among the second kind. | Open the linked design by itself. Then export it. |
+
 ## The open design in Fusion
 
 The export only reads. These messages say what Fusion moved or marked meanwhile.

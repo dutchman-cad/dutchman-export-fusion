@@ -18,7 +18,8 @@ if _here not in sys.path:
 
 from extract import progress  # noqa: E402
 from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
-from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked, reading_again  # noqa: E402
+from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked  # noqa: E402
+from extract.runner import reading_again, reading_steps  # noqa: E402
 from extract.runner import export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
 from extract.runner import remove_unfinished, summary_box_text, written_files  # noqa: E402
 
@@ -44,13 +45,13 @@ def _left(model):
             if line.startswith((UNRESTORED, RECOMPUTED, LINKED_ASKS)) or line == MODIFIED]
 
 
-def _write(ui, model, path, again=None):
+def _write(ui, model, path, again=None, describing=None):
     """(what export_files says, the saved design or None, a sentence about it). After a click on Cancel
     none of the files is left. A click while parts are read again only ends that."""
     before = written_files(path)
     with progress.reporting(progress.Dialog(ui)) as told:
         try:
-            result = export_files(model, path, runner=told.run, again=again)
+            result = export_files(model, path, runner=told.run, again=again, describing=describing)
             told.check()
         except progress.Canceled as canceled:
             left = remove_unfinished(path, before)
@@ -85,7 +86,7 @@ def _export(app, ui):
         if moved:
             ui.messageBox("\n".join(moved))
         return
-    result, design_path, sentence = _write(ui, model, path, reading_again(app, design, open_linked))
+    result, design_path, sentence = _write(ui, model, path, reading_again(app, design, open_linked), reading_steps(app, design))
     lines = ["Model: " + result["model_path"]]
     if result["emitted"]:
         lines.append("Script: " + result["script_path"])
