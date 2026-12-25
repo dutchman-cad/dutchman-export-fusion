@@ -129,21 +129,31 @@ class Thing:
 
 class Player:
     def __init__(self, record):
-        if record["format"] != 1:
+        if record["format"] not in (1, 2):
             raise ValueError(f"record format {record['format']} isn't known here")
         self.record, self.pool = record, record["pool"]
-        self.states = {state["marker"]: state["objects"] for state in record["states"]}
-        self.last = self.marker = max(self.states)
+        states = sorted(record["states"], key=lambda state: state["marker"])
+        self.last = self.marker = states[-1]["marker"]
         self.missing = collections.Counter()
-        self.places = collections.defaultdict(list)  # object -> marker places where it was read
-        for marker in sorted(self.states):
-            for key in self.states[marker]:
-                self.places[key].append(marker)
-        self.design = next(Thing(self, key) for key in self.states[self.last]
-                           if self._type(key) == "Design")
+        self.places = collections.defaultdict(list)  # object -> [first marker place, last one, its facts there]
+        last = {}  # object -> its open row
+        for state in states:
+            # Format 1 lists every object at every place, format 2 only what differs from the place before.
+            gone = state["gone"] if record["format"] == 2 else [key for key in last if key not in state["objects"]]
+            for key in gone:
+                last.pop(key)[1] = before
+            for key, facts in state["objects"].items():
+                if key in last:
+                    if last[key][2] == facts:
+                        continue
+                    last[key][1] = before
+                last[key] = [state["marker"], self.last, facts]
+                self.places[key].append(last[key])
+            before = state["marker"]
+        self.design = next(Thing(self, key) for key in last if self._type(key) == "Design")
 
     def _type(self, key):
-        facts = self.pool.get(self.states[self.last].get(key) or "") or {}
+        facts = self.pool.get(self.places[key][-1][2]) or {}
         return str(facts.get("objectType", "")).rsplit("::", 1)[-1]
 
     def facts(self, key):
@@ -152,11 +162,11 @@ class Player:
         at = self.places.get(key)
         if not at:
             return {}
-        before, after = [p for p in at if p <= self.marker], [p for p in at if p > self.marker]
-        kind = str((self.pool.get(self.states[at[0]][key]) or {}).get("objectType", "")).rsplit("::", 1)[-1]
+        before, after = [row for row in at if row[0] <= self.marker], [row for row in at if row[0] > self.marker]
+        kind = str((self.pool.get(at[0][2]) or {}).get("objectType", "")).rsplit("::", 1)[-1]
         solid = kind.startswith("BRep") or kind == "PhysicalProperties"
-        place = before[-1] if before and (solid or before[-1] == self.marker or not after) else after[0]
-        return self.pool.get(self.states[place][key]) or {}
+        row = before[-1] if before and (solid or before[-1][1] >= self.marker or not after) else after[0]
+        return self.pool.get(row[2]) or {}
 
     def give(self, value, path):
         if not isinstance(value, list):
@@ -180,7 +190,7 @@ class Player:
     def read(self, thing, name):
         facts = self.facts(thing._key)
         if name not in facts and name + "()" not in facts:
-            facts = next((f for p in reversed(self.places.get(thing._key, [])) for f in [self.pool.get(self.states[p][thing._key]) or {}]
+            facts = next((f for row in reversed(self.places.get(thing._key, [])) for f in [self.pool.get(row[2]) or {}]
                           if name in f or name + "()" in f), facts)
         kind = str(facts.get("objectType", "?")).rsplit("::", 1)[-1]
         if name in facts:

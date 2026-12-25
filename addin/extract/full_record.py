@@ -7,7 +7,8 @@ Fusion. `tools/play_record.py` gives the record back as objects for the same rea
 The record is a dict:
   format, fusion          the version of this layout, and of Fusion
   pool                    {hash: {property: value}}, each text once, however often it is met
-  states                  one for each marker place read: {"marker": n, "objects": {key: hash}}
+  states                  one for each marker place read: {"marker": n, "objects": {key: hash}, "gone": [key]}, with
+                          only what is new, changed, or gone since the state before
   steps                   {"<body key>|<revision>": {"shape": STEP text, "color": STEP text, "error": text}}
   cost                    seconds and counts by kind of work
 
@@ -24,7 +25,7 @@ import json
 import re
 import time
 
-FORMAT = 1
+FORMAT = 2
 
 # Objects that lead out of the design, or that make something when they are read.
 _CLOSED = {"Application", "UserInterface", "Document", "FusionDocument", "Documents", "Attributes", "DataFile",
@@ -97,7 +98,7 @@ class Recorder:
     def __init__(self, design, version="", check=lambda: None):
         self.design = design
         self.check = check
-        self.pool, self.states, self.steps = {}, [], {}
+        self.pool, self.states, self.steps, self._last = {}, [], {}, {}
         self.kinds, self.refused, self.cost = {}, {}, {"objects": 0, "values": 0, "refused": 0}
         self.version = version
         self.end = False  # whether the place read now is the last one, where everything is read
@@ -254,7 +255,10 @@ class Recorder:
     def state(self, marker, starts, end=False):
         began = time.time()
         self.end = end
-        self.states.append({"marker": marker, "objects": self.walk(starts), "seconds": round(time.time() - began, 3)})
+        before, now = self._last, self.walk(starts)
+        self._last = now
+        self.states.append({"marker": marker, "objects": {key: facts for key, facts in now.items() if before.get(key) != facts},
+                            "gone": [key for key in before if key not in now], "seconds": round(time.time() - began, 3)})
 
     def bodies(self, bodies, write):
         """The STEP file of each solid or surface that has none for its present revision."""

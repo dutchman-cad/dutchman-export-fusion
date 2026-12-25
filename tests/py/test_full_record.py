@@ -133,3 +133,13 @@ def test_the_finished_shape_of_a_body_comes_from_the_record():
         with pytest.raises(RuntimeError, match="not in the record"):
             features._shape_text(None, None, None, body, "")
     assert features._shape_text is asked and player.missing["the STEP file of a body"] == 1
+
+
+def test_a_state_holds_only_what_changed_and_plays_back_like_a_whole_one():
+    record = json.loads(json.dumps(full_record.record_design(box(), "2.0.0")))
+    whole, objects = {**record, "format": 1, "states": []}, {}
+    for state in record["states"]:
+        objects = {key: facts for key, facts in {**objects, **state["objects"]}.items() if key not in state["gone"]}
+        whole["states"].append({"marker": state["marker"], "objects": objects})
+    assert len(record["states"][1]["objects"]) < len(whole["states"][1]["objects"])
+    assert Player(record).places == Player(whole).places
