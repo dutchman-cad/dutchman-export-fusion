@@ -2659,7 +2659,7 @@ def find_rounding(feature, tid, name, kind, bodies):
     return entry
 
 
-def settle_rounding(entry, bodies):
+def settle_rounding(entry, bodies, ctx=None):
     """The edges that are gone from the part's `bodies` just after the step are the ones it rounded,
     if its new faces prove it: as many as edges, each where one edge's round or flat belongs."""
     size, found, meet = entry.pop("_derived")
@@ -2681,7 +2681,9 @@ def settle_rounding(entry, bodies):
                      if _on_face(face, middle, normal)} for _, middles, _ in gone]
             if (not gone or len(faces) - before != len(gone) or any(len(hit) != 1 for hit in hits)
                     or len(set().union(*hits)) != len(gone)):
-                raise Unsupported(f"{why}the faces of {name} after it don't prove them")
+                said = f"{why}the faces of {name} after it don't prove them"
+                if not gone or ctx is None or not ctx.tries(entry["name"], said):
+                    raise Unsupported(said)
             points += [point for point, _, _ in gone]
     except ImportError:
         raise Unsupported(why + "Fusion's geometry module is unavailable") from None

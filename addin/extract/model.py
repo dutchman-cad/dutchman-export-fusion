@@ -661,7 +661,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_thicken" in entry:
                     thickening.settle(finished("the body it makes"), entry, entry.pop("_thicken"))
                 if "_surface" in entry:
-                    surfaces.settle(finished("the surface it leaves"), entry)
+                    surfaces.settle(finished("the surface it leaves"), entry, ctx)
                     if entry["kind"] == "surface_offset":
                         ctx.offset_surfaces.add(entry["body_name"])
                 if "_fill" in entry:
@@ -710,7 +710,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                                starts.named_bodies(timeline))
                 if "_derived" in entry:
                     finished("which edges it changed")
-                    features.settle_rounding(entry, starts.changed_bodies())
+                    features.settle_rounding(entry, starts.changed_bodies(), ctx)
                 if any("_law" in row for row in (entry, *entry.get("_more_steps", []))):
                     for note in features.settle_variable_fillets(finished("where its radii are"), entry, ctx):
                         ctx.warn(note)
