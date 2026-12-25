@@ -2224,11 +2224,26 @@ fn guided_sweep_matches_golden() {
 #[test]
 fn sweep_refuses_a_scale_or_rail_solidcraft_does_not_take() {
     for (fixture, key, value, why) in [
-        ("sweep_end_scale", "end_scale", json!(0), "end_scale"),
-        ("sweep_end_scale", "end_scale", json!(101), "end_scale"),
+        (
+            "sweep_end_scale",
+            "end_scale",
+            json!(0),
+            "size at the sweep's end",
+        ),
+        (
+            "sweep_end_scale",
+            "end_scale",
+            json!(101),
+            "size at the sweep's end",
+        ),
         ("sweep_guide_rail", "end_scale", json!(2), "guide_rail"),
         ("sweep_guide_rail", "twist_deg", json!(90), "guide_rail"),
-        ("sweep_guide_rail", "rail_fit", json!("none"), "rail_fit"),
+        (
+            "sweep_guide_rail",
+            "rail_fit",
+            json!("none"),
+            "follows its rail",
+        ),
         (
             "sweep_guide_rail",
             "guide_rail",

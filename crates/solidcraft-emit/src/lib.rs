@@ -2088,8 +2088,7 @@ fn emit_surface_step(
     let body = str_of(item, "body");
     let used = body
         .into_iter()
-        .chain(arr_of(item, "bodies").iter().filter_map(Value::as_str))
-        .chain(item.get("tool").and_then(|tool| str_of(tool, "body")));
+        .chain(arr_of(item, "bodies").iter().filter_map(Value::as_str));
     for used in used {
         if !named_bodies.contains(used) {
             return Err(format!("{name}: no exported step names its body {used}"));
