@@ -26,7 +26,7 @@ from .full_record import _properties
 
 FORMAT = 1
 # The most seconds that the pass may add to an export, and the most steps it describes.
-SECONDS = 180.0
+SECONDS = 300.0
 MOST = 200
 # How many entries a list shows, and how many levels of settings within settings.
 _FEW = 40
@@ -47,17 +47,14 @@ _NOT_SETTINGS = {
 # Objects that lead away from the step.
 _ELSEWHERE = {"Component", "Occurrence", "Design", "TimelineObject", "TimelineGroup", "Sketch", "UserParameter"}
 
-_steps = {}  # (timeline place) -> {"name", "component", "type", "by", "said"}
-_refused = {}  # (component name, step name) -> SolidCraft's words
-_home = None  # the document of the design being exported
+_steps = {}  # (document, timeline place) -> {"name", "type", "by", "said"}
+_refused = {}  # (linked design's name or None, component name, step name) -> SolidCraft's words
 
 
-def begin(design):
-    """Forget the export before, and take the steps of `design` from now on."""
-    global _home
+def begin():
+    """Forget the export before."""
     _steps.clear()
     _refused.clear()
-    _home = _document(getattr(design, "rootComponent", None))
 
 
 def _document(component):
@@ -69,14 +66,13 @@ def _document(component):
 
 def note(design, place, name, kind, said):
     """A reader gave up on the step at `place` in the timeline. The first reason stays."""
-    if place is None or place in _steps:
+    if place is None:
         return
     try:
-        here = _document(design.rootComponent) == _home
+        document = _document(items(design.allComponents)[0])
     except Exception:
-        here = True  # a part of the design itself, which has no root of its own
-    if here:
-        _steps[place] = {"name": name, "type": kind, "by": "the exporter", "said": said}
+        return
+    _steps.setdefault((document, place), {"name": name, "type": kind, "by": "the exporter", "said": said})
 
 
 def _parts(model):
@@ -84,23 +80,34 @@ def _parts(model):
     return (assembly.get("documents") or {}) if assembly else {"part": model}
 
 
-def learn(model):
-    """Take over which steps SolidCraft refused in a run of the converter."""
+def _whose(part):
+    source = part.get("source") or {}
+    return source.get("design"), source.get("document")
+
+
+def _lost(model):
+    """(part, what SolidCraft refused in it) from the last check of `model`."""
     parts = _parts(model)
     for lost in (model.get("check") or {}).get("fell_back", []):
         part = parts.get(lost.get("part")) or (model if not model.get("assembly") else {})
-        document = (part.get("source") or {}).get("document")
-        for each in lost.get("refused", []):
-            if each.get("name"):
-                _refused.setdefault((document, each["name"]), str(each.get("why") or ""))
+        yield part, [each for each in lost.get("refused", []) if each.get("name")]
+
+
+def learn(model):
+    """Take over which steps SolidCraft refused in a run of the converter."""
+    for part, refused in _lost(model):
+        for each in refused:
+            _refused.setdefault((*_whose(part), each["name"]), str(each.get("why") or ""))
 
 
 def _editable(model):
-    """{component name: names of the steps that the saved design has}."""
+    """{(linked design's name or None, component name): names of the steps that the saved design has}."""
     found = collections.defaultdict(set)
     for part in _parts(model).values():
-        found[(part.get("source") or {}).get("document")] |= {
+        found[_whose(part)] |= {
             str(row.get("name")) for row in part.get("timeline", []) if row.get("kind") not in ("unsupported", "base_step")}
+    for part, refused in _lost(model):
+        found[_whose(part)] -= {each["name"] for each in refused}
     return found
 
 
@@ -111,14 +118,28 @@ def _component_of(entity):
         return None
 
 
-def wanted(design, model):
-    """[(place, step)] of the steps that didn't stay editable, and the number of those that can't be found."""
+def _still_lost(document, linked, model):
+    """About one design: ({place: step that its reader gave up}, {(component, step name): SolidCraft's words, for those
+    not editable in `model`}, {component: names of its editable steps}). `linked` is the name of a linked design."""
     kept = _editable(model)
+    if not model.get("assembly"):
+        kept = {(None, None): set().union(*kept.values())}
+    rows = {component: names for (design, component), names in kept.items() if design == linked}
+    noted = {place: step for (where, place), step in _steps.items() if where == document}
+    refused = {(component, name): said for (design, component, name), said in _refused.items()
+               if design == linked and name not in rows.get(component if model.get("assembly") else None, ())}
+    return noted, refused, rows
+
+
+def wanted(design, model, linked=None):
+    """[(place, step)] of the steps that didn't stay editable, and the number of those that can't be found."""
     alone = not model.get("assembly")
-    timeline = timeline_of(design)
-    found, left = {}, dict(_refused)
-    if not _steps and not left:
+    noted, refused, rows = _still_lost(_document(items(design.allComponents)[0]), linked, model)
+    found, left = {}, dict(refused)
+    if not noted and not left:
         return [], 0
+    timeline = timeline_of(design)
+    seen = set()
     for place in range(timeline.count):
         item = timeline.item(place)
         try:
@@ -126,32 +147,51 @@ def wanted(design, model):
                 continue
             name = str(item.name)
             asked = [key for key in left if key[1] == name]
-            noted = _steps.get(place, {}).get("name") == name
-            if not noted and not asked:
+            given_up = noted.get(place, {}).get("name") == name
+            if not given_up and not asked:
                 continue
             home = _component_of(item.entity)
             kind = type_name(native(item.entity))
         except Exception:
             continue  # counted as missing below
-        rows = set().union(*kept.values()) if alone or home is None else kept.get(home, set())
+        seen.add(place)
         said = next((left.pop(key) for key in asked if alone or home in (None, key[0])), None)
-        if name in rows:
-            continue
         if said is not None:
             found[place] = {"name": name, "type": kind, "by": "SolidCraft", "said": said}
-        elif noted:
-            found[place] = _steps[place]
-    every = set().union(*kept.values()) if kept else set()
-    missing = sum(name not in every for _, name in left)
-    missing += sum(place not in found and step["name"] not in every for place, step in _steps.items())
+        elif given_up and name not in rows.get(None if alone else home, ()):
+            found[place] = noted[place]
+    every = set().union(*rows.values()) if rows else set()
+    missing = len(left) + sum(place not in seen and step["name"] not in every for place, step in noted.items())
     return sorted(found.items()), missing
+
+
+def linked_designs(design, model):
+    """[(name, component, number of steps)]: the linked designs with steps that didn't stay editable, and one of
+    their components."""
+    home = _document(items(design.allComponents)[0])
+    seen, found = set(), []
+    for component in items(design.allComponents):
+        document = _document(component)
+        if document in seen or document in (None, home):
+            continue
+        seen.add(document)
+        try:
+            name = str(component.parentDesign.parentDocument.name)
+        except Exception:
+            continue
+        noted, refused, rows = _still_lost(document, name, model)
+        every = set().union(*rows.values()) if rows else set()
+        count = len(refused) + sum(step["name"] not in every for step in noted.values())
+        if count:
+            found.append((name, component, count))
+    return found
 
 
 class _Names:
     """Replaces every name of the design in a text."""
 
-    def __init__(self, design):
-        known = {}
+    def __init__(self, design, known=()):
+        known = dict(known)
 
         def add(name, stands_for):
             name = str(name or "").strip()
@@ -575,37 +615,54 @@ def _one(design, timeline, place, step, names, check):
     return row
 
 
-def describe(app, design, model, check=lambda: None, clock=time.monotonic):
-    """The descriptions as a dict, or None when every step stayed editable. The caller guards the design
-    (see `reading_steps` in runner.py): this moves the timeline marker and leaves it where it ends."""
-    steps, missing = wanted(design, model)
-    if not steps and not missing:
-        return None
-    names, timeline, began, rows = _Names(design), timeline_of(design), clock(), []
-    late = 0
-    for place, step in steps:
-        check()
-        if len(rows) >= MOST or clock() - began > SECONDS:
-            late += 1
-            continue
-        try:
-            rows.append(_one(design, timeline, place, step, names, check))
-        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
-            rows.append({"type": step["type"], "refused by": step["by"], "reason": names.hide(step["said"]),
-                         "not described": names.hide(exc)})
-    said = {
-        "about": ("Steps that didn't stay editable, each described so that a made-up part with the same step can be "
-                  "built. It holds no names, texts, or paths of the design. Read it before you share it: nothing "
-                  "is sent by itself."),
-        "format": FORMAT, "fusion": str(getattr(app, "version", "")),
-        "units": ("mm, mm2, mm3, and degrees. Positions are relative to the first point in each description. "
-                  "Curves of a profile are in the coordinates of its sketch."),
-        "steps": [{"number": at + 1, **row} for at, row in enumerate(rows)]}
-    if late:
-        said["steps left out, because describing them would take too long"] = late
-    if missing:
-        said["steps that weren't found in the timeline again"] = missing
-    return said
+class Report:
+    """The descriptions of one export: `read` takes one open design, `said` gives what the file says."""
+
+    def __init__(self, app, model, check=lambda: None, clock=time.monotonic):
+        self.app, self.model, self.check, self.clock = app, model, check, clock
+        self.began = clock()
+        self.names = None
+        self.rows, self.late, self.missing, self.unopened = [], 0, 0, 0
+
+    def full(self):
+        return len(self.rows) >= MOST or self.clock() - self.began > SECONDS
+
+    def read(self, design, linked=None):
+        """The caller guards the design (see `reading_steps` in runner.py): this moves its timeline marker
+        and leaves it where it ends. `linked` is the name of a linked design."""
+        steps, missing = wanted(design, self.model, linked)
+        self.missing += missing
+        # A linked design's own names count too, and those of the assembly stay known.
+        names = _Names(design, self.names._known if self.names else ())
+        self.names = self.names or names
+        timeline = timeline_of(design)
+        for place, step in steps:
+            self.check()
+            if self.full():
+                self.late += 1
+                continue
+            try:
+                self.rows.append(_one(design, timeline, place, step, names, self.check))
+            except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+                self.rows.append({"type": step["type"], "refused by": step["by"], "reason": names.hide(step["said"]),
+                                  "not described": names.hide(exc)})
+
+    def said(self):
+        """The file as a dict, or None when every step stayed editable."""
+        counts = {"steps left out, because describing them would take too long": self.late,
+                  "steps that weren't found in the timeline again": self.missing,
+                  "steps of linked designs that couldn't be opened for this": self.unopened}
+        if not self.rows and not any(counts.values()):
+            return None
+        return {
+            "about": ("Steps that didn't stay editable, each described so that a made-up part with the same step can be "
+                      "built. It holds no names, texts, or paths of the design. Read it before you share it: nothing "
+                      "is sent by itself."),
+            "format": FORMAT, "fusion": str(getattr(self.app, "version", "")),
+            "units": ("mm, mm2, mm3, and degrees. Positions are relative to the first point in each description. "
+                      "Curves of a profile are in the coordinates of its sketch."),
+            "steps": [{"number": at + 1, **row} for at, row in enumerate(self.rows)],
+            **{text: count for text, count in counts.items() if count}}
 
 
 def _write(value, out, inside=""):

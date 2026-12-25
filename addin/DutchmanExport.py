@@ -86,7 +86,7 @@ def _export(app, ui):
         if moved:
             ui.messageBox("\n".join(moved))
         return
-    result, design_path, sentence = _write(ui, model, path, reading_again(app, design, open_linked), reading_steps(app, design))
+    result, design_path, sentence = _write(ui, model, path, reading_again(app, design, open_linked), reading_steps(app, design, open_linked))
     lines = ["Model: " + result["model_path"]]
     if result["emitted"]:
         lines.append("Script: " + result["script_path"])

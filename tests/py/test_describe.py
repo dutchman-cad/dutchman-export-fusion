@@ -94,6 +94,12 @@ def design():
     return made["design"]
 
 
+def described(design, model, clock=None):
+    report = describe.Report(fakes.fake_app(), model, **({"clock": clock} if clock else {}))
+    report.read(design)
+    return report.said()
+
+
 def model(*names, refused=()):
     return {"source": {"document": "Secret bracket"}, "warnings": [],
             "timeline": [{"id": f"t{n}", "name": name, "kind": "extrude"} for n, name in enumerate(names, 1)],
@@ -102,9 +108,9 @@ def model(*names, refused=()):
 
 
 def test_a_step_is_described_with_its_settings_picks_and_what_it_did(design):
-    describe.begin(design)
+    describe.begin()
     describe.learn(model("Base", refused=["Rounding of the lid"]))
-    said = describe.describe(fakes.fake_app(), design, model("Base"))
+    said = described(design, model("Base"))
     step, = said["steps"]
     assert (step["number"], step["type"], step["refused by"]) == (1, "PuffFeature", "SolidCraft")
     settings = step["settings"]
@@ -125,9 +131,9 @@ def test_a_step_is_described_with_its_settings_picks_and_what_it_did(design):
 
 
 def test_no_name_text_or_path_of_the_design_is_in_the_file(design):
-    describe.begin(design)
+    describe.begin()
     describe.learn(model("Base", refused=["Rounding of the lid"]))
-    text = describe.text_of(describe.describe(fakes.fake_app(), design, model("Base")))
+    text = describe.text_of(described(design, model("Base")))
     assert json.loads(text)["steps"]
     for secret in (*SECRETS, "mike", "Base", "/home", "Users", "token"):
         assert secret not in text, secret
@@ -135,36 +141,36 @@ def test_no_name_text_or_path_of_the_design_is_in_the_file(design):
 
 
 def test_a_step_that_the_exporter_refused_is_described_until_it_is_editable(design):
-    describe.begin(design)
+    describe.begin()
     describe.note(design, 1, "Rounding of the lid", "PuffFeature", "PuffFeature Rounding of the lid: its guide is unknown")
-    said = describe.describe(fakes.fake_app(), design, model("Base"))
+    said = described(design, model("Base"))
     assert (said["steps"][0]["refused by"], said["steps"][0]["reason"]) == (
         "the exporter", "PuffFeature <step>: its guide is unknown")
     # Another reading of the part could keep it after all.
-    assert describe.describe(fakes.fake_app(), design, model("Base", "Rounding of the lid")) is None
-    describe.begin(design)
-    assert describe.describe(fakes.fake_app(), design, model("Base")) is None
+    assert described(design, model("Base", "Rounding of the lid")) is None
+    describe.begin()
+    assert described(design, model("Base")) is None
 
 
 def test_steps_that_are_not_found_or_take_too_long_are_counted(design):
-    describe.begin(design)
+    describe.begin()
     describe.learn(model(refused=["Rounding of the lid", "Gone"]))
     ticks = iter([0, 0, 1000, 1000])
-    said = describe.describe(fakes.fake_app(), design, model(), clock=lambda: next(ticks))
+    said = described(design, model(), clock=lambda: next(ticks))
     assert len(said["steps"]) == 1
     assert said["steps that weren't found in the timeline again"] == 1
     describe.learn(model(refused=["Base"]))
-    said = describe.describe(fakes.fake_app(), design, model(), clock=iter([0, 0, 1000]).__next__)
+    said = described(design, model(), clock=iter([0, 0, 1000]).__next__)
     assert said["steps left out, because describing them would take too long"] == 1
 
 
 def test_the_file_is_written_beside_the_script(design, tmp_path):
-    describe.begin(design)
+    describe.begin()
     describe.learn(model("Base", refused=["Rounding of the lid"]))
     script = str(tmp_path / "part.solidcraft.json")
     result = {"script_path": script, "messages": []}
     before = runner.written_files(script)
-    runner.write_steps(result, model("Base"), lambda found: describe.describe(fakes.fake_app(), design, found))
+    runner.write_steps(result, model("Base"), lambda found, notes: described(design, found))
     path = tmp_path / "part.steps-to-report.json"
     assert result["steps_path"] == str(path) and json.loads(path.read_text(encoding="utf-8"))["format"] == 1
     assert result["messages"][0].startswith("1 step couldn't stay editable. part.steps-to-report.json describes it")
@@ -174,12 +180,12 @@ def test_the_file_is_written_beside_the_script(design, tmp_path):
 
 def test_an_export_without_such_steps_writes_no_file(tmp_path):
     result = {"script_path": str(tmp_path / "part.solidcraft.json"), "messages": []}
-    runner.write_steps(result, {}, lambda found: None)
+    runner.write_steps(result, {}, lambda found, notes: None)
     assert result["messages"] == [] and os.listdir(tmp_path) == []
 
 
 def test_a_failure_leaves_the_export_as_it_is(tmp_path):
-    def describing(found):
+    def describing(found, notes):
         raise RuntimeError("another document is active now")
     result = {"script_path": str(tmp_path / "part.solidcraft.json"), "messages": []}
     runner.write_steps(result, {}, describing)
@@ -187,7 +193,7 @@ def test_a_failure_leaves_the_export_as_it_is(tmp_path):
 
 
 def test_the_marker_is_where_it_was_after_the_guarded_pass(design, monkeypatch):
-    describe.begin(design)
+    describe.begin()
     describe.learn(model("Base", refused=["Rounding of the lid"]))
     seen = []
 
@@ -196,6 +202,14 @@ def test_the_marker_is_where_it_was_after_the_guarded_pass(design, monkeypatch):
         return extractor(app, design)
     monkeypatch.setattr(runner, "extract_preserving_design", guarded)
     app = fakes.fake_app()
-    said = runner.reading_steps(app, design)(model("Base"))
+    said = runner.reading_steps(app, design)(model("Base"), [])
     assert seen == [False] and len(said["steps"]) == 1  # what was noted before must not be forgotten
     assert timeline_of(design).count == 2
+
+
+def test_a_step_that_solidcraft_refused_in_the_last_check_is_not_editable(design):
+    # Reading the part again without it gave nothing better, so the model still has the step.
+    last = model("Base", "Rounding of the lid", refused=["Rounding of the lid"])
+    describe.begin()
+    describe.learn(last)
+    assert [step["type"] for step in described(design, last)["steps"]] == ["PuffFeature"]

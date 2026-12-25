@@ -59,7 +59,7 @@ When a step can't stay editable, the add-in writes one more file beside the desi
 | `Steps that didn't stay editable, each described so that a made-up part with the same step can be built. It holds no names, texts, or paths of the design. Read it before you share it: nothing is sent by itself.`<br>`mm, mm2, mm3, and degrees. Positions are relative to the first point in each description. Curves of a profile are in the coordinates of its sketch.` | These stand at the top of the file. | Nothing. |
 | `what it did`<br>`faces that are gone`<br>`faces that are new`<br>`nothing to the bodies of its own component` | How the bodies differ just before and just after the step. | Nothing. |
 | `settings that Fusion doesn't give`<br>`edges in its tangent chain`<br>`a text of … characters` | A setting that Fusion refuses to show, with its reason; how many edges run on smoothly from a picked one; and a text, of which only the length is kept. | Nothing. |
-| `steps left out, because describing them would take too long`<br>`steps that weren't found in the timeline again` | How many steps the file doesn't describe. Steps of a linked design are among the second kind. | Open the linked design by itself. Then export it. |
+| `steps left out, because describing them would take too long`<br>`steps that weren't found in the timeline again`<br>`steps of linked designs that couldn't be opened for this` | How many steps the file doesn't describe. Linked designs are opened only when you said yes to that at the start. | For a linked design, open it by itself. Then export it. |
 
 ## The open design in Fusion
 

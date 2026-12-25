@@ -538,7 +538,8 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
         model = failure = None
         moved = left = True
         try:
-            model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader))
+            model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader),
+                                              first=False)
         except (Exception, progress.Canceled) as exc:
             failure = exc
         changed = changed_bodies(before, own_bodies())

@@ -826,7 +826,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False, fi
     was_modified = _modified(app)
     stray.forget()
     if outer is None and first:
-        describe.begin(design)
+        describe.begin()
     # Where everything stands is noted before anything is touched: opening a group can already undo a
     # move that was never captured, and then nothing would show that a part had stood elsewhere.
     stands = joint_poses(design), placements(design)
@@ -911,27 +911,60 @@ def reading_again(app, design, open_linked=False):
     return again
 
 
-def reading_steps(app, design):
+def references(design, document):
+    """The references to linked designs that the occurrences of `design` show."""
+    from . import linked
+    from .common import items
+    found = linked.References(document)
+    # A design inside another linked one gives no reference here; `find` looks for it in the document's list.
+    for occurrence in items(getattr(design.rootComponent, "occurrences", None)):
+        try:
+            found.note(occurrence, occurrence.component)
+        except RuntimeError:
+            continue
+    return found
+
+
+def reading_steps(app, design, open_linked=False):
     """What `export_files` takes as `describing`: it describes steps of `design`, behind the same guard as
-    the first reading (see describe.py)."""
+    the first reading (see describe.py). `open_linked` then opens the linked designs that have such steps.
+    What the user should know about those goes to `notes`."""
     document = getattr(app, "activeDocument", None)
 
-    def describing(model):
-        from . import describe
+    def describing(model, notes):
+        from . import describe, linked
         if getattr(app, "activeDocument", None) != document:
             raise RuntimeError("another document is active now")
-        steps, missing = describe.wanted(design, model)
-        if not steps and not missing:
-            return None
-        found = []
+        report = describe.Report(app, model, progress.current().check)
+        if any(describe.wanted(design, model)):
+            def read(app, design, later=None):
+                report.read(design)
+                return {"warnings": []}
+            told = extract_preserving_design(app, design, read, first=False)
+            if told.get("error"):
+                raise RuntimeError(told["error"])
+        for name, component, count in describe.linked_designs(design, model):
+            if report.full():
+                report.late += count
+                continue
+            row = dict(did=name, design=name, name=name, warning=None, id=None)
+            done = []
 
-        def read(app, design, later=None):
-            found.append(describe.describe(app, design, model, check=progress.current().check))
-            return {"warnings": []}
-        told = extract_preserving_design(app, design, read, first=False)
-        if told.get("error"):
-            raise RuntimeError(told["error"])
-        return found[0]
+            def reader(source, name=name, done=done):
+                done.append(name)
+                report.read(source, name)
+                return (lambda _: (None, None)), None
+            if open_linked:
+                try:
+                    row["reference"] = references(design, document).find(component)
+                except linked.Unusable as why:
+                    row["why"] = str(why)
+                said = []
+                linked.read_linked(app, [row], reader, said)
+                if done:  # else the first reading has told why
+                    notes += [text for text in said if text not in notes]
+            report.unopened += 0 if done else count
+        return report.said()
     return describing
 
 
@@ -1096,7 +1129,7 @@ def write_steps(result, model, describing):
     told = progress.current()
     try:
         told.stage(progress.DESCRIBING)
-        said = describing(model)
+        said = describing(model, result["messages"])
         if not said:
             return
         path = os.path.join(os.path.dirname(result["script_path"]),
