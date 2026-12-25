@@ -22,7 +22,7 @@ import zipfile
 from array import array
 from collections import Counter
 
-from . import units
+from . import progress, units
 from .appearance import (MAX_FACE_COLORS, _ODD_FACES, _PLACEMENTS_READ, _appearance_color, _as_placed,
                          _base_and_shown, _face_point, _get, _list, _overrides)
 from .common import component_key, items
@@ -436,7 +436,12 @@ class ScreenColors:
                 options.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
             except Exception:
                 pass  # a finer mesh has the same colors
-            if not manager.execute(options) or not os.path.exists(path):
+            progress.current().stage(progress.COLORS)
+            try:
+                written = manager.execute(options)
+            finally:
+                progress.current().stage(progress.SHAPES)
+            if not written or not os.path.exists(path):
                 raise Unknown("Fusion couldn't write its file")
             return _File(read_shapes(path, time.monotonic() + MAX_READ_SECONDS), places)
 

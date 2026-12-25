@@ -535,3 +535,31 @@ def test_the_zip_has_what_the_readme_names(tmp_path):
         assert {name.split("/")[0] for name in packed.namelist()} == {"README.md", "check.py", "DutchmanRunner"}
         there = {str(path.relative_to(SOURCE.parents[1]).as_posix()) for path in SOURCE.parent.glob("*") if path.is_file()}
         assert there <= set(packed.namelist())  # a new file of the add-in has to be packed too
+
+
+def test_an_export_tells_the_log_what_it_does_and_shows_no_dialog(fusion):
+    addin = Path(__file__).resolve().parents[2] / "addin" / "extract" / "progress.py"
+    (fusion.extract / "progress.py").write_text(addin.read_text(encoding="utf-8"), encoding="utf-8")
+    text = "from . import progress\n" + EXPORTER.replace(
+        "    return {\"bodies\"", "    progress.current().stage(progress.STEPS)\n    return {\"bodies\"").replace(
+        "def export_files(model, script, runner):\n",
+        "def export_files(model, script, runner):\n    progress.current().stage(progress.WRITING)\n")
+    (fusion.extract / "runner.py").write_text(text)
+    (fusion.source / "clip.f3d").write_text("x")
+    assert fusion.ask("e1", action="export", folder=".")["exported"] == 1
+    # The stand-in for the application has no user interface at all, so a dialog would have failed.
+    log = [line[20:] for line in (fusion.base / "runner.log").read_text().splitlines()]
+    told = [line for line in log if line.startswith(("Reading", "Writing"))]
+    assert told[0::2] == ["Reading steps", "Writing the SolidCraft file"]
+    assert [line.rpartition(": took ")[0] for line in told[1::2]] == told[0::2]
+
+
+def test_a_job_waits_while_the_button_exports(fusion, monkeypatch):
+    running = [True]
+    monkeypatch.setitem(sys.modules, "extract.progress", types.SimpleNamespace(busy=lambda: running[0]))
+    (fusion.base / "jobs" / "s1.json").write_text(json.dumps({"action": "state"}))
+    fusion.runner.tick()
+    assert (fusion.base / "jobs" / "s1.json").exists()
+    running[0] = False
+    fusion.runner.tick()
+    assert not (fusion.base / "jobs" / "s1.json").exists()

@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from extract import extract_design, extrude_ends, extrude_taper, features, object_end
+from extract import extract_design, extrude_ends, extrude_taper, features, object_end, through_side
 from extract.common import Context
 from extract.sketch import extract_sketch
 
@@ -505,8 +505,163 @@ def test_a_cut_through_all_on_one_side_runs_past_its_bodies():
     found = _two_ends(through, _distance(.5), profile, 1, participantBodies=[block])
     assert found == (None, (21, 5), None, False, False)
     assert _two_ends(_distance(.5), through, profile, 1, participantBodies=[block])[1] == (5, 31)
+    # A second side that goes along is settled by the finished step, unless nothing lies beyond its end.
+    assert _two_ends(through, _distance(-.5), profile, 1, participantBodies=[block]) == (
+        None, (21, -5), None, False, False)
     with pytest.raises(features.Unsupported, match="goes the same way"):
-        _two_ends(through, _distance(-.5), profile, 1, participantBodies=[block])
+        _two_ends(through, _distance(-2.5), profile, 1, participantBodies=[block])
+    linked = NS(extentOne=through, extentTwo=_distance(-.5), operation=1,
+                parentComponent=_component(HOME, [block]))
+    with pytest.raises(features.Unsupported, match="goes the same way"):
+        extrude_ends.two_ends(linked, NS(), profile, 0.0, False, True)
+
+
+def _straight(*stretches):
+    """The side faces of the box's profile, cut straight between these pairs of heights in cm."""
+    return [face for low, high in stretches for face in _walls(lambda z: 0, low, high)]
+
+
+def _halfway(monkeypatch, gone, faces, solid=lambda z: abs(z) < 2, **changes):
+    """The entry of a through-all from a sketch halfway up a block, which reaches from -20 to 20 mm.
+
+    `solid` says at which heights in cm the block has material inside the profile, `gone` where the step
+    takes it away, and `faces` are the side faces that it leaves."""
+    design, _ = box_design()
+    extrude = design.timeline.item(1).entity._feature
+    _outlined(extrude).areaProperties = lambda *args: NS(area=12.0, centroid=pt(2.0, 1.5))
+    ctx, home, done = Context(), _component(HOME), []
+    ctx.design = design
+    ctx.sketch_entries["t1"] = extract_sketch(extrude.profile.parentSketch, "t1", "Sketch1", False, ctx)
+    _ray_setup(monkeypatch, [])
+    block = NS(name="Block", parentComponent=home, boundingBox=NS(minPoint=pt(-1, -1, -2), maxPoint=pt(5, 4, 2)),
+               pointContainment=lambda p: 0 if solid(p.z) and not (done and gone(p.z)) else 2)
+    home.bRepBodies = [block]
+    vars(extrude).update({"operation": 1, "extentDefinition": obj("ThroughAllExtentDefinition"),
+                          "participantBodies": [block], "parentComponent": home, "sideFaces": faces, **changes})
+    entry = features.extract_extrude(extrude, "t2", "Cut", False, ctx)
+    side, start = entry.pop("_through_side", None), entry.pop("_through_start", None)
+    done.append(True)
+    if side:
+        through_side.settle(extrude, entry, side, ctx)
+    if start:
+        through_side.settle_start(extrude, start, ctx)
+    return entry
+
+
+AHEAD = {"type": "distance", "distance_mm": pytest.approx(21), "direction": "positive"}
+BACK = {"type": "distance", "distance_mm": pytest.approx(21), "direction": "negative"}
+BOTH = {"type": "two_sides", "distance_mm": pytest.approx(21), "distance2_mm": pytest.approx(21)}
+
+
+@pytest.mark.parametrize("gone, stretches, extent", [
+    (lambda z: z > 0, [(0, 2)], AHEAD), (lambda z: z < 0, [(-2, 0)], BACK), (lambda z: True, [(-2, 2)], BOTH)])
+def test_a_cut_through_all_without_a_side_goes_where_the_finished_step_shows(monkeypatch, gone, stretches, extent):
+    entry = _halfway(monkeypatch, gone, _straight(*stretches))
+    assert entry["extent"] == extent
+    assert entry.get("taper2_deg") == (0.0 if extent is BOTH else None)
+
+
+def test_a_pocket_on_the_other_side_leaves_the_way_open_to_the_faces(monkeypatch):
+    # Under the profile nothing is left to cut. The block around the pocket still reaches down to -20 mm.
+    entry = _halfway(monkeypatch, lambda z: z > 0, _straight((0, 2)), solid=lambda z: 0 < z < 2)
+    assert entry["extent"] == AHEAD
+
+
+def test_a_body_that_the_cut_does_not_work_on_does_not_count(monkeypatch):
+    # Another body overlaps the block from 10 to 20 mm, and stays when the block is cut there.
+    other = NS(name="Other", pointContainment=lambda p: 0 if 1 < p.z < 2 else 2)
+    own = through_side._bodies
+    monkeypatch.setattr(through_side, "_bodies", lambda feature, ctx: [*own(feature, ctx), other])
+    assert _halfway(monkeypatch, lambda z: z > 0, _straight((0, 2)))["extent"] == AHEAD
+
+
+def _on_surface(faces):
+    """Give the walls of `_straight` the planes that they lie on."""
+    for n, face in enumerate(faces):
+        normal = [(0, 1, 0), (-1, 0, 0), (0, -1, 0), (1, 0, 0)][n % 4]
+        face.geometry, face.area = obj("Plane", origin=face.pointOnFace, normal=pt(*normal)), 4.0
+        face.evaluator = NS(getNormalAtPoint=lambda point, normal=normal: (True, pt(*normal)))
+        corners = [vertex.geometry for vertex in face.vertices]
+        face.boundingBox = NS(**{name: pt(*(pick(getattr(p, axis) for p in corners) for axis in "xyz"))
+                                 for name, pick in (("minPoint", min), ("maxPoint", max))})
+    return faces
+
+
+def test_faces_on_both_sides_have_to_belong_together(monkeypatch):
+    # A slot from -5 to 5 mm lies across the sketch, so no wall crosses its plane.
+    def solid(z):
+        return .5 < abs(z) < 2
+    stretches = (.5, 2), (-2, -.5)
+    assert _halfway(monkeypatch, lambda z: True, _on_surface(_straight(*stretches)), solid)["extent"] == BOTH
+    apart = _on_surface(_straight(*stretches))
+    del apart[1:4], apart[2:]  # a wall at y = 0 ahead and one at x = 4 behind
+    apart[1].geometry.normal = pt(1, 0, 0)
+    apart[1].pointOnFace = pt(4, 1.5, -1)
+    apart[1].evaluator = NS(getNormalAtPoint=lambda point: (True, pt(1, 0, 0)))
+    with pytest.raises(features.Unsupported, match="don't belong together"):
+        _halfway(monkeypatch, lambda z: True, apart, solid)
+
+
+@pytest.mark.parametrize("gone, faces, reason", [
+    (lambda z: z > 0, [], "leaves no side faces"),
+    (lambda z: z < 0, _straight((0, 2)), "side faces show ahead, but the points inside its profile show back"),
+    (lambda z: True, _straight((0, 2)), "side faces show ahead, but the points inside its profile show both ways"),
+    (lambda z: z > 0, _straight((-2, 2)), "side faces show both ways, but the points inside its profile show ahead"),
+    (lambda z: z > 1, _straight((0, 2)), "only a part of the material"),
+    (lambda z: False, _straight((0, 2)), "no point inside its profile")])
+def test_a_way_that_is_not_proven_twice_is_refused(monkeypatch, gone, faces, reason):
+    with pytest.raises(features.Unsupported, match=reason):
+        _halfway(monkeypatch, gone, faces)
+
+
+def test_a_stated_side_is_taken_without_a_proof(monkeypatch):
+    entry = _halfway(monkeypatch, lambda z: z > 0, [],
+                     extentDefinition=obj("ThroughAllExtentDefinition", isFlipDirection=True))
+    assert entry["extent"] == BACK
+
+
+def test_a_suppressed_or_linked_cut_without_a_side_stays_refused():
+    block = NS(name="Block", boundingBox=NS(minPoint=pt(-1, -1, -2), maxPoint=pt(5, 4, 2)))
+    for suppressed, read_only in ((True, False), (False, True)):
+        design, _ = box_design()
+        extrude = design.timeline.item(1).entity._feature
+        vars(extrude).update(operation=1, extentDefinition=obj("ThroughAllExtentDefinition"),
+                             participantBodies=[block], parentComponent=_component(HOME, [block]))
+        ctx = Context()
+        ctx.design, ctx.read_only = design, read_only
+        ctx.sketch_entries["t1"] = extract_sketch(extrude.profile.parentSketch, "t1", "Sketch1", False, ctx)
+        with pytest.raises(features.Unsupported, match="no stated side$"):
+            features.extract_extrude(extrude, "t2", "Cut", suppressed, ctx)
+
+
+@pytest.mark.parametrize("gone, stretch, direction", [
+    (lambda z: z < 0, (0, 2), "positive"), (lambda z: z > 0, (-2, 0), "negative"),
+    (lambda z: False, (-2, 2), "symmetric"),
+    # The faces and the points disagree here, so the way stays as it was read before.
+    (lambda z: z < 0, (-2, 0), "positive")])
+def test_an_intersect_through_all_without_a_side_keeps_what_is_left(monkeypatch, gone, stretch, direction):
+    entry = _halfway(monkeypatch, gone, _straight(stretch), operation=2)
+    assert entry["extent"] == {"type": "through_all", "direction": direction}
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_a_second_side_that_goes_along_starts_where_the_faces_do(monkeypatch, side):
+    way = 1 if side == 0 else -1
+    ends = [obj("ThroughAllExtentDefinition"), _distance(-.5)][::way]
+
+    def cut(gone, *stretch):
+        return _halfway(monkeypatch, gone, _straight(sorted(way * z for z in stretch)), hasTwoExtents=True,
+                        extentOne=ends[0], extentTwo=ends[1])
+
+    entry = cut(lambda z: way * z > .5, .5, 2)
+    # From 5 mm to 1 mm past the block: 16 mm.
+    low = 5 if side == 0 else -21
+    assert entry["start_offset_mm"] == pytest.approx(low)
+    assert entry["extent"] == {"type": "distance", "distance_mm": pytest.approx(16), "direction": "positive"}
+    with pytest.raises(features.Unsupported, match="don't start where the other side ends"):
+        cut(lambda z: way * z > 0, 0, 2)
+    with pytest.raises(features.Unsupported, match="don't show that it starts"):
+        cut(lambda z: way * z > 0, .5, 2)
 
 
 @pytest.mark.parametrize("inside, offset", [(lambda z: z < 2, 3), (lambda z: z > 2, -3)])
@@ -517,7 +672,7 @@ def test_the_outside_of_a_face_without_a_normal_is_where_its_solid_is_not(monkey
     definition = obj(ENTRY, entity=body, offset=fakes.param(.3))
     assert features._extrude_to_entity(definition, profile, 0)["to_offset"] == pytest.approx(offset)
     body.pointContainment = lambda point: 2
-    with pytest.raises(features.Unsupported, match="outside is unavailable"):
+    with pytest.raises(features.Unsupported, match="which side of the target face is outside"):
         features._extrude_to_entity(definition, profile, 0)
 
 
@@ -545,6 +700,21 @@ def test_an_object_on_both_sides_is_taken_where_the_end_faces_are(monkeypatch, w
     end.vertices[0].geometry.z = -1.9 * way
     with pytest.raises(features.Unsupported, match="don't show which way"):
         extrude_ends.settle_way(feature, entry, either)
+
+
+@pytest.mark.parametrize("level, kind, taken", [
+    (.04, "Plane", "positive"), (-.04, "Plane", "negative"), (.03, "Plane", "negative"), (.04, "Cylinder", "negative")])
+def test_a_text_goes_the_way_its_end_faces_lie(level, kind, taken):
+    # Fusion states 0.4 mm down for letters that it cuts 0.4 mm up into a plate over the sketch.
+    end = obj("BRepFace", geometry=obj(kind, origin=pt(5, 5, level), normal=pt(0, 0, -1)),
+              body=NS(parentComponent=_component(HOME)))
+    feature = NS(parentComponent=_component(HOME), endFaces=[end])
+    entry = {"start_offset_mm": 0.0, "extent": {"type": "distance", "direction": "negative", "distance_mm": .4}}
+    turned = extrude_ends.settle_text_side(feature, entry, ([0, 0, 0], [0, 0, 1]))
+    assert turned == (taken == "positive")
+    assert entry["extent"] == {"type": "distance", "direction": taken, "distance_mm": .4}
+    feature.endFaces = []
+    assert not extrude_ends.settle_text_side(feature, entry, ([0, 0, 0], [0, 0, 1]))
 
 
 def _slope(lift=0.0, side=1):
@@ -604,3 +774,47 @@ def test_added_material_through_all_both_ways_may_have_one_slanted_end(monkeypat
 def test_an_unclear_end_through_all_is_refused(monkeypatch, lifts, ends, starts, reason):
     with pytest.raises(features.Unsupported, match=reason):
         _to_the_last_face(monkeypatch, lifts, ends, starts)
+
+
+def _face_profile(x=0.0, area=12.0):
+    return obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1)), area=area,
+               centroid=pt(x, 0, 0))
+
+
+def test_several_profiles_have_the_middle_of_their_common_area():
+    proof = object_end.before([_face_profile(0, 2.0), _face_profile(4, 6.0)], None, None, 1.5)
+    assert (proof["area"], proof["middle"], proof["start_offset_mm"]) == (8.0, [3, 0, 0], 1.5)
+
+
+@pytest.mark.parametrize("profiles", [[_face_profile(area=0.0)], [NS()], []])
+def test_a_profile_that_cannot_be_measured_is_refused(profiles):
+    with pytest.raises(features.Unsupported, match="its profile can't be measured"):
+        object_end.before(profiles, None, None, 0.0)
+
+
+@pytest.mark.parametrize("known", [0.0, -5.0])
+def test_a_second_side_that_does_not_go_the_other_way_is_refused(known):
+    with pytest.raises(features.Unsupported, match="its other side doesn't go the opposite way"):
+        object_end.before([_face_profile()], 0, known, 0.0)
+
+
+@pytest.mark.parametrize("body,why", [
+    (NS(parentComponent=None), "a body of another component"),
+    (NS(), "the end faces of the extrude can't be read"),
+])
+def test_an_end_face_whose_component_is_unknown_is_refused(body, why):
+    face = _end(2)
+    face.body = body
+    proof = object_end.before([_face_profile()], None, None, 0.0)
+    entry = {}
+    with pytest.raises(features.Unsupported, match=why):
+        object_end.fill(NS(endFaces=[face], parentComponent=_component(HOME)), entry, proof)
+    assert entry == {}
+
+
+@pytest.mark.parametrize("face,height", [
+    (_end(2), 20), (_end(2, normal=(0, 0, -1)), 20), (_end(-1), -10),
+    (_end(2, normal=(0, 0.6, 0.8)), None), (_end(2, kind="Cylinder"), None),
+])
+def test_the_height_of_an_end_is_measured_only_on_a_face_parallel_to_the_sketch(face, height):
+    assert object_end._flat_height(face, [0, 0, 0], [0, 0, 1]) == height

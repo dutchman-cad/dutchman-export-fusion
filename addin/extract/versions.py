@@ -2,35 +2,182 @@
 
 When the exporter refuses a step, the steps after it stay editable: they go on from the shape that the
 step leaves (see start_shape.py). SolidCraft can refuse a step too, but only once Fusion is done, and
-the converter then has the finished shape alone. So a part with a step of a kind that SolidCraft often
-refuses is read again without it, and the converter picks the version that works.
+the converter then has the finished shape alone. So a part with a step of a kind that SolidCraft
+refuses is read again from behind that step on, and the converter picks the version that works.
+
+The first reading keeps what it knows behind each such step. A version goes on from there, so it costs
+only the steps that it has. All versions of a design together may take as long as the first reading of
+its steps, and LONGEST at most.
 """
 
+import copy
 import re
 import time
-from itertools import combinations
+from itertools import accumulate
+from types import SimpleNamespace
 
+from .common import type_name
 from .features import Unsupported
 from .start_shape import _changes_body
 
-# The kinds of rows that SolidCraft often refuses.
-OFTEN_REFUSED = ("offset_faces", "move_face")
-# How many versions a part gets at most. Each costs a reading of its timeline.
-MOST = 3
+# The kinds of rows that SolidCraft refuses, and how likely it is for one of them against the others.
+# These are judgments, not measurements: moved and offset faces were refused most often, and in printer
+# parts that lost all their steps it was mostly a fillet or a chamfer.
+OFTEN_REFUSED = {"offset_faces": 8, "move_face": 8, "fillet": 4, "chamfer": 3, "delete_faces": 1, "shell": 1,
+                 "combine": 1}
+# How many versions a part gets at most. The converter tries no more than that either.
+MOST = 4
+# How many seconds the versions of one design may take in all, however long its first reading took.
+LONGEST = 300.0
 # Stands for the reason in the note about the cut. The converter puts SolidCraft's words there, so
 # crates/dutchman-export-fusion/src/versions.rs has the same text.
 WITHOUT = "this version of the part does without the step"
+# The key of a design that is one part. The converter calls it the same (SINGLE_PART).
+ALONE = "part"
+
+
+def now():
+    """The clock for the time limit, in seconds. The tests have their own."""
+    return time.monotonic()
+
+
+class OutOfTime(Exception):
+    """The versions may not take any longer."""
 
 
 class Reading:
-    """One reading of a part. `without` are the places in the timeline of the steps it refuses, and
-    `part` is the part that was read with all of them, or None for that reading itself."""
+    """One reading of a part. `mark` is the place it goes on from and `part` the part that was read with
+    all steps, both None for that reading itself. `until` is when it has to be done."""
 
-    def __init__(self, without=(), part=None, shapes=None):
-        self.without, self.part = frozenset(without), part
+    def __init__(self, mark=None, part=None, shapes=None, until=None):
+        self.mark, self.part, self.until = mark, part, until
         self.shapes = {} if shapes is None else shapes
+        self.marks = Marks()
+        self.took = 0.0  # seconds for the steps
         self.ctx = None  # what the reading used, once it began
         self.said = []   # the part's warnings that come from its steps
+
+
+# What a version doesn't take over from the first reading: it has its own, or it's set for each step.
+_OWN = {"design", "host_design", "read_only", "warnings", "shapes", "starts", "step_files", "marks", "until", "place",
+        "home", "own_part", "cut_bodies", "offset_part", "later_steps", "checked_sketches"}
+
+
+def _copied(value):
+    return copy.copy(value) if isinstance(value, (dict, list, set)) else value
+
+
+class Without:
+    """The steps that a reading leaves out, because SolidCraft refused them. Each is {"step", "name"}, the
+    id and the name of a row that an earlier reading made of it. `names` are those of all items in the
+    timeline of this reading."""
+
+    def __init__(self, steps, names):
+        self._steps, self._names, self._found = steps, names, set()
+
+    def takes(self, tid, name):
+        """Whether the item called `name`, which gets the id `tid`, is one of the steps."""
+        hit = False
+        for at, step in enumerate(self._steps):
+            lead, _, rest = step["step"].partition("_")
+            # A name that only one item has is certain. An id can shift when an earlier step was left out.
+            if (step["name"] == name if self._names.count(step["name"]) == 1
+                    else lead == tid and (bool(rest) or step["name"].startswith(name))):
+                self._found.add(at)
+                hit = True
+        return hit
+
+    def missing(self):
+        return [step["name"] for at, step in enumerate(self._steps) if at not in self._found]
+
+
+def collect(found, documents, again):
+    """Put what a reading without some steps gave into `found`: each part's version under "versions", or
+    why it has none under "failed". `again` says what was asked for, by the part's key."""
+    for key, asked in again.items():
+        part, why = documents.get(key), None
+        rows = part["timeline"] if part else []
+        if key in found["failed"]:
+            continue
+        if part is None:
+            why = "it wasn't found in the design again"
+        elif not rows:
+            why = next(iter(part["warnings"][-1:]), "it wasn't found in the design again").removeprefix("Info: ")
+        elif part["source"].get("document") != asked["document"]:
+            why = "another part stands in its place now"
+        elif any(row.get("kind") == "unsupported" and not row.get("suppressed") for row in rows):
+            why = "one of the later steps can't be exported"
+        elif not any(re.match(r"t\d+", str(row.get("id", ""))) and _changes_body(row) for row in rows):
+            why = "no step after it can be kept"
+        if why:
+            found["failed"][key] = why
+        else:
+            found["versions"][key] = {"timeline": rows, "warnings": part["warnings"],
+                                      "without": [step["name"] for step in asked["without"]]}
+
+
+class Marks:
+    """What the first reading of a part knows behind each step that SolidCraft may refuse."""
+
+    def __init__(self):
+        self.at = {}         # place of the step in the timeline -> its mark
+        self._sketches = {}  # sketch id -> the row as it was at the last mark
+        self._said = {}      # place of a step -> how many warnings there were before it
+        self._first = 0      # how many there were before the first step
+        self._began = 0.0
+        self._troubles = {}
+
+    def begin(self, ctx, troubles):
+        self._began, self._first, self._troubles = now(), len(ctx.warnings), troubles
+
+    def step(self, ctx, place):
+        """The step at `place` is read next."""
+        self._said[place] = len(ctx.warnings)
+
+    def _row(self, row):
+        """A sketch as it is now: later steps and the end of the reading can still change it."""
+        if row.get("kind") != "sketch":
+            return row
+        known = self._sketches.get(row["id"])
+        if known is None or known != row:
+            known = self._sketches[row["id"]] = copy.deepcopy(row)
+        return known
+
+    def keep(self, ctx, index, number, timeline, done):
+        """Called before the step at `index` of the timeline is read. `number` is that of the last row's
+        step. Whatever goes wrong here costs only the versions, never the reading."""
+        try:
+            tid = f"t{number}"
+            place = ctx.step_places.get(tid)
+            if place is None or place in self.at or not done:
+                return
+            risky = False
+            for row in reversed(timeline):
+                if str(row.get("id", "")).split("_")[0] != tid:
+                    break
+                risky = risky or (row["kind"] in OFTEN_REFUSED and _changes_body(row))
+            if not risky:
+                return
+            tobj, entity, _ = done[-1]
+            self.at[place] = SimpleNamespace(
+                index=index, number=number, place=place, tobj=tobj, name=str(tobj.name),
+                ftype=type_name(entity), at=now() - self._began, troubles=self._troubles,
+                timeline=[self._row(row) for row in timeline], done=list(done),
+                warnings=ctx.warnings[self._first:self._said[place]], lent=set(ctx.starts.lent),
+                state={key: _copied(value) for key, value in vars(ctx).items() if key not in _OWN})
+        except Exception:
+            return
+
+
+def resume(ctx, mark):
+    """Give `ctx` what the first reading knew at `mark`. Returns the rows up to there."""
+    for key, value in mark.state.items():
+        setattr(ctx, key, _copied(value))
+    timeline = [copy.deepcopy(row) if row.get("kind") == "sketch" else row for row in mark.timeline]
+    own = {row["id"]: row for row in timeline if row.get("kind") == "sketch"}
+    ctx.sketch_entries = {sid: own.get(sid, row) for sid, row in ctx.sketch_entries.items()}
+    ctx.warnings.extend(mark.warnings)
+    return timeline
 
 
 def _step_places(rows, places):
@@ -44,28 +191,50 @@ def _step_places(rows, places):
     return found
 
 
-def _cuts(rows, places):
-    """The steps behind which the part can begin, as (place, name, how many steps are left)."""
+def _cuts(rows, places, marks, took):
+    """The steps behind which the part can begin, in the order of the timeline. `left` is how many steps
+    stay behind it, `weight` how likely it is refused, and `cost` the seconds to read what is left."""
     steps = _step_places(rows, places)
     every = sorted({place for place, _ in steps})
     found = {}
     for place, row in steps:
-        left = sum(other > place for other in every)
-        if row["kind"] in OFTEN_REFUSED and left:
-            found.setdefault(place, (place, row["name"], left))
+        left, weight = sum(other > place for other in every), OFTEN_REFUSED.get(row["kind"], 0)
+        if not weight or not left or place not in marks:
+            continue
+        if place not in found:
+            found[place] = SimpleNamespace(place=place, name=row["name"], left=left, weight=weight,
+                                           cost=max(0.0, took - marks[place].at))
+        found[place].weight = max(found[place].weight, weight)
     return [found[place] for place in sorted(found)]
 
 
-def _chosen(cuts):
-    """At most MOST of the cuts: the last one, which is enough whichever step SolidCraft refuses, and
-    those that keep the most steps when it refuses an earlier one."""
-    if len(cuts) <= MOST:
-        return cuts
-    last = len(cuts) - 1
+def choose(cuts, seconds):
+    """At most MOST of the cuts, which together cost no more than `seconds`.
 
-    def lost(kept):
-        return sum(cut[2] - cuts[next(at for at in kept if at >= number)][2] for number, cut in enumerate(cuts))
-    return [cuts[at] for at in min(((*some, last) for some in combinations(range(last), MOST - 1)), key=lost)]
+    The last cut is always one of them: it is enough whichever step SolidCraft refuses. The others are
+    those that lose the fewest steps on average, where each step counts by how likely it is refused. A
+    refused step costs the steps between it and the next cut. Of two choices that lose as much, the one
+    that takes less time counts. For each first cut and number of cuts, only the best choice is held
+    against the time."""
+    if not cuts:
+        return []
+    weights = [0, *accumulate(cut.weight for cut in cuts)]
+    steps = [0, *accumulate(cut.weight * cut.left for cut in cuts)]
+
+    def lost(start, at):
+        """What refusals at the cuts from `start` to `at` lose when the part begins at `at`."""
+        return steps[at + 1] - steps[start] - cuts[at].left * (weights[at + 1] - weights[start])
+    # For each cut the best choice that begins there and ends at the last one, as (what refusals behind
+    # that cut lose, seconds, the cuts), with one more cut in each round.
+    last = len(cuts) - 1
+    chains, found = {last: (0, cuts[last].cost, (last,))}, []
+    for _ in range(MOST):
+        found += [(lost(0, at) + behind, cost, chosen) for at, (behind, cost, chosen) in chains.items()]
+        chains = {at: min((lost(at + 1, then) + behind, cuts[at].cost + cost, (at, *chosen))
+                          for then, (behind, cost, chosen) in chains.items() if then > at)
+                  for at in range(max(chains, default=0))}
+    fitting = [choice for choice in found if choice[1] <= seconds]
+    return [cuts[at] for at in min(fitting)[2]] if fitting else []
 
 
 def of(part):
@@ -74,28 +243,65 @@ def of(part):
     return other if isinstance(other, list) else [other] if other else []
 
 
-def add(part, component, first, read):
-    """Read the part again without the steps that SolidCraft often refuses, and put what comes of it
-    under "other". `first` is the Reading that gave the part, and `read` gives the timeline and the
-    warnings for another one. Whatever goes wrong here costs only the version."""
+class Budget:
+    """Reads the other versions of a design's parts, in the time that they may take."""
+
+    def __init__(self):
+        self.first = 0.0     # seconds that the first reading of the steps took
+        self.used = 0.0      # seconds that the versions took
+        self._waiting = []
+        self._without = 0    # how many parts got no version for want of time
+
+    def left(self):
+        return max(0.0, min(self.first, LONGEST) - self.used)
+
+    def add(self, part, component, first, read):
+        """Plan the versions of a part. `first` is the Reading that gave the part, and `read` gives the
+        timeline and the warnings for another one. Gives whether `run` has anything to read for it."""
+        self.first += first.took
+        ctx = first.ctx
+        # Without a design that writes STEP files, the shape behind a step can't be stored.
+        if (ctx is None or ctx.read_only or ctx.starts.component is None
+                or getattr(component, "parentDesign", None) is None):
+            return False
+        cuts = _cuts(part["timeline"], ctx.step_places, first.marks.at, first.took)
+        if cuts:
+            self._waiting.append(SimpleNamespace(part=part, first=first, read=read, cuts=cuts,
+                                                 name=getattr(component, "name", "Component")))
+        return bool(cuts)
+
+    def run(self):
+        """Read the versions of the parts that were added, the part with the most steps to save first."""
+        waiting, self._waiting = self._waiting, []
+        for each in sorted(waiting, key=lambda each: -each.cuts[0].left):
+            _read_versions(each, self)
+
+    def out_of_time(self):
+        self._without += 1
+
+    def notes(self):
+        """What to say about the parts read since the last call."""
+        count, self._without = self._without, 0
+        return [f"Info: {count} part(s) got no version for a SolidCraft that refuses one of their steps. Reading the "
+                f"versions may take as long as reading the steps did, and {LONGEST / 60:g} minutes at most"
+                ] if count else []
+
+
+def _read_versions(each, budget):
+    """Read a part again from behind some of the steps that SolidCraft may refuse, and put what comes of
+    it under "other". Whatever goes wrong here costs only the version."""
     from .model import _roll
-    ctx = first.ctx
-    # Without a design that writes STEP files, the shape behind a step can't be stored.
-    if (ctx is None or ctx.read_only or ctx.starts.component is None
-            or getattr(component, "parentDesign", None) is None):
-        return
-    cuts = _cuts(part["timeline"], ctx.step_places)
-    if not cuts:
-        return
-    lead = f"Info: {getattr(component, 'name', 'Component')}: "
-    started, moves, files = time.monotonic(), _roll.moves, 0
-    found, tried = [], _chosen(cuts)
-    for place, _, _ in tried:
-        without = [cut for cut in cuts if cut[0] <= place]
-        names = [name for _, name, _ in without]
-        reading = Reading([cut[0] for cut in without], part, first.shapes)
+    part, first, lead = each.part, each.first, f"Info: {each.name}: "
+    chosen = choose(each.cuts, budget.left())
+    began, moves, files, tried, late = now(), _roll.moves, 0, 0, not chosen
+    found = []
+    # The last cut comes first. It takes the least time, and is enough for any refusal.
+    for cut in reversed(chosen):
+        started = now()
+        reading = Reading(first.marks.at[cut.place], part, first.shapes, started + budget.left())
+        tried += 1
         try:
-            version = read(reading)
+            version = each.read(reading)
             rows = version["timeline"]
             if any(row.get("kind") == "unsupported" and not row.get("suppressed") for row in rows):
                 raise Unsupported("one of the later steps can't be exported")
@@ -103,16 +309,24 @@ def add(part, component, first, read):
             if not left:
                 raise Unsupported("no step after it can be kept")
             if all(rows != other["timeline"] for _, other in found):
+                names = [other.name for other in each.cuts if other.place <= cut.place]
                 found.append((left, {"timeline": rows, "warnings": version["warnings"], "without": names}))
+        except OutOfTime:
+            late = True
         except Exception as exc:
-            part["warnings"].append(f"{lead}it has no version without {', '.join(names)}: "
-                                    f"{str(exc) or type(exc).__name__}")
+            part["warnings"].append(f"{lead}it has no version without {cut.name}: {str(exc) or type(exc).__name__}")
+        budget.used += now() - started
         if reading.ctx is not None:
             files += reading.ctx.step_files
-    part["warnings"].append(
-        f"{lead}its steps were read {len(tried)} more time(s), for a SolidCraft that refuses one of them: "
-        f"{_roll.moves - moves} timeline moves and {files} STEP file(s) in {time.monotonic() - started:.1f} s")
+        if late:
+            break
+    if tried:
+        part["warnings"].append(
+            f"{lead}its steps were read {tried} more time(s), for a SolidCraft that refuses one of them: "
+            f"{_roll.moves - moves} timeline moves and {files} STEP file(s) in {now() - began:.1f} s")
     if not found:
+        if late:
+            budget.out_of_time()
         return
     # What the part says apart from its steps is as true for every version.
     own = [note for note in part["warnings"] if note not in first.said]

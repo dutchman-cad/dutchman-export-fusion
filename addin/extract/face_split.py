@@ -141,7 +141,9 @@ def extract_split_face(feature, tid, name, suppressed, ctx):
     if not tool_type:
         raise Unsupported("split face: splittingTool.objectType is unavailable; tool type cannot be determined")
     flat = len(tools) == 1 and _split_tool_plane(tools[0]) is not None
-    if suppressed or not flat and not drawn:
+    if suppressed:
+        raise Unsupported("split face: the step is suppressed, so the faces it splits can't be read")
+    if not flat and not drawn:
         raise Unsupported(
             f"split face with {tool_type} tool: only one plane, flat face, or straight "
             "sketch line can be the splitting tool, or the curves of a sketch")

@@ -1,0 +1,233 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            30
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            30
+          ],
+          [
+            0,
+            30
+          ]
+        ],
+        "ids": [
+          "l3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            30
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "l4"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Sketch1",
+        "name": "Extrude1",
+        "body_name": "Block",
+        "operation": "new",
+        "distance": 10,
+        "direction": "positive",
+        "profiles": [
+          {
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "command": "surface.offset",
+      "params": {
+        "name": "Offset1",
+        "body": "Block",
+        "faces": [
+          [
+            20,
+            15,
+            10
+          ]
+        ],
+        "distance": 5,
+        "chain": false,
+        "body_name": "Sheet"
+      }
+    },
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch2"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            10,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            10,
+            0
+          ],
+          [
+            10,
+            10
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            10,
+            10
+          ],
+          [
+            0,
+            10
+          ]
+        ],
+        "ids": [
+          "l3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "l4"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.extrude",
+      "params": {
+        "sketch": "Sketch2",
+        "name": "Extrude2",
+        "body_name": "Post",
+        "operation": "new",
+        "to": [
+          20,
+          15,
+          15
+        ],
+        "extend_to_face": true,
+        "profiles": [
+          {
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

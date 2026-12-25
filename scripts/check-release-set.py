@@ -34,7 +34,7 @@ STEP_PEOPLE = re.compile(r"/\* (author|organization) \*/ \((?!''\))")
 MODEL = {"schema", "source", "units", "parameters", "timeline", "bodies", "warnings", "assembly"}
 SOURCE = {"app", "app_version", "document"}
 PARAMETER = {"name", "kind", "expression", "unit", "quantity", "value"}
-BODY = {"name", "visible", "volume_mm3", "area_mm2", "center_of_mass_mm", "bounds_mm", "color"}
+BODY = {"name", "visible", "volume_mm3", "mesh_volume_mm3", "area_mm2", "center_of_mass_mm", "bounds_mm", "color"}
 ASSEMBLY = {"documents", "occurrences", "refusals", "joints"}
 OCCURRENCE = {"name", "suppressed", "visible", "grounded", "matrix_mm", "document", "children"}
 STEP = {
@@ -43,6 +43,8 @@ STEP = {
     # sketches and planes
     "plane", "origin", "x_dir", "y_dir", "normal", "standard", "offset_mm", "lines", "arcs", "circles", "points",
     "constraints", "dimensions", "start", "end", "construction", "center", "radius_mm", "sweep_deg", "position",
+    "splines", "degree", "knots", "weights", "fit_points", "ellipse", "major", "minor_radius", "conic", "apex", "rho",
+    "centerline", "relations", "refs", "part", "why", "value", "expression", "parameter", "driven",
     # extrude, revolve, and sweep
     "sketch", "profiles", "loops", "outer", "curves", "point", "extent", "type", "distance_mm", "distance2_mm",
     "direction", "taper_deg", "taper2_deg", "start_offset_mm", "thin", "thickness_mm", "side", "axis", "entity",

@@ -10,7 +10,8 @@ import math
 import pytest
 
 import fakes
-from extract import extract_design, features, places
+from extract import extract_design, features, places, stray
+from extract.common import component_key
 from fakes import NS, obj, pt
 from test_extract import (_Occurrence, _boxed, _leaning, _moved_by, _named_component, _wall, box_design,
                           flat_face_at, path_pattern_feature, validate)
@@ -488,3 +489,105 @@ def test_a_wall_on_a_sketch_of_another_component_is_refused(kind):
                               thickness=fakes.param(.1), isSymmetric=True, isDirectionFlipped=False,
                               isNormalDirection=True, isExtendProfile=True))
     refused(model, "must contain only curves of exported sketches")
+
+
+# Where the occurrences of a component stand (extract/places.py).
+
+def standing(name, component, x=0.0, inside=None):
+    """An occurrence `x` cm along x, in the occurrence `inside`."""
+    cells = [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    return NS(name=name, component=component, assemblyContext=inside, transform2=NS(asArray=lambda: cells))
+
+
+def test_every_occurrence_of_a_component_is_listed_with_its_path():
+    bolt, frame = NS(entityToken="bolt"), NS(entityToken="frame")
+    outer = standing("Frame:1", frame)
+    root = NS(entityToken="root", allOccurrences=[outer, standing("Bolt:1", bolt, 2, outer), standing("Bolt:2", bolt, 3)])
+    assert [(path, cells[3]) for path, cells in places.placed(root, bolt)] == [
+        (("Frame:1", "Bolt:1"), 20), (("Bolt:2",), 30)]
+    assert places.placed(root, NS(entityToken="nut")) == []
+
+
+def test_an_export_inside_another_one_keeps_its_reads():
+    outer = places.begin()
+    try:
+        kept = places._READ
+        inner = places.begin()
+        assert inner is kept is places._READ
+        places.end(inner)
+        assert places._READ is kept
+    finally:
+        places.end(outer)
+    assert places._READ is outer
+
+
+@pytest.mark.parametrize("timeline", [None, NS(), NS(markerPosition=None)])
+def test_without_a_position_every_place_is_read_again(timeline):
+    bolt = NS(entityToken="bolt")
+    root = NS(entityToken="root", allOccurrences=[standing("Bolt:1", bolt)], parentDesign=NS(timeline=timeline))
+    before = places.begin()
+    try:
+        assert places.placed(root, bolt)[0][1][3] == 0
+        root.allOccurrences = [standing("Bolt:1", bolt, 5)]
+        assert places.placed(root, bolt)[0][1][3] == 50
+    finally:
+        places.end(before)
+
+
+# Components that stand elsewhere on screen than in the timeline (extract/stray.py).
+
+@pytest.fixture
+def noted():
+    """Notes components that stand at (on screen, in the timeline) cm along x, by occurrence name.
+    None in the timeline can't be read there."""
+    root = NS(entityToken="root")
+
+    def note(**stands):
+        rows = []
+        for name, (screen, now) in stands.items():
+            cells = [1, 0, 0, screen, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+            found = standing(name, NS(entityToken=name.split("_")[0]), now or 0.0)
+            if now is None:
+                del found.transform2
+            rows.append((found, None, cells))
+        rows.append((NS(component=NS(entityToken="lost")), None, cells))  # without a name it is passed over
+        stray.note(NS(rootComponent=root), rows)
+        return lambda one, other, *paths: stray.apart(root, key(one), key(other), *paths)
+
+    def key(name):
+        return component_key(NS(entityToken=name))
+    stray.forget()
+    yield note
+    stray.forget()
+
+
+def test_components_that_stand_as_in_the_timeline_are_not_apart(noted):
+    apart = noted(arm=(1, 1), plate=(2, 2))
+    assert not apart("arm", "plate") and stray._NOTED == {}
+
+
+def test_a_component_that_moved_alone_is_apart_from_the_others_and_from_the_top(noted):
+    apart = noted(arm=(5, 1), plate=(2, 2), lid=(3, 3))
+    assert apart("arm", "plate") and apart("plate", "arm") and apart("arm", "root")
+    assert not apart("plate", "lid") and not apart("plate", "root") and not apart("arm", "arm")
+
+
+def test_components_that_moved_together_are_not_apart(noted):
+    apart = noted(arm=(5, 1), plate=(6, 2))
+    assert not apart("arm", "plate") and apart("arm", "root")
+
+
+def test_a_component_that_cannot_be_read_in_the_timeline_is_apart(noted):
+    assert noted(arm=(1, None), plate=(2, 2))("arm", "plate")
+
+
+def test_a_path_picks_one_occurrence(noted):
+    apart = noted(arm_1=(5, 1), arm_2=(1, 1), plate=(2, 2))
+    assert apart("arm", "plate") and apart("arm", "plate", ("arm_1",))
+    assert not apart("arm", "plate", ("arm_2",))
+
+
+def test_the_notes_of_one_export_are_gone_after_it(noted):
+    apart = noted(arm=(5, 1), plate=(2, 2))
+    stray.forget()
+    assert not apart("arm", "plate")

@@ -12,6 +12,9 @@ from .common import items
 
 _current = None
 
+LEFT_OPEN = ("Info: the export opened an unsaved scratch document and could not close it; "
+             "close it without saving")
+
 
 class Lost(BaseException):
     """The user's design couldn't be made the active document again. Not an Exception: the export
@@ -48,6 +51,8 @@ class Session:
         self._unusable = False
         self._sealed = False
         self._users = None  # the document the user had active when the scratch document opened
+        # Why the last `write` gave nothing.
+        self.why = None
         self._before = None
 
     def __enter__(self):
@@ -112,11 +117,13 @@ class Session:
                           "bodies in the open design, which takes longer")
         self.close()
 
-    def write(self, put, export, path):
-        """What `export` writes of the one body that `put` puts into the empty scratch design, or
-        None when that didn't work. The design is left empty."""
+    def write(self, put, export, path, count=1):
+        """What `export` writes of the `count` bodies that `put` puts into the empty scratch design,
+        or None when that didn't work, and `why` then says the reason. The design is left empty."""
+        self.why = None
         design = self.open()
         if design is None:
+            self.why = "there is no scratch document"
             return None
         before = self.app.activeDocument
         root = None
@@ -124,16 +131,19 @@ class Session:
             root = design.rootComponent
             put(root)
             bodies = items(root.bRepBodies)
-            if len(bodies) != 1:
+            if len(bodies) != count:
+                self.why = f"Fusion made {len(bodies)} copies of {count} bodies"
                 return None
             # A copy of a hidden body is hidden too, and a STEP file leaves such a body out.
-            bodies[0].isLightBulbOn = True
+            for body in bodies:
+                body.isLightBulbOn = True
             return export(design.exportManager, root, path)
         except Exception as exc:
+            self.why = str(exc) or type(exc).__name__
             _drop(exc)
             return None
         finally:
-            bodies = None
+            bodies = body = None
             emptied = self._empty(root)
             design = root = None  # nothing of the document may be left when it is closed
             if not emptied:
@@ -179,8 +189,7 @@ class Session:
                 closed = False
                 _drop(exc)
             if not closed:
-                self.notes.append("Info: the export opened an unsaved scratch document and could not close "
-                                  "it; close it without saving")
+                self.notes.append(LEFT_OPEN)
         elif final:
             back = self._users
         else:

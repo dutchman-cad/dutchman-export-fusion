@@ -6,6 +6,7 @@ read. Opened as a document of its own it reads like any other design.
 
 import sys
 
+from . import on_screen, progress
 from .bodies import _properties
 from .common import component_key, is_direct, items, timeline_of
 from .features import named_bodies
@@ -97,12 +98,22 @@ def same_shape(wanted, found):
 
 
 def identity(component):
-    """What a part in the assembly is found by in its own design, read while the assembly is open."""
+    """What a part in the assembly is found by in its own design, read while the assembly is open:
+    its id, and its bodies as they were on screen before the export."""
     try:
         stable = str(component.id)
     except Exception as exc:
         raise Unusable(f"the component has no stable id: {exc}") from None
-    return stable, shape(component)
+    return stable, on_screen.shape_of(component, shape(component))
+
+
+def body_names(component):
+    return [str(getattr(body, 'name', 'a body')) for body in items(getattr(component, 'bRepBodies', None))]
+
+
+def _named(row, names, measured):
+    """Bodies as runner.changed_bodies() takes them."""
+    return [(row['name'], name, one) for name, one in zip(names, measured)]
 
 
 def _bodies(component):
@@ -466,6 +477,7 @@ def _read_parts(app, design, wanted, reader):
     components = items(design.allComponents)
     read, said = reader(design)
     for row in wanted:
+        progress.current().part()
         did = row['did']
         try:
             matches = [c for c in components
@@ -473,8 +485,11 @@ def _read_parts(app, design, wanted, reader):
             if len(matches) != 1:
                 raise Unusable("it has no component with the same id" if not matches
                                else "several of its components have the same id")
-            if not same_shape(row['shape'], shape(matches[0])):
-                raise Unusable("its bodies differ from those of the linked component")
+            there = shape(matches[0])
+            if not same_shape(row['shape'], there):
+                how = changed_bodies(_named(row, row['bodies'], row['shape']),
+                                     _named(row, body_names(matches[0]), there))
+                raise Unusable("its bodies differ from those of the linked component" + (f": {how}" if how else ""))
             part, above = read(matches[0])
             if all(step.get('kind') == 'base_mesh' for step in part['timeline']):  # a mesh is no step
                 raise Unusable("no step of its timeline makes this part")
@@ -485,6 +500,9 @@ def _read_parts(app, design, wanted, reader):
             results[did] = ('kept', str(why))
         except Exception as exc:
             results[did] = ('kept', f"reading it failed: {exc}")
+    finish = getattr(read, 'finish', None)
+    if finish is not None:  # what waits until all parts are read
+        finish()
     return dict(warnings=[], results=results, said=said, taken=taken)
 
 
@@ -521,7 +539,7 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
         moved = left = True
         try:
             model = extract_preserving_design(app, design, lambda a, d: _read_parts(a, d, wanted, reader))
-        except Exception as exc:
+        except (Exception, progress.Canceled) as exc:
             failure = exc
         changed = changed_bodies(before, own_bodies())
         notes = model['warnings'] if model else []
@@ -535,7 +553,11 @@ def _read_design(app, reference, wanted, reader, warnings, loaded, rolled):
                        if had_changes else "Choose \"Don't save\" when Fusion asks about it.")
             warnings.append(f"{RECOMPUTED} the linked design {name} while it was read: {changed}. "
                             f"Its parts are not taken from it. {closing}")
-            raise Unusable("Fusion recomputed it while it was read")
+            if not isinstance(failure, progress.Canceled):
+                raise Unusable("Fusion recomputed it while it was read")
+        if isinstance(failure, progress.Canceled):
+            failure.notes.clear()  # they are about this design, and `warnings` says what matters
+            raise failure
         if failure is not None:
             if theirs:
                 warnings.append(f"Linked design {name}: {failure}")
@@ -614,8 +636,10 @@ def read_linked(app, rows, reader, warnings):
         key = _file_key(document)
         loaded[key] = loaded.get(key, False) or _modified_document(document)
     rolled = {}
+    progress.current().parts(sum(map(len, designs.values())), "linked part")
     for (file_id, _), wanted in designs.items():
         try:
+            progress.current().stage(progress.STEPS)
             model = _read_design(app, wanted[0]['reference'], wanted, reader, warnings, loaded, rolled)
             results.update(model['results'])
             taken.extend((file_id, above, did) for did, above in model['taken'].items())
@@ -624,6 +648,9 @@ def read_linked(app, rows, reader, warnings):
         except Unusable as why:
             for row in wanted:
                 unusable(row, wanted[0]['design'], why)
+        except progress.Canceled:
+            warnings.extend(_save_notes(rolled))
+            raise
         finally:
             if app.activeDocument != assembly and not _activate(app, assembly):
                 note = ("The export could not make the assembly the active document again; "

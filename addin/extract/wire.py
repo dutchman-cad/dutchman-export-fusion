@@ -46,8 +46,9 @@ def extract_wires(bodies, tid, name, suppressed, ctx):
                     plane = frame(points)
                 except Unsupported as exc:
                     raise Unsupported("base-feature path geometry NurbsCurve3D: " + str(exc) +
-                                      "; SolidCraft 0.61 has no direct spatial spline path input") from exc
-                spline = {"id": "e1", "degree": degree, "knots": knots}
+                                      "; a path along a spline that isn't flat can't be exported yet") from exc
+                # SolidCraft names a spline itself, and this is the sketch's first.
+                spline = {"id": "s1", "degree": degree, "knots": knots}
                 if curve.isRational:
                     if degree != 2:
                         raise Unsupported("base-feature rational path requires degree 2")
@@ -82,7 +83,7 @@ def extract_wires(bodies, tid, name, suppressed, ctx):
                 item["lines"][0].update(start=project(points[0]), end=project(points[1]))
             item["plane"] = plane
             sketches.append(item)
-            refs[token(edge)] = (sid, "e1")
+            refs[token(edge)] = (sid, "s1" if item.get("splines") else "e1")
     if not sketches:
         raise Unsupported("base-feature wire has no edges")
     if not hasattr(ctx, "base_edge_refs"):

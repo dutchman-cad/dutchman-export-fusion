@@ -76,12 +76,10 @@ def extract(feature, tid, name, suppressed, ctx):
             places = [placement(one, float(way["start"]), s, normal)
                       for s in (way["start"], *way["ahead"], *way["behind"])]
             ways.append({**way, "along": along, "chain": one, "source": source, "places": places})
-    if not ways:
-        _refuse("path placement: " + why)
-    check = {"settle": settle, "needs_proof": True, "ways": ways, "along": along, "ctx": ctx, "skips": skips,
+    check = {"settle": settle, "needs_proof": True, "ways": ways, "why": why, "along": along, "ctx": ctx, "skips": skips,
              # Fusion's own values. An extent leaves the step to the number of copies, so only a
              # spacing lets that number follow its formula alone.
-             "distance": distance, "count": count,
+             "distance": distance, "count": count, "start": _stated_start(feature),
              "follows": mode == features._PATTERN_SPACING and not symmetric and not skips,
              "what": "PathPatternFeature " + ("symmetric " if symmetric else "") + "placement",
              "seed": features._seed_faces(feature),
@@ -100,9 +98,8 @@ def _shape(piece):
         return None
 
 
-def _starts(feature, path):
-    """Where the original can stand. Fusion states a part of the length, but not from which end of
-    the pieces as they are chained here, so both are tried."""
+def _stated_start(feature):
+    """Where the pattern starts, as a part of the path's length."""
     try:
         part = param_value(getattr(feature, "startPoint", None))
     except RuntimeError:
@@ -111,19 +108,38 @@ def _starts(feature, path):
         _refuse("startPoint: Fusion doesn't give where on the path the pattern starts")
     if not 0 <= part <= 1:
         _refuse(f"startPoint: {part:g} isn't a part of the path's length from 0 to 1")
+    return part
+
+
+def _starts(feature, path):
+    """Where the original can stand. Fusion states a part of the length, but not from which end of
+    the pieces as they are chained here, so both are tried."""
+    part = _stated_start(feature)
     return list(dict.fromkeys([part * path.length, (1 - part) * path.length]))
+
+
+def distances(distance, start, mode, symmetric):
+    """The lengths the pattern's distance can stand for: itself first. Fusion measures it from the
+    beginning of the path, so for an original at `start` the copies share what lies between the two.
+    A symmetric extent has that much on each side."""
+    left = abs(distance - float(start))
+    if not start or left <= 1e-9:
+        return [distance]
+    whole = 2 * left if symmetric and mode == features._PATTERN_EXTENT else left
+    return [distance, formulas.unstated(whole)]
 
 
 def _ways(path, starts, distance, mode, count, symmetric):
     """The ways the copies can stand on the path: the step, which way it runs, and the stations of
     the copies ahead of the original and behind it."""
     more, fewer = count // 2, (count - 1) // 2
+    lengths = distances(distance, starts[0], mode, symmetric)
     if mode == features._PATTERN_SPACING:
-        steps = [distance]
+        steps = lengths
     else:
-        # Fusion doesn't say whether an extent covers both sides or each one, nor whether one that
-        # goes around a closed path keeps a place for the original, so the instances decide.
-        steps = [distance / (count - 1)]
+        # Fusion doesn't say whether one that goes around a closed path keeps a place for the
+        # original, so the instances decide.
+        steps = [length / (count - 1) for length in lengths]
         if symmetric:
             steps.append(distance / more)
         if path.closed and abs(distance - path.length) <= _MEET:
@@ -268,11 +284,15 @@ def settle(feature, entry, check):
     skips = declared or hidden
     if skips:
         fits, shown = _fit_faces(feature, live, check, skips)
+        fits = fits or _measured(feature, live, check, skips)
         if not fits:
             _refuse(f"suppressed elements: the faces after the step don't show exactly {skips} of the copies "
                     "missing and every other one in its place" + shown)
     else:
         fits, shown = (_fit_faces if check["along"] else _fit_transforms)(feature, elements, check)
+        fits = fits or _measured(feature, elements, check)
+    if not fits and not check["ways"]:
+        _refuse("path placement: " + check["why"])
     if not fits:
         raise Unsupported(check["what"] + (
             ": the pattern's instances aren't where the length along the path puts them" + shown if shown else
@@ -294,7 +314,7 @@ def settle(feature, entry, check):
                              "this pattern along a path" if way["source"] else "a copy that is a step of its own")
     if not way["source"]:
         formulas.leave_out(rows[0], "distance", check["distance"])
-        formulas.leave_out(rows[0], "startPoint", way["start"])
+        formulas.leave_out(rows[0], "startPoint", check["start"])
         why = "can't skip copies along a path" if skips else "has no exact pattern along this path"
         check["ctx"].warn(f"Info: {entry['name']}: SolidCraft {why}, so each copy ({len(copies)}) is a step of "
                           "its own")
@@ -313,7 +333,8 @@ def _fit_transforms(feature, elements, check):
         placed = []
     if any(not features._is_seed(p) for p in placed):
         fits = [way for way in check["ways"] if features._same_placements(placed, way["places"])]
-        return fits, features._placement_numbers([(None, check["ways"][0]["places"])], placed)
+        expected = [(None, way["places"]) for way in check["ways"][:1]]
+        return fits, features._placement_numbers(expected, placed)
     return _fit_faces(feature, elements, check)
 
 
@@ -340,7 +361,40 @@ def _fit_faces(feature, elements, check, skips=0):
         if fits:
             return fits, ""
     read = read or new
-    return [], features._face_numbers(seed, check["ways"][0]["places"], read) if read else ""
+    ways = check["ways"]
+    return [], features._face_numbers(seed, ways[0]["places"], read) if read and ways else ""
+
+
+def _measured(feature, elements, check, skips=0):
+    """The copies where their instances' `transform` puts them, when the faces after the step stand
+    exactly there too. Fusion turns a copy about the point of the path nearest to the original, which
+    is seldom where the path's start is, so no pattern of SolidCraft's places it."""
+    seed = check["seed"]
+    if not seed or len(elements) != check["count"] - skips:
+        return []
+    try:
+        places = [[[float(e.transform.getCell(r, c)) for c in range(4)] for r in range(3)] for e in elements]
+    except (AttributeError, RuntimeError, TypeError):
+        return []
+    if not features._is_seed(places[0]) or not all(map(_rigid, places)):
+        return []
+    try:
+        read = [face for e in elements for face in features._pattern_faces(e.faces)]
+    except (AttributeError, RuntimeError, TypeError):
+        read = []
+    after = None if check["faces_before"] is None else features._part_faces(feature)
+    new = features._new_faces(after, check["faces_before"]) if after else []
+    if not any(found and features._copies_missing(seed, found, places, part) == []
+               for found, part in ((read, False), (new, True))):
+        return []
+    return [{"source": None, "places": places}]
+
+
+def _rigid(place):
+    """Whether the rows turn and move, and neither mirror nor scale."""
+    a, b, c = (row[:3] for row in place)
+    return (all(abs(geometry.dot(u, v) - (u is v)) <= 1e-9 for u in (a, b, c) for v in (a, b, c))
+            and geometry.dot(geometry.cross(a, b), c) > 0)
 
 
 def _share(names, sources, total, first, count):

@@ -775,6 +775,132 @@ fn stored_bodies_that_differ_only_in_shape_and_color_share_a_file() {
     }
 }
 
+/// A part of `count` stored surfaces, alone and in an assembly, with what its body names end with there.
+fn loose_surfaces(count: usize, change: impl Fn(&mut Value)) -> [(Value, &'static str); 2] {
+    let file = |name: &str| {
+        format!(
+            "ISO-10303-21;\nDATA;\n\
+             #1=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#3),#6);\n\
+             #2=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#4),#6);\n\
+             #3=STYLED_ITEM('',(#5),#4);\n#4=SHELL_BASED_SURFACE_MODEL('{name}',(#7));\n\
+             #5=COLOUR_RGB('',1.,0.,0.);\n#6=REPRESENTATION_CONTEXT('','3D');\n\
+             #7=OPEN_SHELL('',());\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
+    };
+    let names: Vec<String> = (0..count).map(|n| format!("Skin{n}")).collect();
+    let stored: Vec<Value> = names
+        .iter()
+        .map(|name| json!({"name": name, "step_text": file(name)}))
+        .collect();
+    let rows: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
+    let mut part = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "source": {"document": "Hull"},
+        "timeline": [{"kind": "base_step", "name": "Base", "step_bodies": stored}], "bodies": rows});
+    change(&mut part);
+    let identity = json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+    let assembly = json!({"schema": solidcraft_emit::MODEL_SCHEMA, "assembly": {"documents": {"hull": part.clone()},
+        "joints": [], "refusals": [], "occurrences": [{"name": "Hull:1", "document": "hull", "matrix_mm": identity,
+            "suppressed": false, "visible": true, "grounded": false}]}});
+    [(part, ""), (assembly, " (Hull)")]
+}
+
+#[test]
+fn many_stored_surfaces_share_files_that_are_moved_whole() {
+    for (count, sizes) in [(30, vec![30]), (1200, vec![500, 500, 200])] {
+        for (model, end) in loose_surfaces(count, |_| {}) {
+            let emitted = emit(&model).unwrap();
+            assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+            let found: Vec<usize> = emitted.sidecars.iter().map(|s| s.pieces.len()).collect();
+            assert_eq!(found, sizes);
+            let pieces: Vec<&String> = emitted.sidecars.iter().flat_map(|s| &s.pieces).collect();
+            for (at, piece) in pieces.iter().enumerate() {
+                assert_eq!(**piece, format!("Skin{at}{end}"));
+            }
+            for sidecar in &emitted.sidecars {
+                for piece in &sidecar.pieces {
+                    let label = format!("SHELL_BASED_SURFACE_MODEL('{piece}',");
+                    assert_eq!(sidecar.text.matches(&label).count(), 1);
+                }
+            }
+            // One step for each file, not one for each body.
+            assert!(commands_named(&emitted.script, "component.move_bodies").is_empty());
+            let read = commands_named(&emitted.script, "file.insert_step");
+            let moved = commands_named(&emitted.script, "component.move_features");
+            assert_eq!((read.len(), moved.len()), (sizes.len(), sizes.len()));
+            for (read, moved) in read.iter().zip(&moved) {
+                assert_eq!(moved["features"], json!([read["name"]]));
+                assert_eq!(moved["component"] == "root", end.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn imports_of_two_parts_that_are_moved_whole_have_different_names() {
+    let [_, (mut model, _)] = loose_surfaces(30, |_| {});
+    let documents = &mut model["assembly"]["documents"];
+    documents["keel"] = documents["hull"].clone();
+    documents["keel"]["source"]["document"] = json!("Keel");
+    let mut placed = model["assembly"]["occurrences"][0].clone();
+    placed["name"] = json!("Keel:1");
+    placed["document"] = json!("keel");
+    let placements = model["assembly"]["occurrences"].as_array_mut().unwrap();
+    placements.push(placed);
+    let emitted = emit(&model).unwrap();
+    let read = commands_named(&emitted.script, "file.insert_step");
+    let moved = commands_named(&emitted.script, "component.move_features");
+    assert_eq!((read.len(), moved.len()), (2, 2));
+    assert_ne!(read[0]["name"], read[1]["name"]);
+    for (read, moved) in read.iter().zip(&moved) {
+        assert_eq!(moved["features"], json!([read["name"]]));
+    }
+}
+
+#[test]
+fn a_few_stored_surfaces_and_those_marked_keep_files_of_their_own() {
+    let mark = |part: &mut Value| {
+        for body in part["timeline"][0]["step_bodies"].as_array_mut().unwrap() {
+            body[solidcraft_emit::OWN_FILE] = json!(true);
+        }
+    };
+    let few = loose_surfaces(10, |_| {});
+    let marked = loose_surfaces(30, mark);
+    for ((model, _), count) in few
+        .into_iter()
+        .zip([10; 2])
+        .chain(marked.into_iter().zip([30; 2]))
+    {
+        let emitted = emit(&model).unwrap();
+        assert_eq!(emitted.sidecars.len(), count);
+        let moved = commands_named(&emitted.script, "component.move_bodies");
+        assert_eq!(moved.len(), count);
+        assert!(commands_named(&emitted.script, "component.move_features").is_empty());
+    }
+}
+
+#[test]
+fn surfaces_of_a_shared_file_stay_hidden_and_colored() {
+    let change = |part: &mut Value| {
+        part["bodies"][4]["visible"] = json!(false);
+        part["bodies"][7]["color"] = json!([0, 0, 255]);
+        part["bodies"][7]["opacity"] = json!(0.3);
+    };
+    for (model, end) in loose_surfaces(30, change) {
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        // The see-through one is painted, so it isn't in the shared file.
+        let sizes: Vec<usize> = emitted.sidecars.iter().map(|s| s.pieces.len()).collect();
+        assert_eq!(sizes, [29, 1]);
+        assert_eq!(emitted.sidecars[1].pieces, [format!("Skin7{end}")]);
+        let painted = commands_named(&emitted.script, "appearance.assign");
+        assert_eq!(painted.len(), 1);
+        assert_eq!(painted[0]["bodies"], json!([format!("Skin7{end}")]));
+        assert_eq!(painted[0]["color"], json!([0.0, 0.0, 255.0]));
+        let hidden = visibility_commands(&emitted.script);
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0].to_string().contains(&format!("Skin4{end}")));
+    }
+}
+
 #[test]
 fn colors_of_bodies_in_a_shared_file_go_to_their_own_body() {
     let file = |name: &str, rgb: &str| {
@@ -1214,6 +1340,32 @@ fn chamfer_reference_face_refusals() {
 #[test]
 fn assembly_instances_matches_golden() {
     check("assembly_instances");
+}
+
+#[test]
+fn a_part_alone_has_the_commands_it_has_in_the_whole_assembly() {
+    let mut model = read(repo_root().join("tests/models/assembly_instances.json"));
+    let block = model["assembly"]["documents"]["block"].clone();
+    // The two parts share the name of their file, so the second component gets another one.
+    model["assembly"]["documents"]["second"] = block;
+    model["assembly"]["occurrences"][1]["document"] = json!("second");
+    let whole = emit(&model).unwrap();
+    let alone = solidcraft_emit::emit_alone(&model, &Default::default(), "second").unwrap();
+    let commands = whole.script["commands"].as_array().unwrap();
+    let ids = |id: &str| -> Vec<usize> {
+        (0..commands.len())
+            .filter(|at| commands[*at]["command"] == id)
+            .collect()
+    };
+    let (start, end) = (ids("component.create")[1], ids("occurrence.ground")[1]);
+    assert_eq!(commands[start]["params"]["name"], "box (2)");
+    let own = alone.script["commands"].as_array().unwrap();
+    // The first part has brought the parameter that both use.
+    assert_eq!(own[0], commands[0]);
+    assert_eq!(own[0]["command"], "parameters.add");
+    assert_eq!(own[1..own.len() - 1], commands[start..=end]);
+    assert_eq!(own[own.len() - 1]["command"], "component.activate");
+    assert_eq!(alone.part_of_component, whole.part_of_component);
 }
 
 /// The assembly of instances with these two placements of its one part.
@@ -1793,6 +1945,13 @@ fn variable_and_setback_fillet_goldens() {
     check("inventor_fillet_setback");
 }
 
+/// A wall 10 thick, 50 long, and 30 high whose top is one round of radius 5. SolidCraft has full rounds since
+/// 0.71.0. The numbers of the body in the model are calculated from the outline, not measured.
+#[test]
+fn full_round_matches_golden() {
+    check("fillet_full_round");
+}
+
 #[test]
 fn coil_native_inventor_matches_golden() {
     check("coil_native_inventor");
@@ -1899,6 +2058,25 @@ fn joint_missing_occurrence_refuses_by_name() {
 }
 
 #[test]
+fn a_joint_of_a_component_with_itself_is_named_and_the_others_stay() {
+    let mut model = read(repo_root().join("tests/models/joint_rigid.json"));
+    let alone = emit(&model).unwrap();
+    let mut own = model["assembly"]["joints"][0].clone();
+    own["name"] = json!("Own");
+    own["b"] = own["a"].clone();
+    model["assembly"]["joints"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, own);
+    let result = emit(&model).unwrap();
+    assert_eq!(result.script["commands"], alone.script["commands"]);
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.contains("\"Own\"") && w.contains("can't move against itself")));
+}
+
+#[test]
 fn joint_values_and_lateral_offsets_are_preserved() {
     let mut model = read(repo_root().join("tests/models/joint_cylindrical.json"));
     model["assembly"]["joints"][0]["values"] = json!([20, 3]);
@@ -1913,6 +2091,46 @@ fn joint_values_and_lateral_offsets_are_preserved() {
     assert_eq!(params["values"], json!([20, 3]));
     assert_eq!(params["offset_x"], json!(4));
     assert_eq!(params["offset_y"], json!(5));
+}
+
+#[test]
+fn a_motion_link_keeps_the_joints_where_they_stand() {
+    let mut model = read(repo_root().join("tests/models/joint_cylindrical.json"));
+    model["assembly"]["joints"][0]["name"] = json!("Crank");
+    model["assembly"]["joints"][0]["values"] = json!([20, 0]);
+    let mut slide = model["assembly"]["joints"][0].clone();
+    slide["name"] = json!("Slide");
+    slide["values"] = json!([0, 3]);
+    model["assembly"]["joints"]
+        .as_array_mut()
+        .unwrap()
+        .push(slide);
+    let link = json!({"a": "Crank", "ia": 0, "b": "Slide", "ib": 1, "ratio": 0.1, "offset": 1.0});
+    model["assembly"]["motion_links"] = json!([link]);
+    let result = emit(&model).unwrap();
+    let last = result.script["commands"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(last["command"], json!("joint.motion_link"));
+    assert_eq!(last["params"], link);
+
+    // Another offset would move the slide, and a joint that isn't there can't be linked.
+    for (key, value, reason) in [
+        ("offset", json!(2), "would move Slide"),
+        ("a", json!("Absent"), "Absent isn't exported"),
+        ("ib", json!(2), "has no motion 2"),
+    ] {
+        model["assembly"]["motion_links"] = json!([link]);
+        model["assembly"]["motion_links"][0][key] = value;
+        let result = emit(&model).unwrap();
+        assert!(result.warnings.iter().any(|note| note.contains(reason)));
+        let commands = result.script["commands"].as_array().unwrap();
+        assert!(commands
+            .iter()
+            .all(|command| command["command"] != "joint.motion_link"));
+    }
 }
 
 #[test]
@@ -2642,6 +2860,215 @@ fn a_name_shared_with_a_parameter_stays_an_identifier() {
     let script = emitted.script.to_string();
     assert!(script.contains("\"L__component_1\""));
     assert!(!script.contains("\"L (box)\""));
+    // The parameter itself keeps its name.
+    let parameters = commands_named(&emitted.script, "parameters.add");
+    assert_eq!(parameters, [json!({"name": "L", "expression": "40 mm"})]);
+}
+
+/// The box of a design, extruded by a formula. `parameters` are those of the design.
+fn formula_part(design: &str, formula: &str, height: f64, parameters: &Value) -> Value {
+    let mut part = read(repo_root().join("tests/models/box.json"));
+    part["source"] =
+        json!({"app": "fusion", "app_version": "1", "document": "Plate", "design": design});
+    part["parameters"] = parameters.clone();
+    let extrude = part["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["kind"] == "extrude")
+        .unwrap();
+    extrude["extent"] = json!({"type": "distance", "distance_mm": height, "direction": "positive"});
+    extrude["formulas"] = json!({"extent.distance_mm": formula});
+    part
+}
+
+/// An assembly of these parts, `c1`, `c2`, and so on, each placed once.
+fn assembly_of(parts: &[Value]) -> Value {
+    let key = |at: usize| format!("c{}", at + 1);
+    let documents: serde_json::Map<String, Value> = parts
+        .iter()
+        .enumerate()
+        .map(|(at, part)| (key(at), part.clone()))
+        .collect();
+    let places: Vec<Value> = (0..parts.len())
+        .map(|at| {
+            json!({"name": format!("Plate:{}", at + 1), "document": key(at), "visible": true,
+                "grounded": false, "matrix_mm": [1, 0, 0, 100 * at, 0, 1, 0, 0, 0, 0, 1, 0]})
+        })
+        .collect();
+    json!({"schema": "dutchman-export.model/1", "source": {"app": "fusion", "document": "Top v2"},
+        "assembly": {"documents": documents, "occurrences": places, "refusals": []}})
+}
+
+/// The names of the parameters in the order of the script, and the distances of its extrudes.
+fn parameters_and_distances(script: &Value) -> (Vec<String>, Vec<Value>) {
+    let of = |id: &str, key: &str| -> Vec<Value> {
+        commands_named(script, id)
+            .iter()
+            .map(|params| params[key].clone())
+            .collect()
+    };
+    let names = of("parameters.add", "name");
+    (
+        names
+            .iter()
+            .map(|name| name.as_str().unwrap().to_string())
+            .collect(),
+        of("solid.extrude", "distance"),
+    )
+}
+
+/// The older `wall` uses the newer `width`, and no step uses `spare`.
+fn plate_parameters(width: &str, value: f64) -> Value {
+    json!([
+        parameter("wall", "user", "width / 8", "mm", value / 8.0),
+        parameter("width", "user", width, "mm", value),
+        parameter("spare", "user", "3", "", 3.0),
+    ])
+}
+
+#[test]
+fn parts_of_one_design_share_its_parameters() {
+    let parameters = plate_parameters("40 mm", 40.0);
+    let model = assembly_of(&[
+        formula_part("Top v2", "wall * 2", 10.0, &parameters),
+        formula_part("Top v2", "wall + width", 45.0, &parameters),
+    ]);
+    let emitted = emit(&model).unwrap();
+    let (names, distances) = parameters_and_distances(&emitted.script);
+    // Each comes after the ones it uses, and the unused one is there too.
+    assert_eq!(names, ["width", "spare", "wall"]);
+    assert_eq!(distances, ["wall * 2", "wall + width"]);
+    // They stand before the first part.
+    let commands = emitted.script["commands"].as_array().unwrap();
+    assert_eq!(commands[3]["command"], "component.create");
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    assert!(emitted.infos.is_empty(), "{:?}", emitted.infos);
+}
+
+#[test]
+fn linked_designs_with_one_name_for_two_parameters_keep_both() {
+    let model = assembly_of(&[
+        formula_part("Top v2", "wall * 2", 10.0, &plate_parameters("40 mm", 40.0)),
+        formula_part(
+            "Side-plate v12",
+            "wall * 2",
+            20.0,
+            &plate_parameters("80 mm", 80.0),
+        ),
+    ]);
+    let emitted = emit(&model).unwrap();
+    let (names, distances) = parameters_and_distances(&emitted.script);
+    // `wall` has the same text in both, but another width. `spare` is the same in both.
+    assert_eq!(
+        names,
+        [
+            "width",
+            "spare",
+            "wall",
+            "width_Side_plate",
+            "wall_Side_plate"
+        ]
+    );
+    assert_eq!(distances, ["wall * 2", "wall_Side_plate * 2"]);
+    let written = commands_named(&emitted.script, "parameters.add");
+    assert_eq!(
+        written[4],
+        json!({"name": "wall_Side_plate", "expression": "width_Side_plate / 8"})
+    );
+}
+
+#[test]
+fn a_part_alone_or_stored_has_the_parameter_names_of_the_whole_design() {
+    let mut model = assembly_of(&[
+        formula_part("Top v2", "wall * 2", 10.0, &plate_parameters("40 mm", 40.0)),
+        formula_part(
+            "Side v1",
+            "wall * 2",
+            20.0,
+            &plate_parameters("80 mm", 80.0),
+        ),
+    ]);
+    let alone = solidcraft_emit::emit_alone(&model, &Default::default(), "c2").unwrap();
+    let (names, distances) = parameters_and_distances(&alone.script);
+    assert_eq!(names, ["width_Side", "spare", "wall_Side"]);
+    assert_eq!(distances, ["wall_Side * 2"]);
+
+    // The first part as its finished shape still brings the parameters under the same names.
+    let base = read(repo_root().join("tests/models/base_step.json"));
+    model["assembly"]["documents"]["c1"]["stored"] = base["timeline"][0].clone();
+    let whole = emit(&model).unwrap();
+    let forced = [("c1".to_string(), "asked for".to_string())];
+    let stored = solidcraft_emit::emit_with(&model, &forced.into_iter().collect()).unwrap();
+    assert_eq!(stored.stored.len(), 1);
+    assert_eq!(
+        commands_named(&stored.script, "parameters.add"),
+        commands_named(&whole.script, "parameters.add")
+    );
+    assert_eq!(
+        parameters_and_distances(&stored.script).1,
+        ["wall_Side * 2"]
+    );
+
+    // Without the rest of the design, a part keeps the names that were worked out from all of it.
+    let known = solidcraft_emit::parameter_names(&model);
+    model["assembly"]["documents"]["c1"] = json!({"source": {"document": "Plate"}});
+    let bare = solidcraft_emit::with_parameter_names(model, &known);
+    let again = solidcraft_emit::emit_alone(&bare, &Default::default(), "c2").unwrap();
+    assert_eq!(again.script, alone.script);
+}
+
+#[test]
+fn what_is_said_about_a_shared_parameter_is_said_once() {
+    let parameters = |width: &str, value: f64| {
+        json!([
+            parameter("width", "user", width, "mm", value),
+            parameter("turns", "user", &format!("log({value})"), "", value.log10()),
+            parameter("min", "user", "2 mm", "mm", 2.0),
+        ])
+    };
+    let part = |design: &str, width: &str, value: f64| {
+        formula_part(design, "width / 4", value / 4.0, &parameters(width, value))
+    };
+    let emitted = emit(&assembly_of(&[
+        part("Top v2", "40 mm", 40.0),
+        part("Top v2", "40 mm", 40.0),
+        part("Lid", "80 mm", 80.0),
+    ]))
+    .unwrap();
+    assert_eq!(
+        emitted.warnings,
+        [
+            "parameter min: SolidCraft reserves this name; left out",
+            "parameter turns: expression \"log(40)\" is not portable; used its value",
+            "parameter turns_Lid: expression \"log(80)\" is not portable; used its value",
+        ]
+    );
+}
+
+#[test]
+fn a_parameter_and_a_sketch_with_one_name_stay_apart() {
+    let mut part = formula_part("Top", "wall * 2", 10.0, &plate_parameters("40 mm", 40.0));
+    for item in part["timeline"].as_array_mut().unwrap() {
+        if item["kind"] == "sketch" {
+            item["name"] = json!("wall");
+        }
+    }
+    let emitted = emit(&assembly_of(&[part.clone(), part])).unwrap();
+    let (names, distances) = parameters_and_distances(&emitted.script);
+    assert_eq!(names, ["width", "spare", "wall"]);
+    assert_eq!(distances, ["wall * 2", "wall * 2"]);
+    let sketches: Vec<Value> = commands_named(&emitted.script, "sketch.create")
+        .iter()
+        .map(|params| params["name"].clone())
+        .collect();
+    assert_eq!(sketches, ["wall__component_1", "wall__component_2"]);
+    for (extrude, sketch) in commands_named(&emitted.script, "solid.extrude")
+        .iter()
+        .zip(&sketches)
+    {
+        assert_eq!(&extrude["sketch"], sketch);
+    }
 }
 
 #[test]
@@ -2975,6 +3402,7 @@ fn surface_steps_match_goldens() {
         "surface_stitch",
         "surface_trim",
         "surface_extend",
+        "surface_offset",
     ] {
         check(name);
     }
@@ -3116,6 +3544,80 @@ fn a_face_split_along_a_sketch_joins_the_curves_that_meet() {
     assert_eq!(splits.len(), 1, "{:?}", emitted.warnings);
     assert_eq!(splits[0]["loops"], true);
     assert_eq!(splits[0]["sketch"], "Sketch1");
+}
+
+/// The model of `surface_offset` with a change to one row, and the commands and notes it gives.
+fn offset_with(row: usize, change: impl Fn(&mut Value)) -> solidcraft_emit::Emitted {
+    let mut model = read(repo_root().join("tests/models/surface_offset.json"));
+    change(&mut model["timeline"][row]);
+    emit(&model).unwrap()
+}
+
+fn says(emitted: &solidcraft_emit::Emitted, words: &str) -> bool {
+    emitted.warnings.iter().any(|note| note.contains(words))
+}
+
+#[test]
+fn an_offset_into_the_solid_has_a_negative_distance() {
+    let emitted = offset_with(2, |row| row["distance_mm"] = json!(-5));
+    let offsets = commands_named(&emitted.script, "surface.offset");
+    assert_eq!(offsets.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(offsets[0]["distance"].as_f64(), Some(-5.0));
+}
+
+#[test]
+fn an_offset_of_an_unnamed_body_is_refused() {
+    let emitted = offset_with(2, |row| row["body"] = json!("Elsewhere"));
+    assert!(
+        says(&emitted, "no exported step names its body Elsewhere"),
+        "{:?}",
+        emitted.warnings
+    );
+}
+
+#[test]
+fn an_extrude_up_to_a_surface_that_no_step_names_is_refused() {
+    let emitted = offset_with(4, |row| row["extent"]["body"] = json!("Elsewhere"));
+    assert!(
+        says(
+            &emitted,
+            "no exported step names Elsewhere, the surface it ends at"
+        ),
+        "{:?}",
+        emitted.warnings
+    );
+}
+
+#[test]
+fn one_of_two_sides_ends_at_the_surface() {
+    let emitted = offset_with(4, |row| row["extent"]["distance2_mm"] = json!(5));
+    let extrudes = commands_named(&emitted.script, "solid.extrude");
+    assert_eq!(extrudes.len(), 2, "{:?}", emitted.warnings);
+    assert_eq!(extrudes[1]["distance2"].as_f64(), Some(5.0));
+    assert_eq!(extrudes[1]["extend_to_face"], json!(true));
+    assert!(extrudes[1].get("direction").is_none());
+}
+
+#[test]
+fn a_trim_names_the_surface_that_cuts() {
+    let trim = |tool: Value| {
+        json!({"id": "t5", "name": "Trim1", "kind": "surface_trim", "suppressed": false,
+            "body": "Sheet", "keep": [[5, 5, 15]], "tool": tool})
+    };
+    // With a point, one face cuts, extended. Without one, the whole body cuts as it is.
+    for tool in [
+        json!({"body": "Block", "point": [20, 15, 10]}),
+        json!({"body": "Block"}),
+    ] {
+        let emitted = offset_with(4, |row| *row = trim(tool.clone()));
+        let trims = commands_named(&emitted.script, "surface.trim");
+        assert_eq!(trims.len(), 1, "{:?}", emitted.warnings);
+        assert_eq!(trims[0]["tool"], normalize_numbers(&tool));
+        assert!(trims[0].get("plane").is_none());
+    }
+    let emitted = offset_with(4, |row| *row = trim(json!({"body": "Elsewhere"})));
+    assert!(commands_named(&emitted.script, "surface.trim").is_empty());
+    assert!(says(&emitted, "Elsewhere"), "{:?}", emitted.warnings);
 }
 
 fn hidden_sketch_box() -> Value {

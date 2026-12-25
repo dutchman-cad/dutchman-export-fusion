@@ -1,0 +1,266 @@
+"""Asks Fusion for a part again when SolidCraft refused one of its steps.
+
+Which step SolidCraft refuses is known only once Fusion was read and the converter has run. The converter
+then says in the saved model, under `check`, which parts lost steps, and at which one. Those parts are read
+again as if the exporter itself couldn't export the step: the shape just after it is stored, and the steps
+behind it stay editable (see versions.py). The converter runs once more on the same model with that
+version, in a folder of its own. Its result takes the place of the one before only when it is better, so
+nothing that goes wrong here costs what was there already.
+"""
+
+import json
+import math
+import os
+import re
+import shutil
+import time
+from types import SimpleNamespace
+
+from . import progress, versions
+from .start_shape import _changes_body, _makes_only
+
+# How often the converter runs on a model in all, the first time included.
+RUNS = 4
+# How many steps of a part are tried when its steps give another shape and SolidCraft names none.
+GUESSES = 2
+# The most seconds that all of this may add to an export. The converter's next run is taken to last as
+# long as the longest one so far, and doesn't begin when it wouldn't end in time.
+SECONDS = 600.0
+
+
+def _number(step):
+    """The number of the timeline step that a row belongs to, or None for a row that the export added."""
+    found = re.match(r"t(\d+)(?:_|$)", str(step or ""))
+    return int(found[1]) if found else None
+
+
+def _part_of(model, key):
+    if model.get("assembly"):
+        return model["assembly"]["documents"].get(key)
+    return model if key == versions.ALONE else None
+
+
+def _steps(rows):
+    """(number, row) of the rows that are steps on a body."""
+    return [(_number(row.get("id")), row) for row in rows
+            if _number(row.get("id")) is not None and _changes_body(row)]
+
+
+def _begins(part, version):
+    """The number of the step behind which a version of the part begins, or 0 when it isn't known."""
+    last = version["without"][-1]
+    found = [_number(row.get("id")) for row in part["timeline"] if row.get("name") == last]
+    found += [_number(row["id"]) for row in version["timeline"]
+              if row.get("kind") == "base_step" and str(row["id"]).endswith("_start")]
+    return next((number for number in found if number is not None), 0)
+
+
+class _Known:
+    """What SolidCraft refused in one part so far."""
+
+    def __init__(self):
+        self.refused = []  # {"step", "name"} of each step it stopped at
+        self.guessed = []  # the same for the steps that were only tried
+
+    def learn(self, lost):
+        """Take over what a run says. Gives whether there was a step that wasn't known yet."""
+        new = False
+        for each in lost["refused"]:
+            number = _number(each.get("step"))
+            if number is None or any(_number(ref["step"]) == number or ref["name"] == each["name"]
+                                     for ref in self.refused):
+                continue
+            self.refused.append({"step": each["step"], "name": each["name"]})
+            new = True
+        return new
+
+    def next(self, part, lost):
+        """The steps to read the part without, or None when there is nothing left to try."""
+        others = versions.of(part)
+        if self.learn(lost):
+            last = max(self.refused, key=lambda ref: _number(ref["step"]))
+            # The first reading may have a version that begins right there, and it was tried by now.
+            if all(other["without"][-1] != last["name"] for other in others):
+                return list(self.refused)
+        shapes = [each for each in lost["refused"] if "name" not in each]
+        if not shapes or len(self.guessed) >= GUESSES:
+            return None
+        # A version that gives another shape too has the wrong step behind the place where it begins. One
+        # that is right shows that the wrong step stands before that place.
+        first = max([0, *(_number(ref["step"]) for ref in self.refused),
+                     *(_begins(part, others[each["version"]]) for each in shapes if "version" in each)])
+        end = _begins(part, others[lost["version"]]) if "version" in lost else math.inf
+        steps = _steps(part["timeline"])
+        tried = {_number(ref["step"]) for ref in self.guessed} | {_begins(part, other) for other in others}
+        fitting = [row for number, row in steps
+                   if first < number < end and number not in tried and not _makes_only(row)
+                   and any(later > number for later, _ in steps)]
+        if not fitting:
+            return None
+        self.guessed.append({"step": fitting[-1]["id"], "name": fitting[-1]["name"]})
+        return [*self.refused, self.guessed[-1]]
+
+
+def _plan(model, check, known):
+    """What to read again, by the part's key: the steps to do without, and the name that the part has to
+    have, so that no other one is taken for it."""
+    asks = {}
+    for lost in check["fell_back"]:
+        part = _part_of(model, lost["part"])
+        if part is None:
+            continue
+        without = known.setdefault(lost["part"], _Known()).next(part, lost)
+        if without:
+            asks[lost["part"]] = {"document": part["source"].get("document"), "without": without}
+    return asks
+
+
+def _add(part, version, known):
+    """Put a version under the part's `other`, the one with the most steps first. A version that still
+    has a refused step is of no use any more."""
+    refused = {ref["name"] for ref in known.refused}
+    every = [other for other in versions.of(part)
+             if not any(row.get("name") in refused for _, row in _steps(other["timeline"]))]
+    every.append(version)
+    every.sort(key=lambda other: -len(_steps(other["timeline"])))
+    while len(every) > versions.MOST:
+        # The one that begins last does without the most steps, so it stays.
+        del every[next(at for at in range(len(every) - 2, -1, -1) if every[at] is not version)]
+    part["other"] = every if len(every) > 1 else every[0]
+    versions.share_texts(part)
+
+
+def _spoils(best, tried):
+    """Whether a body that was right before isn't any more, or whether that can't be told."""
+    if tried is None or tried.validated is None or not tried.check or not tried.check["compared"]:
+        return True
+    if best.validated is not False:
+        # Everything was right, or nothing was compared.
+        return tried.validated is not True
+    left = list(best.check["extra_bodies"])
+    for name in tried.check["extra_bodies"]:
+        if name not in left:
+            return True
+        left.remove(name)
+    return not set(tried.check["wrong_bodies"]) <= set(best.check["wrong_bodies"])
+
+
+def _files_of(script_path):
+    """The names of the files beside the script that belong to it, as far as they are there."""
+    from .runner import model_path_for
+    folder, name = os.path.split(script_path)
+    names = {os.path.basename(model_path_for(script_path)), name, name + ".checked"}
+    with open(script_path, encoding="utf-8") as source:
+        commands = json.load(source).get("commands") or []
+    for command in commands:
+        path = (command.get("params") or {}).get("path")
+        if command.get("command") in ("file.insert_step", "file.insert_mesh") and isinstance(path, str):
+            top = path.replace("\\", "/").split("/")[0]
+            if top.startswith(name + "."):
+                names.add(top)
+    return [each for each in sorted(names) if os.path.lexists(os.path.join(folder, each))]
+
+
+def _swap_in(folder, script_path):
+    """Put the files in `folder` in the place of the script's own. When one can't be moved, all are where
+    they were before."""
+    home, kept = os.path.dirname(script_path), script_path + ".before"
+    old, new = _files_of(script_path), sorted(os.listdir(folder))
+    os.mkdir(kept)
+    moved = []
+    try:
+        for start, end, names in ((home, kept, old), (folder, home, new)):
+            for name in names:
+                os.replace(os.path.join(start, name), os.path.join(end, name))
+                moved.append((os.path.join(start, name), os.path.join(end, name)))
+    except OSError:
+        for start, end in reversed(moved):
+            os.replace(end, start)
+        os.rmdir(kept)
+        raise
+    shutil.rmtree(kept, ignore_errors=True)
+
+
+def _reading(count):
+    return (f"Reading {count} parts again without the steps that SolidCraft refused" if count != 1
+            else "Reading 1 part again without the steps that SolidCraft refused")
+
+
+def look_again(result, model, source, again, complete, took=0.0, clock=time.monotonic):
+    """Read parts again while that can bring back steps, and keep the best result.
+
+    `result` and `model` are what the first run gave, and are changed to the best one. `source` is the
+    model as it was read from Fusion, before that run. `again` reads parts (see runner.reading_again), and
+    `complete` runs the converter on a model beside another script path. It gives `validated`, `messages`,
+    and `model`, or None when the converter failed. Its first run lasted `took` seconds."""
+    began = clock()
+    told = progress.current()
+    told.check()  # a click during the first run still cancels the export
+    script = result["script_path"]
+    aside = script + ".again"
+    best = latest = first = SimpleNamespace(validated=result["validated"], messages=result["messages"],
+                                            model=model, check=model.get("check"))
+    known, notes, said, parts = {}, [], [], set()
+    try:
+        for _ in range(RUNS - 1):
+            asks = _plan(source, latest.check, known) if latest.check else {}
+            if not asks:
+                break
+            if clock() - began + took > SECONDS:
+                notes.append("Info: parts weren't read again without the steps that SolidCraft refused, because "
+                             "checking this design once more would take too long")
+                break
+            told.again(_reading(len(asks)))
+            try:
+                found = again(asks)
+            finally:
+                told.again(None)
+            notes += found["warnings"]
+            if found.get("error"):
+                said.append(found["error"])
+                break
+            for key, why in found["failed"].items():
+                names = ", ".join(ref["name"] for ref in asks[key]["without"])
+                notes.append(f"Info: {asks[key]['document']}: it couldn't be read again without {names}: {why}")
+            if not found["versions"]:
+                continue  # another step may be left to try
+            for key, version in found["versions"].items():
+                _add(_part_of(source, key), version, known[key])
+            shutil.rmtree(aside, ignore_errors=True)
+            os.mkdir(aside)
+            start = clock()
+            tried = complete(source, os.path.join(aside, os.path.basename(script)))
+            took = max(took, clock() - start)
+            if _spoils(best, tried):
+                notes.append("Info: parts were read again without the steps that SolidCraft refused, but not every "
+                             "body that was right before is right then. The result from before that is kept")
+                break
+            latest = tried
+            if tried.check["editable_steps"] > best.check["editable_steps"]:
+                _swap_in(aside, script)
+                best = tried
+                parts.update(found["versions"])
+        told.check()
+    except progress.Canceled as canceled:
+        told.resume()
+        notes += canceled.notes
+        said.append("Reading the parts again was canceled. The result from before that is kept.")
+    except Exception as exc:
+        said.append("Reading the parts again without the steps that SolidCraft refused stopped, so the result from "
+                    f"before that is kept: {str(exc) or type(exc).__name__}")
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
+    if best is not first:
+        more = best.check["editable_steps"] - first.check["editable_steps"]
+        said.insert(0, f"SolidCraft refused steps of {len(parts)} part(s). They were read again without those steps, "
+                       f"which keeps {more} more step(s) editable.")
+        model.clear()
+        model.update(best.model)
+        result["validated"] = best.validated
+    result["messages"] = [*best.messages, *said]
+    warnings = model.setdefault("warnings", [])
+    new = [note for note in dict.fromkeys([*notes, *said]) if note not in warnings]
+    if new:
+        warnings.extend(new)
+        from .runner import save_model
+        save_model(model, result["model_path"])

@@ -1,18 +1,18 @@
 {
   "commands": [
     {
+      "command": "parameters.add",
+      "params": {
+        "expression": "40 mm",
+        "name": "L"
+      }
+    },
+    {
       "command": "component.create",
       "params": {
         "grounded": false,
         "name": "box",
         "parent": "root"
-      }
-    },
-    {
-      "command": "parameters.add",
-      "params": {
-        "expression": "40 mm",
-        "name": "L__component_1"
       }
     },
     {
@@ -153,13 +153,6 @@
         "grounded": false,
         "name": "box (2)",
         "parent": "root"
-      }
-    },
-    {
-      "command": "parameters.add",
-      "params": {
-        "expression": "40 mm",
-        "name": "L__component_2"
       }
     },
     {

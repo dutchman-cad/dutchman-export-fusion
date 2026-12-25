@@ -15,6 +15,52 @@ const SAME: f64 = 1e-9;
 const LONGEST: usize = 1000;
 const DEEPEST: usize = 12;
 
+/// The parameters of a command that hold a size, by which [`places`] and the dimensions of sketches
+/// write a formula. A text there is never the name of a sketch, step, or body.
+pub(super) const SIZES: &[&str] = &[
+    "angle",
+    "angle2",
+    "cb_depth",
+    "cb_diameter",
+    "count",
+    "count1",
+    "count2",
+    "cs_angle",
+    "cs_diameter",
+    "depth",
+    "diameter",
+    "distance",
+    "distance2",
+    "edge_radii",
+    "extent1",
+    "extent2",
+    "factor",
+    "factors",
+    "height",
+    "length",
+    "offset",
+    "pitch",
+    "radius",
+    "radius2",
+    "revolutions",
+    "scale",
+    "section_size",
+    "spacing",
+    "spacing1",
+    "spacing2",
+    "start",
+    "start_angle",
+    "start_offset",
+    "taper",
+    "taper2",
+    "thickness",
+    "tip_angle",
+    "to_offset",
+    "tolerance",
+    "twist",
+    "value",
+];
+
 const DEGREE: f64 = std::f64::consts::PI / 180.0;
 
 /// A formula that can be written: the size's path in the model, where it goes in the commands, and its text.
@@ -774,6 +820,7 @@ impl Formulas {
 mod tests {
     use super::*;
     use crate::{emit, qualify_commands};
+    use std::collections::BTreeMap;
 
     /// width = 40 mm, wall = width / 8, copies = 4, and lean = 30 deg, with a dimension d7 = wall * 2
     /// of another step.
@@ -1019,6 +1066,11 @@ mod tests {
             ),
         ];
         for (item, command, before, after) in cases {
+            // Where the names of an assembly go in, a formula has to be known as one.
+            for (key, value) in after.as_object().unwrap() {
+                let known = SIZES.contains(&key.as_str());
+                assert!(known || before[key] == *value, "{command} {key}");
+            }
             assert_eq!(written(item, command, before), (after, None));
         }
     }
@@ -1122,12 +1174,18 @@ mod tests {
     }
 
     #[test]
-    fn two_components_with_the_same_parameter_keep_their_own() {
+    fn two_components_with_other_parameters_of_one_name_keep_their_own() {
         let emitted = emit(&box_with_a_formula()).unwrap();
-        let first = qualify_commands(arr_of(&emitted.script, "commands"), 1, "Lid");
-        let mut both = qualify_commands(arr_of(&emitted.script, "commands"), 2, "Box");
+        let named = |suffix: &str| -> BTreeMap<String, String> {
+            ["width", "wall", "copies", "lean"]
+                .map(|name| (name.to_string(), format!("{name}{suffix}")))
+                .into()
+        };
+        let commands = arr_of(&emitted.script, "commands");
+        let first = qualify_commands(commands, 1, "Lid", &named(""));
+        let mut both = qualify_commands(commands, 2, "Box", &named("_Box"));
         for command in &mut both {
-            if command["params"]["name"] == "width__component_2" {
+            if command["params"]["name"] == "width_Box" {
                 command["params"]["expression"] = json!("80 mm");
             }
         }
@@ -1139,7 +1197,7 @@ mod tests {
             .iter()
             .find(|c| c["command"] == "solid.extrude")
             .unwrap()["params"]["distance"];
-        assert_eq!(text, "(wall__component_2 * 2) + wall__component_2");
+        assert_eq!(text, "(wall_Box * 2) + wall_Box");
     }
 
     #[test]

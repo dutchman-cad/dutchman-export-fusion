@@ -1,18 +1,18 @@
 {
   "commands": [
     {
+      "command": "parameters.add",
+      "params": {
+        "name": "L",
+        "expression": "40 mm"
+      }
+    },
+    {
       "command": "component.create",
       "params": {
         "name": "Block",
         "parent": "root",
         "grounded": false
-      }
-    },
-    {
-      "command": "parameters.add",
-      "params": {
-        "name": "L__component_1",
-        "expression": "40 mm"
       }
     },
     {

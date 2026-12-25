@@ -14,7 +14,7 @@ running\NAME.json       the runner has taken it (don't touch)
 set-aside\...           what was in jobs\ under a job's name but is no plain file, such as a folder
 results\NAME.json       the answer; "state" is running, done, or failed
 heartbeat.json          written every 2 seconds
-runner.log              one line per start, job, and error
+runner.log              one line per start, job, and error, and what an export is doing
 exports\...             what an export writes; any folder name below the base folder works
 ```
 
@@ -57,6 +57,8 @@ There is no reload action, because none is needed: each `export` loads the expor
 - `again: true` also takes designs that are already in this `output`. After a change to the exporter, use a new `output` instead, so that both results stay.
 - `solidcraft_minutes` (default 20): time limit for each SolidCraft run.
 
+No dialog is shown. `runner.log` gets a line when each stage of an export starts, such as `Reading steps: part 3 of 41`, and one with its seconds when it ends: `Reading steps: part 3 of 41: took 12.3 s`. The last line without its seconds is what Fusion is doing now, or was doing when it ended. While someone exports with the button in Fusion, a job waits until that is done.
+
 The answer, also while it runs:
 
 ```json
@@ -96,16 +98,124 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 
 | `do` | Fields |
 |---|---|
-| `component` | `id`, `at` (default `[0, 0, 0]`). Later steps with `"in": "<id>"` go into it, and use its own space. |
-| `sketch` | `id`, `on`: `"xy"`, `"xz"`, `"yz"`, `{"plane": "xy", "offset": 5}`, or `{"face": [x, y, z]}` (a flat face, by a point on it); `draw`: a list of `{"line": [a, b]}`, `{"rectangle": [corner, corner]}`, `{"circle": [center, radius]}`, `{"arc": [start, any point between, end]}` |
-| `extrude` | `sketch`, `distance` (negative: the other way), `operation`: `new` (default), `join`, `cut`, `intersect`; `taper`; `symmetric`; `profile`: a number, `"all"`, or a point inside it (default 0) |
-| `revolve` | `sketch`, `axis`: `"x"`, `"y"`, `"z"`; `angle` (default 360), `operation`, `profile` |
+| `component` | `id`, `at` (default `[0, 0, 0]`), `turn`: `{"axis": "z", "angle": 90}`. Later steps with `"in": "<id>"` go into it, and use its own space. |
+| `place` | Another placement of a component: `id`, `component`: the id of a `component` step; `at`, `turn` |
+| `sketch` | `id`, `on`: a plane (see "Planes, axes, and tools") or `{"plane": "xy", "offset": 5}`; `draw`: a list of the entries in the last table of this section |
+| `extrude` | `sketch`; one of `distance` (negative: the other way), `"through": true`, and `to` (a plane or flat face); `flip` for the last two; with `distance` also `symmetric` or `distance2` (the other side); `operation`: `new` (default), `join`, `cut`, `intersect`; `bodies`: a point of each body it works on; `taper`; `wall`: `{"thickness": 2, "side": "one"}` for a thin wall along the outline, on side `one` (default), `two`, or `center`, which can also stand along `curves` instead of a `sketch`; `profile`: a number, `"all"`, a point inside it, or `"text"` for the texts of the sketch (default 0) |
+| `revolve` | `sketch`, `axis`; `angle` (default 360), `operation`, `profile` |
 | `fillet` | `edges`: a point on each, not at a corner; `radius` |
 | `chamfer` | `edges`, `distance`, `distance2` (optional) |
-| `hole` | `at`: a point on a flat face; `diameter`; `depth` or `"through": true` |
+| `hole` | `at`: a point on a flat face; `diameter`; one of `depth`, `"through": true`, and `to` (a plane or flat face); optional: `counterbore`: `{"diameter": 9, "depth": 4}` or `countersink`: `{"diameter": 10, "angle": 90}`, and `tip` (the angle of the drill's point) |
+| `thread` | `faces`: points on holes, or on shafts; `type`, `size`, and `class` as Fusion names them; `modeled` (default false), `left` (default false); `length` (without it, the whole face), and with it `offset` (default 0) and `from`: `high` (default) or `low`, the end of the cylinder that it starts at |
 | `rectangular-pattern` | `of`: ids of steps; `axis`, `count`, `spacing`; optional `axis2`, `count2`, `spacing2` |
 | `circular-pattern` | `of`, `axis`, `count`, `angle` (default 360) |
-| `mirror` | `of`, `plane`: `"xy"`, `"xz"`, `"yz"` |
+| `path-pattern` | `of`, `path`, `count`, `spacing`; `start` (0 to 1, where on the path, default 0); `turn` (default false: the copies turn with the path), `flip`, `symmetric` (default false) |
+| `mirror` | `of`, `plane` (see "Planes, axes, and tools") |
+| `plane` | `id`, and the fields of one way. `from` (a plane) and `offset`; `from`, `axis`, and `angle`; `from`, `round` (a point on a round face that it touches), and `angle`; `between`: two planes; `points`: three points; `edges`: two edges; `curve` (one entry of a path) and `part` (0 to 1, where on the curve; the plane is square to it) |
+| `axis` | `id`, and one of `edge`: a point on a straight edge; `points`: two points; `between`: two planes that meet; `round`: a point on a round face; `square_to`: a point on a face that it is square to |
+| `shell` | `faces` to open, or `bodies` to hollow without an opening; `inside`, `outside`: thickness of the wall, one or both |
+| `draft` | `faces`, `plane` (the one that keeps its outline), `angle`, `flip` (default false: which way it leans) |
+| `split-body` | `bodies`, `tool`, `extend` (default true: the tool cuts on past its own end) |
+| `split-face` | `faces`, `tool`, `extend` (default true) |
+| `combine` | `target`: a point of the body that stays; `tools`: a point of each other body; `operation`: `join` (default), `cut`, `intersect`; `keep_tools` (default false) |
+| `scale` | `bodies`, `at` (default `[0, 0, 0]`: the point that stays), `factor`: one number, or `[x, y, z]` |
+| `move` | `bodies`; `by`: `[x, y, z]`; `turn`: `{"axis": "z", "angle": 30, "at": [x, y, z]}` (`at` is a point on the axis, default `[0, 0, 0]`); `copy` (default false). It turns first and then moves. With `copy`, the copies move, and the bodies stay. |
+| `sweep` | `sketch`, `profile`, `operation`; `path`: a list of curves; optional: `rail` (a list of curves that guides the profile), `twist`, `taper`, `orientation`: `perpendicular` or `parallel` |
+| `loft` | `sections`: 2 or more, each `{"sketch": "s1", "profile": 0}`, `{"face": [x, y, z]}`, or `{"point": [x, y, z]}` (first or last only); `rails`: a list of paths, or `center_line`: one path; `operation` |
+| `patch` | `curves`: the closed boundary, as a path; `meets`: `connected`, `tangent`, or `curvature` (how it meets the faces beside its edges); `operation` |
+| `trim` | `tool`, `remove`: a point on each piece of the surface to take away |
+| `extend` | `edges` of a surface, `distance`, `way`: `natural` (default), `tangent`, or `perpendicular` |
+| `boundary-fill` | `tools`: planes and bodies; `fill`: a point in each space between them to fill; `operation` |
+| `remove` | `body`: a point of it |
+| `stitch` | `bodies`: surface bodies; `tolerance` (default 0.1), `operation` |
+| `thicken` | `faces`, or `bodies` for whole surface bodies; `thickness` (negative: the other way), `symmetric`, `operation` |
+| `offset-face` | `faces`, `distance` (positive: outward) |
+| `delete-face` | `faces`; Fusion closes the gap |
+| `joint` | `one` (this part moves) and `two`: `{"of": "lid", "face": [x, y, z]}` (the center of a flat face), `{"of": ..., "edge": ...}` (the center of a round edge, the middle of a straight one), or `{"of": ..., "point": ...}`; `flip`, `offset`, `angle`, and what the next table shows |
+| `as-built-joint` | The parts stay where they are. `one`, `two`: ids of placed components; `at`: where the joint is, written like `one` of a `joint` (not for `rigid`); and what the next table shows |
+| `rigid-group` | `of`: the ids of two or more placed components |
+
+A placed component is named by the id of its `component` or `place` step, and a point on it is in the component's own space. Joints and groups are always in the top design. `kind` of a joint, `rigid` by default, says which directions and `limits` it can have. A direction is `"x"`, `"y"`, or `"z"` of the joint itself. A limit is `[lowest, highest]`, and one of the two can be null:
+
+| `kind` | Directions (default) | `limits` |
+|---|---|---|
+| `rigid` | none | none |
+| `revolute` | `axis` (`z`) | `rotation` |
+| `slider` | `axis` (`z`) | `slide` |
+| `cylindrical` | `axis` (`z`) | `rotation`, `slide` |
+| `pin-slot` | `axis` (`z`), `slide` (`x`) | `rotation`, `slide` |
+| `planar` | `axis` (`z`) | `rotation`, `primary`, `secondary` |
+| `ball` | `pitch` (`z`), `yaw` (`x`) | `roll`, `pitch`, `yaw` |
+
+Faces, bodies, and edges are picked by a list with one point for each, such as `"faces": [[10, 10, 5]]`. The point has to be inside exactly one face, in or on exactly one solid, or on exactly one surface body. When a step needs a point where the design has none, `build` adds a sketch with that point to the timeline.
+
+**Planes, axes, and tools.** Where a step needs a plane, it can be `"xy"`, `"xz"`, `"yz"`, the id of a `plane` step, or `{"face": [x, y, z]}`, a flat face by a point on it. An axis can be `"x"`, `"y"`, `"z"`, the id of an `axis` step, `{"edge": [x, y, z]}`, or a straight sketch line, `{"sketch": "s2", "at": [x, y, z]}`. A `tool` can be a plane, `{"body": [x, y, z]}`, or a sketch curve, `{"sketch": "s2", "at": [x, y, z]}`, by a point on it.
+
+**Paths.** A path is a list with a point on each of its curves: `{"sketch": "s2", "at": [x, y, z]}` for a sketch curve, or `{"edge": [x, y, z]}`. The curves have to meet end to end.
+
+**Surfaces.** `extrude`, `revolve`, `sweep`, and `loft` make a surface with `"surface": true`. The first three can then have `curves` (written like a path) in place of `sketch` and `profile`, also open ones. An `extrude` with a `wall` can have `curves` too, without `surface`.
+
+**Ends of a loft.** The first and the last section can have `end`: `"free"` (default), `"direction"` with an `angle` (a sketch), `"tangent"` or `"smooth"` (a face), `"sharp"` (default) or `"tangent"` (a point). All but `free` and `sharp` have a `weight` (default 1).
+
+One example of each. Ids such as `s2`, `h1`, and `p1` stand for earlier steps:
+
+```json
+{"do": "shell", "faces": [[20, 10, 10]], "inside": 2}
+{"do": "draft", "faces": [[0, 10, 5]], "plane": "xy", "angle": 3}
+{"do": "split-body", "bodies": [[20, 10, 5]], "tool": "p1"}
+{"do": "split-face", "faces": [[20, 10, 10]], "tool": {"sketch": "s2", "at": [20, 5, 10]}}
+{"do": "combine", "target": [5, 5, 5], "tools": [[30, 5, 5]], "operation": "cut", "keep_tools": true}
+{"do": "scale", "bodies": [[20, 10, 5]], "factor": [1, 1, 2]}
+{"do": "move", "bodies": [[20, 10, 5]], "by": [50, 0, 0], "turn": {"axis": "z", "angle": 90}, "copy": true}
+{"do": "extrude", "curves": [{"sketch": "s2", "at": [10, 0, 0]}], "surface": true, "distance": 20}
+{"do": "patch", "curves": [{"sketch": "s1", "at": [20, 0, 0]}, {"sketch": "s1", "at": [40, 10, 0]}, {"sketch": "s1", "at": [20, 20, 0]}, {"sketch": "s1", "at": [0, 10, 0]}]}
+{"do": "trim", "tool": "yz", "remove": [[-5, 10, 0]]}
+{"do": "extrude", "sketch": "s1", "to": {"face": [20, 10, 30]}, "operation": "cut", "bodies": [[20, 10, 5]]}
+{"do": "extend", "edges": [[20, 0, 0]], "distance": 5}
+{"do": "boundary-fill", "tools": ["p1", {"body": [20, 10, 5]}], "fill": [[20, 10, 8]]}
+{"do": "remove", "body": [20, 10, 5]}
+{"do": "stitch", "bodies": [[20, 10, 0], [20, 0, 5]]}
+{"do": "thicken", "bodies": [[20, 10, 0]], "thickness": 2, "symmetric": true}
+{"do": "offset-face", "faces": [[20, 10, 10]], "distance": 3}
+{"do": "delete-face", "faces": [[10, 7.5, 5]]}
+{"do": "component", "id": "lid", "at": [0, 0, 20], "turn": {"axis": "z", "angle": 90}}
+{"do": "place", "id": "lid2", "component": "lid", "at": [100, 0, 0]}
+{"do": "joint", "one": {"of": "lid2", "face": [20, 10, 0]}, "two": {"of": "lid", "face": [20, 10, 10]}, "kind": "revolute", "limits": {"rotation": [0, 90]}}
+{"do": "as-built-joint", "one": "lid", "two": "lid2", "kind": "slider", "at": {"of": "lid", "edge": [20, 0, 10]}, "limits": {"slide": [null, 30]}}
+{"do": "rigid-group", "of": ["lid", "lid2"]}
+{"do": "plane", "id": "p1", "from": "xy", "axis": {"edge": [20, 0, 0]}, "angle": 30}
+{"do": "axis", "id": "a1", "points": [[0, 0, 0], [40, 20, 0]]}
+{"do": "path-pattern", "of": ["h1"], "path": [{"edge": [20, 0, 10]}], "count": 4, "spacing": 8}
+{"do": "hole", "at": [10, 10, 10], "diameter": 5, "to": {"face": [30, 10, 0]}, "counterbore": {"diameter": 9, "depth": 4}}
+{"do": "thread", "faces": [[10, 7.5, 5]], "type": "ISO Metric profile", "size": "M6x1", "class": "6H", "length": 6}
+{"do": "sweep", "sketch": "s1", "path": [{"sketch": "s2", "at": [0, 0, 10]}, {"sketch": "s2", "at": [10, 0, 30]}], "twist": 90}
+{"do": "loft", "sections": [{"face": [20, 10, 10], "end": "tangent", "weight": 1}, {"sketch": "s3"}], "rails": [[{"sketch": "s4", "at": [0, 10, 20]}], [{"sketch": "s5", "at": [40, 10, 20]}]]}
+```
+
+Sheet metal can't be drawn yet: which calls of Fusion make these steps isn't confirmed. Their fields are read and checked, and then the step is refused with that reason.
+
+| `do` | Fields | Example |
+|---|---|---|
+| `base-flange` | `sketch`, `profile`, `side`: `one` (default) or `two` | `{"do": "base-flange", "sketch": "s1"}` |
+| `edge-flange` | `edges`, `height`, `angle` (default 90), `position` of the bend: `inside` (default), `outside`, `start-edge`, or `tangent`; `flip` | `{"do": "edge-flange", "edges": [[20, 0, 2]], "height": 15}` |
+| `bend` | `face`, `line`: a sketch line; `angle` (default 90), `flip` | `{"do": "bend", "face": [20, 10, 2], "line": {"sketch": "s2", "at": [20, 5, 2]}}` |
+| `unfold` | `face`: a point on the flat face that stays; `bends`: a point on each bend | `{"do": "unfold", "id": "u1", "face": [20, 10, 2], "bends": [[20, -1, 1]]}` |
+| `refold` | `of`: the id of an `unfold` | `{"do": "refold", "of": "u1"}` |
+
+What a sketch's `draw` can hold. Each curve can also have `"construction": true`:
+
+| Entry | Example |
+|---|---|
+| `line`: two points | `{"line": [[0, 0, 0], [40, 0, 0]], "construction": true}` |
+| `rectangle`: two opposite corners | `{"rectangle": [[0, 0, 0], [40, 20, 0]]}` |
+| `circle`: center, radius | `{"circle": [[10, 10, 0], 4]}` |
+| `arc`: start, any point between, end | `{"arc": [[0, 0, 0], [5, 5, 0], [10, 0, 0]]}` |
+| `ellipse`: center, end of one axis, any other point on it | `{"ellipse": [[0, 0, 0], [20, 0, 0], [0, 10, 0]]}` |
+| `spline`: 2 to 100 points that it goes through. For a closed area, close it with a line, an arc, or a second spline. | `{"spline": [[0, 0, 0], [10, 6, 0], [20, 0, 0]]}` |
+| `slot`: the centers of its two round ends, width | `{"slot": [[0, 0, 0], [20, 0, 0], 8]}` |
+| `polygon`: center, one corner, number of sides | `{"polygon": [[0, 0, 0], [10, 0, 0], 6]}` |
+| `point` | `{"point": [5, 5, 0]}` |
+| `text`: `text`, `font` (a font that this computer has), `height`, and two opposite corners `at` and `to` of its box | `{"text": {"text": "AB 12", "font": "Arial", "height": 8, "at": [0, 0, 0], "to": [60, 12, 0]}}` |
 
 ## Heartbeat
 
@@ -114,7 +224,8 @@ All lengths are in millimeters, all angles in degrees. Every point is `[x, y, z]
 ```
 
 - `time`: the runner lives. `answered`: Fusion itself answered last. `since`: when the current design (or job) began. `unsaved_before`: how many documents with unsaved changes were open when the job began, not counting those that only the runner itself has changed. Without a job, it is null.
-- No job and `answered` older than 3 minutes, or `time` older than 3 minutes: Fusion hangs or shows a dialog. During a job `answered` stands still, that's normal. Then `since` counts: more than 20 minutes for one design is too long.
+- No job and `answered` older than 3 minutes: Fusion hangs or shows a dialog.
+- During a job `answered` stands still, that's normal. In a large design without a timeline `time` can stand still for several minutes too, and then go on. Call it stuck only when `time` is older than 15 minutes, or when `since` says more than 45 minutes for one design. Never end Fusion while a design with unsaved changes is open.
 - Then end Fusion the normal way (see "End Fusion" for your system below) and wait 2 minutes. End it hard only if it is still there, `job` isn't null, AND `unsaved_before` is 0. In every other case ask the person to look at Fusion: it may be asking about unsaved work.
 - No `heartbeat.json` 5 minutes after the start: Fusion waits for the sign-in or shows a message. Ask the person.
 
@@ -293,13 +404,19 @@ Windows comes without Python: `python` alone may only open the Microsoft Store. 
 
 ```
 check.py run EXPORTS WORK FOUND --exporter PROGRAM --solidcraft-cli PROGRAM [--before OLD_RESULTS.csv]
-check.py one MODEL DESIGN
+check.py one MODEL DESIGN [--all]
 check.py words EXPORTS FILE [FILE ...] [--repo CLONE]
 ```
 
-- `run` takes every `*.model.json` below EXPORTS, copies it to WORK (the program writes notes into the file it reads, so the export stays as it is), builds it in SolidCraft, compares every body with Fusion, and writes `results.csv` and `gaps.csv` into FOUND. It makes the folders itself. Prints at most 10 lines. A design whose export and programs didn't change isn't built again. Exits with 0; with 1 when something got worse than in `--before`; with 2 when it couldn't run.
-- `one` compares one design and names the first step of each part that didn't come over.
-- `results.csv`: `design, steps, blocked, bodies, matches (yes, no, not compared), first_problem`. `gaps.csv`: `feature, reason, steps, designs, example`, most frequent first. In a reason, `NAME` stands for a name from the design. A design that is wrong without any reason for it is the most serious kind and stands at the top of both.
+- `run` takes every `*.model.json` below EXPORTS (a linked folder inside EXPORTS isn't followed), copies it to WORK (the program writes notes into the file it reads, so the export stays as it is), builds it in SolidCraft, compares every body with Fusion, and also the places, names, colors, joints, and what is shown, and writes `results.csv` and `gaps.csv` into FOUND. It makes the folders itself. Prints at most 10 lines. A design whose export and programs didn't change isn't built again. Exits with 0; with 1 when something got worse than in `--before`; with 2 when it couldn't run.
+- `one` compares one design in the same way, says in plain words what is wrong and what couldn't be compared, and names the first step of each part that didn't come over. It prints the first five of each; `--all` prints everything. Exits with 1 when anything is wrong; what couldn't be compared is only said.
+- `results.csv`: `design, steps, blocked, bodies, matches (yes, no, not compared), first_problem, places, names, colors, joints, shown`. `gaps.csv`: `feature, reason, steps, designs, example`, most frequent first. In a reason, `NAME` stands for a name from the design. A design that is wrong without any reason for it is the most serious kind and stands at the top of both.
+- `matches` is about the bodies alone. The last five columns say `yes`, `no: ` and what is wrong, or `not compared: ` and why, and `yes` too when there is nothing of that kind. One thing that a program doesn't say makes the whole column `not compared`, never `yes`. `--before` also takes an older table without these columns.
+  - `places`: position and turn of every component, also without a body, and which are missing or extra.
+  - `names`: of components and bodies. The number for a name that is taken, as in `Lid (2)`, is no difference.
+  - `colors`: of bodies and single faces, and how see-through they are. Rounding is no difference.
+  - `joints`: kind, the two parts, axis, and limits. A joint that isn't there has to be named in the export's notes.
+  - `shown`: bodies, sketches, and construction planes that one program shows and the other hides. The export doesn't say whether Fusion shows its construction geometry, so a design that has some is never `yes` here.
 - PROGRAM for `--exporter`: `<AddIns>/DutchmanExport/bin/dutchman-export-fusion` (`.exe` on Windows), or your own build.
 - `words` refuses a text, a `git diff`, or a model.json that has a name from a design in EXPORTS (design, component, body, step, sketch, parameter), a folder or the user name of this computer, an e-mail address, or a private body. It also takes the names in `designs.jsonl`, so a design that failed or was skipped is known too. Upper and lower case, spaces, and signs make no difference. In a diff, it checks everything except the lines that are removed or only shown. Names that are one ordinary word, very short, or read like a step of Fusion's with a number ("Shell 200") can't be told from other text. It looks for them as whole words and prints every place that has one, with its line. A saved design is called "Plate v3" in Fusion, so it looks for "Plate" too. Names written exactly as Fusion gives them by itself ("Shell1", "Body1 (2)", "Part") count as Fusion's: they are neither looked for nor printed, so watch for a design of yours that has such a name. Exit 0: may be sent, and none of those names is in it. Exit 1: must not, and it says why. Exit 2: not checked, so don't send either. Exit 3: nothing else private was found, but a person has to read the printed places before it is sent. `--repo` is the clone: words it already has are public. EXPORTS must hold ONLY the person's designs, never the made-up parts.
 

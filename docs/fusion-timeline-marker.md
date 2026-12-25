@@ -29,7 +29,7 @@ side, such as the profile's plane, are kept as plain numbers.
 
 A feature costs one roll, or two when it also needs a result: the name of a new body, a
 through-all end, a sheet rule, a flange width, the bodies that a Combine across components leaves, or split
-bodies. The end or taper of an extrude needs it too, when its settings leave it open. All results share the second roll.
+bodies. The end, way, or taper of an extrude needs it too, when its settings leave it open. All results share the second roll.
 An extrude or a revolve that joins, cuts, or intersects makes no body to name, so it costs one.
 
 The marker is reset after a refused roll and once at the end of extraction,
@@ -55,6 +55,7 @@ Why the add-in leaves the mark in place:
   needed for the guard's baseline: measured Fusion geometry changed slightly
   on its first timeline roll after opening (a modeled thread's area changed by
   1.6e-6). Removing that baseline roll would reintroduce false change reports.
+  A larger change by that roll is reported: `on_screen.take` measures every body before it.
 - `model.extract_timeline` rolls before features to read their inputs and after
   features to read resulting bodies, through-all ends, sheet rules, flange
   widths, and split results. Removing the guard's initial roll alone therefore
@@ -126,39 +127,96 @@ The finished shape is kept in the model beside the steps. The `validate` and
 `complete` commands still use it. Linked designs that are only read in place are never rolled, so
 nothing changes for them.
 
+A step that Fusion marks with an error cuts nothing when it changes no body of the
+part. It is [left out](fusion-steps.md#failed-steps) instead, which costs two more rolls: one to just
+before the step, and one to just after it.
+
 ## A step that SolidCraft refuses
 
 SolidCraft builds the script after Fusion is done, so a step that it refuses
-can't be cut out in Fusion any more. Faces that are offset or moved are the
-steps it refuses most often. A part with such a step, and a later step that
-makes or changes a body, is therefore read again without it, by the rules of the
-section above. What comes of that is in the model under `other`: the timeline,
-the warnings, and the names of the steps left out (`without`).
+can't be cut out in Fusion any more. These are the steps that it may refuse:
+
+- Offset and moved faces, which it refuses most often
+- Fillets and chamfers
+- Deleted faces, shells, and combines
+
+A part with such a step, and a later step that makes or changes a body, is
+therefore read again from behind it, by the rules of the section above. What
+comes of that is in the model under `other`: the timeline, the warnings, and the
+names of those steps that the version does without (`without`).
 
 With several such steps, a version begins behind each of them, so that a refusal
-of the first one doesn't cost the steps up to the last. There are at most three
-versions. Of more steps, the last one is always among them, and the other two
-are those that lose the fewest steps.
+of the first one doesn't cost the steps up to the last. A part gets at most four
+versions. Of more steps, the last one is always among them, because a version
+behind it does without every step that can be refused. The other three are those
+that lose the fewest steps on average, where a step counts by how likely it is
+refused.
+
+### Time
+
+The first reading of a part keeps what it knows behind each such step. A version
+goes on from there, so it costs only the steps that it has, and a STEP file for
+each body behind its cut. The versions are read once all parts of the design
+were read, those of the part with the most steps to save first. In each part the
+last cut comes first, as it takes the least time.
+
+All versions of a design together may take as long as the first reading of its
+steps, and five minutes at most. A part for which no time is left has all its
+steps, but no version. An Info note of the design counts these parts.
+
+An Info note of each part that was read again gives the timeline moves, the STEP
+files, and the time. A shape that an earlier reading stored at the same place in
+the timeline isn't written again, and a version names a body with the same STEP
+text (`same_as`) instead of holding the text twice. When anything goes wrong in
+such a reading, only the version is dropped, with an Info note.
+
+### What the converter does
 
 When SolidCraft stops at a step of the part, or its steps give another shape
 than Fusion's, `complete` goes on in this order:
 
-1. The versions that do without the step SolidCraft stopped at, the one with the
-   most editable steps first. The first one that builds and matches is used.
-2. The steps before the refused one, followed by the finished shape.
-3. The finished shape alone.
+1. Another point for the edge. A fillet or chamfer picks an edge by the point in
+   its middle. SolidCraft's body can have a corner just there, and SolidCraft
+   says then that edges meet at the point. The edge that it names is given once
+   by the point at 0.3 of its length, which the model has under `other_points`.
+2. The [other ways to write the step](fusion-steps.md#fillets-that-solidcraft-refuses).
+3. The versions, the one with the most editable steps first. One that still has
+   a step SolidCraft refused is skipped. The first one that builds and matches
+   is used.
+4. The steps before the refused one, followed by the finished shape. This needs
+   nothing more from Fusion. The stored shape replaces what these steps made, so
+   changing them doesn't change the part. The note says so, and the part isn't
+   counted as editable.
+5. The finished shape alone.
 
 The version that is used takes the place of the part's steps and warnings in the
 saved model. Its note names the step SolidCraft refused, with SolidCraft's words,
 and says how many steps are stored and how many stay editable. A part that is
 placed many times is handled once.
 
-Each version costs one more reading of the part's timeline, and a STEP file for
-each body behind its cut. An Info note of the part gives the timeline moves, the
-STEP files, and the time. A shape that an earlier reading stored at the same
-place in the timeline isn't written again, and a version names a body with the
-same STEP text (`same_as`) instead of holding the text twice. When anything goes
-wrong in such a reading, only the version is dropped, with an Info note.
-
 A linked design that is only read in place gets no version. One that is opened
 for the export does.
+
+### When that still costs steps
+
+The versions are chosen before SolidCraft has seen a step, so the one that is needed can be missing.
+Once `complete` is done, it lists under `check` in the saved model which parts lost steps. For each
+refused step it gives the id, the name, and SolidCraft's words. When a part gives another shape and no step is known,
+it is listed without one.
+
+The add-in reads these parts again, and only these. The refused step is treated like a step that can't be
+exported: the shape just after it is stored, and the steps behind it stay editable. The result goes under
+`other`, and `complete` runs once more on the same model. The rest of the model stays as it was read.
+
+- This goes on while SolidCraft refuses another step. The converter runs four times at most in all. No
+  step is asked for twice, and a step that was refused once stays refused.
+- For another shape without a known step, the part is read from behind its last step that changes a body
+  and has a step behind it. When that is right, one step earlier is tried too. That makes two tries at most.
+- A later result is only kept when every body that was right is still right, and more steps are
+  editable. It is made in a folder of its own, so the files of the result before it are not touched until then.
+- Reading again goes through the same checks as the first reading. The timeline marker, the open groups,
+  the joints, and the active document are put back, also after an error. **Cancel** ends only the second
+  reading, and the result from before stays.
+
+A linked part is read again only when its own design was opened for the export. An export without
+SolidCraft has no check, so nothing is read again.

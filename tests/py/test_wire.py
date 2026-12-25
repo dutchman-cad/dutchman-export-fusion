@@ -20,7 +20,7 @@ def test_exact_planar_wire_and_reference():
     assert spline['degree'] == 2
     assert spline['knots'] == [0,0,0,1,1,1]
     assert len(spline['points']) == 3
-    assert list(ctx.base_edge_refs.values()) == [('base-edge-1','e1')]
+    assert list(ctx.base_edge_refs.values()) == [('base-edge-1','s1')]
 
 
 def test_nonplanar_path_refused_without_registering():
@@ -56,7 +56,7 @@ def test_sweep_resolves_base_edge(monkeypatch):
     monkeypatch.setattr(features, '_profile_refs', lambda *_: ('profile', []))
     feature = NS(profile=None, path=[NS(entity=edge)], orientation=0, operation=3)
     item = extract_sweep(feature, 'sweep', 'Sweep', False, ctx)
-    assert item['path'] == [{'sketch': 'base-edge-1', 'curve': 'e1'}]
+    assert item['path'] == [{'sketch': 'base-edge-1', 'curve': 's1'}]
 
 
 def test_line_and_arc_are_analytic():

@@ -9,13 +9,13 @@ timeline. Each part whose body a step changed gets the step too.
 import math
 from types import SimpleNamespace
 
-from . import places, stray
+from . import places, progress, stray
 from .common import component_key, items, native, type_name
 
 # Items that make and change no shape of a body that is already there.
 _NO_SHAPE = {"Sketch", "ConstructionPlane", "ConstructionAxis", "ConstructionPoint", "Occurrence",
              "Joint", "AsBuiltJoint", "JointOrigin", "Snapshot", "RigidGroup", "MotionLink", "Canvas", "Decal",
-             "UserCoordinateSystem"}
+             "UserCoordinateSystem", "TangentRelationship"}
 _SAME = 1e-7  # how much a volume or area may differ, as a share, and still be unchanged
 
 _MOVED = 1e-5  # cm that a center of mass may differ and still be in place; Fusion's vary by less than 1e-6
@@ -64,6 +64,13 @@ def _mark(body):
         return getattr(body, "revisionId", None) or None
     except RuntimeError:
         return None
+
+
+def _has_bodies(component):
+    try:
+        return bool(items(component.bRepBodies))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False  # nothing can be compared with it
 
 
 def _read(component, known):
@@ -180,7 +187,7 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
         return found
 
     at_end = components()
-    with_bodies = {key for key, component in at_end.items() if items(getattr(component, "bRepBodies", None))}
+    with_bodies = {key for key, component in at_end.items() if _has_bodies(component)}
     owners = {component_key(owner) for _, _, owner in steps if owner is not None}
     if not steps or len(at_end) < 2 or not with_bodies or len(with_bodies | owners) < 2:
         return {}
@@ -232,7 +239,8 @@ def share_steps(design, timeline, entries, owned, given, roll, warn):
             warn(f"{steps[0][1].name}: Fusion couldn't roll its timeline to just before it, so a change it "
                  "makes to another component's bodies can't be seen")
         gap = []  # steps that haven't been compared yet
-        for index, entry, owner in steps:
+        for number, (index, entry, owner) in enumerate(steps):
+            progress.current().step(number, len(steps))
             gap.append(entry)
             if not roll(entry, False):
                 continue

@@ -2,12 +2,22 @@
 area."""
 
 import math
+import time
+from array import array
 from types import SimpleNamespace
 
-from . import units
+from . import progress, units
 from .appearance import MAX_FACE_COLORS, body_look, colored_faces, face_looks
-from .common import component_key, items
+from .common import component_key, items, type_name
 from .screen_colors import ScreenColors
+
+# For some solids with spline faces Fusion's volume is off by up to about 7e-4 at every accuracy, and
+# fine meshes of them settle on another one. These are the limits for measuring that.
+MESH_TOLERANCES = 1e-5, 1e-6  # in cm, the coarse one first
+MESHES_AGREE = 1e-4           # how far apart the two may be, as a part of the volume
+MESH_MATTERS = 2e-5           # a mesh that is no further from Fusion's volume tells nothing new
+MESH_SECONDS = 60.0           # for all bodies of a design together
+MESH_TRIANGLES = 2_000_000    # the most that the coarse mesh may have
 
 
 def _properties(body):
@@ -44,23 +54,85 @@ def _bounds(body):
         return None
 
 
-def _mesh_center(body, tolerance):
-    """(volume, center) of the body's triangle mesh in cm, in the same space as its mass properties."""
+def _mesh_center(body, tolerance, most=None, check=lambda: None):
+    """(volume, center) of the body's triangle mesh in cm, in the same space as its mass properties.
+
+    Raises ValueError for a mesh of more than `most` triangles. `check` is called now and then, and
+    can raise to stop a long one."""
+    check()
     calculator = body.meshManager.createMeshCalculator()
     calculator.surfaceTolerance = tolerance
     mesh = calculator.calculate()
-    flat, corners = list(mesh.nodeCoordinatesAsDouble), list(mesh.nodeIndices)
+    check()
+    # Arrays, because a fine mesh has millions of numbers.
+    corners = array("q", mesh.nodeIndices)
+    if most is not None and len(corners) // 3 > most:
+        raise ValueError(most)
+    flat = array("d", mesh.nodeCoordinatesAsDouble)
     base = flat[:3]  # near the body, so that a body far from the origin loses no digits
-    nodes = [[flat[i + k] - base[k] for k in range(3)] for i in range(0, len(flat), 3)]
+    for k in range(3):
+        flat[k::3] = array("d", (value - base[k] for value in flat[k::3]))
     volume, moment = 0.0, [0.0, 0.0, 0.0]
     for i in range(0, len(corners), 3):
-        a, b, c = (nodes[n] for n in corners[i:i + 3])
+        if i % 300_000 == 0:
+            check()
+        a, b, c = (flat[3 * n:3 * n + 3] for n in corners[i:i + 3])
         part = (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
                 + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
         volume += part
         for k in range(3):
             moment[k] += part * (a[k] + b[k] + c[k]) / 4.0
     return abs(volume), [base[k] + moment[k] / volume for k in range(3)]
+
+
+class MeshVolumes:
+    """The volumes that fine meshes give for solids with spline faces, where they show that Fusion's own
+    is imprecise. One of these serves a whole export: it measures no shape twice, and stops after
+    MESH_SECONDS in all."""
+
+    def __init__(self, clock=time.monotonic, seconds=None):
+        self._clock, self._left = clock, MESH_SECONDS if seconds is None else seconds
+        self._known = {}  # component, volume, and area -> what was found
+
+    def of(self, body, component, props):
+        """The volume in cm3 to compare with beside the stated one, or None. Never raises an error."""
+        began = self._clock()
+        try:
+            stated = float(props.volume)
+            if not stated > 0:
+                return None
+            # Copies of a body in one component have the same numbers up to rounding.
+            key = component_key(component), f"{stated:.9g}", f"{float(props.area):.9g}"
+            if key not in self._known:
+                self._known[key] = None  # also when it fails below
+                if self._left > 0 and _has_spline_face(body):
+                    self._known[key] = self._measure(body, stated, began, began + self._left)
+            return self._known[key]
+        except Exception:  # Fusion makes no mesh of it, or it takes too long
+            return None
+        finally:
+            self._left -= self._clock() - began
+
+    def _measure(self, body, stated, began, until):
+        def check():
+            progress.current().check()
+            if self._clock() > until:
+                raise TimeoutError
+        coarse, fine = MESH_TOLERANCES
+        first, _ = _mesh_center(body, coarse, MESH_TRIANGLES, check)
+        # The number of triangles grows as the tolerance shrinks, and nothing stops Fusion within a mesh.
+        now = self._clock()
+        if now + (now - began) * coarse / fine > until:
+            return None
+        second, _ = _mesh_center(body, fine, check=check)
+        if abs(first - second) > MESHES_AGREE * second or abs(second - stated) <= MESH_MATTERS * stated:
+            return None
+        return second
+
+
+def _has_spline_face(body):
+    return any(type_name(getattr(face, "geometry", None)) == "NurbsSurface"
+               for face in items(getattr(body, "faces", None)))
 
 
 def _center(body, props):
@@ -174,6 +246,10 @@ def extract_bodies(design, ctx):
     # The parts of an assembly share the files that the colors on screen are read from.
     shared = getattr(design, "screen", None)
     screen = shared or ScreenColors(design)
+    # They share the time for fine meshes too.
+    meshes = getattr(design, "mesh_volumes", None) or MeshVolumes()
+    if getattr(ctx, "without", None):  # the first reading has measured them, and its bodies stay
+        meshes = MeshVolumes(seconds=0.0)
     for comp in components:
         here = placements.get(component_key(comp)) if placements else None
         opacities, colors = caches.setdefault(component_key(comp)[0], ({}, {}))
@@ -204,6 +280,9 @@ def extract_bodies(design, ctx):
                     row["bounds_mm"] = bounds
                 if faces:
                     row["face_colors"] = faces
+                meshed = meshes.of(body, comp, props)
+                if meshed is not None:
+                    row["mesh_volume_mm3"] = meshed * units.CM3_TO_MM3
                 out.append(row)
                 if doubt:
                     ctx.warn(f"Info: {getattr(comp, 'name', 'part')}/{row['name']}: {doubt}")

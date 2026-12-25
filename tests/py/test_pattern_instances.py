@@ -707,6 +707,14 @@ def instances(places):
     return made
 
 
+def elsewhere(places):
+    """Instances whose faces stand at these placements, and whose transform says something else."""
+    made = instances(places)
+    for element in made[1:]:
+        element.transform = fakes.shift(7)
+    return made
+
+
 def on_path(curves, places, sketch=None, **changes):
     """The rows of a pattern along `curves` whose instances stand at `places`."""
     seed = obj('ExtrudeFeature', name='Seed', faces=[fakes.face(*face) for face in SEED_FACES])
@@ -829,8 +837,8 @@ def test_each_turned_copy_along_another_curve_is_a_turn():
 
 
 @pytest.mark.parametrize('changes, places, reason', [
-    ({}, [slid(0), slid(2), slid(4)], "aren't where the length along the path puts them"),
-    ({'distance': fakes.param(4)}, None, 'run past the end of the path'),
+    ({'patternElements': elsewhere([slid(0), slid(2), slid(4)])}, None, "aren't where the length along the path puts them"),
+    ({'distance': fakes.param(4), 'patternElements': elsewhere([slid(0)] * 3)}, None, 'run past the end of the path'),
     ({'startPoint': None}, None, "doesn't give where on the path"),
     ({'startPoint': fakes.param(3)}, None, "isn't a part of the path's length"),
     ({'isOrientationAlongPath': None}, None, "doesn't say whether the copies turn"),
@@ -876,11 +884,48 @@ def test_the_two_counts_of_suppressed_copies_have_to_agree():
     assert 'the pattern lists 2 and its elements show 1' in row['reason']
 
 
-def test_a_turned_copy_on_a_corner_of_the_path_is_refused():
+def test_a_turned_copy_on_a_corner_of_the_path_stands_where_fusion_put_it():
     lines = [edge((0, 0, 0), (2, 0, 0)), edge((2, 0, 0), (2, 4, 0))]
-    (row,), _ = on_path(lines, [slid(0), slid(2), turned(90, (0, 2))], distance=fakes.param(2),
-                        isOrientationAlongPath=True)
+    places = [slid(0), slid(2), turned(90, (0, 2))]
+    changes = dict(distance=fakes.param(2), isOrientationAlongPath=True)
+    rows, _ = on_path(lines, places, **changes)
+    assert [row['kind'] for row in rows] == ['rectangular_pattern', 'circular_pattern']
+    (row,), _ = on_path(lines, places, patternElements=elsewhere(places), **changes)
     assert 'on a corner of the path' in row['reason']
+
+
+def test_copies_turn_about_the_point_of_the_path_nearest_to_the_original():
+    """Measured in Fusion: an arc of radius 5 from (1, 1) about (1, 6), and an original 0.05 off the start."""
+    arc = obj('SketchArc', worldGeometry=obj('Arc3D', center=pt(1, 6, 0), normal=pt(0, 0, 1), startPoint=pt(1, 1, 0),
+                                             endPoint=pt(6, 6, 0)))
+    near, places = 0.0099996667, [slid(0)]
+    pivot = (1 + 5 * math.sin(near), 6 - 5 * math.cos(near))
+    for i in (1, 2, 3):
+        turn, move = turned(math.degrees(0.2 * i - near), pivot), (5 * math.sin(0.2 * i), 5 - 5 * math.cos(0.2 * i))
+        places.append([[*row[:3], row[3] + step] for row, step in zip(turn, (*move, 0))])
+    assert [places[1][0][3], places[1][1][3]] == pytest.approx([1.201149, -0.080634], abs=1e-6)  # Fusion's numbers
+    rows, _ = on_path([arc], places, distance=fakes.param(3), patternDistanceType=0, isOrientationAlongPath=True)
+    assert [row['kind'] for row in rows] == ['circular_pattern'] * 3
+    assert [row['parameters']['angle'] for row in rows] == pytest.approx(
+        [math.degrees(0.2 * i - near) for i in (1, 2, 3)])
+
+
+@pytest.mark.parametrize('mode, distance, count, step', [(0, 3, 5, 0.5), (0, 3, 4, 2 / 3), (1, 0.8, 5, 3.2)])
+def test_a_symmetric_pattern_from_the_middle_of_a_line_is_measured_from_its_beginning(mode, distance, count, step):
+    """Measured in Fusion on a line of 8 cm: the distance counts from the line's beginning, not from the original."""
+    places = [slid(((i + 1) // 2 if i % 2 else -(i // 2)) * step) for i in range(count)]
+    rows, _ = on_path([edge((1, 1, 0), (9, 1, 0))], places, distance=fakes.param(distance), patternDistanceType=mode,
+                      startPoint=fakes.param(0.5), isSymmetric=True)
+    assert [row['kind'] for row in rows] == ['rectangular_pattern'] * 2, rows
+    assert [row['parameters']['spacing1'] for row in rows] == pytest.approx([10 * step] * 2)
+    assert sum(row['parameters']['count1'] - 1 for row in rows) == count - 1
+
+
+def test_a_pattern_that_starts_along_a_line_ends_where_its_distance_does():
+    """Measured in Fusion: from a quarter of 8 cm to 3 cm, four instances stand 1/3 cm apart."""
+    (row,), _ = on_path([edge((1, 1, 0), (9, 1, 0))], [slid(i / 3) for i in range(4)], distance=fakes.param(3),
+                        patternDistanceType=0, startPoint=fakes.param(0.25))
+    assert (row['kind'], row['parameters']['extent1']) == ('rectangular_pattern', pytest.approx(10))
 
 
 def test_a_grid_that_is_symmetric_both_ways_is_one_centered_pattern():

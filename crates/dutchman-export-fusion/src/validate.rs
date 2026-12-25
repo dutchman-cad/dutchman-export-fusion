@@ -1,9 +1,10 @@
 //! `validate`: build a script in SolidCraft and compare each body with the
 //! model's mass properties.
 
+use crate::runs::{self, Folder, Ran};
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, parts, SINGLE_PART};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,8 +17,23 @@ pub const TOLERANCE: f64 = 1e-4;
 const BOX_TOLERANCE: f64 = 1e-3;
 const BOX_TOLERANCE_MM: f64 = 0.1;
 
+/// Fusion's own volume of a solid with spline faces can be off at every accuracy. The model then has
+/// the volume of a fine mesh too. This is how far SolidCraft's volume may be off that one ...
+const MESH_TOLERANCE: f64 = 5e-5;
+/// ... and how far that one may be off the volume that Fusion states.
+const MESH_FROM_STATED: f64 = 1e-3;
+
 /// Where [`run`] puts the part of each component into the assembly it checks.
 const COMPONENTS: &str = "part_of_component";
+
+/// Names the folder where SolidCraft keeps the files it read.
+const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
+
+/// The field of a report that says SolidCraft was stopped while it built the script.
+pub const STOPPED: &str = "stopped";
+
+/// How a report begins what SolidCraft said when it failed.
+const FAILED: &str = "solidcraft-cli eval failed: ";
 
 pub struct Report {
     pub ok: bool,
@@ -26,6 +42,39 @@ pub struct Report {
 
 fn rel_error(actual: f64, expected: f64) -> f64 {
     (actual - expected).abs() / expected.abs().max(1e-12)
+}
+
+/// The volume of a fine mesh of a body, where it shows that Fusion's stated one is imprecise.
+struct MeshVolume {
+    volume: f64,
+    /// How far SolidCraft's volume is off the mesh.
+    built_off: f64,
+    /// How far the mesh is off the volume that Fusion states.
+    stated_off: f64,
+}
+
+/// How far a built volume is off Fusion's. Everything that judges a volume asks this.
+struct VolumeOff {
+    /// Against the volume that Fusion states.
+    stated: f64,
+    /// Only when the stated volume is too far off, and the mesh and SolidCraft agree on another one.
+    /// It counts only for a body whose area, center, and box are right.
+    mesh: Option<MeshVolume>,
+}
+
+fn volume_off(expected: &Value, stated: f64, built: f64) -> VolumeOff {
+    let off = rel_error(built, stated);
+    let mesh = expected
+        .get("mesh_volume_mm3")
+        .and_then(Value::as_f64)
+        .filter(|mesh| off > TOLERANCE && stated > NO_VOLUME_MM3 && *mesh > NO_VOLUME_MM3)
+        .map(|mesh| MeshVolume {
+            volume: mesh,
+            built_off: rel_error(built, mesh),
+            stated_off: rel_error(mesh, stated),
+        })
+        .filter(|mesh| mesh.built_off <= MESH_TOLERANCE && mesh.stated_off <= MESH_FROM_STATED);
+    VolumeOff { stated: off, mesh }
 }
 
 fn vec3(v: Option<&Value>) -> Option<[f64; 3]> {
@@ -52,6 +101,13 @@ fn list(v: &Value, key: &str) -> Vec<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+/// The bodies that a model lists under `key`. A row that is no object says nothing about a body.
+fn body_rows(v: &Value, key: &str) -> Vec<Value> {
+    let mut rows = list(v, key);
+    rows.retain(Value::is_object);
+    rows
 }
 
 /// A row-major 3x4 placement, or identity when the model states none.
@@ -116,9 +172,10 @@ fn placed_bodies(
         let world = compose(parent, &placement(occurrence));
         if let Some(id) = occurrence["document"].as_str() {
             let part = occurrence["name"].as_str().unwrap_or("?");
-            for mut body in list(&documents[id], key) {
+            for mut body in body_rows(&documents[id], key) {
                 let name = body["name"].as_str().unwrap_or("?").to_string();
                 body["name"] = json!(format!("{part}/{name}"));
+                body["own_name"] = json!(name);
                 body["part"] = json!(id);
                 if let Some(c) = vec3(body.get("center_of_mass_mm")) {
                     let at = |r: usize| {
@@ -159,7 +216,7 @@ fn expected_bodies(model: &Value, key: &str) -> Vec<Value> {
         );
     }
     if bodies.is_empty() {
-        bodies = list(model, key);
+        bodies = body_rows(model, key);
         if model.get("assembly").is_none() {
             for body in &mut bodies {
                 body["part"] = json!(SINGLE_PART);
@@ -233,11 +290,17 @@ fn part_of_step<'a>(model: &'a Value, script: &Value, step: usize) -> Option<&'a
     {
         return None;
     }
-    let component = before
-        .iter()
-        .rev()
-        .find(|c| c["command"] == "component.create")?["params"]["name"]
-        .as_str()?;
+    let creates = |c: &&Value| c["command"] == "component.create";
+    let own = before.last()?;
+    let created = if own["command"] == "parameters.add" {
+        // A part's parameters come before its component.
+        script["commands"].as_array()?[step..]
+            .iter()
+            .find(creates)?
+    } else {
+        before.iter().rev().find(creates)?
+    };
+    let component = created["params"]["name"].as_str()?;
     let stated = stated_part(model, |name| name == component);
     if stated.is_some() {
         return stated;
@@ -257,6 +320,33 @@ fn failed_step(stderr: &str) -> Option<usize> {
         }
         number.parse().ok()
     })
+}
+
+/// `text` with another number for the step that stopped the script, where it quotes SolidCraft about
+/// one. The number is the place of the command in the script, so it changes with the script.
+pub fn with_step(text: &str, number: impl Fn(usize) -> usize) -> String {
+    let Some(said) = text.find(FAILED).map(|at| at + FAILED.len()) else {
+        return text.to_string();
+    };
+    // As `failed_step` finds it: the first in a line.
+    let mut line_start = said;
+    for line in text[said..].split_inclusive('\n') {
+        if let (Some(step), Some(at)) = (failed_step(line), line.find("step ")) {
+            let start = line_start + at + "step ".len();
+            let digits = text[start..]
+                .bytes()
+                .take_while(|byte| *byte != b' ')
+                .count();
+            return format!(
+                "{}{}{}",
+                &text[..start],
+                number(step),
+                &text[start + digits..]
+            );
+        }
+        line_start += line.len();
+    }
+    text.to_string()
 }
 
 /// A color of single faces that SolidCraft can't place stops its script like any failing step,
@@ -404,6 +494,90 @@ pub fn drop_hole_thread(script: &mut Value, step: usize, problem: &str) -> Optio
     ))
 }
 
+/// Whether a command only holds a sketch together. The curves are drawn by others.
+fn holds_sketch(command: &Value) -> bool {
+    command["command"].as_str().is_some_and(|id| {
+        id.starts_with("sketch.constraint.")
+            || id == "sketch.dimension"
+            || id == "sketch.centerline"
+    })
+}
+
+/// The commands of the sketch that `at` is in, from its start to its end.
+fn sketch_around(commands: &[Value], at: usize) -> Option<(usize, usize)> {
+    let start = commands[..at]
+        .iter()
+        .rposition(|command| command["command"] == "sketch.create")?;
+    let length = commands[at..]
+        .iter()
+        .position(|command| command["command"] == "sketch.finish")?;
+    Some((start, at + length))
+}
+
+/// A constraint or dimension that SolidCraft refuses stops its script too, but the curves are where
+/// they belong without it: leave it out. At the second one of a sketch, all that are left in that
+/// sketch go, so that this ends soon. `failed` holds the sketches that had one. Gives what to say
+/// about it, or nothing when the step is another one.
+pub fn drop_sketch_relation(
+    script: &mut Value,
+    step: usize,
+    problem: &str,
+    failed: &mut BTreeSet<(String, usize)>,
+) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let at = step.checked_sub(1)?;
+    let command = commands.get(at).filter(|command| holds_sketch(command))?;
+    let what = command["command"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("sketch.")
+        .replace("constraint.", "")
+        .replace('_', " ");
+    let (start, end) = sketch_around(commands, at)?;
+    let sketch = commands[start]["params"]["name"]
+        .as_str()
+        .unwrap_or("a sketch")
+        .to_string();
+    // Sketches of two parts can have one name.
+    let twins = commands[..start]
+        .iter()
+        .filter(|command| {
+            command["command"] == "sketch.create" && command["params"]["name"] == sketch.as_str()
+        })
+        .count();
+    if failed.insert((sketch.clone(), twins)) {
+        commands.remove(at);
+        return Some(format!(
+            "sketch {sketch}: SolidCraft refused the {what}, so it is left out. The curves stay where they are: {problem}"
+        ));
+    }
+    let mut index = 0;
+    let mut count = 0;
+    commands.retain(|command| {
+        let gone = (at..end).contains(&index) && holds_sketch(command);
+        index += 1;
+        count += usize::from(gone);
+        !gone
+    });
+    Some(format!(
+        "sketch {sketch}: SolidCraft refused the {what} too, so the last {count} constraints and dimensions of the sketch are left out, and the curves stay where they are: {problem}"
+    ))
+}
+
+/// Without SolidCraft nobody has tried the constraints and dimensions, and one that it refuses would
+/// stop the script later. Leaves them all out. Gives what to say about it, or nothing without one.
+pub fn drop_untried_relations(script: &mut Value) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let before = commands.len();
+    commands.retain(|command| !holds_sketch(command));
+    let count = before - commands.len();
+    (count > 0).then(|| {
+        format!(
+            "{count} constraints and dimensions of sketches are left out, because SolidCraft wasn't there to try them; the curves are where Fusion has them"
+        )
+    })
+}
+
 fn add_once(names: &mut Vec<String>, name: &str) {
     if !names.iter().any(|n| n == name) {
         names.push(name.to_string());
@@ -413,13 +587,17 @@ fn add_once(names: &mut Vec<String>, name: &str) {
 /// How far apart two bodies are: the largest difference among volume, area and center.
 fn distance(expected: &Value, actual: &Value) -> f64 {
     let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
-    let mut worst: f64 = 0.0;
-    for key in ["volume_mm3", "area_mm2"] {
-        match (number(expected, key), number(actual, key)) {
-            (Some(e), Some(a)) => worst = worst.max(rel_error(a, e)),
-            _ => return f64::INFINITY,
-        }
-    }
+    let (Some(stated), Some(built), Some(area), Some(built_area)) = (
+        number(expected, "volume_mm3"),
+        number(actual, "volume_mm3"),
+        number(expected, "area_mm2"),
+        number(actual, "area_mm2"),
+    ) else {
+        return f64::INFINITY;
+    };
+    let volume = volume_off(expected, stated, built);
+    let volume = volume.mesh.map_or(volume.stated, |mesh| mesh.built_off);
+    let worst = volume.max(rel_error(built_area, area));
     match (
         vec3(expected.get("center_of_mass_mm")),
         vec3(actual.get("center_of_mass")),
@@ -450,7 +628,7 @@ fn box_allowance(actual: &Value) -> f64 {
 }
 
 /// How far apart two surface bodies are, by area and by box: they have no volume or center.
-fn surface_distance(expected: &Value, actual: &Value) -> f64 {
+pub fn surface_distance(expected: &Value, actual: &Value) -> f64 {
     let number = |v: &Value| v.get("area_mm2").and_then(Value::as_f64);
     let (Some(e), Some(a)) = (number(expected), number(actual)) else {
         return f64::INFINITY;
@@ -602,6 +780,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         ));
     }
     let mut bodies = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    // The placed copies of a part say the same about its bodies.
+    let mut noted: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     for (i, (e, a)) in expected.iter().zip(matched.iter()).enumerate() {
         let name = e.get("name").and_then(Value::as_str).unwrap_or("?");
         let part = e.get("part").and_then(Value::as_str);
@@ -621,11 +802,15 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let ec = vec3(e.get("center_of_mass_mm"));
         let ac = vec3(a.get("center_of_mass"));
         let mut entry = json!({"index": i, "name": name, "part": part});
+        // Whether everything but the size of the volume is right.
         let mut body_ok = true;
+        let mut volume_ok = false;
+        let mut mesh = None;
         if let (Some(ev), Some(av)) = (ev, av) {
-            let err = rel_error(av, ev);
-            body_ok &= err <= TOLERANCE;
-            entry["volume_mm3"] = json!({"expected": ev, "actual": av, "rel_error": err});
+            let off = volume_off(e, ev, av);
+            volume_ok = off.stated <= TOLERANCE;
+            mesh = off.mesh;
+            entry["volume_mm3"] = json!({"expected": ev, "actual": av, "rel_error": off.stated});
         } else {
             body_ok = false;
             problems.push(format!("body {name}: volume missing"));
@@ -649,9 +834,23 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             body_ok = false;
             problems.push(format!("body {name}: center of mass missing"));
         }
-        let mass_ok = body_ok;
         // A part turned about its own center keeps all the numbers above, but not its box.
-        body_ok &= check_box(&format!("body {name}"), e, a, &mut entry, &mut problems);
+        let fits = check_box(&format!("body {name}"), e, a, &mut entry, &mut problems);
+        // Without a box in the model nothing says that it fits, so the mesh doesn't count then.
+        let rest_ok = body_ok && fits && entry.get("bounds_mm").is_some();
+        if let (true, Some(mesh)) = (rest_ok, mesh) {
+            volume_ok = true;
+            entry["volume_mm3"]["imprecise"] = json!(true);
+            entry["volume_mm3"]["mesh"] = json!(mesh.volume);
+            entry["volume_mm3"]["mesh_rel_error"] = json!(mesh.built_off);
+            entry["volume_mm3"]["stated_rel_error"] = json!(mesh.stated_off);
+            let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+            if noted.insert((part, own)) {
+                notes.push(imprecise_note(model, part, own, &mesh));
+            }
+        }
+        let mass_ok = body_ok && volume_ok;
+        body_ok = mass_ok && fits;
         if !mass_ok {
             problems.push(format!("body {name}: mass properties differ from Fusion (tolerance {TOLERANCE}); see body comparison"));
         }
@@ -715,8 +914,34 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             "extra": extras,
             "parts": wrong,
             "problems": problems,
+            "notes": notes,
         }),
     }
+}
+
+/// What to say about a body that is right although its volume isn't the one that Fusion states.
+fn imprecise_note(model: &Value, part: Option<&str>, body: &str, mesh: &MeshVolume) -> String {
+    let document = parts(model)
+        .into_iter()
+        .find(|(key, _)| Some(*key) == part)
+        .map(|(_, document)| part_name(document));
+    let place = match document {
+        Some(document) => format!("{document}/{body}"),
+        None => body.to_string(),
+    };
+    format!(
+        "Info: {place}: the volume that Fusion states is the imprecise one, so this body counts as right: a fine mesh of it is {:.4}% off that volume, and SolidCraft's volume is {:.4}% off the mesh",
+        mesh.stated_off * 100.0,
+        mesh.built_off * 100.0
+    )
+}
+
+/// What a report says about bodies that are right.
+pub fn notes(report: &Value) -> Vec<String> {
+    list(report, "notes")
+        .iter()
+        .filter_map(|note| note.as_str().map(str::to_string))
+        .collect()
 }
 
 /// A volume below this, in mm3, is one that Fusion didn't measure.
@@ -764,6 +989,9 @@ fn body_differences(body: &Value) -> Vec<String> {
             continue;
         }
         let value = &body[key];
+        if value["imprecise"] == json!(true) {
+            continue;
+        }
         if let (Some(error), Some(expected), Some(actual)) = (
             off(value),
             value["expected"].as_f64(),
@@ -860,6 +1088,14 @@ pub fn not_run(problem: &str) -> Report {
     }
 }
 
+/// The report of a script that SolidCraft wasn't started with, or was stopped with. The reason goes into
+/// the script too, so that nothing else builds it.
+pub fn not_built(why: &str) -> Report {
+    let mut report = not_run(why);
+    report.json[runs::NOT_BUILT] = json!(why);
+    report
+}
+
 pub fn find_cli(explicit: Option<&Path>) -> String {
     if let Some(p) = explicit {
         return p.display().to_string();
@@ -872,12 +1108,16 @@ pub fn find_cli(explicit: Option<&Path>) -> String {
 
 /// Run `solidcraft-cli eval` on `script` and compare with `model`. `part_of_component` gives the
 /// part of each component of the script; it is empty for a script that is read from a file.
+///
+/// With `alone`, other SolidCrafts run at the same time. SolidCraft keeps the last files it read in one
+/// folder, where such runs would push out each other's, so this one gets a new folder of its own.
 pub fn run(
     model: &Path,
     script: &Path,
     cli: Option<&Path>,
     part_of_component: &BTreeMap<String, String>,
     keep: Option<&Path>,
+    alone: bool,
 ) -> Result<Report, String> {
     let model_text = std::fs::read_to_string(model)
         .map_err(|e| format!("cannot read {}: {e}", model.display()))?;
@@ -889,13 +1129,25 @@ pub fn run(
     {
         assembly.insert(COMPONENTS.to_string(), json!(part_of_component));
     }
+    if let Some(why) = runs::too_many(&read_script(script)) {
+        return Ok(not_built(&why));
+    }
     let cli = find_cli(cli);
     let folder = script.parent().unwrap_or_else(|| Path::new(""));
-    crate::imports::read_ahead(&read_script(script), folder, &cli);
+    let own_folder = if alone {
+        Some(Folder::new("cache")?)
+    } else {
+        crate::imports::read_ahead(&read_script(script), folder, &cli);
+        None
+    };
     if let Some(design) = keep {
-        if let Some(mut eval) = crate::kept::measure(script, &cli, design) {
-            join_lumps(&read_script(script), &mut eval);
-            return Ok(compare(&model_json, &eval));
+        match crate::kept::measure(script, &cli, design) {
+            Ok(Some(mut eval)) => {
+                join_lumps(&read_script(script), &mut eval);
+                return Ok(compare(&model_json, &eval));
+            }
+            Ok(None) => {}
+            Err(why) => return Ok(stopped(&why)),
         }
     }
     // Hiding a body changes no shape, and SolidCraft's name for the body of a copy isn't always
@@ -911,6 +1163,9 @@ pub fn run(
     // working folder, so run it from the script's folder.
     let mut command = Command::new(&cli);
     command.arg("eval");
+    if let Some(own) = &own_folder {
+        command.env(IMPORT_CACHE, own.path());
+    }
     match (measured.parent(), measured.file_name()) {
         (Some(folder), Some(name)) if !folder.as_os_str().is_empty() => {
             command.current_dir(folder).arg(name);
@@ -919,11 +1174,15 @@ pub fn run(
             command.arg(measured);
         }
     }
-    let output = command.output();
+    let output = runs::output(&mut command);
+    drop(own_folder);
     if let Some(shown) = &shown {
         let _ = std::fs::remove_file(shown);
     }
-    let output = output.map_err(|e| format!("cannot run {cli}: {e}"))?;
+    let output = match output.map_err(|e| format!("cannot run {cli}: {e}"))? {
+        Ran::Done(output) => output,
+        Ran::Stopped(why) => return Ok(stopped(&why)),
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let left_out = hides.unwrap_or(0..0);
@@ -940,6 +1199,13 @@ pub fn run(
     let mut eval = eval;
     join_lumps(&script_json, &mut eval);
     Ok(compare(&model_json, &eval))
+}
+
+/// The report of a run that took too much memory. The same script would again.
+fn stopped(why: &str) -> Report {
+    let mut report = not_built(why);
+    report.json[STOPPED] = json!(true);
+    report
 }
 
 /// The commands of an assembly's script that only hide bodies, for a SolidCraft that can't hide them
@@ -1060,7 +1326,7 @@ fn failed(
     stderr: &str,
     left_out: &Range<usize>,
 ) -> Report {
-    let problem = format!("solidcraft-cli eval failed: {}", stderr.trim());
+    let problem = format!("{FAILED}{}", stderr.trim());
     let measured = serde_json::from_slice::<Value>(stdout)
         .ok()
         .filter(|eval| eval["bodies"].is_array())
@@ -1114,6 +1380,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_quoted_step_gets_its_number_in_the_whole_script() {
+        let said = "it stopped at step 3 (a): solidcraft-cli eval failed: a warning\nerror: step 14 (solid.fillet): no step 2 (x): y";
+        assert_eq!(
+            with_step(said, |step| step + 100),
+            said.replace("step 14", "step 114")
+        );
+        for other in [
+            "error: step 4 (solid.fillet): no",
+            "solidcraft-cli eval failed: a crash",
+        ] {
+            assert_eq!(with_step(other, |step| step + 1), other);
+        }
+    }
+
+    #[test]
     fn only_a_face_color_that_stops_the_script_is_taken_out() {
         let color = json!({"command": "appearance.assign", "params": {"bodies": ["Body1"], "color": [1, 2, 3]}});
         let faces = json!({"command": "appearance.assign", "params": {"body": "Body1", "faces": [[1, 2, 3]], "color": [4, 5, 6]}});
@@ -1124,6 +1405,45 @@ mod tests {
         let note = drop_face_color(&mut script, 2, "no face there").unwrap();
         assert!(note.starts_with("Body1: ") && note.ends_with("no face there"));
         assert_eq!(script, json!({"commands": [color]}));
+    }
+
+    #[test]
+    fn a_refused_constraint_is_left_out_and_at_the_second_one_the_rest_of_its_sketch() {
+        let command = |id: &str, params: Value| json!({"command": id, "params": params});
+        let sketch = |name: &str| {
+            vec![
+                command("sketch.create", json!({"name": name})),
+                command("sketch.line", json!({"ids": ["l1"]})),
+                command("sketch.constraint.horizontal", json!({"line": "l1"})),
+                command("sketch.constraint.vertical", json!({"line": "l1"})),
+                command("sketch.dimension", json!({"entities": ["l1"]})),
+                command("sketch.finish", json!({})),
+            ]
+        };
+        let count = |script: &Value| script["commands"].as_array().unwrap().len();
+        let mut script = json!({"commands": [sketch("A"), sketch("B")].concat()});
+        let mut failed = BTreeSet::new();
+        // Drawing a line says something about the shape.
+        assert_eq!(
+            drop_sketch_relation(&mut script, 2, "no", &mut failed),
+            None
+        );
+        let note = drop_sketch_relation(&mut script, 3, "no", &mut failed).unwrap();
+        assert!(note.starts_with("sketch A: SolidCraft refused the horizontal,"));
+        assert_eq!(count(&script), 11);
+        drop_sketch_relation(&mut script, 3, "no", &mut failed).unwrap();
+        assert_eq!(count(&script), 9);
+        assert_eq!(script["commands"][2]["command"], "sketch.finish");
+        // The other sketch keeps its own.
+        assert_eq!(
+            script["commands"][5]["command"],
+            "sketch.constraint.horizontal"
+        );
+        assert!(drop_untried_relations(&mut script)
+            .unwrap()
+            .starts_with("3 constraints and dimensions"));
+        assert_eq!(count(&script), 6);
+        assert_eq!(drop_untried_relations(&mut script), None);
     }
 
     #[test]
@@ -1245,6 +1565,21 @@ mod tests {
         let report = compare(&model(), &eval(11000.0));
         assert!(!report.ok);
         assert_eq!(report.json["bodies"][0]["ok"], json!(false));
+    }
+
+    #[test]
+    fn a_finished_shape_that_changed_since_it_was_on_screen_is_reported() {
+        // The model has what Fusion showed before the export; the shape can be from after a change.
+        let mut model = model();
+        model["timeline"] = json!([{"id": "stored", "kind": "base_step", "name": "Block",
+            "step_bodies": [{"name": "Body1", "step_text": "STEP"}]}]);
+        assert!(compare(&model, &eval(12000.0)).ok);
+        let report = compare(&model, &eval(18000.0));
+        assert!(!report.ok);
+        assert_eq!(
+            differences(&report.json).parts[SINGLE_PART],
+            "body Body1 volume is 18000.00 mm3, not 12000.00 (50.000% off)"
+        );
     }
 
     fn assembly(second: Value) -> Value {
@@ -1452,6 +1787,21 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_parameter_belongs_to_the_part_after_it() {
+        let mut model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        model["assembly"][COMPONENTS] = json!({"Block": "c1", "Peg": "c2"});
+        let script = json!({"commands": [
+            {"command": "parameters.add", "params": {"name": "wall"}},
+            {"command": "component.create", "params": {"name": "Block"}},
+            {"command": "parameters.add", "params": {"name": "wall_Peg"}},
+            {"command": "component.create", "params": {"name": "Peg"}},
+        ]});
+        assert_eq!(part_of_step(&model, &script, 1), Some("c1"));
+        assert_eq!(part_of_step(&model, &script, 2), Some("c1"));
+        assert_eq!(part_of_step(&model, &script, 3), Some("c2"));
+    }
+
+    #[test]
     fn a_step_that_stops_the_script_names_its_part() {
         let mut model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
         model["assembly"]["documents"]["c1"]["source"] = json!({"document": "Block"});
@@ -1533,7 +1883,7 @@ echo 'MEASURED'
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let model = write("model.json", &model().to_string());
         let script = write("part.json", &hiding_script().to_string());
-        let report = run(&model, &script, Some(&cli), &BTreeMap::new(), None).unwrap();
+        let report = run(&model, &script, Some(&cli), &BTreeMap::new(), None, false).unwrap();
         assert_eq!(report.json["compared"], json!(true), "{}", report.json);
         assert!(!dir.path().join("part.json.measured.json").exists());
         assert_eq!(read_script(&script), hiding_script());
@@ -1604,6 +1954,78 @@ echo 'MEASURED'
         let mut mesh = surface(50.0, 20.0);
         mesh["measured_by"] = json!("mesh");
         assert!(compared(&listed, vec![eval(12000.0)["bodies"][0].clone(), mesh]).ok);
+    }
+
+    /// Fusion states 10000 mm3, and a fine mesh of the body has 10005: 5e-4 more.
+    fn meshed_model() -> Value {
+        json!({"source": {"document": "Shell"}, "bodies": [{"name": "Body1",
+            "volume_mm3": 10000.0, "mesh_volume_mm3": 10005.0, "area_mm2": 3800.0,
+            "center_of_mass_mm": [20.0, 15.0, 5.0],
+            "bounds_mm": [[0.0, 0.0, 0.0], [40.0, 30.0, 10.0]]}]})
+    }
+
+    #[test]
+    fn a_volume_that_only_a_fine_mesh_confirms_is_right_with_a_note() {
+        let report = compare(&meshed_model(), &eval(10005.1));
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(report.json["problems"], json!([]));
+        assert_eq!(
+            notes(&report.json),
+            ["Info: Shell/Body1: the volume that Fusion states is the imprecise one, so this body counts as right: a fine mesh of it is 0.0500% off that volume, and SolidCraft's volume is 0.0010% off the mesh"]
+        );
+        assert!(differences(&report.json).parts.is_empty());
+        // A volume that agrees with Fusion's own needs no mesh and no note.
+        let report = compare(&meshed_model(), &eval(10000.5));
+        assert!(report.ok, "{}", report.json);
+        assert!(notes(&report.json).is_empty());
+    }
+
+    #[test]
+    fn a_mesh_excuses_nothing_but_the_stated_volume() {
+        let right = eval(10005.1);
+        for (at, value) in [
+            ("/bodies/0/area_mm2", json!(3801.0)),
+            ("/bodies/0/center_of_mass", json!([20.0, 15.1, 5.0])),
+            ("/bodies/0/bbox/max", json!([40.0, 31.0, 10.0])),
+            // Neither Fusion's volume nor the mesh's.
+            ("/bodies/0/volume_mm3", json!(10003.0)),
+            ("/bodies/0/volume_mm3", json!(10006.0)),
+        ] {
+            let mut built = right.clone();
+            *built.pointer_mut(at).unwrap() = value;
+            let report = compare(&meshed_model(), &built);
+            assert!(!report.ok, "{at}");
+            assert!(notes(&report.json).is_empty(), "{at}");
+            assert_eq!(report.json["parts"], json!([SINGLE_PART]), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_mesh_far_from_the_stated_volume_or_without_a_box_proves_nothing() {
+        let mut far = meshed_model();
+        far["bodies"][0]["mesh_volume_mm3"] = json!(10011.0);
+        assert!(!compare(&far, &eval(10011.0)).ok);
+        for missing in ["mesh_volume_mm3", "bounds_mm"] {
+            let mut model = meshed_model();
+            model["bodies"][0].as_object_mut().unwrap().remove(missing);
+            assert!(!compare(&model, &eval(10005.1)).ok, "{missing}");
+        }
+    }
+
+    #[test]
+    fn the_copies_of_a_part_give_one_note_about_a_mesh() {
+        let mut model = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        model["assembly"]["documents"]["c1"] = meshed_model();
+        let mut eval = built(&[[120.0, 15.0, 5.0], [20.0, 15.0, 5.0]]);
+        for body in eval["bodies"].as_array_mut().unwrap() {
+            body["volume_mm3"] = json!(10005.1);
+        }
+        eval["bodies"][0]["bbox"] = json!({"min": [100.0, 0.0, 0.0], "max": [140.0, 30.0, 10.0]});
+        let report = compare(&model, &eval);
+        assert!(report.ok, "{}", report.json);
+        let said = notes(&report.json);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Info: Shell/Body1: "), "{said:?}");
     }
 
     #[test]

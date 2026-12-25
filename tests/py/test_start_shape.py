@@ -4,13 +4,16 @@ The design here has a real rollback: a body has the shape it had at the marker, 
 which shape it holds. Component and body changes are counted, so a leftover one is seen.
 """
 
+import copy
+import json
 import math
+import os
 import sys
 
 import pytest
 
 import fakes
-from extract import extract_design, features, shared_steps, versions
+from extract import extract_design, features, runner, shared_steps, versions
 from extract.runner import extract_preserving_design
 from fakes import NS, obj, pt
 from test_extract import validate
@@ -159,6 +162,7 @@ def fusion(monkeypatch):
     monkeypatch.setitem(sys.modules, 'adsk', NS(core=core, fusion=api))
     monkeypatch.setitem(sys.modules, 'adsk.core', core)
     monkeypatch.setitem(sys.modules, 'adsk.fusion', api)
+    monkeypatch.setattr(versions, 'now', lambda: 0.0)  # no version runs out of time here
 
 
 class Late:
@@ -566,7 +570,134 @@ def test_a_shape_that_cannot_be_stored_at_the_cut_keeps_the_finished_shape():
                           f'Plate/Odd1: {REASON}; kept as stored geometry']
 
 
-# SolidCraft can refuse a face offset that the exporter wrote, so the part is read again without it.
+# SolidCraft can refuse a step that the exporter wrote, so the part is read again from behind it.
+
+class Counted:
+    """A collection of a body whose entries say nothing about themselves."""
+
+    def __init__(self, count):
+        self.count = count
+
+    def __iter__(self):
+        return iter([NS() for _ in range(self.count)])
+
+    def item(self, index):
+        return list(self)[index]
+
+
+def failing(name='Failed1', volume=None):
+    """An extrude that Fusion couldn't make: its definition can't be read. With a volume it did
+    something to Body1 all the same."""
+    def lost():
+        raise RuntimeError('2 : InternalValidationError : res')
+    return lambda body: (name, Late('ExtrudeFeature', operation=1, profile=lost), 'Plate',
+                         {('Plate', 'Body1'): volume} if volume else {})
+
+
+def with_failed(step, *later, health=2, name='Failed1', faces=lambda marker: 6):
+    """Plate with a body of its own, a cut, the given step with this health in Fusion, and a later cut."""
+    sketch = fakes.box_sketch('shared')
+
+    def taking(name, volume):
+        return lambda body: (name, cut(body('Body1'), sketch=sketch), 'Plate', {('Plate', 'Body1'): At(volume, 5)})
+    design, _ = boxed(lambda body: ('Shared', sketch, 'Plate', {}), taking('Cut1', .9), step, *later,
+                      taking('Cut2', .5))
+    body = design.body('Plate', 'Body1')
+    body.boundingBox = NS(minPoint=pt(0, -1, -1), maxPoint=pt(10, 1, 1))
+    body.vertices = Counted(8)
+    design.shapes['Plate', 'Body1'] = lambda marker: (Counted(12), Counted(faces(marker)))
+    marked(design, name, health)
+    return design
+
+
+def marked(design, name, health):
+    for index in range(design.timeline.count):
+        if design.timeline.item(index).name == name:
+            design.timeline.item(index).healthState = health
+
+
+LEFT_OUT = 'Info: Failed1: it failed in Fusion and changes no body of this part there, so it is left out'
+AROUND = [('sketch', 'Sketch1'), ('extrude', 'Own'), ('sketch', 'Shared'), ('extrude', 'Cut1'), ('extrude', 'Cut2')]
+
+
+def test_a_failed_step_that_changes_nothing_costs_no_other_step():
+    part = exported(with_failed(failing()))
+    assert rows(part) == AROUND
+    assert [row['id'] for row in part['timeline']] == ['t1', 't2', 't3', 't4', 't5']
+    assert part['warnings'] == [LEFT_OUT]
+
+
+def test_a_failed_step_that_can_be_read_is_left_out_too():
+    # SolidCraft would make the cut that Fusion couldn't.
+    part = exported(with_failed(lambda body: ('Failed1', cut(body('Body1'), sketch=fakes.box_sketch('own')),
+                                              'Plate', {})))
+    assert rows(part) == AROUND
+    assert part['warnings'] == [LEFT_OUT]
+
+
+@pytest.mark.parametrize('volume, faces, why', [
+    (At(.8, 5), lambda marker: 6, 'it changes Body1'),
+    (At(.9, 5.1), lambda marker: 6, 'it changes Body1'),   # only its center of mass
+    (None, lambda marker: 6 if marker < 5 else 7, 'it changes Body1'),
+    (At(.9, 20), lambda marker: 6, "Body1 can't be measured just after it: its center of mass can't be trusted"),
+])
+def test_a_failed_step_that_changes_a_body_is_stored_as_before(volume, faces, why):
+    part = exported(with_failed(failing(volume=volume), faces=faces))
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
+    assert volumes(part['timeline'][1]) == [('Body1', str(volume or At(.9, 5)))]
+    assert f"Info: Failed1: it failed in Fusion, but it can't be left out: {why}" in part['warnings']
+    assert LEFT_OUT not in part['warnings']
+
+
+@pytest.mark.parametrize('missing', ['boundingBox', 'vertices'])
+def test_a_failed_step_is_kept_when_a_body_cannot_be_read(missing):
+    design = with_failed(failing())
+    delattr(design.body('Plate', 'Body1'), missing)
+    part = exported(design)
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
+    assert any(note.startswith("Info: Failed1: it failed in Fusion, but it can't be left out: Body1 can't be "
+                               'measured just before it: ') for note in part['warnings'])
+
+
+@pytest.mark.parametrize('health', [0, 1, 4])
+def test_an_unreadable_step_without_an_error_in_fusion_is_not_left_out(health):
+    part = exported(with_failed(failing(), health=health))
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
+    assert not any('it failed in Fusion' in note for note in part['warnings'])
+
+
+def test_a_pattern_of_a_failed_step_is_refused():
+    part = exported(with_failed(failing(), lambda body: ('Pattern1', repeat('Failed1'), 'Plate',
+                                                         {('Plate', 'Body1'): At(.7, 5)})))
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Pattern1 start'), ('extrude', 'Cut2')]
+    assert part['warnings'].count(LEFT_OUT) == 1
+    assert any('it repeats Failed1, which failed in Fusion and was left out' in note for note in part['warnings'])
+
+
+def test_a_failed_first_step_is_left_out():
+    sketch, extrude = own_box()
+    design = plate(lambda body: sketch, lambda body: extrude, first=failing()(None))
+    marked(design, 'Failed1', 2)
+    part = exported(design)
+    assert rows(part) == [('sketch', 'Sketch1'), ('extrude', 'Own')]
+    assert part['warnings'] == [LEFT_OUT]
+
+
+def test_a_healthy_step_that_changes_nothing_is_still_written():
+    own = fakes.box_sketch('own')
+    # Its sketch stands in the timeline too, or it couldn't be exported.
+    part = exported(with_failed(lambda body: ('Own1', own, 'Plate', {}),
+                                lambda body: ('Idle1', cut(body('Body1'), sketch=own), 'Plate', {}),
+                                name='Idle1', health=0))
+    assert ('extrude', 'Idle1') in rows(part)
+    assert not any('left out' in note for note in part['warnings'])
+
+
+def test_a_failed_sketch_is_handled_as_before():
+    part = exported(with_failed(lambda body: ('Failed1', fakes.box_sketch('late'), 'Plate', {})))
+    assert ('sketch', 'Failed1') in rows(part)
+    assert not any('it failed in Fusion' in note for note in part['warnings'])
+
 
 def rounded(volume, name, target='Body1'):
     """A fillet of one edge of the body, which it leaves at `volume`."""
@@ -576,9 +707,9 @@ def rounded(volume, name, target='Body1'):
         'Plate', {('Plate', target): volume})
 
 
-def without(name, gone, after):
+def without(name, gone, after, kind='OffsetFacesFeature'):
     """The note about the cut in a version that does without the step."""
-    return (f"Plate/{name}: OffsetFacesFeature {name}: {versions.WITHOUT}; {gone} step{'s' * (gone != 1)} up to and "
+    return (f"Plate/{name}: {kind} {name}: {versions.WITHOUT}; {gone} step{'s' * (gone != 1)} up to and "
             f"including this one {'is' if gone == 1 else 'are'} kept as stored geometry, and the {after} "
             f"step{'s' * (after != 1)} after it {'stays' if after == 1 else 'stay'} editable")
 
@@ -599,30 +730,194 @@ def test_a_part_with_an_offset_and_a_later_step_gets_a_version_without_the_offse
 
 
 @pytest.mark.parametrize('steps', [
-    [grow(2)], [rounded(2, 'Round1'), grow(3)], [rounded(2, 'Round1'), rounded(3, 'Round2')],
-    [grow(2), lambda body: ('Sketch2', fakes.box_sketch('late'), 'Plate', {})]])
-def test_a_part_without_a_step_after_an_offset_gets_no_version(steps):
+    [grow(2)], [rounded(2, 'Round1')], [grow(2), lambda body: ('Sketch2', fakes.box_sketch('late'), 'Plate', {})]])
+def test_a_part_without_a_step_after_the_one_that_can_be_refused_gets_no_version(steps):
     part = exported(plate(*steps))
     assert 'other' not in part
     assert not any('timeline moves' in note for note in part['warnings'])
 
 
-def test_two_offsets_give_a_version_behind_each_with_the_most_steps_first():
+def test_each_step_that_can_be_refused_gives_a_version_with_the_most_steps_first():
     part = exported(plate(grow(2), rounded(3, 'Round1'), grow(4, 'Offset2'), rounded(5, 'Round2')))
-    first, second = part['other']
-    assert (first['without'], second['without']) == (['Offset1'], ['Offset1', 'Offset2'])
+    first, middle, last = part['other']
+    assert [version['without'] for version in part['other']] == [
+        ['Offset1'], ['Offset1', 'Round1'], ['Offset1', 'Round1', 'Offset2']]
     assert rows(first) == [('base_step', 'Offset1 start'), ('fillet', 'Round1'), ('offset_faces', 'Offset2'),
                            ('fillet', 'Round2')]
-    assert rows(second) == [('base_step', 'Offset2 start'), ('fillet', 'Round2')]
-    assert [volumes(version['timeline'][0]) for version in (first, second)] == [[('Body1', '2')], [('Body1', '4')]]
+    assert rows(middle) == [('base_step', 'Round1 start'), ('offset_faces', 'Offset2'), ('fillet', 'Round2')]
+    assert rows(last) == [('base_step', 'Offset2 start'), ('fillet', 'Round2')]
+    assert [volumes(version['timeline'][0]) for version in part['other']] == [
+        [('Body1', '2')], [('Body1', '3')], [('Body1', '4')]]
     assert without('Offset1', 1, 3) in first['warnings']
-    assert without('Offset2', 3, 1) in second['warnings']
+    assert without('Round1', 2, 2, 'FilletFeature') in middle['warnings']
+    assert without('Offset2', 3, 1) in last['warnings']
 
 
-def test_of_many_offsets_the_versions_that_lose_the_fewest_steps_are_read():
-    cuts = [(place, f'Offset{place}', left) for place, left in enumerate((10, 9, 8, 2, 1))]
-    assert [cut[0] for cut in versions._chosen(cuts)] == [0, 2, 4]
-    assert versions._chosen(cuts[:3]) == cuts[:3]
+@pytest.mark.parametrize('refused, gone, after', [(0, 1, 4), (1, 2, 3), (3, 4, 1)])  # early, middle, late
+def test_a_fillet_that_is_refused_early_in_the_middle_or_late_has_a_version_behind_it(refused, gone, after):
+    names = [f'Round{n}' for n in range(1, 6)]
+    part = exported(plate(*[rounded(n, name) for n, name in enumerate(names, 2)]))
+    assert kinds(part) == ['base_step'] + ['fillet'] * 5
+    version = part['other'][refused]
+    assert version['without'] == names[:gone]
+    assert rows(version) == [('base_step', names[refused] + ' start'), *[('fillet', name) for name in names[gone:]]]
+    assert volumes(version['timeline'][0]) == [('Body1', str(refused + 2))]  # as it is just after that fillet
+    assert without(names[refused], gone, after, 'FilletFeature') in version['warnings']
+
+
+def test_a_version_does_not_read_the_steps_before_it_again(monkeypatch):
+    seen, before, resume = [], [], versions.resume
+
+    def round1(body):
+        name, feature, owner, changes = rounded(2, 'Round1')(body)
+        edge_sets = feature.late['edgeSets']
+        feature.late['edgeSets'] = lambda: seen.append(name) or edge_sets()
+        return name, feature, owner, changes
+
+    def resumed(ctx, mark):
+        before.append(len(seen))
+        return resume(ctx, mark)
+    monkeypatch.setattr(versions, 'resume', resumed)
+    part = exported(plate(round1, rounded(3, 'Round2'), rounded(4, 'Round3')))
+    assert [version['without'] for version in part['other']] == [['Round1'], ['Round1', 'Round2']]
+    assert len(before) == 2 and before[0] > 0 and len(seen) == before[0]
+
+
+def cuts(*found):
+    """Places to begin a part at, as (steps left, weight, seconds)."""
+    return [NS(place=place, name=f'Step{place}', left=left, weight=weight, cost=cost)
+            for place, (left, weight, cost) in enumerate(found)]
+
+
+def places(chosen):
+    return [cut.place for cut in chosen]
+
+
+def test_of_many_steps_the_versions_that_lose_the_fewest_are_read():
+    lefts = (10, 8, 7, 4, 1)
+    # Without a version behind the second step, its refusal costs one step; any other costs two or more.
+    assert places(versions.choose(cuts(*[(left, 1, 0) for left in lefts]), 0)) == [0, 2, 3, 4]
+    # When the second step is refused far more often, the first one goes without.
+    assert places(versions.choose(cuts(*[(left, 8 if n == 1 else 1, 0) for n, left in enumerate(lefts)]), 0)) == [
+        1, 2, 3, 4]
+    assert places(versions.choose(cuts((3, 1, 0), (2, 1, 0)), 0)) == [0, 1]
+    assert versions.choose([], 60) == []
+
+
+@pytest.mark.parametrize('seconds, chosen', [
+    (10, [0, 1, 2, 3]), (9, [1, 2, 3]), (5, [1, 3]), (3, [2, 3]), (1, [3]), (.5, [])])
+def test_the_choice_keeps_to_the_time_and_always_has_the_last_step(seconds, chosen):
+    # Five steps of one second each. A version costs the steps that it has.
+    each = cuts((4, 1, 4), (3, 1, 3), (2, 1, 2), (1, 1, 1))
+    assert places(versions.choose(each, seconds)) == chosen
+
+
+class Clock:
+    """The clock of versions.py, which goes on only when a step is read."""
+
+    def __init__(self, monkeypatch):
+        self.time, self.read = 0.0, []  # (part, the step that the version begins behind)
+        monkeypatch.setattr(versions, 'now', lambda: self.time)
+
+    def part(self, budget, name, steps, seconds=1.0, slower=1.0, kinds=None):
+        """Plan the versions of a part with this many steps, fillets by default, that took `seconds`
+        each to read. A step of a version takes `slower` times as long."""
+        timeline = [dict(id=f't{n}', name=f'{name}{n}', kind=kinds[n - 1] if kinds else 'fillet')
+                    for n in range(1, steps + 1)]
+        part, at = dict(timeline=timeline, warnings=[]), {row['id']: n for n, row in enumerate(timeline)}
+        first = versions.Reading()
+        first.took = seconds * steps
+        first.ctx = NS(read_only=False, starts=NS(component=NS(name=name)), step_places=at)
+        first.marks.at = {n: NS(place=n, at=seconds * (n + 1)) for n in range(steps)}
+
+        def read(reading):
+            reading.ctx = NS(step_places=at, step_files=1)
+            self.read.append((name, timeline[reading.mark.place]['name']))
+            later = timeline[reading.mark.place + 1:]
+            for _ in later:
+                if versions.now() > reading.until:
+                    raise versions.OutOfTime
+                self.time += seconds * slower
+            return dict(timeline=later, warnings=[])
+        budget.add(part, NS(name=name, parentDesign=NS()), first, read)
+        return part
+
+
+def begins(part):
+    """The steps that the versions of a part begin behind."""
+    return [version['without'][-1] for version in versions.of(part)]
+
+
+def test_the_versions_take_no_longer_than_the_first_reading(monkeypatch):
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    part = clock.part(budget, 'Block', 5)
+    budget.run()
+    assert begins(part) == ['Block2', 'Block4']
+    assert clock.time == budget.used == 4 and budget.left() == 1
+    assert budget.notes() == []
+
+
+def test_the_versions_of_a_design_never_take_more_than_five_minutes(monkeypatch):
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    part = clock.part(budget, 'Block', 5, seconds=200)
+    budget.run()
+    assert versions.LONGEST == 300
+    assert begins(part) == ['Block4'] and clock.time == 200
+
+
+def test_the_part_with_the_most_steps_to_save_comes_first_and_the_others_are_counted(monkeypatch):
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    small = clock.part(budget, 'Small', 2)
+    big = clock.part(budget, 'Big', 5, slower=3)
+    budget.run()
+    # Seven seconds in all, and the steps take three times as long as they did at first.
+    assert clock.read == [('Big', 'Big4'), ('Big', 'Big3'), ('Big', 'Big2')]
+    assert begins(big) == ['Big3', 'Big4']
+    assert 'other' not in small and small['warnings'] == []
+    assert budget.notes() == [
+        'Info: 1 part(s) got no version for a SolidCraft that refuses one of their steps. Reading the versions may '
+        'take as long as reading the steps did, and 5 minutes at most']
+    assert budget.notes() == []  # each part is counted once
+
+
+def test_a_version_that_takes_too_long_is_dropped_and_its_part_counted(monkeypatch):
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    part = clock.part(budget, 'Block', 3, kinds=['fillet', 'extrude', 'extrude'], slower=9)
+    budget.run()
+    assert clock.read == [('Block', 'Block1')]
+    assert 'other' not in part
+    note, = budget.notes()
+    assert note.startswith('Info: 1 part(s) got no version')
+    assert not any('it has no version without' in said for said in part['warnings'])
+
+
+def test_the_note_about_the_time_is_with_the_design(monkeypatch):
+    monkeypatch.setattr(versions, 'choose', lambda cuts, seconds: [])
+    design = plate(rounded(2, 'Round1'), rounded(3, 'Round2'))
+    model = extract_preserving_design(fakes.fake_app(), design)
+    validate(model)
+    assert sum(note.startswith('Info: 1 part(s) got no version') for note in model['warnings']) == 1
+    assert not any('other' in part for part in model['assembly']['documents'].values())
+
+
+@pytest.mark.parametrize('kind, gets', [
+    ('offset_faces', True), ('move_face', True), ('fillet', True), ('chamfer', True), ('delete_faces', True),
+    ('shell', True), ('combine', True), ('extrude', False), ('mirror', False)])
+def test_the_kinds_of_steps_that_get_a_version(kind, gets, monkeypatch):
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    part = clock.part(budget, 'Block', 3, kinds=['extrude', kind, 'extrude'])
+    budget.run()
+    assert begins(part) == (['Block2'] if gets else [])
+
+
+def test_what_changes_no_body_is_no_step_that_a_version_saves(monkeypatch):
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    none = clock.part(budget, 'Flat', 3, kinds=['fillet', 'sketch', 'construction_plane'])
+    # Two steps on a body are behind the first fillet, not three.
+    some = clock.part(budget, 'Block', 4, kinds=['fillet', 'sketch', 'fillet', 'extrude'])
+    assert [cut.left for cut in budget._waiting[0].cuts] == [2, 1]
+    budget.run()
+    assert 'other' not in none and begins(some) == ['Block1', 'Block3']
 
 
 def test_a_sketch_from_before_the_offset_stays_in_the_version_that_uses_it():
@@ -652,7 +947,7 @@ def test_a_problem_in_the_second_reading_costs_only_the_version(monkeypatch):
     store = StartShapes.store_cut
 
     def busy(self, timeline):
-        if self.ctx.without:
+        if self.ctx.until is not None:
             raise RuntimeError('Fusion is busy')
         return store(self, timeline)
     monkeypatch.setattr(StartShapes, 'store_cut', busy)
@@ -679,7 +974,8 @@ def test_a_linked_design_that_is_only_read_in_place_gets_no_version():
     proxy = NS(timeline=design.timeline, allComponents=[design.parts['Plate']], userParameters=[], allParameters=[])
     first = versions.Reading()
     part = _extract_part(fakes.fake_app(), proxy, read_only=True, reading=first)
-    versions.add(part, design.parts['Plate'], first, lambda _: pytest.fail('a linked design was read again'))
+    assert not versions.Budget().add(part, design.parts['Plate'], first,
+                                     lambda _: pytest.fail('a linked design was read again'))
     assert 'other' not in part
 
 
@@ -692,6 +988,207 @@ def test_a_linked_design_that_is_only_read_in_place_is_not_cut():
     part = _extract_part(fakes.fake_app(), proxy, read_only=True, host=design)
     assert rows(part) == [('base_step', 'Plate')]
     assert not any('stay editable' in note or "couldn't be kept" in note for note in part['warnings'])
+
+
+# What SolidCraft refuses is known only after the converter has run. The part is then read once more.
+
+class Converter:
+    """Stands in for both programs. `complete` stops at the steps in `refused`, gives another shape while one
+    of `differs` is there, and finds a wrong body in the run with the number `spoiled`. It takes the version
+    with the most steps that works, or else the finished shape, as the real one does."""
+
+    def __init__(self, refused=(), differs=(), spoiled=None):
+        self.refused, self.differs, self.spoiled = refused, differs, spoiled
+        self.models = []
+
+    def build(self, key, part):
+        said = []
+        for at, each in [(None, part), *enumerate(versions.of(part))]:
+            names = {row['name']: row.get('id') for row in each['timeline'] if row['kind'] == 'fillet'}
+            if any(found.get('name') in names for found in said):
+                continue
+            place = {} if at is None else {'version': at}
+            stopped = next((name for name in names if name in self.refused), None)
+            if stopped:
+                said.append(dict(place, step=names[stopped], name=stopped, why='no solid'))
+            elif any(name in names for name in self.differs):
+                said.append(dict(place, why='its steps give another shape: x'))
+            else:
+                part.update(timeline=each['timeline'], warnings=each['warnings'])
+                part.pop('other', None)
+                return len(names), said and dict(place, part=key, refused=said)
+        part['timeline'] = [part['stored']]
+        part.pop('other', None)
+        return 0, dict(part=key, refused=said)
+
+    def __call__(self, args, **_):
+        if args[1] == '--version':
+            return NS(returncode=0, stdout='solidcraft-cli 0.70.0', stderr='')
+        assert args[1] == 'complete'
+        path, script = args[2], args[4]
+        with open(path, encoding='utf-8') as source:
+            model = json.load(source)
+        validate(model)
+        self.models.append(copy.deepcopy(model))
+        built = [self.build(key, part) for key, part in model['assembly']['documents'].items()]
+        lost = [said for _, said in built if said]
+        wrong = [0] if len(self.models) == self.spoiled else []
+        if lost:
+            model['check'] = dict(compared=True, wrong_bodies=wrong, extra_bodies=[],
+                                  editable_steps=sum(steps for steps, _ in built), fell_back=lost)
+        with open(path, 'w', encoding='utf-8') as target:
+            json.dump(model, target)
+        name = os.path.basename(script)
+        os.makedirs(script + '.bodies')
+        with open(os.path.join(script + '.bodies', f'run{len(self.models)}.step'), 'w') as target:
+            target.write('shape')
+        with open(script, 'w', encoding='utf-8') as target:
+            json.dump({'run': len(self.models), 'commands': [{'command': 'file.insert_step', 'params': {
+                'path': f'{name}.bodies/run{len(self.models)}.step'}}]}, target)
+        return NS(returncode=1 if wrong else 0, stdout='', stderr='')
+
+
+@pytest.fixture
+def looked(monkeypatch, tmp_path):
+    """Exports a Plate with six fillets, and gives what came of it. The first reading gives it no version,
+    as when its time has run out."""
+    monkeypatch.setattr(versions, 'OFTEN_REFUSED', {})
+
+    def look(converter):
+        app = fakes.fake_app()
+        document = app.activeDocument
+        design = plate(*[rounded(n + 1, f'Round{n}') for n in range(1, 7)])
+        before = (design.timeline.markerPosition, design.timeline.count, len(design.root.occurrences))
+        model = extract_preserving_design(app, design)
+        result = runner.export_files(model, str(tmp_path / 'part.solidcraft.json'), runner=converter, environ={},
+                                     which=lambda name: '/bin/' + name, again=runner.reading_again(app, design))
+        assert (design.timeline.markerPosition, design.timeline.count, len(design.root.occurrences)) == before
+        assert app.activeDocument is document and design.temporary == []
+        part = next(each for each in model['assembly']['documents'].values()
+                    if each['source']['document'] == 'Plate')
+        with open(result['script_path'], encoding='utf-8') as source:
+            run = json.load(source)['run']
+        # Only the files of the result that stays are there, and the saved model is the one in memory.
+        assert sorted(os.listdir(tmp_path)) == [
+            'part.model.json', 'part.solidcraft.json', 'part.solidcraft.json.bodies']
+        assert os.listdir(tmp_path / 'part.solidcraft.json.bodies') == [f'run{run}.step']
+        with open(result['model_path'], encoding='utf-8') as source:
+            assert json.load(source) == model
+        return NS(result=result, model=model, part=part, run=run,
+                  steps=[row['name'] for row in part['timeline'] if row['kind'] == 'fillet'])
+    return look
+
+
+def test_a_refused_step_in_the_middle_gives_the_steps_behind_it_back(looked):
+    converter = Converter(refused=['Round3'])
+    made = looked(converter)
+    assert made.steps == ['Round4', 'Round5', 'Round6']
+    assert volumes(made.part['timeline'][0]) == [('Body1', '4')]  # as it is just after the refused fillet
+    assert without('Round3', 3, 3, 'FilletFeature') in made.part['warnings']
+    assert (made.result['validated'], made.run, len(converter.models)) == (True, 2, 2)
+    assert any('keeps 3 more step(s) editable' in line for line in made.result['messages'])
+    # Everything else in the model is as it was read the first time.
+    first, second = converter.models
+    for part in second['assembly']['documents'].values():
+        part.pop('other', None)
+    assert first == second
+
+
+def test_two_refused_steps_in_one_part_take_two_more_rounds(looked):
+    converter = Converter(refused=['Round2', 'Round4'])
+    made = looked(converter)
+    assert made.steps == ['Round5', 'Round6']
+    assert (made.run, len(converter.models)) == (3, 3)
+    # The version that still had the second refused step isn't built again.
+    part = next(each for each in converter.models[-1]['assembly']['documents'].values() if 'other' in each)
+    assert part['other']['without'] == ['Round2', 'Round4']
+
+
+def test_a_design_that_takes_long_to_check_is_not_read_again(looked, monkeypatch):
+    from extract import second_look
+    monkeypatch.setattr(second_look, 'SECONDS', -1.0)
+    converter = Converter(refused=['Round3'])
+    made = looked(converter)
+    assert made.steps == [] and len(converter.models) == 1
+    assert ("Info: parts weren't read again without the steps that SolidCraft refused, because checking this design "
+            'once more would take too long') in made.model['warnings']
+
+
+def test_the_converter_runs_four_times_at_most(looked):
+    converter = Converter(refused=[f'Round{n}' for n in range(1, 6)])
+    made = looked(converter)
+    assert (made.steps, made.run, len(converter.models)) == ([], 1, 4)
+
+
+def test_a_result_that_makes_another_body_wrong_is_thrown_away(looked):
+    converter = Converter(refused=['Round3'], spoiled=2)
+    made = looked(converter)
+    assert (made.steps, made.result['validated'], made.run, len(converter.models)) == ([], True, 1, 2)
+    assert any('not every body that was right before is right then' in note for note in made.model['warnings'])
+
+
+def test_nothing_is_read_again_when_nothing_was_refused(looked):
+    converter = Converter()
+    made = looked(converter)
+    assert len(made.steps) == 6 and (made.run, len(converter.models)) == (1, 1)
+    assert made.result['messages'] == []
+
+
+def test_another_shape_is_tried_without_the_last_steps_twice(looked):
+    converter = Converter(differs=['Round2'])
+    made = looked(converter)
+    # The first try begins behind the last step that has one behind it, and the second one step earlier.
+    assert made.steps == ['Round5', 'Round6']
+    assert (made.run, len(converter.models)) == (3, 3)
+
+
+def test_another_shape_that_stays_is_tried_once(looked):
+    converter = Converter(differs=['Round6'])
+    made = looked(converter)
+    assert (made.steps, made.run, len(converter.models)) == ([], 1, 2)
+
+
+def test_an_error_in_the_second_reading_keeps_the_first_result(looked, monkeypatch):
+    from extract import model as reading
+    read = reading.extract_design
+
+    def fails(app, design, *args, **options):
+        if options.get('again'):
+            design.timeline.markerPosition = 2
+            raise RuntimeError('the design went away')
+        return read(app, design, *args, **options)
+    monkeypatch.setattr(reading, 'extract_design', fails)
+    converter = Converter(refused=['Round3'])
+    made = looked(converter)  # it checks the marker and the document
+    assert (made.steps, made.result['validated'], made.run, len(converter.models)) == ([], True, 1, 1)
+    assert 'the design went away' in made.result['messages'][-1]
+
+
+def test_cancel_in_the_second_reading_keeps_the_first_result(looked):
+    from extract import progress
+    from test_runner import Window
+    told, converter = [], Converter(refused=['Round3'])
+    ui = NS(createProgressDialog=lambda: Window(told, cancel_at='again without'))
+    with progress.reporting(progress.Dialog(ui)) as dialog:
+        made = looked(converter)
+        dialog.check()  # the export goes on
+    assert any(line.startswith('Reading 1 part again without the steps that SolidCraft refused') for line in told)
+    assert (made.steps, made.result['validated'], made.run, len(converter.models)) == ([], True, 1, 1)
+    assert 'was canceled' in made.result['messages'][-1]
+
+
+def test_a_step_that_is_not_there_any_more_gives_no_version():
+    design = plate(rounded(2, 'Round1'), rounded(3, 'Round2'))
+    app = fakes.fake_app()
+    model = extract_preserving_design(app, design)
+    key = next(key for key, part in model['assembly']['documents'].items()
+               if part['source']['document'] == 'Plate')
+    ask = lambda name, document='Plate': runner.reading_again(app, design)(
+        {key: {'document': document, 'without': [{'step': 't9', 'name': name}]}})
+    assert list(ask('Round1')['versions']) == [key]  # the name is enough when only one step has it
+    assert ask('Gone')['failed'][key] == 'its timeline has no step that is certainly Gone'
+    assert ask('Round2')['failed'][key] == 'no step after it can be kept'
+    assert ask('Round1', 'Lid')['failed'][key] == 'another part stands in its place now'
 
 
 def test_removing_a_body_of_another_component_changes_nothing_here():
@@ -1148,9 +1645,10 @@ def with_on(step, **attrs):
     return make
 
 
-@pytest.mark.parametrize('sides, kept', [([LEFT, RIGHT], True), ([LEFT, FRONT], False)])
-def test_worked_out_chamfer_edges_that_meet_need_the_default_corner(sides, kept):
-    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=2))
+@pytest.mark.parametrize('corner, sides, kept', [
+    (2, [LEFT, RIGHT], True), (2, [LEFT, FRONT], True), (3, [LEFT, RIGHT], True), (3, [LEFT, FRONT], False)])
+def test_worked_out_chamfer_edges_that_meet_need_a_corner_that_can_be_made(corner, sides, kept):
+    design = two_parts(with_on(rounding('chamfer', ('Arm', 1)), cornerType=corner))
     shaped(design, 4, 'chamfer', *sides)
     part = exported(design)
     assert kinds(part) == (['sketch', 'extrude', 'chamfer'] if kept else ['base_step'])

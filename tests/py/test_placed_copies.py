@@ -154,7 +154,7 @@ def cut(before, after, ctx=None, source=None):
 
 @pytest.mark.parametrize("before, after, reason", [
     ([solid("A")], [solid("B", fakes.shift(1))], "their faces don't show which is which"),
-    ([solid("A")], [solid("A", fakes.shift(1))], "A of component Block isn't the same after it"),
+    ([solid("A")], [solid("A", fakes.shift(1))], "component Block has a changed body after it: A"),
     ([solid("A"), solid("B")], [solid("C"), solid("D")], "their faces don't show which is which"),
     ([solid("A"), solid("B", fakes.shift(9))], [solid("C")], "their faces don't show which is which"),
     ([], [solid("C", solid=False)], "came from another component to component Block and is a surface"),
@@ -182,7 +182,7 @@ def test_a_body_from_another_component_is_stored_and_both_components_are_named(m
     source = NS(parentComponent=NS(name="Lid"))
     row = cut([solid("A")], [solid("A"), solid("B", fakes.shift(1))], ctx, source)
     assert row["kind"] == "base_step" and [body["name"] for body in row["step_bodies"]] == ["B"]
-    assert ctx.warnings == ["Info: CutPasteBody1: B comes from Lid; its shape is stored in component Block"]
+    assert ctx.warnings == ["Info: CutPasteBody1: component Block gets B from Lid, as a stored shape"]
     assert ctx.body_copies == "other component"
 
 

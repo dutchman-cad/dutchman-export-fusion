@@ -635,3 +635,117 @@ def test_an_overridden_appearance_is_read_once_for_many_bodies_and_placements():
     for _ in range(50):
         appearance.body_look(body, component, opacities, colors, [NS(appearance=over, assemblyContext=None)] * 200)
     assert len(reads) == 2  # once for the color, once for the opacity
+
+
+def test_a_look_is_given_only_to_the_body_it_belongs_to():
+    looks = {"Body1": (1.0, None, [])}
+    mesh = {"name": "Body1", "kind": "mesh", "opacity": 0.5}
+    other = {"name": "Body2", "opacity": 0.5}
+    row = {"name": "Body1", "opacity": 0.5, "color": [1, 2, 3], "face_colors": [{"color": [4, 5, 6]}]}
+    apply_looks([mesh, other, row], looks)
+    assert mesh == {"name": "Body1", "kind": "mesh", "opacity": 0.5} and other == {"name": "Body2", "opacity": 0.5}
+    # Opaque now, and with no color stated the one it has stays.
+    assert row == {"name": "Body1", "color": [1, 2, 3]}
+
+
+def test_a_body_whose_look_cannot_be_read_keeps_what_its_own_design_gave():
+    class Nameless:
+        isSolid = True
+
+        @property
+        def name(self):
+            raise RuntimeError("3 : object is invalid")
+    component = NS(bRepBodies=[NS(name="Body1"), Nameless(), NS(name="Sheet1", isSolid=False)])
+    looks, uneven = placed_looks(component, None, screen_colors.ScreenColors())
+    assert list(looks) == ["Body1"] and uneven == []
+
+
+# The appearance rules on their own, without an export around them.
+GRAY_STEEL = paint("Steel", (90, 90, 90))
+
+
+def copy(override=None, view=None, around=None):
+    """A placement with an override of its own, one on the assembly around it, or a look its body shows there."""
+    return NS(appearance=override, view=view, assemblyContext=around and NS(appearance=around, assemblyContext=None))
+
+
+def steel_body(look=None):
+    return NS(appearance=look, faces=[], material=NS(appearance=GRAY_STEEL),
+              createForAssemblyContext=lambda placement: NS(appearance=placement.view, faces=[]))
+
+
+def look_of(body, *placements, component=None):
+    """(opacity, color, whether the placements differ) of a body as these placements show it."""
+    component = component or NS(appearance=None, parentDesign=None)
+    return appearance.body_look(body, component, {}, {}, placements=list(placements))
+
+
+@pytest.mark.parametrize("placement, component, body, color", [
+    (copy(override=RED, view=WHITE, around=DARK), DARK, DARK, (250, 250, 250)),
+    (copy(override=RED, around=WHITE), DARK, DARK, (200, 0, 0)),
+    (copy(around=WHITE), DARK, DARK, (250, 250, 250)),
+    (copy(), DARK, WHITE, (40, 40, 40)),
+    (copy(), None, WHITE, (250, 250, 250)),
+    (copy(), None, None, (90, 90, 90)),
+    # The look of the material again overrides nothing, so the next one is asked.
+    (copy(override=GRAY_STEEL), None, RED, (200, 0, 0)),
+])
+def test_where_the_color_of_a_body_comes_from(placement, component, body, color):
+    owner = NS(appearance=component, parentDesign=None)
+    assert look_of(steel_body(body), placement, component=owner) == (1.0, color, False)
+
+
+def test_the_most_frequent_color_of_the_copies_is_used_and_said():
+    assert look_of(steel_body(), copy(RED), copy(WHITE), copy(WHITE)) == (1.0, (250, 250, 250), True)
+
+
+def test_a_ninth_copy_in_another_color_is_said():
+    assert look_of(steel_body(), *[copy(RED)] * 8, copy(WHITE)) == (1.0, (200, 0, 0), True)
+    # All of them are counted, not only the ones that are read.
+    assert look_of(steel_body(), *[copy(RED)] * 8, *[copy(WHITE)] * 9) == (1.0, (250, 250, 250), True)
+
+
+def test_many_copies_that_look_alike_are_not_all_read():
+    body, reads = steel_body(), []
+    made = body.createForAssemblyContext
+    body.createForAssemblyContext = lambda placement: reads.append(placement) or made(placement)
+    assert look_of(body, *[copy(RED) for _ in range(300)]) == (1.0, (200, 0, 0), False)
+    assert len(reads) == 8
+
+
+def test_copies_that_differ_in_see_through_keep_that_of_the_part():
+    assert look_of(steel_body(), copy(view=RED), copy(view=GLASS))[0] == 1.0
+    assert look_of(steel_body(GLASS), copy(view=GLASS), copy(view=GLASS))[0] == 0.3
+
+
+@pytest.mark.parametrize("entries, opacity", [
+    ([], 1.0),
+    ([NS(id="generic_transparency", value=0.25)], 0.75),
+    ([NS(id="generic_transparency", value=0.0)], 1.0),
+    ([NS(id="generic_transparency", value=1.5)], 1.0),   # no share of the light
+    ([NS(id="generic_transparency", value=True)], 1.0),  # a switch, not a share
+    ([NS(id="glazing_transmittance_color", value=None)], 0.3),
+    ([NS(id="glazing_reflectance", value=None), NS(id="generic_transparency", value=0.25)], 0.75),
+])
+def test_how_see_through_a_material_is(entries, opacity):
+    assert appearance._appearance_opacity(NS(id="a", name="A", appearanceProperties=entries), {}) == opacity
+
+
+def shade(red, green, blue):
+    return NS(red=red, green=green, blue=blue)
+
+
+@pytest.mark.parametrize("entries, color", [
+    ([], None),
+    # The known property wins over another color, wherever it stands.
+    ([NS(id="tint", name="Color", value=shade(1, 2, 3)), NS(id="metal_f0", value=shade(4, 5, 6))], (4, 5, 6)),
+    ([NS(id="other", name="Color", value=shade(1, 2, 3)), NS(id="more", name="Edge", value=shade(4, 5, 6))], (1, 2, 3)),
+    # Two colors and no name for either: none is guessed.
+    ([NS(id="one", name="A", value=shade(1, 2, 3)), NS(id="two", name="B", value=shade(4, 5, 6))], None),
+    ([NS(id="opaque_albedo", value=None, values=[shade(1, 2, 3), shade(1, 2, 3)])], (1, 2, 3)),
+    ([NS(id="opaque_albedo", value=shade(1, 2, 3), values=[shade(1, 2, 3), shade(4, 5, 6)])], None),
+    ([NS(id="opaque_albedo", value=shade(1, 2, 300))], None),
+    ([NS(id="opaque_albedo", value=shade(.1, .2, .3))], None),
+])
+def test_the_base_color_of_an_appearance(entries, color):
+    assert appearance._appearance_color(NS(id="a", name="A", appearanceProperties=entries), {}) == color

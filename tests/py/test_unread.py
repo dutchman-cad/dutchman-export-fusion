@@ -4,7 +4,8 @@ import pytest
 
 import fakes
 from fakes import NS, obj, pt
-from extract import extract_design
+from extract import extract_design, unread
+from extract.features import LostInput
 from test_extract import box_design, validate
 
 REFUSED = "2 : InternalValidationError : res"
@@ -237,3 +238,69 @@ def test_a_move_without_its_definition_needs_its_faces_to_agree(after, refuses, 
     else:
         assert not any(row["kind"] == "move" for row in model["timeline"])
         assert any(why in w for w in model["warnings"]), model["warnings"]
+
+
+# The checks on their own.
+
+LOST = "Fusion doesn't give its profile"
+
+
+def plain_extrude(**changes):
+    values = dict(operation=0, extentOne=obj("DistanceExtentDefinition", distance=fakes.param(2.0)),
+                  parentComponent=NS(bRepBodies=[PLATE]))
+    return obj("ExtrudeFeature", **{**values, **changes})
+
+
+def started(feature, shared=False, **ctx):
+    return unread.start_extrude(feature, "t3", "Lost1", LOST, NS(warn=print, **ctx), shared)
+
+
+def test_what_is_there_before_a_lost_extrude_is_kept_for_the_check():
+    entry = started(plain_extrude(parentComponent=NS(bRepBodies=[plate_with_top()])))
+    state = entry.pop("_lost_profile")
+    assert (entry["kind"], entry["operation"], entry["sketch"]) == ("extrude", "join", "t3_profile")
+    assert state["distance"] == 20 and list(state["before"]) == ["Body1"]
+    assert state["levels"] == {"Body1": [([0, 0, 1], 1.0)]}
+
+
+@pytest.mark.parametrize("feature,options,why", [
+    (plain_extrude(), dict(read_only=True), "a linked design's timeline isn't rolled"),
+    (plain_extrude(), dict(shared=True), "it reaches bodies of several components"),
+    (plain_extrude(hasTwoExtents=True), {}, "only when it goes to one side"),
+    (plain_extrude(isSolid=False), {}, "a thin or surface extrude"),
+    (plain_extrude(extentOne=obj("ToEntityExtentDefinition")), {}, "its ToEntityExtentDefinition doesn't state a distance"),
+    (plain_extrude(extentOne=NS()), {}, "its extent doesn't state a distance"),
+    (plain_extrude(extentOne=obj("DistanceExtentDefinition", distance=fakes.param(0.0))), {}, "its distance is zero"),
+    (plain_extrude(taperAngle=fakes.param(.1)), {}, "with a taper its end face isn't its profile"),
+    (plain_extrude(operation=9), {}, "its operation"),
+    (plain_extrude(parentComponent=NS(bRepBodies=[PLATE, PLATE])), {}, "two bodies have the name Body1"),
+    (plain_extrude(parentComponent=None), {}, "bRepBodies"),
+])
+def test_a_lost_extrude_that_cannot_be_checked_is_refused_before_it(feature, options, why):
+    with pytest.raises(LostInput) as refused:
+        started(feature, **options)
+    assert str(refused.value).startswith(LOST + ", and its faces can't stand in for it: ") and why in str(refused.value)
+
+
+def test_surfaces_do_not_count_as_bodies_of_a_lost_extrude():
+    sheet = fakes.fake_body("Body1", 0.0, 5.0, (0, 0, 0))
+    sheet.isSolid = False
+    assert unread._measured(NS(bRepBodies=[PLATE, sheet])) == {"Body1": (12.0, [2, 1.5, .5])}
+
+
+@pytest.mark.parametrize("faces,after,old,why", [
+    ([], 16.0, 12.0, "it left no end face"),
+    ([flat(1, 2, .5, 2.5, 3), flat(2, 3, .5, 2.5, 2)], 16.0, 12.0, "its end faces aren't in one plane"),
+    ([POST[0]], 100004.0, 100000.0, "it is too small beside its body to be measured"),
+])
+def test_end_faces_that_say_nothing_are_refused(faces, after, old, why):
+    feature = NS(endFaces=faces, parentComponent=NS(bRepBodies=[fakes.fake_body("Body1", after, 40.0, (2, 1.5, .5))]))
+    entry = {"id": "t3", "operation": "join",
+             "_lost_profile": {"before": {"Body1": (old, [2, 1.5, .5])}, "distance": 20.0, "levels": {}}}
+    with pytest.raises(LostInput, match=why):
+        unread.settle_extrude(feature, entry, LOST)
+
+
+def test_the_faces_of_a_moved_body_have_to_be_readable():
+    with pytest.raises(LostInput, match="the faces of its bodies can't be read to check it"):
+        unread.body_faces([NS(name="Body1")], LOST)

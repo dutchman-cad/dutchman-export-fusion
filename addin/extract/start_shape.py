@@ -11,7 +11,7 @@ they are just after it, and only the steps after it are exported, on top of thos
 
 from types import SimpleNamespace
 
-from . import features, places, stray
+from . import features, full_round, places, stray
 from .common import component_key, items, native, token, type_name
 from .joints import occurrence_path
 from .surfaces import ON_BODIES
@@ -113,6 +113,8 @@ def used_bodies(feature, entry):
         picks = items(feature.inputFaces)
         if _operation(entry) != "new":
             picks = picks + (_read(feature, "participantBodies") or [])
+    elif kind == "fillet" and getattr(entry.get("_full_round"), "own", False):
+        picks = [face for faces in full_round.picked(feature) for face in faces[1]]
     elif kind in _PICKS:
         picks = next((found for found in (_read(feature, key) for key in _PICKS[kind]) if found), None)
         rule = getattr(feature, "ruleFilletSettings", None) if kind == "fillet" and not picks else None
@@ -188,6 +190,10 @@ def _named_inputs(entry):
         names += [body[0] for body in entry["_split"]["bodies"]] + [entry["_split"]["tool"]]
     if entry.get("kind") in ("split", "surface_trim"):
         names.append((entry.get("tool") or {}).get("body"))
+    elif entry.get("kind") == "surface_trim":  # an offset surface that trims it
+        names.append((entry.get("tool") or {}).get("body"))
+    elif entry.get("kind") == "extrude":  # an offset surface that it ends at
+        names.append((entry.get("extent") or {}).get("body"))
     return [name for name in dict.fromkeys(names) if name]
 
 

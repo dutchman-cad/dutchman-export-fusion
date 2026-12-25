@@ -7,7 +7,7 @@ loop have to close, and the loops have to enclose the area that Fusion states fo
 
 import math
 
-from . import units
+from . import relations, units
 from .common import items, type_name
 
 # SolidCraft joins curve ends this far apart into one corner (ENDPOINT_JOIN_TOL), in mm.
@@ -198,6 +198,7 @@ def drop_tiny_lines(timeline, ctx):
         for key in ("constraints", "dimensions"):
             for row in sketch.get(key, []):
                 row["entities"] = [ref for ref in row["entities"] if ref != eid]
+        relations.leave_out(sketch, eid, line)
         for entry in users:
             _unlist(entry, tid, eid)
         where = f"the line of {length:.2g} mm at {_at(line['start'])} mm"

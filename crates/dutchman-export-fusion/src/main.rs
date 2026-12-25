@@ -2,10 +2,12 @@
 //!
 //! Subcommands: `info`, `install-addin`, `open-docs`, `emit`, `validate`, `complete`.
 
+mod alone;
 mod edge_bodies;
 mod imports;
 mod install;
 mod kept;
+mod runs;
 mod surfaces;
 mod validate;
 mod versions;
@@ -13,7 +15,8 @@ mod versions;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, Emitted, SINGLE_PART};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use versions::{Turn, Versions};
@@ -137,7 +140,14 @@ fn run_emit(
         return Ok(());
     }
     let mut versions = Versions::default();
-    let mut emitted = emit_parts(&model, &mut versions, &BTreeMap::new(), &forced)?;
+    let mut emitted = emit_parts(
+        &model,
+        &mut versions,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &forced,
+        None,
+    )?;
     model = versions.applied(&model);
     write_script(&mut emitted, output)?;
     save_notes(model_path, &mut model, &emitted, versions.any_in_use())?;
@@ -152,6 +162,10 @@ fn run_emit(
 fn write_script(emitted: &mut Emitted, output: &Path) -> Result<Vec<PathBuf>, String> {
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
         edge_bodies::name(commands, &emitted.single_body_parts);
+    }
+    // The add-in builds the script too, also one that wasn't checked.
+    if let Some(why) = runs::too_many(&emitted.script) {
+        emitted.script[runs::NOT_BUILT] = json!(why);
     }
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
     let stem = output
@@ -238,15 +252,29 @@ enum Outcome {
 }
 
 /// Emit the model with the versions in use. A part that the emitter can't write from its steps goes
-/// on to its next version before anything is built.
+/// on to its next version before anything is built. The sketches of the parts in `loose` are drawn
+/// without constraints and dimensions. `only` is the part to write alone. The parameters have the names
+/// that `model` gives them, whichever steps its parts are written with.
 fn emit_parts(
     model: &Value,
     versions: &mut Versions,
     history: &BTreeMap<String, String>,
+    loose: &BTreeSet<String>,
     forced: &BTreeMap<String, String>,
+    only: Option<&str>,
 ) -> Result<Emitted, String> {
+    let names = solidcraft_emit::parameter_names(model);
     loop {
-        match solidcraft_emit::emit_with(&with_history(versions.applied(model), history), forced) {
+        let written = with_history(versions.applied(model), history);
+        let mut written = solidcraft_emit::with_parameter_names(written, &names);
+        for key in loose {
+            drop_relations(&mut written, key);
+        }
+        let emitted = match only {
+            Some(key) => solidcraft_emit::emit_alone(&written, forced, key),
+            None => solidcraft_emit::emit_with(&written, forced),
+        };
+        match emitted {
             Ok(emitted) => {
                 if !versions.next_of_lost(model, &emitted, forced) {
                     return Ok(emitted);
@@ -263,6 +291,96 @@ fn emit_parts(
     }
 }
 
+/// What the rounds have found out about the parts.
+#[derive(Default)]
+struct Found {
+    /// The parts to write as their stored shape, each with the reason.
+    forced: BTreeMap<String, String>,
+    /// The switched parts that keep sketches and steps before their stored shape, each with the
+    /// name of the step that stopped, or nothing.
+    history: BTreeMap<String, String>,
+    versions: Versions,
+    /// The step and the reason that stopped a part's own steps, before any version was tried.
+    first: BTreeMap<String, (String, String)>,
+    /// The parts whose sketches are drawn without constraints and dimensions, because the part was
+    /// wrong with them.
+    loose: BTreeSet<String>,
+    /// The parts that were wrong without them too, so that they keep them.
+    tight: BTreeSet<String>,
+}
+
+impl Found {
+    /// Take over what a part's own build found. Its steps, counted from its component, have a number
+    /// that is `offset` higher in the script of the whole design, and the notes name that one.
+    fn add(&mut self, mut part: Found, offset: usize) {
+        let moved = |text: &str| validate::with_step(text, |step| step + offset);
+        part.versions.reword(moved);
+        self.versions.add(part.versions);
+        self.history.extend(part.history);
+        self.loose.extend(part.loose);
+        self.tight.extend(part.tight);
+        self.forced.extend(
+            part.forced
+                .into_iter()
+                .map(|(key, reason)| (key, moved(&reason))),
+        );
+        self.first.extend(
+            part.first
+                .into_iter()
+                .map(|(key, (step, reason))| (key, (step, moved(&reason)))),
+        );
+    }
+}
+
+/// A color of faces, a cosmetic thread, or a constraint of a sketch that SolidCraft refused, and its
+/// words about it.
+struct Refused {
+    command: Value,
+    /// How many commands like it came before it: a constraint says nothing about its sketch.
+    before: usize,
+    problem: String,
+}
+
+/// What to build in rounds: the whole design, or one part of it.
+struct Job<'a> {
+    model: &'a Value,
+    model_path: &'a Path,
+    output: &'a Path,
+    cli: Option<&'a Path>,
+    keep: Option<&'a Path>,
+    /// The part to build alone.
+    only: Option<&'a str>,
+    /// What SolidCraft refused already when the parts were built alone.
+    labels: &'a [alone::Labels],
+    /// Why SolidCraft was stopped in an earlier round. It isn't started again then.
+    stopped: RefCell<Option<String>>,
+}
+
+/// The last round.
+struct Done {
+    emitted: Emitted,
+    report: validate::Report,
+    /// The commands before any color or thread was taken out.
+    written: Vec<Value>,
+    /// What this round took out itself.
+    refused: Vec<Refused>,
+}
+
+/// Take a color of single faces, a cosmetic thread, or what holds a sketch together out of the script
+/// that it stopped. None of them ever decides how a part is written. `failed` holds the sketches that
+/// had one. Gives what to say about it, or nothing for another step.
+fn drop_label(
+    script: &mut Value,
+    step: usize,
+    problem: &str,
+    failed: &mut BTreeSet<(String, usize)>,
+) -> Option<String> {
+    validate::drop_face_color(script, step, problem)
+        .or_else(|| validate::drop_hole_thread(script, step, problem))
+        .or_else(|| validate::drop_thread_label(script, step, problem))
+        .or_else(|| validate::drop_sketch_relation(script, step, problem, failed))
+}
+
 /// Emit and validate, switching wrong parts to another version of their steps, and then to their
 /// stored shape, until every body matches or nothing is left to switch. `forced` holds the parts to
 /// store from the start. One build names every wrong part, so they are all switched together. Gives
@@ -271,60 +389,293 @@ fn run_complete(
     model_path: &Path,
     output: &Path,
     cli: Option<&Path>,
-    mut forced: BTreeMap<String, String>,
+    forced: BTreeMap<String, String>,
     keep: Option<&Path>,
 ) -> Result<(Outcome, String), String> {
+    complete_with(model_path, output, cli, forced, keep, runs::at_once())
+}
+
+/// [`run_complete`] with at most `runs` parts built alone at the same time before the whole design. With
+/// 0 there is only the whole design, which gives the same result.
+fn complete_with(
+    model_path: &Path,
+    output: &Path,
+    cli: Option<&Path>,
+    forced: BTreeMap<String, String>,
+    keep: Option<&Path>,
+    runs: usize,
+) -> Result<(Outcome, String), String> {
     let mut model = read_json(model_path)?;
+    // What an earlier run found out says nothing about this one.
+    let had_check = model
+        .as_object_mut()
+        .is_some_and(|fields| fields.remove(CHECK).is_some());
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
-    let mut written: Vec<PathBuf> = Vec::new();
-    // The switched parts that keep sketches and steps before their stored shape, each with the
-    // name of the step that stopped, or nothing.
-    let mut history: BTreeMap<String, String> = BTreeMap::new();
-    let mut versions = Versions::default();
-    // The step and the reason that stopped a part's own steps, before any version was tried.
-    let mut first: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let start = || Found {
+        forced: forced.clone(),
+        ..Found::default()
+    };
+    let mut found = start();
+    let mut labels = Vec::new();
+    let mut built_alone = false;
+    if runs > 0 && model.get("assembly").is_some() {
+        let mut versions = Versions::default();
+        let whole = emit_parts(
+            &model,
+            &mut versions,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &forced,
+            None,
+        )?;
+        let mut parts = alone::build_parts(&model, &whole, output, cli, runs);
+        // The parts before one count with the steps that they have in the end.
+        let mut settled = start();
+        for part in &parts {
+            settled.forced.extend(part.found.forced.clone());
+            settled.history.extend(part.found.history.clone());
+            settled.loose.extend(part.found.loose.clone());
+            settled.versions.add(part.found.versions.clone());
+        }
+        let whole = emit_parts(
+            &model,
+            &mut settled.versions,
+            &settled.history,
+            &settled.loose,
+            &settled.forced,
+            None,
+        )?;
+        let offsets = alone::offsets(&parts, &whole);
+        built_alone = !parts.is_empty();
+        for part in parts.drain(..) {
+            let offset = offsets.get(&part.key).copied().unwrap_or(0);
+            found.add(part.found, offset);
+            labels.push(part.labels);
+        }
+    }
+    let mut files = Vec::new();
+    let mut job = Job {
+        model: &model,
+        model_path,
+        output,
+        cli,
+        keep,
+        only: None,
+        labels: &labels,
+        stopped: RefCell::new(None),
+    };
+    let mut done = run_rounds(&job, &mut found, &mut files)?;
+    if built_alone && done.report.json["compared"] == json!(false) {
+        // The whole design can't be compared, so nothing confirms what the parts gave alone.
+        found = start();
+        job.labels = &[];
+        done = run_rounds(&job, &mut found, &mut files)?;
+    }
+    let Done {
+        mut emitted,
+        report,
+        ..
+    } = done;
+    if let Some(why) = report.json.get(runs::NOT_BUILT) {
+        emitted.script[runs::NOT_BUILT] = why.clone();
+        write_commands(&emitted.script, output)?;
+    }
+    let versions = found.versions;
+    for (key, part) in solidcraft_emit::parts(&model) {
+        if found.loose.contains(key) && !found.forced.contains_key(key) {
+            emitted.infos.push(format!(
+                "{}: its sketches come without constraints and dimensions, because the part came out wrong with them",
+                part_name(part)
+            ));
+        }
+    }
+    emitted.infos.extend(validate::notes(&report.json));
+    let outcome = if report.ok {
+        Outcome::Matches
+    } else if report.json["compared"] == json!(false) {
+        Outcome::NotChecked
+    } else {
+        Outcome::Differs
+    };
+    // From here on a version is like the part itself, also in the saved model.
+    model = versions.applied(&model);
+    let notes = verdict(&model, &emitted, &report.json, outcome);
+    emitted.warnings.extend(notes);
+    let text = summary(&model, &emitted, &report.json);
+    let check = check_of(&model, &emitted, &report.json, &found.forced, &versions);
+    let changed = had_check || check.is_some() || versions.any_in_use();
+    if let (Some(check), Some(fields)) = (check, model.as_object_mut()) {
+        fields.insert(CHECK.into(), check);
+    }
+    save_notes(model_path, &mut model, &emitted, changed)?;
+    Ok((outcome, text))
+}
+
+/// Where the saved model has what [`check_of`] gives.
+const CHECK: &str = "check";
+
+/// What the add-in needs to ask Fusion for a part again: the parts that lost steps because SolidCraft
+/// stopped at one of them, or because they gave another shape. With it comes what a later run is held
+/// against: the bodies that are wrong, by their place in the comparison, and how many steps can be
+/// edited. `model` has the versions in use already. None when no part lost anything that way.
+fn check_of(
+    model: &Value,
+    emitted: &Emitted,
+    report: &Value,
+    forced: &BTreeMap<String, String>,
+    versions: &Versions,
+) -> Option<Value> {
+    let parts = solidcraft_emit::parts(model);
+    let fell_back: Vec<Value> = parts
+        .iter()
+        .filter_map(|(key, _)| {
+            let said = versions.fell_back(key)?;
+            // A step that was written in another way costs nothing when the part is right.
+            let lost = forced.contains_key(*key)
+                || said.get("version").is_some()
+                || is_wrong(key, emitted, forced, report);
+            lost.then_some(said)
+        })
+        .collect();
+    if fell_back.is_empty() {
+        return None;
+    }
+    let editable: usize = parts
+        .iter()
+        .filter(|(key, _)| !emitted.stored.iter().any(|part| part.key == *key))
+        .filter_map(|(_, document)| document["timeline"].as_array())
+        .map(|timeline| timeline.iter().filter(|row| versions::is_step(row)).count())
+        .sum();
+    let listed = |key: &str| report[key].as_array().map_or(&[][..], Vec::as_slice);
+    let wrong: Vec<&Value> = listed("bodies")
+        .iter()
+        .filter(|body| body["ok"] != json!(true))
+        .map(|body| &body["index"])
+        .collect();
+    let extra: Vec<&Value> = listed("extra").iter().map(|body| &body["name"]).collect();
+    Some(json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
+        "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back}))
+}
+
+/// Build in rounds until every body matches or nothing is left to switch. `found` is where they begin
+/// and what they came to. `written` holds the stored files that the script of the last round reads.
+fn run_rounds(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Result<Done, String> {
+    let Job {
+        model, output, cli, ..
+    } = *job;
+    let Found {
+        forced,
+        history,
+        versions,
+        first,
+        loose,
+        tight,
+    } = found;
     // Every round tries one more version, switches at least one more part, or gives up a kept
     // history or the last version, so this ends.
-    let (mut emitted, report) = loop {
-        let mut emitted = emit_parts(&model, &mut versions, &history, &forced)?;
+    loop {
+        let mut emitted = emit_parts(model, versions, history, loose, forced, job.only)?;
         let files = write_script(&mut emitted, output)?;
-        for old in written {
-            if !files.contains(&old) {
+        for old in written.iter() {
+            if !files.contains(old) {
                 // A file of an earlier round that the script no longer reads.
                 let _ = std::fs::remove_file(old);
             }
         }
-        written = files;
+        *written = files;
+        let mut refused: Vec<Refused> = Vec::new();
+        let commands = emitted.script["commands"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        // What is taken out, in the order of the script.
+        let place = |command: &Value| commands.iter().position(|known| known == command);
+        let mut notes: Vec<(Option<usize>, String)> =
+            alone::drop_known(&mut emitted.script, &emitted.part_of_component, job.labels)
+                .into_iter()
+                .map(|(command, note)| (place(&command), note))
+                .collect();
+        if !notes.is_empty() {
+            write_commands(&emitted.script, output)?;
+        }
         // The script is written, so the export goes on even if it can't be checked.
+        let mut failed = BTreeSet::new();
         let report = loop {
-            let report = validate::run(model_path, output, cli, &emitted.part_of_component, keep)
-                .unwrap_or_else(|problem| validate::not_run(&problem));
+            let earlier = job.stopped.borrow().clone();
+            let report = match earlier {
+                Some(why) => validate::not_built(&why),
+                None => validate::run(
+                    job.model_path,
+                    output,
+                    cli,
+                    &emitted.part_of_component,
+                    job.keep,
+                    job.only.is_some(),
+                )
+                .unwrap_or_else(|problem| validate::not_run(&problem)),
+            };
+            if report.json[validate::STOPPED] == json!(true) {
+                *job.stopped.borrow_mut() = Some(last_problem(&report.json).to_string());
+            }
             // A color of single faces and a cosmetic thread never decide how a part is written.
-            let note = report.json["failed_step"]
+            let step = report.json["failed_step"]
                 .as_u64()
-                .and_then(|step| usize::try_from(step).ok())
-                .and_then(|step| {
-                    let problem = last_problem(&report.json);
-                    validate::drop_face_color(&mut emitted.script, step, problem)
-                        .or_else(|| validate::drop_hole_thread(&mut emitted.script, step, problem))
-                        .or_else(|| validate::drop_thread_label(&mut emitted.script, step, problem))
-                });
+                .and_then(|step| usize::try_from(step).ok());
+            let command = step
+                .and_then(|step| emitted.script["commands"].get(step.checked_sub(1)?))
+                .cloned();
+            let before = step.map_or(0, |step| alike_before(&emitted.script, step));
+            let count = command_count(&emitted.script);
+            let note = step.and_then(|step| {
+                let problem = last_problem(&report.json);
+                drop_label(&mut emitted.script, step, problem, &mut failed)
+            });
             let Some(note) = note else {
                 let untried = report.json["compared"] == json!(false)
                     && report.json.get("failed_step").is_none();
                 if untried {
-                    if let Some(note) = validate::drop_untried_threads(&mut emitted.script) {
-                        emitted.infos.push(note);
+                    let untried = [
+                        validate::drop_untried_threads(&mut emitted.script),
+                        validate::drop_untried_relations(&mut emitted.script),
+                    ];
+                    if untried.iter().any(Option::is_some) {
+                        notes.extend(
+                            untried
+                                .into_iter()
+                                .flatten()
+                                .map(|note| (Some(usize::MAX), note)),
+                        );
                         write_commands(&emitted.script, output)?;
                     }
                 }
                 break report;
             };
-            emitted.infos.push(note);
+            let command = command.unwrap_or(Value::Null);
+            let at = place(&command);
+            let gone = count - command_count(&emitted.script);
+            for (_, later) in notes.iter_mut().filter(|(known, _)| *known > at) {
+                *later = validate::with_step(later, |step| step.saturating_sub(gone));
+            }
+            notes.push((at, note));
+            refused.push(Refused {
+                command,
+                before,
+                problem: last_problem(&report.json).to_string(),
+            });
             write_commands(&emitted.script, output)?;
         };
+        notes.sort_by_key(|(at, _)| *at);
+        emitted
+            .infos
+            .extend(notes.into_iter().map(|(_, note)| note));
+        let done = |emitted, report| Done {
+            emitted,
+            report,
+            written: commands,
+            refused,
+        };
         if report.ok {
-            break (emitted, report);
+            return Ok(done(emitted, report));
         }
         // A part that is wrong with its history kept goes back to its stored shape alone.
         let kept = history.len();
@@ -334,6 +685,31 @@ fn run_complete(
         if history.len() < kept {
             continue;
         }
+        // A part keeps its steps rather than its constraints: try it without them first. If it's wrong
+        // then too, they weren't the reason, and it has them again from here on.
+        let mut loosened = false;
+        for (key, document) in solidcraft_emit::parts(model) {
+            if !is_wrong(key, &emitted, forced, &report.json) {
+                continue;
+            }
+            if loose.remove(key) {
+                tight.insert(key.to_string());
+            } else if !tight.contains(key) && has_relations(document) {
+                loosened |= loose.insert(key.to_string());
+            }
+        }
+        if loosened {
+            continue;
+        }
+        // What is said about a part alone counts its steps from its component. In the whole design
+        // the parameters before that can be another part's.
+        let parameters = match job.only {
+            Some(_) => leading_parameters(&emitted.script),
+            None => 0,
+        };
+        let problem = validate::with_step(last_problem(&report.json), |step| {
+            step.saturating_sub(parameters)
+        });
         let stopped = report.json.get("failed_step").is_some();
         let command = report.json["failed_step"]
             .as_u64()
@@ -343,32 +719,41 @@ fn run_complete(
         // A command that draws in a sketch names only that.
         let step = stopped_name.or(command.and_then(|params| params["sketch"].as_str()));
         let stopped_at = stopped_name.unwrap_or("").to_string();
-        let mut found = validate::differences(&report.json).parts;
-        let mut why = |key: &str| match found.remove(key) {
-            _ if stopped => format!(
-                "SolidCraft stopped at one of its steps: {}",
-                last_problem(&report.json)
-            ),
+        let found = validate::differences(&report.json).parts;
+        let why = |key: &str| match found.get(key) {
+            _ if stopped => format!("SolidCraft stopped at one of its steps: {problem}"),
             Some(differs) => format!("its steps give another shape: {differs}"),
-            None => format!(
-                "SolidCraft could not build it from its steps: {}",
-                last_problem(&report.json)
-            ),
+            None => format!("SolidCraft could not build it from its steps: {problem}"),
         };
-        // First the versions that do without the step, then the steps before it and the stored shape.
+        // First another point for its edge and other ways to write the step, then the versions that do
+        // without it, and then the steps before it and the stored shape.
         let mut moved = false;
-        for (key, document) in solidcraft_emit::parts(&model) {
-            let has_versions = !versions::of(document).is_empty();
-            if !has_versions || !is_wrong(key, &emitted, &forced, &report.json) {
+        let mut pointed: BTreeSet<&str> = BTreeSet::new();
+        for (key, document) in solidcraft_emit::parts(model) {
+            if !is_wrong(key, &emitted, forced, &report.json) {
                 continue;
             }
             let reason = why(key);
-            if !versions.in_use(key) {
+            let refused = versions.report_of(document, key, step, &problem, &reason);
+            if !versions::has_any(document) {
+                versions.keep_report(key, refused);
+                continue;
+            }
+            let own_steps = !versions.in_use(key);
+            let turn = versions.next(document, key, step, &problem, &reason);
+            if turn != Turn::Point {
+                versions.keep_report(key, refused);
+            }
+            if turn != Turn::Point && own_steps {
                 first
                     .entry(key.to_string())
                     .or_insert_with(|| (stopped_at.clone(), reason.clone()));
             }
-            match versions.next(document, key, step, last_problem(&report.json), &reason) {
+            match turn {
+                Turn::Point => {
+                    moved = true;
+                    pointed.insert(key);
+                }
                 Turn::Version => moved = true,
                 Turn::Original => {
                     moved = true;
@@ -383,14 +768,33 @@ fn run_complete(
                 Turn::Nothing => {}
             }
         }
-        let switch = switchable(&model, &emitted, &forced, &report.json);
+        let switch = switchable(model, &emitted, forced, &report.json);
         let switch: Vec<String> = switch
             .into_iter()
-            .filter(|key| !versions.in_use(key))
+            .filter(|key| !versions.in_use(key) && !pointed.contains(key.as_str()))
             .collect();
         if switch.is_empty() && !moved {
             if history.is_empty() {
-                break (emitted, report);
+                // Another way to write a step only counts when the finished body matches.
+                let unproven = if report.json["compared"] == json!(false) {
+                    versions.drop_ways()
+                } else {
+                    BTreeSet::new()
+                };
+                if unproven.is_empty() {
+                    return Ok(done(emitted, report));
+                }
+                for (key, document) in solidcraft_emit::parts(model) {
+                    if let (true, Some((step, reason)), true) = (
+                        unproven.contains(key),
+                        first.get(key),
+                        document.get("stored").is_some(),
+                    ) {
+                        history.insert(key.to_string(), step.clone());
+                        forced.insert(key.to_string(), reason.clone());
+                    }
+                }
+                continue;
             }
             // A kept step may still be what spoils another part.
             history.clear();
@@ -405,21 +809,42 @@ fn run_complete(
             history.insert(key.clone(), stopped_at.clone());
             forced.insert(key, reason);
         }
-    };
-    let outcome = if report.ok {
-        Outcome::Matches
-    } else if report.json["compared"] == json!(false) {
-        Outcome::NotChecked
-    } else {
-        Outcome::Differs
-    };
-    // From here on a version is like the part itself, also in the saved model.
-    model = versions.applied(&model);
-    let notes = verdict(&model, &emitted, &report.json, outcome);
-    emitted.warnings.extend(notes);
-    let text = summary(&model, &emitted, &report.json);
-    save_notes(model_path, &mut model, &emitted, versions.any_in_use())?;
-    Ok((outcome, text))
+    }
+}
+
+/// Whether a part's sketches have constraints, dimensions, or center lines.
+fn has_relations(document: &Value) -> bool {
+    document["timeline"].as_array().is_some_and(|timeline| {
+        timeline.iter().any(|item| {
+            item.get("relations").is_some()
+                || item["lines"]
+                    .as_array()
+                    .is_some_and(|lines| lines.iter().any(|line| line.get("centerline").is_some()))
+        })
+    })
+}
+
+/// Take the constraints, dimensions, and center lines out of a part's sketches. Whether there were
+/// any.
+fn drop_relations(model: &mut Value, key: &str) -> bool {
+    let mut any = false;
+    let timeline = document_mut(model, key).and_then(|part| part.get_mut("timeline"));
+    for item in timeline.and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(item) = item.as_object_mut() else {
+            continue;
+        };
+        any |= item.remove("relations").is_some();
+        for line in item
+            .get_mut("lines")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            any |= line.remove("centerline").is_some();
+        }
+    }
+    any
 }
 
 /// `model` with the parts in `history` marked to keep what they can before their stored shape.
@@ -441,6 +866,28 @@ fn document_mut<'a>(model: &'a mut Value, key: &str) -> Option<&'a mut Value> {
         .get_mut("assembly")?
         .get_mut("documents")?
         .get_mut(key)
+}
+
+/// How many commands before this step are the same as its own.
+fn alike_before(script: &Value, step: usize) -> usize {
+    let commands = script["commands"].as_array().map_or(&[][..], Vec::as_slice);
+    let at = step.saturating_sub(1).min(commands.len());
+    commands.get(at).map_or(0, |own| {
+        commands[..at].iter().filter(|other| *other == own).count()
+    })
+}
+
+/// How many parameters a script adds before anything else.
+fn leading_parameters(script: &Value) -> usize {
+    let commands = script["commands"].as_array().map_or(&[][..], Vec::as_slice);
+    commands
+        .iter()
+        .take_while(|command| command["command"] == "parameters.add")
+        .count()
+}
+
+fn command_count(script: &Value) -> usize {
+    script["commands"].as_array().map_or(0, Vec::len)
 }
 
 fn last_problem(report: &Value) -> &str {
@@ -753,6 +1200,7 @@ fn run() -> Result<ExitCode, String> {
                 solidcraft_cli.as_deref(),
                 &BTreeMap::new(),
                 None,
+                false,
             )?;
             println!(
                 "{}",
@@ -781,6 +1229,40 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn like_commands_before_a_step_are_counted() {
+        let [a, b] = ["a", "b"].map(|id| json!({"command": id}));
+        let script = json!({"commands": [a.clone(), b, a.clone(), a]});
+        assert_eq!(
+            [1, 2, 3, 4].map(|step| alike_before(&script, step)),
+            [0, 0, 1, 2]
+        );
+        assert_eq!([0, 9].map(|step| alike_before(&script, step)), [0, 0]);
+    }
+
+    #[test]
+    fn a_part_loses_only_what_holds_its_sketches() {
+        let part = json!({"timeline": [
+            {"kind": "sketch", "lines": [{"id": "l1", "centerline": true}, {"id": "l2"}],
+             "relations": [{"type": "horizontal", "refs": ["l1"]}]},
+            {"kind": "extrude", "name": "Raise"}
+        ]});
+        let bare = json!({"timeline": [
+            {"kind": "sketch", "lines": [{"id": "l1"}, {"id": "l2"}]},
+            {"kind": "extrude", "name": "Raise"}
+        ]});
+        let mut model = part.clone();
+        assert!(drop_relations(&mut model, solidcraft_emit::SINGLE_PART));
+        assert_eq!(model, bare);
+        assert!(!drop_relations(&mut model, solidcraft_emit::SINGLE_PART));
+        let mut assembly = json!({"assembly": {"documents": {"c1": part, "c2": part}}});
+        assert!(drop_relations(&mut assembly, "c2"));
+        assert_eq!(
+            assembly["assembly"]["documents"],
+            json!({"c1": part, "c2": bare})
+        );
+    }
 
     /// Run `complete` on a block whose fillet a stand-in SolidCraft refuses. It measures the
     /// finished shape right, and `spoiled` wrong. Gives the script's command names and the notes.
@@ -817,8 +1299,12 @@ mod tests {
         let path = folder.path().join("model.json");
         std::fs::write(&path, model.to_string()).unwrap();
         let output = folder.path().join("s.json");
-        let (outcome, _) = run_complete(&path, &output, Some(&cli), BTreeMap::new(), None).unwrap();
+        let (outcome, text) =
+            run_complete(&path, &output, Some(&cli), BTreeMap::new(), None).unwrap();
         assert!(outcome == Outcome::Matches);
+        // Steps that are kept before the finished shape don't change it, so they don't count.
+        assert!(text.contains("parts with editable steps: 0"), "{text}");
+        assert!(text.contains("parts kept as stored shapes: 1"), "{text}");
         let names = read_json(&output).unwrap()["commands"]
             .as_array()
             .unwrap()
@@ -954,6 +1440,48 @@ echo '{{"bodies":[{}]}}'
     }
 
     #[test]
+    fn the_saved_model_says_what_a_part_lost_and_why() {
+        let (outcome, _, model, _) = tried(&offset_block(), &["Round1"], &[], &[0]);
+        assert!(outcome == Outcome::Matches);
+        let check = &model[CHECK];
+        assert_eq!(check["compared"], json!(true));
+        assert_eq!(check["wrong_bodies"], json!([]));
+        assert_eq!(check["extra_bodies"], json!([]));
+        // Only the version behind the second offset does without the fillet.
+        assert_eq!(check["editable_steps"], json!(2));
+        let lost = &check["fell_back"][0];
+        assert_eq!(lost["part"], json!(SINGLE_PART));
+        assert_eq!(lost["version"], json!(1));
+        // The first of its builds had the part's own steps.
+        assert_eq!(lost["refused"][0]["name"], json!("Round1"));
+        assert!(lost["refused"][0].get("version").is_none());
+        let why = lost["refused"][0]["why"].as_str().unwrap();
+        assert!(why.contains("no Round1"), "{why}");
+        // A part that is right with all its steps has nothing to say.
+        let (_, _, model, _) = tried(&offset_block(), &[], &[], &[0]);
+        assert!(model.get(CHECK).is_none());
+    }
+
+    #[test]
+    fn another_shape_is_reported_without_a_step_and_an_old_report_is_dropped() {
+        let mut block = offset_block();
+        let fields = block.as_object_mut().unwrap();
+        fields.remove("other");
+        fields.insert(CHECK.into(), json!({"editable_steps": 99}));
+        let (_, _, model, _) = tried(&block, &[], &["Round1"], &[0]);
+        let check = &model[CHECK];
+        // The part is its finished shape now.
+        assert_eq!(check["editable_steps"], json!(0));
+        let refused = check["fell_back"][0]["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].get("step").is_none());
+        let why = refused[0]["why"].as_str().unwrap();
+        assert!(why.starts_with("its steps give another shape: "), "{why}");
+        let (_, _, model, _) = tried(&block, &[], &[], &[0]);
+        assert!(model.get(CHECK).is_none());
+    }
+
+    #[test]
     fn a_refused_offset_keeps_the_steps_after_it() {
         let (outcome, names, model, builds) = tried(&offset_block(), &["Offset1"], &[], &[0]);
         assert!(outcome == Outcome::Matches);
@@ -972,6 +1500,227 @@ echo '{{"bodies":[{}]}}'
         assert!(notes.contains("no Offset1; 2 steps up to and including this one are kept as stored geometry, and the 4 steps after it stay editable"), "{notes}");
         assert!(!notes.contains("whole part says"), "{notes}");
         assert!(!notes.contains("kept as stored shape"), "{notes}");
+    }
+
+    /// A block with four fillets and a version behind each of the first three.
+    fn rounded_block() -> Value {
+        let mut model = offset_block();
+        let raise = model["timeline"][1].clone();
+        let sketch = model["timeline"][0].clone();
+        let round = |number: usize| {
+            json!({"kind":"fillet", "name":format!("Round{number}"),
+                "edge_sets":[{"radius_mm":2, "edges":[{"point":[0, 0, number]}]}]})
+        };
+        let version = |cut: usize| {
+            let mut start = model["stored"].clone();
+            start["id"] = json!(format!("t{cut}_start"));
+            let mut timeline = vec![start];
+            timeline.extend((cut + 1..=4).map(round));
+            json!({"without": [format!("Round{cut}")], "timeline": timeline,
+                "warnings": [format!("Block/Round{cut}: FilletFeature Round{cut}: this version of the part does without the step; the steps after it stay editable")]})
+        };
+        let other: Vec<Value> = (1..=3).map(version).collect();
+        let mut timeline = vec![sketch, raise];
+        timeline.extend((1..=4).map(round));
+        model["timeline"] = Value::Array(timeline);
+        model["other"] = Value::Array(other);
+        model
+    }
+
+    #[test]
+    fn a_refused_fillet_keeps_the_steps_behind_it_wherever_it_is() {
+        for (refused, kept) in [
+            ("Round1", &["Round2", "Round3", "Round4"][..]),
+            ("Round2", &["Round3", "Round4"][..]),
+            ("Round3", &["Round4"][..]),
+        ] {
+            let (outcome, names, model, builds) = tried(&rounded_block(), &[refused], &[], &[0]);
+            assert!(outcome == Outcome::Matches);
+            assert_eq!(builds, 2, "{refused}");
+            let rounds = names.iter().filter(|name| name.starts_with("Round"));
+            assert_eq!(rounds.count(), kept.len(), "{names:?}");
+            assert!(kept.iter().all(|step| has(&names, step)), "{names:?}");
+            let notes = model["warnings"].to_string();
+            assert!(notes.contains("SolidCraft refused it: "), "{notes}");
+        }
+        // The last one has no version, so the steps before it stay in front of the finished shape.
+        let (outcome, names, model, builds) = tried(&rounded_block(), &["Round4"], &[], &[0]);
+        assert!(outcome == Outcome::Matches && builds == 2);
+        assert!(has(&names, "Round3") && !has(&names, "Round4"), "{names:?}");
+        let notes = model["warnings"].to_string();
+        assert!(notes.contains("kept as stored shape"), "{notes}");
+        assert!(
+            notes.contains("changing them doesn't change the part"),
+            "{notes}"
+        );
+    }
+
+    #[test]
+    fn the_best_version_whose_shape_is_right_is_taken() {
+        // The version with the most steps gives another shape, because of its second fillet.
+        let (outcome, names, _, builds) = tried(&rounded_block(), &["Round1"], &["Round2"], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 3);
+        assert!(!has(&names, "Round2") && has(&names, "Round3"), "{names:?}");
+    }
+
+    /// Run `complete` on the block with four fillets. The stand-in SolidCraft finds a corner at the
+    /// middle of an edge of the second one, and refuses the steps in `refused`.
+    fn with_a_corner(refused: &str) -> (Vec<String>, Value) {
+        let folder = tempfile::tempdir().unwrap();
+        let cli = folder.path().join("cli");
+        std::fs::write(
+            &cli,
+            format!(
+                r#"#!/bin/sh
+at() {{ awk -v text="$1" '/"command": /{{n++}} index($0, text){{print n; exit}}' "$2"; }}
+n=$(at '7.125' "$2")
+if [ -n "$n" ]; then
+  echo "error: step $n (solid.fillet): the point (0, 7.125, 2) is where 2 edges meet: give a point along one edge, such as its midpoint" >&2
+  exit 1
+fi
+n=$(at '"name": "{refused}' "$2")
+if [ -n "$n" ]; then echo "error: step $n (solid.fillet): no" >&2; exit 1; fi
+echo '{{"bodies":[{{"name":"Seed","volume_mm3":1000,"area_mm2":600,"center_of_mass":[5,5,5]}}]}}'
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut model = rounded_block();
+        let (middle, other) = (json!([0, 7.125, 2]), json!([0, 3.25, 2]));
+        model["timeline"][3]["edge_sets"][0]["edges"][0]["point"] = middle.clone();
+        model["timeline"][3]["other_points"] = json!([{"point": middle, "instead": other}]);
+        // The version behind the first fillet has the same step.
+        model["other"][0]["timeline"][1] = model["timeline"][3].clone();
+        let path = folder.path().join("model.json");
+        std::fs::write(&path, model.to_string()).unwrap();
+        let output = folder.path().join("s.json");
+        let (outcome, _) = run_complete(&path, &output, Some(&cli), BTreeMap::new(), None).unwrap();
+        assert!(outcome == Outcome::Matches);
+        let names = read_json(&output).unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|command| command["params"]["name"].as_str().map(str::to_string))
+            .collect();
+        (names, read_json(&path).unwrap())
+    }
+
+    #[test]
+    fn a_corner_at_the_middle_of_an_edge_costs_no_step() {
+        let (names, model) = with_a_corner("nothing");
+        for step in ["Raise", "Round1", "Round2", "Round3", "Round4"] {
+            assert!(has(&names, step), "{step}: {names:?}");
+        }
+        let notes = model["warnings"].to_string();
+        assert!(
+            notes.contains("so the edge is given by another point on it"),
+            "{notes}"
+        );
+        assert!(!notes.contains("kept as stored shape"), "{notes}");
+
+        // Another step is refused then, and the version behind it still has the new point.
+        let (names, _) = with_a_corner("Round1");
+        assert!(!has(&names, "Round1") && has(&names, "Round2"), "{names:?}");
+    }
+
+    /// The block with two other ways to write its first fillet.
+    fn fillet_block() -> Value {
+        let mut model = offset_block();
+        let round = model["timeline"][3].clone();
+        let way = |names: [&str; 2]| {
+            let steps = names.map(|name| {
+                let mut step = round.clone();
+                step["name"] = json!(name);
+                step
+            });
+            json!({ "steps": steps })
+        };
+        model["timeline"][3]["other_ways"] =
+            json!([way(["Inner1", "Outer1"]), way(["One1", "Two1"])]);
+        model
+    }
+
+    #[test]
+    fn a_refused_fillet_is_written_as_several_steps() {
+        // The first way gives another shape in the second round, so the next one is taken.
+        for (wrong, used, builds) in [
+            (&[][..], ["Inner1", "Outer1"], 2),
+            (&["Inner1"], ["One1", "Two1"], 3),
+        ] {
+            let (outcome, names, model, built) = tried(&fillet_block(), &["Round1"], wrong, &[0]);
+            assert!(outcome == Outcome::Matches);
+            assert_eq!(built, builds);
+            for step in ["Raise", "Offset1", used[0], used[1], "Offset2", "Round2"] {
+                assert!(has(&names, step), "{step}: {names:?}");
+            }
+            assert!(!has(&names, "Round1"), "{names:?}");
+            let notes = model["warnings"].to_string();
+            let said = format!("so it's written as 2 steps: {}, {}", used[0], used[1]);
+            assert!(notes.contains(&said), "{notes}");
+            assert!(model["timeline"][3].get("other_ways").is_none());
+        }
+    }
+
+    #[test]
+    fn a_fillet_that_no_way_makes_leaves_a_version_or_the_stored_shape() {
+        let refused = ["Round1", "Inner1", "One1"];
+        let (outcome, names, _, builds) = tried(&fillet_block(), &refused, &[], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 4);
+        assert!(!has(&names, "Raise") && has(&names, "Slot"), "{names:?}");
+
+        let mut model = fillet_block();
+        model.as_object_mut().unwrap().remove("other");
+        let (outcome, names, model, builds) = tried(&model, &refused, &[], &[0]);
+        assert!(outcome == Outcome::Matches);
+        assert_eq!(builds, 4);
+        assert!(has(&names, "Offset1"), "{names:?}");
+        for step in ["Round1", "Inner1", "One1", "Slot"] {
+            assert!(!has(&names, step), "{step}: {names:?}");
+        }
+        let notes = model["warnings"].to_string();
+        assert!(notes.contains("kept as stored shape"), "{notes}");
+    }
+
+    #[test]
+    fn a_way_that_was_never_compared_is_not_kept() {
+        // The second fillet has no other way, and there is neither a version nor a stored shape.
+        let mut model = fillet_block();
+        model.as_object_mut().unwrap().remove("other");
+        model.as_object_mut().unwrap().remove("stored");
+        let (outcome, names, _, _) = tried(&model, &["Round1", "Round2"], &[], &[0]);
+        assert!(outcome == Outcome::NotChecked);
+        assert!(has(&names, "Round1") && !has(&names, "Inner1"), "{names:?}");
+    }
+
+    #[test]
+    fn a_corner_cut_that_does_not_work_leaves_the_plain_chamfer() {
+        let mut model = offset_block();
+        let plain = json!({"kind":"chamfer", "name":"Edge1", "distance_mm":1, "body":"Seed",
+            "edges":[[5,0,7], [10,5,7], [10,0,3]]});
+        let mut cut = plain.clone();
+        cut["flat_corners"] = json!([[10, 0, 7]]);
+        cut["other_ways"] = json!([{"steps":[plain], "if_shape_differs":true,
+            "note":"Edge1: a pointed corner"}]);
+        model["timeline"][3] = cut;
+        let corner = [r"Edge1\ \(corners"];
+
+        let (outcome, names, saved, builds) = tried(&model, &[], &[], &[0]);
+        assert!(outcome == Outcome::Matches && builds == 1);
+        assert!(has(&names, "Edge1 (corners)"), "{names:?}");
+        assert!(!saved["warnings"].to_string().contains("a pointed corner"));
+
+        // An older SolidCraft refuses the command, and another one could give another shape.
+        for (refused, wrong) in [(&corner[..], &[][..]), (&[], &corner)] {
+            let (outcome, names, saved, builds) = tried(&model, refused, wrong, &[0]);
+            assert!(outcome == Outcome::Matches && builds == 2);
+            assert!(has(&names, "Edge1"), "{names:?}");
+            assert!(!has(&names, "Edge1 (corners)"), "{names:?}");
+            assert!(has(&names, "Offset1") && has(&names, "Round2"), "{names:?}");
+            assert!(saved["warnings"].to_string().contains("a pointed corner"));
+        }
     }
 
     #[test]
@@ -993,10 +1742,10 @@ echo '{{"bodies":[{}]}}'
     }
 
     #[test]
-    fn a_later_step_that_no_version_does_without_gets_one_more_try() {
+    fn a_later_step_that_no_version_does_without_costs_no_build_of_one() {
         let (outcome, names, model, builds) = tried(&offset_block(), &["Round2"], &[], &[0]);
         assert!(outcome == Outcome::Matches);
-        assert_eq!(builds, 3);
+        assert_eq!(builds, 2);
         assert!(has(&names, "Raise") && has(&names, "Offset2"), "{names:?}");
         assert!(!has(&names, "Round2"), "{names:?}");
         // The versions weren't used, so they say nothing.
@@ -1054,5 +1803,284 @@ echo '{{"bodies":[{}]}}'
         assert_eq!(part["warnings"].as_array().unwrap().len(), 1);
         let said = model["warnings"].to_string();
         assert_eq!(said.matches("SolidCraft refused it").count(), 1, "{said}");
+    }
+
+    /// An assembly of `parts`, each placed once, 100 mm apart along X.
+    fn assembly(parts: &[(&str, Value)]) -> Value {
+        let mut documents = serde_json::Map::new();
+        let mut places = Vec::new();
+        for (at, (name, part)) in parts.iter().enumerate() {
+            let mut part = part.clone();
+            part["source"]["document"] = json!(name);
+            let key = format!("c{}", at + 1);
+            documents.insert(key.clone(), part);
+            places.push(json!({"name": format!("{name}:1"), "document": key,
+                "suppressed": false, "grounded": false, "visible": true,
+                "matrix_mm": [1, 0, 0, 100 * at, 0, 1, 0, 0, 0, 0, 1, 0]}));
+        }
+        json!({"schema": "dutchman-export.model/1", "source": {"document": "Top"},
+            "timeline": [], "bodies": [], "warnings": [],
+            "assembly": {"documents": documents, "refusals": [], "occurrences": places}})
+    }
+
+    /// What `complete` made of an assembly.
+    struct Made {
+        outcome: Outcome,
+        text: String,
+        script: Value,
+        model: Value,
+        /// The parts that each build had, with a space between them.
+        builds: Vec<String>,
+    }
+
+    impl Made {
+        /// The builds of the whole design of `parts` parts.
+        fn whole(&self, parts: usize) -> usize {
+            let all = |build: &&String| build.split(' ').count() == parts;
+            self.builds.iter().filter(all).count()
+        }
+
+        fn alone(&self) -> Vec<&str> {
+            let mut alone: Vec<&str> = self
+                .builds
+                .iter()
+                .filter(|build| !build.contains(' '))
+                .map(String::as_str)
+                .collect();
+            alone.sort_unstable();
+            alone
+        }
+    }
+
+    /// Run `complete` on an `assembly` of the parts in `names`, with at most `runs` of them built alone
+    /// at the same time. The stand-in SolidCraft stops at each command with one of the texts in `refused`
+    /// and builds a body for each part in its script. One in `broken` makes it fail when that part is
+    /// alone. A build with a folder of its own for read files fails unless the folder is there, is empty,
+    /// and is no other build's.
+    fn made(model: &Value, names: &[&str], refused: &[&str], broken: &str, runs: usize) -> Made {
+        let folder = tempfile::tempdir().unwrap();
+        let cli = folder.path().join("cli");
+        let mut script = String::from(
+            r#"#!/bin/sh
+here=$(dirname "$0")
+own=$SOLIDCRAFT_IMPORT_CACHE_DIR
+if [ -n "$own" ]; then
+  if ! [ -d "$own" ] || [ -n "$(ls -A "$own")" ] || ! mkdir "$here/used-$(basename "$own")"; then
+    echo "bad folder" >> "$here/problems"
+  fi
+  echo read > "$own/file"
+  echo "$own" >> "$here/folders"
+fi
+built=
+bodies=
+"#,
+        );
+        for (at, name) in names.iter().enumerate() {
+            let x = 100 * at;
+            let body = json!({"name": format!("Seed ({name})"), "volume_mm3": 1000,
+                "area_mm2": 600, "center_of_mass": [x + 5, 5, 5],
+                "bbox": {"min": [x, 0, 0], "max": [x + 10, 10, 10]}});
+            script.push_str(&format!(
+                "if grep -q '\"name\": \"{name}\"' \"$2\"; then\n built=\"$built${{built:+ }}{name}\"\n bodies=\"$bodies${{bodies:+,}}\"'{body}'\nfi\n"
+            ));
+        }
+        script.push_str("echo \"$built\" >> \"$here/builds\"\n");
+        script.push_str(&format!(
+            "if [ \"$built\" = '{broken}' ]; then echo 'a crash' >&2; exit 3; fi\n"
+        ));
+        // SolidCraft stops at the first command that it refuses.
+        for text in refused {
+            script.push_str(&format!(
+                "n=$(awk -v text='{text}' '/\"command\": /{{n++}} index($0, text){{print n; exit}}' \"$2\")\n[ -n \"$n\" ] && [ \"$n\" -lt \"${{first:-999999}}\" ] && first=$n && what='{text}'\n"
+            ));
+        }
+        script.push_str(
+            r#"if [ -n "$first" ]; then echo "error: step $first (solid.any): no $what" >&2; exit 1; fi
+echo '{"bodies":['"$bodies"']}'
+"#,
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = folder.path().join("model.json");
+        std::fs::write(&path, model.to_string()).unwrap();
+        let output = folder.path().join("s.json");
+        let (outcome, text) =
+            complete_with(&path, &output, Some(&cli), BTreeMap::new(), None, runs).unwrap();
+        let lines = |name: &str| -> Vec<String> {
+            std::fs::read_to_string(folder.path().join(name))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        };
+        assert!(lines("problems").is_empty());
+        let builds = lines("builds");
+        let folders = lines("folders");
+        // The whole design uses the folder that its shapes were read into ahead.
+        let alone = builds.iter().filter(|build| !build.contains(' ')).count();
+        assert_eq!(folders.len(), alone, "{builds:?}");
+        for own in folders {
+            assert!(!Path::new(&own).exists(), "{own}");
+        }
+        Made {
+            outcome,
+            text,
+            script: read_json(&output).unwrap(),
+            model: read_json(&path).unwrap(),
+            builds,
+        }
+    }
+
+    /// Check that parts built alone, one or four at a time, change nothing but the number of builds.
+    fn same_as_whole(model: &Value, names: &[&str], refused: &[&str]) -> Made {
+        let whole = made(model, names, refused, "none", 0);
+        assert!(whole.alone().is_empty());
+        let [one, four] = [1, 4].map(|runs| made(model, names, refused, "none", runs));
+        for made in [&one, &four] {
+            assert!(made.outcome == whole.outcome);
+            assert_eq!(made.text, whole.text);
+            assert_eq!(made.script, whole.script);
+            assert_eq!(made.model, whole.model);
+        }
+        assert_eq!(one.alone(), four.alone());
+        four
+    }
+
+    #[test]
+    fn a_step_refused_in_one_of_two_parts_costs_no_second_build_of_both() {
+        let names = ["Block", "Peg"];
+        let model = assembly(&[("Block", offset_block()), ("Peg", offset_block())]);
+        let made = same_as_whole(&model, &names, &["Offset1 (Peg)"]);
+        assert!(made.outcome == Outcome::Matches);
+        assert_eq!(made.whole(2), 1, "{:?}", made.builds);
+        assert_eq!(made.alone(), ["Block", "Peg", "Peg"]);
+        // The other part keeps the step of the same name.
+        let script = made.script.to_string();
+        assert!(script.contains("Offset1 (Block)") && !script.contains("Offset1 (Peg)"));
+    }
+
+    #[test]
+    fn several_refused_parts_give_the_same_notes_as_the_whole_design() {
+        // A part with a version, one with another way, and one that is stored in the end.
+        let names = ["Block", "Peg", "Cap"];
+        let model = assembly(&[
+            ("Block", offset_block()),
+            ("Peg", fillet_block()),
+            ("Cap", offset_block()),
+        ]);
+        let refused = ["Offset1 (Block)", "Round1 (Peg)", "Round2 (Cap)"];
+        let made = same_as_whole(&model, &names, &refused);
+        assert!(made.outcome == Outcome::Matches);
+        assert_eq!(made.whole(3), 1, "{:?}", made.builds);
+        let notes = made.model["warnings"].to_string();
+        for said in ["no Offset1 (Block)", "no Round1 (Peg)", "no Round2 (Cap)"] {
+            assert!(notes.contains(said), "{said}: {notes}");
+        }
+    }
+
+    #[test]
+    fn a_part_alone_counts_its_steps_as_in_the_whole_design_when_it_shares_parameters() {
+        let mut part = offset_block();
+        // Only the first part has them in the whole design, and each one has them alone.
+        part["parameters"] = json!([
+            {"name": "wall", "kind": "user", "expression": "4 mm", "unit": "mm", "quantity": "length", "value": 4},
+            {"name": "rim", "kind": "user", "expression": "wall / 2", "unit": "mm", "quantity": "length", "value": 2}]);
+        let model = assembly(&[("Block", part.clone()), ("Peg", part)]);
+        let made = same_as_whole(&model, &["Block", "Peg"], &["Offset1 (Peg)"]);
+        assert!(made.outcome == Outcome::Matches);
+        assert_eq!(made.alone(), ["Block", "Peg", "Peg"]);
+        let script = made.script.to_string();
+        assert_eq!(script.matches("parameters.add").count(), 2, "{script}");
+    }
+
+    #[test]
+    fn a_refused_cosmetic_thread_is_found_in_the_part_alone() {
+        let names = ["Block", "Peg"];
+        let mut part = offset_block();
+        part.as_object_mut().unwrap().remove("other");
+        part["timeline"] = json!([part["timeline"][0], part["timeline"][1],
+            {"kind": "hole", "name": "Hole1", "hole_type": "simple", "diameter_mm": 5,
+             "positions": [[2, 2, 7]], "direction": [0, 0, -1],
+             "extent": {"type": "distance", "distance_mm": 3},
+             "thread": {"modeled": false, "standard": "ISO Metric profile", "designation": "M6x1",
+                "class": "6H", "right_handed": true}}]);
+        let model = assembly(&[("Block", part.clone()), ("Peg", part)]);
+        let plain = solidcraft_emit::emit(&model).unwrap();
+        let thread = "\"thread\": \"M6x1\"";
+        let written = serde_json::to_string_pretty(&plain.script).unwrap();
+        assert!(written.contains(thread), "{written} {:?}", plain.warnings);
+        let made = same_as_whole(&model, &names, &[thread]);
+        assert!(made.outcome == Outcome::Matches);
+        assert_eq!(made.whole(2), 1, "{:?}", made.builds);
+        // One sentence for both holes, as they have the same thread.
+        let notes = made.model["warnings"].to_string();
+        assert!(
+            notes.contains("Hole1 (Block), Hole1 (Peg): the cosmetic thread"),
+            "{notes}"
+        );
+    }
+
+    #[test]
+    fn a_part_that_needs_another_is_left_to_the_whole_design() {
+        let names = ["Block", "Peg", "Cap"];
+        let parts = |cap: Value| {
+            assembly(&[
+                ("Block", offset_block()),
+                ("Peg", offset_block()),
+                ("Cap", cap),
+            ])
+        };
+        // A step on a body of another part.
+        let mut cap = offset_block();
+        cap["timeline"][3]["body"] = json!("Seed (Peg)");
+        let model = parts(cap);
+        let text = solidcraft_emit::emit(&model).unwrap().script.to_string();
+        assert!(text.contains("\"body\":\"Seed (Peg)\""), "{text}");
+        assert_eq!(
+            made(&model, &names, &[], "none", 4).alone(),
+            ["Block", "Peg"]
+        );
+
+        // A joint between two parts, and a part without steps.
+        let mut stored = offset_block();
+        stored["timeline"] = json!([stored["stored"]]);
+        stored.as_object_mut().unwrap().remove("other");
+        let mut model = parts(stored);
+        assert_eq!(
+            made(&model, &names, &[], "none", 4).alone(),
+            ["Block", "Peg"]
+        );
+        let end = |name: &str| json!({"occurrence": name, "point": [0, 0, 0], "x": [1, 0, 0], "z": [0, 0, 1]});
+        model["assembly"]["joints"] = json!([{"name": "Joint1", "type": "rigid", "as_built": true,
+            "a": end("Peg:1"), "b": end("Cap:1")}]);
+        assert_eq!(made(&model, &names, &[], "none", 4).alone(), ["Block"]);
+    }
+
+    #[test]
+    fn a_part_that_fails_alone_goes_into_the_whole_design_unchanged() {
+        let names = ["Block", "Peg"];
+        let model = assembly(&[("Block", offset_block()), ("Peg", offset_block())]);
+        let refused = ["Offset1 (Peg)"];
+        let whole = made(&model, &names, &refused, "none", 0);
+        // `made` checks that the folder of the failed build is gone too.
+        let broken = made(&model, &names, &refused, "Peg", 4);
+        assert_eq!(broken.alone(), ["Block", "Peg"]);
+        assert_eq!(broken.whole(2), whole.whole(2));
+        assert!(broken.outcome == Outcome::Matches);
+        assert_eq!((broken.text, broken.script), (whole.text, whole.script));
+        assert_eq!(broken.model, whole.model);
+    }
+
+    #[test]
+    fn a_step_that_nothing_can_replace_leaves_the_result_of_the_whole_design() {
+        // Without versions and a stored shape, the build stops at the first part for good.
+        let mut bare = offset_block();
+        for field in ["other", "stored"] {
+            bare.as_object_mut().unwrap().remove(field);
+        }
+        let names = ["Block", "Peg"];
+        let model = assembly(&[("Block", bare), ("Peg", offset_block())]);
+        let made = same_as_whole(&model, &names, &["Round1 (Block)", "Offset1 (Peg)"]);
+        assert!(made.outcome == Outcome::NotChecked);
     }
 }

@@ -821,3 +821,226 @@ def test_a_hole_that_reaches_its_counterbore_merges_with_the_cylinder_on_the_sam
     found, gone, merged = face_moves._match_one_gone(was, now, 'Body1', -.1, {0})
     assert (found, gone) == ({1: 0, 2: 1}, 0)
     assert merged.motion == ('offset', pytest.approx(-.1)) and merged.b.area == 1.25
+
+
+# How one surface became another, for each kind of surface.
+
+def seen(kind, at, normal, area=1.0, low=(0, 0, 0), high=(1, 1, 1), **shape):
+    return face_moves._face(face(0, kind, at, normal, area, low, high, shape))
+
+
+def ball(radius=1.0, x=0.0, out=1):
+    return seen('Sphere', (x, 0, radius), (0, 0, out), origin=(x, 0, 0), radius=radius)
+
+
+def ring(major=2.0, minor=.5, x=0.0):
+    return seen('Torus', (major + x, 0, minor), (0, 0, 1), origin=(x, 0, 0), axis=(0, 0, 1), majorRadius=major,
+                minorRadius=minor)
+
+
+def tip(x=0.0, z=0.0, hollow=False):
+    """A cone that opens upward from its apex at (x, 0, z)."""
+    way = math.sqrt(.5) * (-1 if hollow else 1)
+    return seen('Cone', (1 + x, 0, 1 + z), (way, 0, -way), origin=(x, 0, z), axis=(0, 0, 1))
+
+
+@pytest.mark.parametrize('before,after,distance', [
+    (ball(), ball(1.2), .2),
+    (ball(out=-1), ball(1.2, out=-1), -.2),  # a hollow that grows takes material away
+    (ring(), ring(minor=.6), .1),
+    (tip(), tip(z=1), -math.sqrt(.5)),
+    (tip(hollow=True), tip(z=1, hollow=True), math.sqrt(.5)),
+])
+def test_a_round_surface_that_grew_or_slid_is_offset(before, after, distance):
+    kind, found = face_moves._motion(before, after)
+    assert kind == 'offset' and found == pytest.approx(distance)
+    assert not face_moves._same_surface(before, after) and face_moves._same_surface(before, before)
+
+
+@pytest.mark.parametrize('before,after', [(ball(), ball(x=.3)), (ring(), ring(x=.3)), (tip(), tip(x=.3))])
+def test_a_round_surface_of_the_same_size_elsewhere_moved_straight(before, after):
+    kind, rows = face_moves._motion(before, after)
+    assert kind == 'shift' and [way for _, way in rows] == pytest.approx([.3, 0, 0])
+    assert not face_moves._same_surface(before, after)
+
+
+def cloth(area=1.0, kind='NurbsSurface', high=(1, 1, 1)):
+    return seen(kind, (0, 0, 0), (0, 0, 1), area, high=high)
+
+
+@pytest.mark.parametrize('before,after,name', [
+    (ball(), ball(1.2, x=.3), 'Sphere'), (ring(), ring(major=2.5), 'Torus'),
+    (cloth(), cloth(2.0), 'NurbsSurface'), (cloth(kind=''), cloth(2.0, ''), 'unknown surface'),
+])
+def test_a_surface_that_changed_in_another_way_is_refused_by_its_kind(before, after, name):
+    with pytest.raises(Unsupported, match=f'a face on a {name} changed in a way that is neither'):
+        face_moves._motion(before, after)
+
+
+@pytest.mark.parametrize('after,same', [(cloth(), True), (cloth(1.1), False), (cloth(high=(1, 1, 2)), False)])
+def test_a_freeform_face_is_the_same_only_with_its_area_and_box(after, same):
+    assert face_moves._same_surface(cloth(), after) is same
+
+
+def test_a_cone_without_an_apex_cannot_be_read():
+    with pytest.raises(ValueError, match="a cone's apex can't be worked out"):
+        seen('Cone', (1, 0, 1), (1, 0, 0), origin=(0, 0, 0), axis=(0, 0, 1))
+
+
+@pytest.mark.parametrize('surface,out,within', [
+    (tip(), [2, 0, 1], [0, 0, 1]), (tip(hollow=True), [0, 0, 1], [2, 0, 1]),
+    (seen('Plane', (0, 0, 1), (0, 0, 1)), [5, 5, 2], [5, 5, 0]),
+])
+def test_the_outside_of_a_surface_is_away_from_the_solid(surface, out, within):
+    assert face_moves._outside(surface, out) > 0 > face_moves._outside(surface, within)
+    assert face_moves._outside(surface, surface.point) == pytest.approx(0)
+
+
+# Bodies that can't be compared.
+
+def test_the_bodies_are_read_by_name_without_the_surfaces():
+    sheet, bare = named('Sheet1'), named('Body2')
+    sheet.isSolid = False
+    del bare.volume
+    found = face_moves.shapes_of([block(), sheet, bare])
+    assert {name: shape.volume for name, shape in found.items()} == {'Body1': 12, 'Body2': 12}
+
+
+def twins():
+    made = block()
+    made.faces[1].tempId = 0
+    return made
+
+
+@pytest.mark.parametrize('bodies,why', [
+    ([block(), block()], 'two bodies have the name Body1'),
+    ([NS(name='Body1', faces=[])], 'a body has no faces'),
+    ([twins()], "the faces of a body can't be told apart"),
+    ([NS(name='Body1')], "the faces can't be read: "),
+])
+def test_bodies_that_cannot_be_compared_say_why(bodies, why):
+    with pytest.raises(ValueError, match=why):
+        face_moves.shapes_of(bodies)
+    with pytest.raises(Unsupported, match="the bodies just before it can't be read: " + why):
+        face_moves.extract_face_move(NS(parentComponent=NS(bRepBodies=bodies)), 't3', 'Step1', False,
+                                     NS(starts=NS(component=None)))
+    entry = {'id': 't3', 'name': 'Step1'}
+    with pytest.raises(Unsupported, match="the bodies just after it can't be read: " + why):
+        face_moves.settle_face_move(entry, (NS(bRepBodies=bodies), {}))
+    assert entry == {'id': 't3', 'name': 'Step1'}
+
+
+@pytest.mark.parametrize('suppressed,read_only,why', [
+    (True, False, 'a suppressed step has no result to compare'),
+    (False, True, "a linked design's timeline isn't rolled"),
+])
+def test_a_plain_step_without_bodies_around_it_is_refused(suppressed, read_only, why):
+    with pytest.raises(Unsupported, match=why):
+        face_moves.extract_face_move(NS(), 't3', 'Step1', suppressed, NS(read_only=read_only))
+
+
+def test_a_step_that_makes_or_removes_a_body_is_no_face_move():
+    was, now = (face_moves.shapes_of(bodies) for bodies in ([block()], [block(), named('Body2')]))
+    for one, other in ((was, now), (now, was)):
+        with pytest.raises(Unsupported, match='bodies appeared or vanished'):
+            face_moves._changes(one, other)
+
+
+def test_gone_faces_on_two_bodies_are_refused_with_their_names():
+    hole = [(1, 1, .4)]
+    was = face_moves.shapes_of([block(holes=hole), named('Body2', holes=hole)])
+    now = face_moves.shapes_of([block(), named('Body2')])
+    with pytest.raises(Unsupported, match='faces of several bodies appeared or vanished: Body1, Body2'):
+        face_moves.offset_faces(was, now, -.4, [])
+
+
+def level(height, kind='Plane'):
+    return NS(kind=kind, normal=[0, 0, 1], level=height, centroid=[0, 0, height], beside=set())
+
+
+def test_more_changed_faces_than_a_few_are_no_move():
+    was = NS(faces=[level(n) for n in range(face_moves._MOST + 1)])
+    now = NS(faces=[level(n + 1000) for n in range(face_moves._MOST + 1)])
+    with pytest.raises(Unsupported, match='more than 200 faces of Body1 changed'):
+        face_moves._match(was, now, 'Body1')
+
+
+def test_a_face_that_became_another_kind_of_surface_is_refused():
+    with pytest.raises(Unsupported, match='a face of Body1 changed to another kind of surface'):
+        face_moves._match(NS(faces=[level(1)]), NS(faces=[level(1, 'Sphere')]), 'Body1')
+
+
+def test_a_face_turned_all_the_way_round_is_refused():
+    with pytest.raises(Unsupported, match='a face is turned to face the other way'):
+        face_moves._turn_row(NS(a=NS(normal=[0, 0, 1]), b=NS(normal=[0, 0, -1])))
+
+
+def test_a_refusal_lists_only_the_first_sorts_of_changes():
+    changed = [NS(a=NS(kind='Plane'), motion=('offset', n / 10)) for n in range(1, 11)]
+    text = face_moves._seen(changed + changed[:1])
+    assert text.startswith('2 Plane offset by 1 mm, ')
+    assert text.count('Plane') == 8 and text.endswith(', and 2 more sorts')
+
+
+@pytest.mark.parametrize('distance,normal,lands', [(1, [0, 0, 1], True), (.9, [0, 0, 1], False), (1, [0, 0, -1], False)])
+def test_a_pushed_face_lands_only_on_a_face_that_looks_the_same_way(distance, normal, lands):
+    picked = NS(kind='Plane', normal=[0, 0, 1], point=[0, 0, 1], level=1)
+    other = NS(kind='Plane', normal=normal, point=[5, 0, 2], level=2)
+    assert face_moves.lands_on([picked, other], picked, distance) is lands
+
+
+# What is written for a move.
+
+def test_the_steps_of_a_move_replace_the_entry_and_name_their_bodies():
+    entry = {'id': 't3', 'name': 'Step1', '_face_move': 'state'}
+    rows = [({'kind': 'offset_faces', 'faces': [[1, 2, 3]]}, 'B'), ({'kind': 'move_face', 'face': [4, 5, 6]}, 'A'),
+            ({'kind': 'move_face', 'face': [7, 8, 9]}, 'B')]
+    assert face_moves.fill_steps(entry, rows, True) == ['B', 'A']
+    more = entry.pop('_more_steps')
+    assert entry == {'id': 't3', 'name': 'Step1', 'suppressed': False, 'kind': 'offset_faces', 'faces': [[1, 2, 3]],
+                     'body': 'B'}
+    assert [(row['id'], row['name'], row['body']) for row in more] == [('t3_2', 'Step1_2', 'A'), ('t3_3', 'Step1_3', 'B')]
+
+
+def test_the_picked_points_go_inside_their_own_faces(monkeypatch):
+    monkeypatch.setattr(face_moves, 'inner_point', lambda chosen: pt(1, 1, 1))
+    entry = {'faces': [[20, 15, 10], [99, 99, 99]], '_more_steps': [{'face': [20, 15, 0]}]}
+    face_moves.inner_points(entry, [block()])
+    # A point that is on none of the faces stays as it is.
+    assert entry == {'faces': [[10, 10, 10], [99, 99, 99]], '_more_steps': [{'face': [10, 10, 10]}]}
+
+
+def drilled(x, top=1.0):
+    """The chamfered block with a 5 mm hole along z, `x` cm from its left side."""
+    made, cut = chamfered(top=top), math.pi * .25 * .25
+    bore = face(7, 'Cylinder', (x + .25, 1.5, top / 2), (-1, 0, 0), 2 * math.pi * .25 * top, (x - .25, 1.25, 0),
+                (x + .25, 1.75, top), dict(origin=(x, 1.5, 0), axis=(0, 0, 1), radius=.25))
+    for end in made.faces[:2]:
+        end.area -= cut
+        edge = NS(faces=[end, bore])
+        end.edges.append(edge)
+        bore.edges.append(edge)
+    made.faces.append(bore)
+    made.volume -= cut * top
+    return made
+
+
+def lowered(x):
+    was, now = (face_moves.shapes_of([drilled(x, top)]) for top in (1.0, .5))
+    return face_moves.with_chamfers(was, now, -.5, ('Body1', 1), [2, 1.5, 1])
+
+
+def test_a_hole_far_from_a_chamfer_goes_with_the_lowered_face():
+    assert [row['distance_mm'] for row, _ in lowered(1)] == [pytest.approx(-5 * math.sqrt(.5)), -5]
+
+
+def test_a_hole_that_the_chamfer_would_cut_into_is_refused():
+    with pytest.raises(Unsupported, match='a Cylinder face beside the face it selects is too near to a chamfer'):
+        lowered(3.5)
+
+
+@pytest.mark.parametrize('picked,why', [(1, 'no chamfer moved'), (2, "the face it selects isn't a flat one that moved")])
+def test_a_face_without_a_moved_chamfer_is_not_taken_along(picked, why):
+    was, now = face_moves.shapes_of([block()]), face_moves.shapes_of([block(z1=1.5)])
+    with pytest.raises(Unsupported, match=why):
+        face_moves.with_chamfers(was, now, .5, ('Body1', picked), [2, 1.5, 1])
