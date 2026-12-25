@@ -1,0 +1,116 @@
+"""A full record, played back, gives the readers the same model as the design it was read from."""
+
+import json
+import math
+import os
+import sys
+
+import fakes
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
+
+from extract import full_record  # noqa: E402
+from extract.model import extract_design  # noqa: E402
+from play_record import Player, _on_spline  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def stand_ins(monkeypatch):
+    """The stand-ins keep their values as plain attributes, not as properties of their class."""
+    def names(obj):
+        inner = getattr(obj, "_feature", obj) if type(obj).__name__ == "InTimeline" else obj
+        found = [n for n in (vars(inner) if hasattr(inner, "__dict__") else ("count", "markerPosition"))
+                 if not n.startswith("_") and n not in full_record._SKIP]
+        return ([n for n in found if n in ("count", "markerPosition") or not callable(vars(inner)[n])],
+                [n for n in found if n in full_record._ASK])
+    monkeypatch.setattr(full_record, "_properties", names)
+
+
+def box():
+    sketch = fakes.box_sketch()
+    extrude = fakes.obj("ExtrudeFeature", profile=fakes.profile_for(sketch), operation=3,
+                        extentOne=fakes.obj("DistanceExtentDefinition", token=None, distance=fakes.param(2.0)),
+                        extentType=0, name="Extrude1", taperAngleOne=fakes.param(0.0), startExtent=None,
+                        participantBodies=[], bodies=[], startFaces=[], endFaces=[], sideFaces=[], isSolid=True)
+    body = fakes.obj("BRepBody", name="Body1", isSolid=True, revisionId="r1", faces=[], edges=[], vertices=[],
+                     physicalProperties=fakes.NS(volume=24.0, area=52.0, centerOfMass=fakes.pt(2, 1.5, 1)))
+    design = fakes.fake_design([fakes.timeline_object(sketch, "Sketch1"), fakes.timeline_object(extrude, "Extrude1")], [body])
+    for index, item in enumerate(design.timeline._items):
+        item.index = index
+    design.objectType, design.entityToken = "adsk::fusion::Design", "design"
+    component = design.allComponents[0]
+    component.objectType, component.entityToken, component.name = "adsk::fusion::Component", "root", "Root"
+    design.rootComponent = component
+    return design
+
+
+def played(design):
+    """The record after a trip through a file."""
+    return Player(json.loads(json.dumps(full_record.record_design(design, "2.0.0"))))
+
+
+def test_the_readers_find_the_same_model_in_a_record():
+    live = extract_design(fakes.fake_app(), box())
+    player = played(box())
+    assert extract_design(fakes.fake_app(), player.design) == live
+    assert live["timeline"][1]["kind"] == "extrude"
+
+
+def test_reading_a_record_leaves_the_marker_where_it_was():
+    design = box()
+    design.timeline.markerPosition = 1
+    record = full_record.record_design(design, "2.0.0")
+    assert design.timeline.markerPosition == 1
+    assert [state["marker"] for state in record["states"]] == [0, 1]
+
+
+def test_what_fusion_refuses_stays_refused_with_its_words():
+    player = played(box())
+    extrude = player.design.timeline.item(1).entity
+    with pytest.raises(RuntimeError, match="Didn't roll editing feature back"):
+        extrude.participantBodies
+    player.design.timeline.markerPosition = 1
+    assert list(extrude.participantBodies) == []
+
+
+def test_what_a_record_lacks_is_counted():
+    player = played(box())
+    with pytest.raises(AttributeError):
+        player.design.timeline.item(0).entity.somethingNew
+    assert player.missing == {"Sketch.somethingNew": 1}
+
+
+def test_objects_that_lead_back_to_their_owner_end_there():
+    design = box()
+    face = fakes.NS(objectType="adsk::fusion::BRepFace", entityToken="face", area=1.0)
+    loop = fakes.NS(objectType="adsk::fusion::BRepLoop", isOuter=True, face=face)
+    edges = [fakes.NS(objectType="adsk::fusion::BRepCoEdge", loop=loop) for _ in range(12)]
+    for at, edge in enumerate(edges):
+        edge.next, edge.previous, edge.partner = edges[at - 1], edges[at - 11], edges[at - 6]
+    loop.coEdges, face.loops = edges, [loop]
+    design.allComponents[0].bRepBodies[0].faces = [face]
+    record = full_record.record_design(design, "2.0.0")
+    assert record["kinds"]["BRepCoEdge"] <= 12 * len(record["states"])
+    again = Player(json.loads(json.dumps(record))).design.allComponents[0].bRepBodies[0].faces[0]
+    assert (len(again.loops[0].coEdges), again.loops[0].isOuter, again.loops[0].face.area) == (12, True, 1.0)
+
+
+def test_a_stopped_reading_puts_the_marker_back():
+    design = box()
+
+    def stop():
+        if design.timeline.markerPosition == 1:
+            raise TimeoutError
+    with pytest.raises(TimeoutError):
+        full_record.record_design(design, "2.0.0", check=stop)
+    assert design.timeline.markerPosition == 2
+
+
+def test_evaluators_are_worked_out_from_the_recorded_shapes():
+    # A quarter of a circle as a rational spline.
+    half = math.sqrt(.5)
+    data = True, [(1, 0, 0), (1, 1, 0), (0, 1, 0)], 2, [0, 0, 0, 1, 1, 1], True, [1, half, 1], False
+    for at in (0, .25, .5, 1):
+        assert math.hypot(*_on_spline(data, at)) == pytest.approx(1)
+    assert _on_spline(data, .5) == pytest.approx([half, half, 0])
