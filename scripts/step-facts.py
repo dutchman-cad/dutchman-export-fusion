@@ -259,7 +259,8 @@ ASSUMED = (
     "ExtendFeature.isChainingEnabled", "SweepFeature.profileScaling", "ThreadInfo.threadSize", "ThreadInfo.isInternal",
     "ThreadInfo.isTapered", "ThreadInfo.majorDiameter", "ThreadInfo.minorDiameter", "ThreadInfo.pitchDiameter",
     "ThreadInfo.threadPitch", "RibFeature.isFlipped", "EmbossFeature.isFlipped",
-    "FilletFeature.fullRoundFilletSettings", "FilletFeature.fullRoundSettings",
+    "FilletFeature.fullRoundFilletFaceSets", "FullRoundFilletFaceSet.centerFace",
+    "FullRoundFilletFaceSet.sideOneFaces", "FullRoundFilletFaceSet.sideTwoFaces",
     # These are in adsk.core.
     "Matrix3D.setToRotation", "Ellipse3D.majorAxis", "Cone.halfAngle", "Application.log",
 )
@@ -1904,17 +1905,10 @@ def full_round_rib(part):
         ("add(wall, [], [], True)", lambda: made(wall, [], [], True))])
     check_full_round(part, feature)
     part.check("kind of fillet", told(lambda: int(feature.filletFeatureType)), {"2, a full round": 2})
-    try:
-        sets = each(feature.edgeSets)
-    except Exception:
-        sets = []  # tell_fillet() wrote down what Fusion says about them
-    holders = [feature, *sets] + [getattr(feature, name) for name in (
-        "fullRoundFilletSettings", "fullRoundSettings") if name in dir(feature)]
     # The names that addin/extract/full_round.py looks for.
-    known = {name for holder in holders for name in dir(holder)}
-    for what, names in (("the wall", ("centerFaces", "centerFace")), ("the first side", ("sideFacesOne", "sideFaceOne")),
-                        ("the second side", ("sideFacesTwo", "sideFaceTwo"))):
-        part.check(f"a name for {what}", any(name in known for name in names), {"it has one": True})
+    known = {name for one in each(feature.fullRoundFilletFaceSets) for name in dir(one)}
+    for name in ("centerFace", "sideOneFaces", "sideTwoFaces"):
+        part.check(f"the name {name}", name in known, {"it's there": True})
 
 
 def full_round_two_rounds(part):

@@ -8,9 +8,9 @@ edges, and the two faces at its ends have to be flat and square to the edges tha
 The faces are read just before the step. The finished step then has to show a cylinder of that radius with
 its axis in the middle between the sides, on both halves of the round, or the step is refused.
 
-ASSUMED: what Fusion calls the faces of its own full round. The names in _SETTINGS, _WALL, and _SIDES are
-guesses. No design or script has shown one of them yet. A step that has none of them is refused with the names
-that were looked for, so a wrong guess never becomes a shape. `scripts/step-facts.py` writes down the real ones.
+Fusion lists the faces of its own full round in `fullRoundFilletFaceSets`, one set for each round, and gives them
+only just before the step. `edgeSets` of such a fillet has an entry too, but reading it raises an error. An older
+Fusion without these names has its step refused with the name that is missing.
 """
 
 import itertools
@@ -21,9 +21,7 @@ from . import features, formulas, geometry, units
 from .common import items, native, type_name
 from .features import Unsupported, _on_face, _plane_of, _read, _same_entity, _sub, inner_point
 
-_SETTINGS = ("fullRoundFilletSettings", "fullRoundSettings")
-_WALL = ("centerFaces", "centerFace")
-_SIDES = (("sideFacesOne", "sideFaceOne"), ("sideFacesTwo", "sideFaceTwo"))
+_SETS, _WALL, _SIDES = "fullRoundFilletFaceSets", "centerFace", ("sideOneFaces", "sideTwoFaces")
 
 _NEAR = 1e-6   # mm that the wall may be thicker or thinner than the two rounds need
 _TURN = 1e-6   # how far two directions may be from parallel, or from square
@@ -127,38 +125,28 @@ def _fields(one, wall, other, room):
 
 # Fusion's own full round
 
-def _named(owner, names, what):
-    """The faces that `owner` has under the first of `names` that it knows."""
-    for name in names:
-        try:
-            found = _read(owner, name)
-        except AttributeError:
-            continue
-        faces = [native(face) for face in items(found)]
-        if not faces:
-            raise Unsupported(f"full round fillet: Fusion gives nothing for {what} ({name})")
-        if any(type_name(face) != "BRepFace" for face in faces):
-            raise Unsupported(f"full round fillet: Fusion gives something other than faces for {what} ({name})")
-        return faces
-    raise Unsupported(f"full round fillet: Fusion doesn't give {what}; there is no {' or '.join(names)}")
+def _named(owner, name, what):
+    """The faces that `owner` has under this name."""
+    try:
+        found = _read(owner, name)
+    except AttributeError:
+        raise Unsupported(f"full round fillet: Fusion doesn't give {what}; there is no {name}") from None
+    faces = [native(face) for face in items(found)]
+    if not faces:
+        raise Unsupported(f"full round fillet: Fusion gives nothing for {what} ({name})")
+    if any(type_name(face) != "BRepFace" for face in faces):
+        raise Unsupported(f"full round fillet: Fusion gives something other than faces for {what} ({name})")
+    return faces
 
 
 def picked(feature):
     """The faces of each round in Fusion's own full round, as (a side, the faces to round, the other side)."""
-    owners = []
-    for name in _SETTINGS:
-        try:
-            owners = owners or items(_read(feature, name))
-        except AttributeError:
-            continue
+    try:
+        owners = items(_read(feature, _SETS))
+    except AttributeError:
+        raise Unsupported(f"full round fillet: Fusion doesn't give its faces; there is no {_SETS}") from None
     if not owners:
-        try:
-            owners = items(_read(feature, "edgeSets"))
-        except AttributeError:
-            pass
-    if not owners:
-        raise Unsupported(f"full round fillet: Fusion doesn't give its faces; there is no {' or '.join(_SETTINGS)}, "
-                          "and it lists no sets")
+        raise Unsupported(f"full round fillet: Fusion doesn't give its faces; {_SETS} is empty")
     return [(_named(owner, _SIDES[0], "its first side face"), _named(owner, _WALL, "the face to round"),
              _named(owner, _SIDES[1], "its second side face")) for owner in owners]
 

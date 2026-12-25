@@ -166,10 +166,20 @@ def rounded(made, suppressed=False, **attrs):
     return model["timeline"][2:], model["warnings"]
 
 
+class Unreadable:
+    """The edge sets of a full round: Fusion counts one, and then refuses to give it."""
+    count = 1
+
+    def item(self, index):
+        raise RuntimeError("2 : InternalValidationError : res")
+
+
 def picks(wall, **change):
-    """Fusion's own full round of the top. The names of the faces are the ones that full_round.py assumes."""
-    return dict(filletFeatureType=2, fullRoundFilletSettings=NS(**{**dict(
-        centerFaces=[wall.faces[2]], sideFacesOne=[wall.faces[3]], sideFacesTwo=[wall.faces[1]]), **change}))
+    """Fusion's own full round of the top, as a real one gave it: one face, two lists, and edge sets that
+    can't be read."""
+    return dict(filletFeatureType=2, edgeSets=Unreadable(), fullRoundFilletFaceSets=[NS(**{**dict(
+        centerFace=wall.faces[2], sideOneFaces=[wall.faces[3]], sideTwoFaces=[wall.faces[1]],
+        areAutomaticSideFaces=False), **change})])
 
 
 FACES = [[0, 25, 15], [5, 25, 30], [10, 25, 15]]
@@ -252,8 +262,8 @@ def test_a_full_round_that_made_another_face_is_refused():
 @pytest.mark.parametrize("wall, change, why", [
     (Wall([(0, 0), (1.2, 0), (1, 3), (0, 3)]), {}, "aren't parallel"),
     (Wall(kind="Cylinder"), {}, "its first side face isn't flat (Cylinder)"),
-    (Wall(), dict(centerFaces=[]), "gives nothing for the face to round (centerFaces)"),
-    (Wall(), dict(sideFacesOne=[NS(objectType="adsk::fusion::BRepEdge")]), "something other than faces"),
+    (Wall(), dict(centerFace=None), "gives nothing for the face to round (centerFace)"),
+    (Wall(), dict(sideOneFaces=[NS(objectType="adsk::fusion::BRepEdge")]), "something other than faces"),
 ])
 def test_a_full_round_that_solidcraft_can_not_make_is_refused(wall, change, why):
     (entry,), _ = rounded([cylinder(.5, 2.5, .5)], **picks(wall, **change))
@@ -262,17 +272,19 @@ def test_a_full_round_that_solidcraft_can_not_make_is_refused(wall, change, why)
 
 def test_several_faces_for_one_side_are_refused():
     wall = Wall()
-    (entry,), _ = rounded([cylinder(.5, 2.5, .5)], **picks(wall, sideFacesOne=[wall.faces[3], wall.faces[0]]))
+    (entry,), _ = rounded([cylinder(.5, 2.5, .5)], **picks(wall, sideOneFaces=[wall.faces[3], wall.faces[0]]))
     assert "its first side is 2 faces" in entry["reason"]
 
 
 def test_a_missing_name_is_refused_by_name():
     wall = Wall()
-    settings_without = NS(centerFaces=[wall.faces[2]], sideFacesOne=[wall.faces[3]])
-    (entry,), _ = rounded([cylinder(.5, 2.5, .5)], filletFeatureType=2, fullRoundFilletSettings=settings_without)
-    assert "there is no sideFacesTwo or sideFaceTwo" in entry["reason"]
+    without = NS(centerFace=wall.faces[2], sideOneFaces=[wall.faces[3]])
+    (entry,), _ = rounded([cylinder(.5, 2.5, .5)], filletFeatureType=2, fullRoundFilletFaceSets=[without])
+    assert "there is no sideTwoFaces" in entry["reason"]
+    (entry,), _ = rounded([cylinder(.5, 2.5, .5)], filletFeatureType=2, fullRoundFilletFaceSets=[])
+    assert "fullRoundFilletFaceSets is empty" in entry["reason"]
     (entry,), _ = rounded([cylinder(.5, 2.5, .5)], filletFeatureType=2)
-    assert "there is no fullRoundFilletSettings or fullRoundSettings" in entry["reason"]
+    assert "there is no fullRoundFilletFaceSets" in entry["reason"]
 
 
 def test_a_suppressed_full_round_is_refused():
@@ -313,5 +325,5 @@ def test_two_rounds_that_a_later_step_repeats_stay_two_rounds():
 
 def test_the_body_of_a_full_round_is_the_one_of_its_wall():
     wall = Wall()
-    fillet = obj("FilletFeature", edgeSets=None, **picks(wall))
+    fillet = obj("FilletFeature", **picks(wall))
     assert used_bodies(fillet, {"kind": "fillet", "_full_round": NS(own=True)}) == [wall.body]
