@@ -114,6 +114,7 @@ class Recorder:
         self._objects = None
         self._queue = None
         self._above = frozenset()
+        self._at, self._home = "", None  # the key of the object that is read now, and of the body it is on
 
     # --- one value ---------------------------------------------------------------------------------
     def _put(self, facts):
@@ -125,6 +126,11 @@ class Recorder:
     def key_of(self, obj):
         """The object's own key, or None for one that only its owner names."""
         kind = _kind(obj)
+        if kind in _TOPOLOGY:
+            try:
+                return f"{self.key_of(obj.body)}/{_TOPOLOGY[kind]}{obj.tempId}"
+            except (AttributeError, RuntimeError):
+                pass
         where = ""
         try:
             context = getattr(obj, "assemblyContext", None)
@@ -132,11 +138,6 @@ class Recorder:
                 where = "@" + str(context.entityToken)
         except RuntimeError:
             pass
-        if kind in _TOPOLOGY:
-            try:
-                return f"{self.key_of(obj.body)}/{_TOPOLOGY[kind]}{obj.tempId}"
-            except (AttributeError, RuntimeError):
-                pass
         try:
             token = getattr(obj, "entityToken", None)
         except RuntimeError:
@@ -144,6 +145,16 @@ class Recorder:
         if not token and kind in _NAMED:
             return self._name_of(obj, kind)
         return token + where if token else None
+
+    def _key_at(self, found, kind, path):
+        """The key of an object met at `path`. What a body's faces, edges, and vertices lead to is on that
+        body too, so Fusion isn't asked for the body's token each time. Only a native object is on another."""
+        if self._home and kind in _TOPOLOGY and "nativeObject" not in path[len(self._at):]:
+            try:
+                return f"{self._home}/{_TOPOLOGY[kind]}{found.tempId}"
+            except (AttributeError, RuntimeError):
+                pass
+        return self.key_of(found)
 
     def _name_of(self, obj, kind):
         try:
@@ -162,7 +173,7 @@ class Recorder:
         kind = _kind(found)
         if _is_closed(found, kind):
             return ["closed", kind]
-        key = self._timed("keys", self.key_of, found)
+        key = self._timed("keys", self._key_at, found, kind, path)
         if key is not None:
             if key not in self._objects and (self.end or not kind.endswith(_ELSEWHERE)):
                 self._queue.append((key, found))
@@ -248,7 +259,11 @@ class Recorder:
             if _kind(obj) == "BRepBody" and self._same_body(key, obj):
                 continue
             self._objects[key] = None
+            kind = _kind(obj)
+            self._at = key
+            self._home = key if kind == "BRepBody" else key.rsplit("/", 1)[0] if kind in _TOPOLOGY and "/" in key else None
             self._objects[key] = self._put(self.facts(obj, key, 0))
+        self._at, self._home = "", None
         self._keep_bodies()
         return self._objects
 

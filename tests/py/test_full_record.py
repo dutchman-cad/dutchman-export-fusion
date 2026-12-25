@@ -163,3 +163,30 @@ def test_a_face_doesnt_lead_to_the_shell_it_is_in():
     assert not {"BRepFace.shell", "BRepShell.volume"} & set(record["seconds"])
     again = Player(json.loads(json.dumps(record))).design.allComponents[0].bRepBodies[0]
     assert (len(again.shells), again.shells[0].isVoid, again.faces[0].area) == (1, False, 1.0)
+
+
+def test_a_body_is_asked_for_its_token_once_not_for_each_of_its_edges():
+    asked = []
+
+    class Body:
+        objectType = "adsk::fusion::BRepBody"
+        name, revisionId = "Body1", "r1"
+
+        @property
+        def entityToken(self):
+            asked.append(1)
+            return "body"
+
+    body, native = Body(), fakes.NS(objectType="adsk::fusion::BRepBody", entityToken="native")
+    edges = [fakes.NS(objectType="adsk::fusion::BRepEdge", body=body, tempId=at) for at in range(50)]
+    face = fakes.NS(objectType="adsk::fusion::BRepFace", body=body, tempId=7, edges=edges,
+                    nativeObject=fakes.NS(objectType="adsk::fusion::BRepFace", body=native, tempId=7))
+    for edge in edges:
+        edge.faces = [face]
+    recorder = full_record.Recorder(fakes.NS())
+    found = recorder.walk([face])
+    facts = recorder.pool[found["body/f7"]]
+    assert facts["edges"][1] == [["ref", f"body/e{at}"] for at in range(50)]
+    assert facts["nativeObject"] == ["ref", "native/f7"]
+    assert {f"body/e{at}" for at in range(50)} <= set(found)
+    assert len(asked) < 60  # once for each object's own body, not for each neighbor
