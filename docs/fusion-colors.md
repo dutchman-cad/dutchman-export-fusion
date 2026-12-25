@@ -29,7 +29,9 @@ lamp a component of its own in Fusion: copy it, then use **Paste New**.
 ## What doesn't come over
 
 - **Pictures:** decals, canvases, and textures such as wood grain. A texture becomes one plain color.
-- **Shine:** a body is only colored and more or less see-through.
+- **Shine:** a body is only colored and more or less see-through. Clear glass and plastic get the same
+  see-through setting, because Fusion states how they tint light, not how much passes.
+- **A different color on the ninth copy or a later one:** only the first eight are read, and no note says so.
 - **Some single faces:** when the exporter can't find a face again in the new part, the face has the color of its
   body, and a note says so.
 
