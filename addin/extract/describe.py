@@ -261,6 +261,11 @@ def _round(value):
     return (round(value, 5) + 0.0) if math.isfinite(value) else str(value)
 
 
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:e-?\d+)?")
+_POINT = re.compile(r"\({0}, {0}, {0}\)".format(_NUMBER.pattern))
+_POINTS = re.compile(r"{0}(?:[a-z, ]{{1,9}}{0})* mm\b".format(_POINT.pattern))  # without mm it's a direction
+
+
 class _Reader:
     """Reads one step. Lengths come out in mm and angles in degrees."""
 
@@ -274,6 +279,17 @@ class _Reader:
         if self.origin is None:
             self.origin = here
         return [_round(a - b) for a, b in zip(here, self.origin)]
+
+    def placed(self, text):
+        """A sentence of the export with its points in mm counted from where the description starts, like all
+        the others. It gives them in the space of the part."""
+        if self.origin is None:
+            return text
+
+        def moved(hit):
+            here = [float(each) for each in _NUMBER.findall(hit[0])]
+            return "(" + ", ".join(f"{_round(round(a - b, 4)):g}" for a, b in zip(here, self.origin)) + ")"
+        return _POINTS.sub(lambda hit: _POINT.sub(moved, hit[0]), text)
 
     @staticmethod
     def direction(way):
@@ -454,9 +470,19 @@ class _Reader:
             return self.profile(found)
         if kind.endswith("Feature"):
             return {"another step": kind}
+        if kind == "PathEntity":  # its other properties repeat the curve, or lead back to the path
+            return {**(self.value(found.entity, name, depth + 1) or {}),
+                    "reversed": bool(getattr(found, "isOpposedToEntity", False))}
         if kind.startswith("Sketch"):
             shape = getattr(found, "worldGeometry", None) or getattr(found, "geometry", None)
-            return {"sketch curve": self.curve(shape)} if shape is not None else {"another object": kind}
+            if shape is None:
+                return {"another object": kind}
+            said = {"sketch curve": self.curve(shape)}
+            try:  # an open curve has no profile that shows the plane
+                said["sketch normal"] = self.direction(found.parentSketch.transform.getAsCoordinateSystem()[3])
+            except Exception:
+                pass
+            return said
         if kind.startswith("Construction"):
             shape = found.geometry
             said = {kind: {}}
@@ -621,6 +647,7 @@ def _one(design, timeline, place, step, names, check):
     if health:
         row["Fusion"] = health
     row["what it did"] = before.changes(components)
+    row["reason"] = reader.placed(row["reason"])
     if not row["what it did"]:
         row["what it did"] = "nothing to the bodies of its own component"
     return row

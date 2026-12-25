@@ -216,3 +216,24 @@ def test_a_step_that_solidcraft_refused_in_the_last_check_is_not_editable(design
     describe.begin()
     describe.learn(last)
     assert [step["type"] for step in described(design, last)["steps"]] == ["PuffFeature"]
+
+
+def test_a_sentence_counts_its_points_from_where_the_description_starts():
+    reader = describe._Reader(None, lambda: None)
+    said = ("the edges that meet at (5.99999, -18.419, 28.9927) mm need the first size, between (6, -18, 29) and "
+            "(7.5, -18, 29) mm, along (0, 0, 1)")
+    assert reader.placed(said) == said
+    reader.point(NS(x=.6, y=-1.8, z=2.9))
+    assert reader.placed(said) == ("the edges that meet at (0, -0.419, -0.0073) mm need the first size, between (0, 0, 0) "
+                                   "and (1.5, 0, 0) mm, along (0, 0, 1)")
+
+
+def test_an_open_path_shows_its_curves_and_the_plane_of_its_sketch():
+    reader = describe._Reader(None, lambda: None)
+    sketch = NS(transform=NS(getAsCoordinateSystem=lambda: (NS(x=0, y=0, z=0), NS(x=1, y=0, z=0), NS(x=0, y=0, z=1), NS(x=0, y=-1, z=0))))
+    line = obj("SketchLine", parentSketch=sketch, worldGeometry=NS(objectType="adsk::core::Line3D", startPoint=NS(x=1, y=0, z=0),
+                                                                   endPoint=NS(x=1, y=0, z=2)))
+    path = obj("PathEntity", entity=line, isOpposedToEntity=True, parentPath=[line])
+    assert reader.value(path, "profile", 0) == {
+        "sketch curve": {"curve": "Line3D", "startPoint": [0, 0, 0], "endPoint": [0, 0, 20]},
+        "sketch normal": [0, -1, 0], "reversed": True}
