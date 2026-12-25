@@ -1,0 +1,1 @@
+{"format":1,"pool":{"a":{"objectType":"api::TimelineObject","index":0,"name":"Step","entity":["ref","feature"]},"b":{"objectType":"api::ExtrudeFeature","distance":2,"profile":["error","property unavailable"]}},"states":[{"marker":0,"objects":{"item":"a","feature":"b"}},{"marker":1,"objects":{"item":"a","feature":"b"}}],"steps":{},"cost":{}}
