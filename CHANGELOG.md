@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep a move editable when it names a point, an axis, or an edge of another component that stands elsewhere. Where the moved bodies stand after the step shows in which component's space Fusion states the move, and every face has to be there. Such a move cost its part all the steps up to it.
 - Keep the bodies of a component whose name is a plain number, such as `0`, in that component. SolidCraft took the name for an id, so its bodies landed in another component or in the design itself. It's called `0 (2)` in SolidCraft now.
 - Count a finished shape from Fusion as right when only its area is off, by up to 0.1%, and say so in a note. The two programs measure threads and other free-form faces a little differently, so two kinds of screws made a whole design read as "doesn't match". A body with steps still has to have the area within 0.01%.
 - Export a through-all cut in the middle of a body when Fusion doesn't say which way it goes. The side faces of the finished step now show the way, and points inside the profile have to show the same. A cut whose second side goes the same way as its through-all is exported on the same proof. Both were refused.

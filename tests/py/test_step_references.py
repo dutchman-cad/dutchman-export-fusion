@@ -27,7 +27,7 @@ class Beside:
         self.base, self.other = _named_component("Base"), _named_component("Other")
         self.root = NS(name="Root", entityToken="component-root", bRepBodies=[])
         fakes.component_document([self.root, self.base, self.other]).rootComponent = self.root
-        self.rows = rows
+        self.rows, self.stands = rows, _moved_by()
         self.there = NS(name="Other:1")
 
     def proxy(self, entity):
@@ -52,6 +52,7 @@ class Beside:
 
     def run(self, feature, name="Step", bodies=None, made=None):
         design, own = box_design([fakes.timeline_object(feature, name)])
+        self.design = design
         for index in (0, 1):
             design.timeline.item(index).entity.parentComponent = self.base
         feature.parentComponent = self.base
@@ -61,7 +62,7 @@ class Beside:
         design.allComponents = [self.base]
         self.there.component = self.other
         there = _Occurrence(design, "Other:1", self.other, self.rows, 2)
-        self.root.allOccurrences = [_Occurrence(design, "Base:1", self.base, _moved_by(), 2), there]
+        self.root.allOccurrences = [_Occurrence(design, "Base:1", self.base, self.stands, 2), there]
         model = extract_design(fakes.fake_app(), design)
         return model, model["timeline"][-1]
 
@@ -370,7 +371,58 @@ def test_a_hole_at_the_center_of_an_edge_of_a_turned_component_is_accepted_where
 
 # What can't be converted is refused by name.
 
-def test_a_move_along_an_edge_of_a_turned_component_is_refused():
+class _Wedge:
+    """A body with three faces that no turn leaves alike. `put` says where a step leaves each center."""
+    objectType, name, isSolid = "adsk::fusion::BRepBody", "Body1", True
+
+    def __init__(self, beside, put):
+        self.beside, self.put, self.entityToken = beside, put, "wedge"
+
+    @property
+    def faces(self):
+        put = self.put if self.beside.design.timeline.markerPosition > 2 else lambda *at: at
+        return [fakes.face("Plane", area, put(*at)) for area, at in ((12, (2, 1.5, 1)), (3, (4, 1.5, .5)), (5, (1, 3, .5)))]
+
+
+def _move_to_other(beside, put, **more):
+    """A move that names an axis of component Other, says 1 cm along x, and leaves its body at `put`."""
+    body = _Wedge(beside, put)
+    definition = obj("MoveFeaturePointToPointDefinition", targetPoint=beside.axis(), transform=fakes.shift(1))
+
+    class Bodies:
+        """What the component holds: nothing until the extrude has made the body."""
+        def __iter__(self):
+            return iter([body] if beside.design.timeline.markerPosition > 1 else [])
+    return beside.run(obj("MoveFeature", inputEntities=[body], definition=definition, **more),
+                      bodies=Bodies(), made=[body])
+
+
+@pytest.mark.parametrize("put,column", [
+    (lambda x, y, z: (x + 1, y, z), (10, 0, 0)),  # stated in the part's own space
+    (lambda x, y, z: (x, y + 1, z), (0, 10, 0)),  # stated in Other's, which stands turned by a quarter
+])
+def test_a_move_to_another_component_is_stated_as_its_body_shows(put, column):
+    model, entry = _move_to_other(Beside(), put)
+    kept(model, entry, "move")
+    assert [row[3] for row in entry["matrix"]] == near(*column, 1)
+    assert [row[:3] for row in entry["matrix"][:3]] == [near(1, 0, 0), near(0, 1, 0), near(0, 0, 1)]
+    assert not [key for key in entry if key.startswith("_")]
+    validate(model)
+
+
+def test_a_move_to_another_component_can_be_stated_in_the_top_component():
+    beside = Beside(_moved_by())
+    beside.stands = [[0, 1, 0, 0], [-1, 0, 0, 7], [0, 0, 1, 0]]  # the part itself stands turned
+    model, entry = _move_to_other(beside, lambda x, y, z: (x, y + 1, z))
+    assert [row[3] for row in kept(model, entry, "move")["matrix"]] == near(0, 10, 0, 1)
+
+
+def test_a_move_to_another_component_that_no_space_explains_is_refused():
+    model, _ = _move_to_other(Beside(), lambda x, y, z: (x, y, z + 1))
+    refused(model, "another component (Other) that stands elsewhere, and the faces of Body1 aren't where")
+
+
+def test_a_move_along_an_edge_of_a_turned_component_needs_the_faces_of_its_body():
     beside = Beside()
     definition = obj("MoveFeatureTranslateAlongEntityDefinition", linearEntity=beside.axis(),
                      transform=fakes.shift(1))

@@ -4241,18 +4241,31 @@ def extract_move(feature, tid, name, suppressed, ctx):
         if getattr(ctx, "read_only", False):
             raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
                             "put its bodies can't be checked") from exc
+    spaces = []
     for key in _MOVE_REFERENCES if lost is None else ():
         try:
             picked = getattr(definition, key, None)
         except RuntimeError:
             if not _has_occurrences(feature):
                 continue  # everything it can name is in the one component
-            raise Unsupported(f"Move/Copy: Fusion doesn't give what its {key} is") from None
+            lost = f"Move/Copy: Fusion doesn't give what its {key} is"
+            if not suppressed and getattr(ctx, "read_only", False):
+                raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
+                                "put its bodies can't be checked") from None
+            if suppressed:
+                raise Unsupported(lost) from None
+            spaces = _move_spaces(None, feature, ctx)
+            break
         if _reference(picked, feature, ctx, f"move {key}", suppressed):
-            # The matrix is Fusion's own, and which component's frame it states then isn't measured.
+            # The matrix is Fusion's own, and which component's space it is stated in then isn't known.
+            # Where the bodies stand after the step decides, so each space it can be is tried there.
             owner = getattr(_owner_component(native(picked)), "name", "unnamed")
-            raise Unsupported(f"Move/Copy: its {key} is in another component ({owner}) that stands elsewhere, "
-                              "and it isn't known in which frame Fusion states the move")
+            lost = f"Move/Copy: its {key} is in another component ({owner}) that stands elsewhere"
+            if getattr(ctx, "read_only", False):
+                raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
+                                "put its bodies can't be checked")
+            spaces = _move_spaces(picked, feature, ctx)
+            break
     transform = getattr(definition, "transform", None)
     if transform is None:
         transform = getattr(feature, "transform", None)
@@ -4284,8 +4297,25 @@ def extract_move(feature, tid, name, suppressed, ctx):
         return {**entry, "copy": True} if suppressed else placed_copies.note_copy(feature, entry, ctx)
     if lost:
         from .unread import body_faces
-        entry["_lost_move"] = lost, body_faces(entities, lost)
+        entry["_lost_move"] = lost, body_faces(entities, lost), spaces
     return entry
+
+
+def _move_spaces(picked, feature, ctx):
+    """The spaces besides the part's own that a move can be stated in when it names something in another
+    component: each as the placement, in mm, that carries it into the part's. Read just before the step."""
+    from .assembly import reflected
+    from .joints import inverse
+    found = [_reference(picked, feature, ctx, "move")]
+    try:
+        root = feature.parentComponent.parentDesign.rootComponent
+        homes = places.placed(root, getattr(ctx, "home", None) or feature.parentComponent)
+        # The space of the top component. With several occurrences it isn't known which one is meant.
+        if len(homes) == 1 and not reflected(homes[0][1]):
+            found.append(inverse(homes[0][1]))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
+    return [space for space in found if space is not None]
 
 
 def _face_translation(definition):

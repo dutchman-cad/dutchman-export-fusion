@@ -202,12 +202,25 @@ def body_faces(bodies, lead):
 
 
 def settle_move(feature, entry, state):
-    """With the marker just after a move whose definition Fusion refuses, every face of its bodies has
-    to be where the step's own matrix puts it. This also decides in which space that is stated."""
-    lead, before = state
-    placement = [[*row[:3], row[3] / units.CM_TO_MM] for row in entry["matrix"][:3]]
+    """With the marker just after a move that Fusion doesn't state in full, every face of its bodies has
+    to be where the step's own matrix puts it. This also decides in which space the matrix is stated:
+    the part's own, or one of `spaces`. The entry then gets it in the part's own space."""
+    from .assembly import compose
+    from .joints import inverse
+    lead, before, spaces = state
     after = body_faces([body for body in items(feature.parentComponent.bRepBodies) if str(body.name) in before], lead)
-    for name, faces in before.items():
-        found = after.get(name)
-        if not faces or not found or len(found) != len(faces) or not _faces_fit(faces, found, [placement]):
-            raise LostInput(f"{lead}, and the faces of {name} aren't where its matrix puts them")
+    stated = [v for row in entry["matrix"][:3] for v in row]
+    wrong = None
+    for space in [None, *spaces]:
+        matrix = stated if space is None else compose(compose(space, stated), inverse(space))
+        rows = [matrix[at:at + 4] for at in (0, 4, 8)]
+        placement = [[*row[:3], row[3] / units.CM_TO_MM] for row in rows]
+        off = next((name for name, faces in before.items()
+                    if not faces or not after.get(name) or len(after[name]) != len(faces)
+                    or not _faces_fit(faces, after[name], [placement])), None)
+        if off is None:
+            if space is not None:
+                entry["matrix"] = [*rows, [0.0, 0.0, 0.0, 1.0]]
+            return
+        wrong = wrong or off
+    raise LostInput(f"{lead}, and the faces of {wrong} aren't where its matrix puts them")
