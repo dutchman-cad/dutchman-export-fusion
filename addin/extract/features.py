@@ -1072,9 +1072,13 @@ def _profile_refs(profile_or_collection, ctx):
         found = items(prof.profileLoops)
         if not found:
             raise Unsupported(f"sketch {sketch_name}: Fusion lists no outline for a region")
-        for loop in found:
+        listed = [(bool(loop.isOuter), items(loop.profileCurves)) for loop in found]
+        cleared = None
+        if all(pieces for _outer, pieces in listed) and any(
+                outline_check.check_loop(pieces, sketch_name)[0] for _outer, pieces in listed):
+            cleared = outline_check.untangle(prof, listed)
+        for outer, pieces in cleared or listed:
             curves = []
-            pieces = items(loop.profileCurves)
             if not pieces:
                 raise Unsupported(f"sketch {sketch_name}: Fusion lists no curves for an outline of a region")
             for pc in pieces:
@@ -1100,16 +1104,25 @@ def _profile_refs(profile_or_collection, ctx):
                 raise Unsupported(open_loop)
             if note:
                 ctx.warn(note)
-            chains.append((bool(loop.isOuter), chain))
-            loops.append({"outer": bool(loop.isOuter), "curves": curves})
+            chains.append((outer, chain))
+            loops.append({"outer": outer, "curves": curves})
         wrong_area = outline_check.check_area(prof, chains, sketch_name)
         if wrong_area:
             raise Unsupported(wrong_area)
         ref = {"loops": loops}
+        if cleared:
+            # The line inside the region stays in the sketch, so only a point names the region.
+            inside = _interior_point(SimpleNamespace(profileLoops=[
+                SimpleNamespace(profileCurves=pieces) for _outer, pieces in cleared]))
+            if inside is None:
+                raise Unsupported(f"sketch {sketch_name}: a line ends inside a region, and no point proves "
+                                  "which region it is")
+            ref["pick_point"] = [units.cm_to_mm(value) for value in inside]
+            ctx.warn(f"Info: sketch {sketch_name}: a line that ends inside a region isn't part of its outline")
         # A centroid is an exact region pick only when it is inside that profile.
         # Fusion provides the centroid in sketch coordinates. Keep loop picks for
         # holes and other regions whose centroid can lie outside the material.
-        if len(loops) == 1:
+        if len(loops) == 1 and not cleared:
             try:
                 if _centroid_inside(prof):
                     center = prof.areaProperties().centroid
