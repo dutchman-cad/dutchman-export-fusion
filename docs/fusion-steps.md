@@ -310,20 +310,26 @@ one, it stays visible, and a note names it.
   plane. A sketch doesn't follow the face it was drawn on.
 - **Constraints:** those that SolidCraft has with the same meaning come over. One that the others
   already give, that would move a curve, or that has no match is left out, and a note names or counts
-  it. The curves always arrive where Fusion has them.
+  it. The curves always arrive where Fusion has them. An unreadable constraint or dimension no
+  longer costs the whole sketch; a note keeps the error that Fusion gave, and the others still come over.
 - **Dimensions:** lengths, angles, radii, and diameters come over. A dimension keeps its parameter's
   name if you gave it one, and its formula if that uses only parameters that come over. Otherwise it
   has the number. A driven dimension stays driven.
 - **Projected, included, and intersected curves:** they are fixed at their place, with a note. They
   don't follow the edge or curve they came from.
 - **Offsets and patterns:** an offset comes over as parallel lines and shared centers with its
-  distance. The copies of a pattern keep their size, but not their spacing.
+  distance. Its dimension can supply the offset's curves even when Fusion doesn't list the
+  constraint separately; the same pairing and distance checks still apply. The copies of a pattern
+  keep their size, but not their spacing.
 - **Parameters:** they come over with their formulas, and the sizes of steps and the dimensions of
   sketches follow them. See [Formulas](#formulas).
 - **Splines, ellipses, and conics:** a whole ellipse and a conic come over as such, and every other
   one as an exact spline with control points. A spline keeps its fit points only when SolidCraft draws
   the same curve through them. One that SolidCraft can't hold, such as a closed (periodic) spline, is
-  left out of the sketch, and a step that uses it stays finished shape.
+  left out of the sketch, and a step that uses it stays finished shape. Weighted degree-one spans
+  become exact rational degree-two spans, within the same control point limit. An unreadable spline
+  no longer costs the other curves. When only its fit points or point references can't be read,
+  its exact control points stay, with Fusion's error in a note.
 - **Center lines:** they stay center lines, unless one may bound a region.
 - **Faces as a profile:** an extrude, revolve, sweep, or loft of a flat model face gets a sketch of
   its own with the outline of the face. Splines and ellipses in it are exact. The step stays finished
@@ -331,7 +337,10 @@ one, it stays visible, and a note names it.
   It also does when a spline has unequal weights and can't be stated exactly at degree 2: SolidCraft
   holds unequal weights only there.
 - **Picking regions:** a region is named by the curves around it. When another region has the same
-  curves, or a line runs along one of them, it's picked by a point inside it.
+  curves, or a line runs along one of them, it's picked by a point inside it. A straight piece with
+  a missing curve reference can use the sole exported nonconstruction line that covers it. The
+  whole outline must close and enclose the area Fusion states, and an interior point must identify
+  the region. Ambiguous or curved pieces, or an outline whose area can't be read, are still refused.
 - **Text:** an extrude or emboss of text gets the outlines of the letters. You can't edit it as
   text. Text used by any other step stays finished shape.
 - **3D sketches:** they don't come over, and neither does a step that needs one.

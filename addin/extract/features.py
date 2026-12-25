@@ -809,11 +809,27 @@ def _line_under(piece, sketch, eid, ctx):
     return found.pop() if len(found) == 1 else eid
 
 
-def _curve_id(piece, sketch, ctx):
+def _curve_id(piece, sketch, ctx, recovered=None):
     """The exported id of the sketch curve a piece of a profile lies on, or None."""
-    eid = ctx.resolve(ctx.entity_ids, piece.sketchEntity)
+    error = None
+    try:
+        entity = piece.sketchEntity
+    except Exception as why:
+        entity, error = None, str(why)
+    if entity is None:
+        from .sketch_profiles import straight_piece
+        rows, _built = _rows(sketch, ctx)
+        eid = straight_piece(piece, rows)
+        if eid is not None:
+            if recovered is not None:
+                recovered.append((eid, error))
+            return eid
+        if error:
+            raise Unsupported(f"Fusion couldn't read a region's curve reference: {error}")
+        return None
+    eid = ctx.resolve(ctx.entity_ids, entity)
     if eid is None:
-        eid = ctx.entity_ids.get(token(getattr(piece.sketchEntity, "nativeObject", None)))
+        eid = ctx.entity_ids.get(token(getattr(entity, "nativeObject", None)))
     if eid is None:
         return None
     eid = _line_under(piece, sketch, eid, ctx)
@@ -1067,7 +1083,7 @@ def _profile_refs(profile_or_collection, ctx):
         if sketch_id not in (None, sid):
             raise Unsupported("profiles from more than one sketch")
         sketch_id = sid
-        loops, chains = [], []
+        loops, chains, recovered = [], [], []
         sketch_name = str(getattr(parent, "name", "") or ctx.sketch_entries.get(sid, {}).get("name", sid))
         found = items(prof.profileLoops)
         if not found:
@@ -1079,12 +1095,12 @@ def _profile_refs(profile_or_collection, ctx):
                 raise Unsupported(f"sketch {sketch_name}: Fusion lists no curves for an outline of a region")
             for pc in pieces:
                 try:
-                    eid = _curve_id(pc, parent, ctx)
-                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    eid = _curve_id(pc, parent, ctx, recovered)
+                except (AttributeError, RuntimeError, TypeError, ValueError) as why:
                     raise Unsupported(f"sketch {sketch_name}: Fusion doesn't say which curve bounds "
-                                      "a part of a region") from None
+                                      f"a part of a region: {why}") from None
                 if eid is None:
-                    curve = pc.sketchEntity
+                    curve = getattr(pc, "sketchEntity", None)
                     kind = type_name(curve) or "Unknown"
                     label = str(getattr(curve, "name", "") or kind)
                     why = ctx.resolve(ctx.curve_refusals, curve)
@@ -1102,10 +1118,25 @@ def _profile_refs(profile_or_collection, ctx):
                 ctx.warn(note)
             chains.append((bool(loop.isOuter), chain))
             loops.append({"outer": bool(loop.isOuter), "curves": curves})
-        wrong_area = outline_check.check_area(prof, chains, sketch_name)
+        wrong_area = outline_check.check_area(prof, chains, sketch_name, required=bool(recovered))
         if wrong_area:
             raise Unsupported(wrong_area)
+        if recovered:
+            for eid, error in recovered:
+                ctx.warn(f"Info: sketch {sketch_name}: a missing region curve reference is recovered "
+                         f"from the straight piece on {eid}" + (f"; Fusion said: {error}" if error else ""))
         ref = {"loops": loops}
+        if recovered:
+            # A complete curve list can still name several regions when other sketch geometry
+            # crosses it. Recovery must not fall back to an ambiguous loop pick.
+            try:
+                inside = _interior_point(prof)
+                if inside is None:
+                    raise ValueError("no interior point")
+            except Exception as why:
+                raise Unsupported(f"sketch {sketch_name}: a missing curve reference needs an interior "
+                                  f"point to pick the region: {why}") from None
+            ref["pick_point"] = [units.cm_to_mm(value) for value in inside]
         # A centroid is an exact region pick only when it is inside that profile.
         # Fusion provides the centroid in sketch coordinates. Keep loop picks for
         # holes and other regions whose centroid can lie outside the material.

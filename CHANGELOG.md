@@ -4,6 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Recover a missing straight profile curve reference only when exactly one exported line covers it and the closed outline agrees with the region's area. Ambiguous references remain refused.
+- Keep an offset dimension editable when its own constraint gives the curves but the sketch's constraint list omits it. The existing pairing and distance checks still apply.
+- Keep readable sketch geometry and relations when another spline, constraint, or dimension raises an error. Keep exact spline control points when optional fit points or point references can't be read, and report the original error. An unreadable driven flag no longer becomes a driving dimension.
+- Export weighted degree-one splines as exact rational degree-two spans, without sampling or changing the spline limits.
 - Describe every step that couldn't stay editable in a file of its own, `<design>.steps-to-report.json`: its settings, the picked faces, edges, and profiles as geometry, and what it did to the bodies. The file holds no names, texts, or paths of the design, and nothing is sent by itself.
 - Try steps that Fusion says too little about to be certain of them. The part is read once more with the most likely step, SolidCraft builds it, and the step is only kept when every body matches Fusion's. That covers moved faces, offsets of faces that end at a chamfer, fillets with changing radii, rounds that overlap, rounds in several parts, and surface offsets across a sharp edge. It also covers a pattern or mirror of single faces of a step, and a mirror of faces that an offset moved.
 - Compare a surface body only with its own shape when SolidCraft can't read another one of the part. The report named a wrong surface before.

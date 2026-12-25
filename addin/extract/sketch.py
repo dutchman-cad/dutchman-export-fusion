@@ -110,6 +110,11 @@ def _exact_spline(curve, eid):
             return no("Fusion doesn't give one positive weight for each control point")
         if degree == 2:
             result["weights"] = weights
+        elif degree == 1 and any(w != weights[0] for w in weights):
+            elevated = curve_forms.weighted_lines(result, weights)
+            if elevated is None:
+                return no("its weighted straight spans can't be elevated within the exact spline limits")
+            result = elevated
         elif any(w != weights[0] for w in weights):
             # Equal weights say the same curve as none.
             return no(f"its weights differ at degree {degree}, and {takes} unequal weights only at degree 2")
@@ -190,19 +195,23 @@ def _other_curves(sketch, ids, ctx):
 
 def _left_out(curve, why, name, ctx):
     """Name a curve that isn't written."""
-    label = str(getattr(curve, "name", "") or type_name(curve) or "a curve")
-    built = bool(getattr(curve, "isConstruction", False))
+    try:
+        label = str(getattr(curve, "name", "") or type_name(curve) or "a curve")
+        built = bool(getattr(curve, "isConstruction", False))
+    except Exception as error:
+        label, built = "unreadable curve", False
+        why += f"; Fusion couldn't describe it: {error}"
     ctx.warn(f"{'Info: ' if built else ''}sketch {name}: the "
              f"{'construction curve' if built else 'curve'} {label} isn't written: {why}")
 
 
-def _plain_form(curve, spline, drawn):
+def _plain_form(curve, spline, drawn, failed=None):
     """State how people draw this exact spline, where SolidCraft draws the same curve that way.
 
     SolidCraft names an ellipse, a conic, and a spline itself, with a letter and a number each. The
     id has to be the one it gives, so each kind is numbered in the order it is written in.
     """
-    found = curve_forms.ellipse(curve, spline)
+    found = curve_forms.ellipse(curve, spline, failed)
     if found:
         drawn["e"] += 1
         spline.update(id=f"e{drawn['e']}", ellipse=found)
@@ -214,7 +223,7 @@ def _plain_form(curve, spline, drawn):
         return
     drawn["s"] += 1
     spline["id"] = f"s{drawn['s']}"
-    points = curve_forms.fit_points(curve, spline)
+    points = curve_forms.fit_points(curve, spline, failed)
     if points:
         spline["fit_points"] = points
 
@@ -306,7 +315,10 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
             raise Unsupported("a 3D sketch (a curve leaves the sketch plane) is not supported yet")
 
     lines, arcs, circles, points = [], [], [], []
-    places, center_lines = relations.Places(), []
+    def unread_flag(why):
+        ctx.warn(f"Info: sketch {name}: Fusion couldn't read a curve or point flag: {why}")
+
+    places, center_lines = relations.Places(unread_flag), []
     occupied = []
     # (curve id, point) for every end and center, and the lines that are next to nothing.
     ends, tiny = [(None, [0.0, 0.0])], []
@@ -367,16 +379,35 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
     splines, drawn = [], {"e": 0, "n": 0, "s": 0}
     for collection in _SPLINE_KINDS:
         for curve in items(getattr(sketch.sketchCurves, collection, None)):
-            spline, why = _exact_spline(curve, None)
+            try:
+                spline, why = _exact_spline(curve, None)
+            except Exception as error:
+                spline, why = None, f"Fusion couldn't read its exact spline: {error}"
             if spline is None:
                 ctx.curve_refusals[token(curve)] = why
                 _left_out(curve, why, name, ctx)
                 continue
-            _plain_form(curve, spline, drawn)
+            # Plain forms and point names are optional. A failed read must not cost the exact
+            # curve, but neither may it leave a partly changed id or form behind.
+            plain, counts = copy.deepcopy(spline), dict(drawn)
+            try:
+                _plain_form(curve, plain, counts, lambda why: ctx.warn(
+                    f"Info: sketch {name}: Fusion couldn't read a spline's editable form: {why}"))
+            except Exception as error:
+                ctx.warn(f"Info: sketch {name}: Fusion couldn't read a spline's editable form: {error}")
+                counts = dict(drawn)
+                counts["s"] += 1
+                plain = dict(spline, id=f"s{counts['s']}")
+            spline, drawn = plain, counts
             eid = spline["id"]
             splines.append(spline)
             ids[token(curve)] = eid
-            places.curve(curve, spline, _spline_places(curve, spline))
+            try:
+                curve_points = _spline_places(curve, spline)
+            except Exception as error:
+                ctx.warn(f"Info: sketch {name}: Fusion couldn't read a spline's point references: {error}")
+                curve_points = []
+            places.curve(curve, spline, curve_points)
             if collection == "sketchFittedSplines" and "fit_points" not in spline:
                 spline["fitted"] = True
             # A fixed spline's inner control points are no sketch points, so one there is free.
@@ -410,21 +441,27 @@ def extract_sketch(sketch, tid, name, suppressed, ctx):
 
     constraints = []
     for c in items(getattr(sketch, "geometricConstraints", None)):
-        kind = type_name(c)
-        if kind.endswith("Constraint"):
-            kind = kind[: -len("Constraint")]
-        constraints.append({"type": kind.lower(), "entities": _refs(c, _CONSTRAINT_REFS, ids)})
+        try:
+            kind = type_name(c)
+            if kind.endswith("Constraint"):
+                kind = kind[: -len("Constraint")]
+            constraints.append({"type": kind.lower(), "entities": _refs(c, _CONSTRAINT_REFS, ids)})
+        except Exception as why:
+            ctx.warn(f"Info: sketch {name}: Fusion couldn't read a constraint's description: {why}")
 
     dimensions = []
     for d in items(getattr(sketch, "sketchDimensions", None)):
-        kind = type_name(d)
-        param = getattr(d, "parameter", None)
-        entry = {"type": kind, "entities": _refs(d, _DIMENSION_REFS, ids)}
-        if param is not None:
-            raw = param.value
-            entry["value"] = units.rad_to_deg(raw) if "Angular" in kind else units.cm_to_mm(raw)
-            entry["expression"] = str(param.expression)
-        dimensions.append(entry)
+        try:
+            kind = type_name(d)
+            param = getattr(d, "parameter", None)
+            entry = {"type": kind, "entities": _refs(d, _DIMENSION_REFS, ids)}
+            if param is not None:
+                raw = param.value
+                entry["value"] = units.rad_to_deg(raw) if "Angular" in kind else units.cm_to_mm(raw)
+                entry["expression"] = str(param.expression)
+            dimensions.append(entry)
+        except Exception as why:
+            ctx.warn(f"Info: sketch {name}: Fusion couldn't read a dimension's description: {why}")
 
     _mark_center_lines(sketch, name, center_lines, ctx)
     held = relations.read(sketch, name, places, ctx)

@@ -153,16 +153,22 @@ def _chain(pieces, ends, partner):
     return polygon if len(used) == len(pieces) else None
 
 
-def check_area(profile, chains, sketch_name):
+def check_area(profile, chains, sketch_name, required=False):
     """What is wrong when the loops don't enclose the area Fusion states, else None.
 
     `chains` holds (whether the loop is the outer one, its points) for every loop.
     """
     if not chains or any(points is None for _outer, points in chains):
+        if required:
+            return f"sketch {sketch_name}: a missing curve reference needs a measurable closed outline"
         return None
     try:
         stated = float(profile.areaProperties().area) * units.CM2_TO_MM2
-    except Exception:  # Fusion can't state it while some profiles are rolled back.
+        if required and (not math.isfinite(stated) or stated <= 0):
+            raise ValueError("no positive finite area")
+    except Exception as why:  # Fusion can't state it while some profiles are rolled back.
+        if required:
+            return f"sketch {sketch_name}: a missing curve reference needs the region's area: {why}"
         return None
     area, around = 0.0, 0.0
     for outer, points in chains:

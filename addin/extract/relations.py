@@ -51,18 +51,21 @@ class _Lost(Exception):
     """A relation that can't be stated; its text says why, in a few words."""
 
 
-def flag(entity, name):
+def flag(entity, name, failed=None):
     """Whether Fusion says yes to a property. One that it doesn't offer or refuses counts as no."""
     try:
         return getattr(entity, name, False) is True
-    except Exception:
+    except Exception as why:
+        if failed:
+            failed(f"{name}: {why}")
         return False
 
 
 class Places:
     """The exported id of each sketch curve and sketch point, and where the points are."""
 
-    def __init__(self):
+    def __init__(self, failed=None):
+        self.failed = failed
         self.ids = {}      # entity token -> id
         self.entities = []  # (entity, id)
         self.at = {"origin": [0.0, 0.0]}
@@ -105,11 +108,10 @@ class Places:
         self.ids.setdefault(token(entity), ref)
         self.entities.append((entity, ref))
 
-    @staticmethod
-    def _held(entity):
-        if flag(entity, "isReference"):
+    def _held(self, entity):
+        if flag(entity, "isReference", self.failed):
             return "projected"
-        if flag(entity, "isFixed") or type_name(entity) == "SketchFixedSpline":
+        if flag(entity, "isFixed", self.failed) or type_name(entity) == "SketchFixedSpline":
             return "fixed"
         return None
 
@@ -336,10 +338,7 @@ def _value(entity, kind):
         row["expression"] = str(expression)
     if name:
         row["parameter"] = str(name)
-    try:
-        driving = getattr(entity, "isDriving", True)
-    except Exception:
-        driving = True
+    driving = getattr(entity, "isDriving", True)
     if driving is False:
         row["driven"] = True
     return row
@@ -347,6 +346,11 @@ def _value(entity, kind):
 
 def _dimension(entity, places):
     name = type_name(entity)
+    if name == "SketchOffsetCurvesDimension":
+        constraint = _of_offset(entity)
+        if constraint is None:
+            raise _Lost("Fusion doesn't say which offset it measures")
+        return _offset(constraint, entity, places)
     if name not in _DIMENSIONS:
         raise _Lost("the exporter has nothing in SolidCraft for it")
     kind, names = _DIMENSIONS[name]
@@ -410,21 +414,23 @@ def read(sketch, name, places, ctx):
             _count(lost, entity, str(part))
         except _Lost as why:
             _count(lost, entity, str(why))
-        except Exception:  # Fusion raises for a member it can't give.
-            _count(lost, entity, "Fusion couldn't read it")
+        except Exception as why:  # Fusion raises for a member it can't give.
+            _count(lost, entity, f"Fusion couldn't read it: {why}")
 
     used = set()
-    for constraint in items(getattr(sketch, "geometricConstraints", None)):
+
+    def constraint_rows(constraint):
         if type_name(constraint) == "OffsetConstraint":
             size = sizes.get(token(constraint))
             if size is not None:
                 used.add(token(size))
-            take(constraint, lambda c=constraint, d=size: _offset(c, d, places))
-        else:
-            take(constraint, lambda c=constraint: _constraint(c, places))
+            return _offset(constraint, size, places)
+        return _constraint(constraint, places)
+
+    for constraint in items(getattr(sketch, "geometricConstraints", None)):
+        take(constraint, lambda c=constraint: constraint_rows(c))
     for dimension in dimensions:
-        if token(dimension) not in used:
-            take(dimension, lambda d=dimension: _dimension(d, places))
+        take(dimension, lambda d=dimension: [] if token(d) in used else _dimension(d, places))
     for row in rows:
         if not row.get("part", True):
             del row["part"]
@@ -435,7 +441,11 @@ def read(sketch, name, places, ctx):
 
 
 def _count(lost, entity, why):
-    key = (_spoken(type_name(entity)), why)
+    try:
+        name = _spoken(type_name(entity))
+    except Exception as error:
+        name, why = "relation", f"{why}; {error}"
+    key = (name, why)
     lost[key] = lost.get(key, 0) + 1
 
 

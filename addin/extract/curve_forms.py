@@ -13,12 +13,36 @@ from .common import items, type_name
 SAME_MM = 1e-5
 
 
+def weighted_lines(spline, weights):
+    """Elevate each rational degree-one span to degree two in homogeneous coordinates.
+
+    This preserves the parameterization as well as the curve. The target accepts unequal
+    weights at degree two. No samples or fitted points take the place of the original curve.
+    """
+    points = spline["points"]
+    if 2 * len(points) - 1 > 500:
+        return None
+    elevated, values = [points[0]], [weights[0]]
+    for a, b, wa, wb in zip(points, points[1:], weights, weights[1:]):
+        total = wa + wb
+        if not math.isfinite(total):
+            return None
+        middle = [wa / total * x + wb / total * y for x, y in zip(a, b)]
+        if not all(math.isfinite(v) for v in middle):
+            return None
+        elevated.extend([middle, b])
+        values.extend([total / 2, wb])
+    knots = spline["knots"]
+    return dict(spline, degree=2, points=elevated, weights=values,
+                knots=[knots[0]] * 3 + [k for k in knots[2:-2] for _ in range(2)] + [knots[-1]] * 3)
+
+
 def _samples(spline):
     from .text import _samples as along
     return along("splines", spline)
 
 
-def ellipse(curve, spline):
+def ellipse(curve, spline, failed=None):
     """{center, major, minor_radius} of a whole ellipse, or None."""
     if type_name(curve) != "SketchEllipse":
         return None
@@ -28,7 +52,9 @@ def ellipse(curve, spline):
         axis = curve.majorAxis
         length = math.hypot(axis.x, axis.y)
         ux, uy = axis.x / length, axis.y / length
-    except Exception:  # Fusion may refuse any of these; the spline is still exact.
+    except Exception as why:  # Fusion may refuse any of these; the spline is still exact.
+        if failed:
+            failed(str(why))
         return None
     if not all(math.isfinite(v) for v in (major, minor, ux, uy)) or not major >= minor > SAME_MM:
         return None
@@ -96,13 +122,15 @@ def _natural(points):
     return at
 
 
-def fit_points(curve, spline):
+def fit_points(curve, spline, failed=None):
     """The fit points of a fitted spline when SolidCraft draws the same curve through them, else None."""
     if type_name(curve) != "SketchFittedSpline":
         return None
     try:
         points = [units.point2_mm(p.geometry) for p in items(curve.fitPoints)]
-    except Exception:
+    except Exception as why:
+        if failed:
+            failed(str(why))
         return None
     if not 2 <= len(points) <= 50 or (math.dist(points[0], spline["points"][0]) > SAME_MM
                                       or math.dist(points[-1], spline["points"][-1]) > SAME_MM):
