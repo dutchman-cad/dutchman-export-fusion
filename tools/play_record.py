@@ -3,10 +3,19 @@
 `design = Player(record).design` stands in for the open design: the readers of addin/extract run on it as in
 Fusion, and moving the marker shows the objects as they were at that place. What the record doesn't hold raises
 RuntimeError, as a property does that Fusion refuses, and is counted in `Player.missing`: these are the
-questions that still need Fusion."""
+questions that still need Fusion.
+
+    python3 tools/play_record.py design.record.json design.model.json
+
+writes the model that the add-in would write for the design, and lists those questions."""
 
 import collections
+import contextlib
+import json
 import math
+import os
+import sys
+from types import ModuleType, SimpleNamespace
 
 _CORE = {"Point3D", "Vector3D", "Point2D", "Vector2D"}
 
@@ -163,6 +172,8 @@ class Player:
             return Thing(self, value[1])
         if word == "list":
             return Several(self, [self.give(each, path) for each in value[1]], self.pool.get(value[2]) if value[2] else {}, path)
+        if word == "closed" and value[1] == "ExportManager":
+            return SimpleNamespace(objectType="adsk::fusion::ExportManager")  # see finished_shapes
         self.missing[f"{word} {value[1]}"] += 1
         raise RuntimeError(f"not in the record: {path} ({word})")
 
@@ -266,3 +277,63 @@ def _on_spline(data, at):
             row[j] = [(1 - share) * a + share * b for a, b in zip(row[j - 1], row[j])]
     *point, weight = row[degree]
     return [v / weight for v in point]
+
+
+@contextlib.contextmanager
+def finished_shapes(player):
+    """Inside it, the readers take the STEP file of a body from the record instead of asking Fusion for one."""
+    from extract import features
+    before = features._shape_text, features._color_text, features._step_text
+
+    def recorded(body, which):
+        found = player.record["steps"].get(f"{body._key}|{body.revisionId}")
+        if found is None:
+            player.missing["the STEP file of a body"] += 1
+            raise RuntimeError("not in the record: the STEP file of a body")
+        if "error" in found:
+            raise RuntimeError(found["error"])
+        return found[which]
+
+    features._shape_text = lambda session, manager, design, body, path: recorded(body, "shape")
+    features._color_text = lambda session, manager, design, body, path: recorded(body, "color")
+    features._step_text = lambda manager, component, path: None  # each body has a file of its own
+    try:
+        yield
+    finally:
+        features._shape_text, features._color_text, features._step_text = before
+
+
+def _without_fusion():
+    """The few names of Fusion's modules that readers use to make points and vectors."""
+    core, fusion = ModuleType("adsk.core"), ModuleType("adsk.fusion")
+    for kind in _CORE:
+        setattr(core, kind, SimpleNamespace(create=lambda *at, kind=kind: Vector(*at, kind=kind)))
+    core.ObjectCollection = SimpleNamespace(create=lambda: Several(None, [], None, "ObjectCollection"))
+    whole = ModuleType("adsk")
+    whole.core, whole.fusion, whole.doEvents = core, fusion, lambda: None
+    sys.modules.update({"adsk": whole, "adsk.core": core, "adsk.fusion": fusion})
+
+
+def model_of(record):
+    """(the model of the recorded design, the Player)."""
+    from extract import extract_design
+    player = Player(record)
+    app = SimpleNamespace(version=record["fusion"], activeDocument=SimpleNamespace(name="record"))
+    with finished_shapes(player):
+        return extract_design(app, player.design), player
+
+
+def main(source, target):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addin"))
+    _without_fusion()
+    with open(source, encoding="utf-8") as file:
+        record = json.load(file)
+    model, player = model_of(record)
+    with open(target, "w", encoding="utf-8") as file:
+        json.dump(model, file)
+    for what, times in player.missing.most_common(20):
+        print(f"{times} times not in the record: {what}")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

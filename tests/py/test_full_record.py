@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 
 from extract import full_record  # noqa: E402
 from extract.model import extract_design  # noqa: E402
-from play_record import Player, _on_spline  # noqa: E402
+from play_record import Player, _on_spline, finished_shapes  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -114,3 +114,22 @@ def test_evaluators_are_worked_out_from_the_recorded_shapes():
     for at in (0, .25, .5, 1):
         assert math.hypot(*_on_spline(data, at)) == pytest.approx(1)
     assert _on_spline(data, .5) == pytest.approx([half, half, 0])
+
+
+def test_the_finished_shape_of_a_body_comes_from_the_record():
+    from extract import features
+    record = full_record.record_design(box(), "2.0.0", lambda body: {"shape": "the shape", "color": "the color"})
+    player = Player(json.loads(json.dumps(record)))
+    body = player.design.rootComponent.bRepBodies.item(0)
+    asked = features._shape_text
+    with finished_shapes(player):
+        assert features._shape_text(None, None, None, body, "") == "the shape"
+        assert features._color_text(None, None, None, body, "") == "the color"
+        key, = player.record["steps"]
+        player.record["steps"][key] = {"error": "3 : no STEP today"}
+        with pytest.raises(RuntimeError, match="no STEP today"):
+            features._shape_text(None, None, None, body, "")
+        player.record["steps"].clear()
+        with pytest.raises(RuntimeError, match="not in the record"):
+            features._shape_text(None, None, None, body, "")
+    assert features._shape_text is asked and player.missing["the STEP file of a body"] == 1
