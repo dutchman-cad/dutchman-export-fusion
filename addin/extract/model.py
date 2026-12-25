@@ -562,7 +562,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     copied = step.pop("_copies", None)
                     if copied and copied not in starts.named_bodies(timeline + ([start] if start else [])):
                         raise features.Unsupported(f"no exported step names its source body {copied}")
-                if entry["kind"] in ("offset_faces", "move_face"):
+                if entry["kind"] in features.PICKS_FACES and not proven:
                     features.check_face_bodies(entry, starts.named_bodies(timeline + ([start] if start else [])), ctx,
                                                [] if suppressed or rolled_after
                                                else features.part_bodies(entity, ctx))

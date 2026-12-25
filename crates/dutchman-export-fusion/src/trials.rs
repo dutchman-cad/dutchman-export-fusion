@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const TRIAL: &str = "trial";
 
 /// Build every trial, at most `runs` at the same time, and put those that match in the place of the
-/// part's steps. The others are dropped. Gives what SolidCraft refused in those, or None when the design
-/// has no trial at all.
+/// part's steps. The others are dropped. Gives what became of each of those, so that none ends without a
+/// word, or None when the design has no trial at all.
 pub fn settle(
     model: &mut Value,
     output: &Path,
@@ -39,6 +39,12 @@ pub fn settle(
     if keys.is_empty() {
         return None;
     }
+    let tries: BTreeMap<String, Value> = solidcraft_emit::parts(model)
+        .into_iter()
+        .filter_map(|(key, document)| {
+            Some((key.to_string(), document.get(TRIAL)?["tries"].clone()))
+        })
+        .collect();
     let wanted: Vec<&String> = keys
         .iter()
         .filter(|key| !forced.contains_key(*key))
@@ -54,9 +60,11 @@ pub fn settle(
                     let mut came = Vec::new();
                     while let Some(key) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let name = output.file_name().unwrap_or(OsStr::new("trial.json"));
-                        if let Some(one) = build(whole, &names, key, name, &cli) {
-                            came.push(((*key).clone(), one));
+                        let mut one = build(whole, &names, key, name, &cli);
+                        if let Came::Lost(said) = &mut one {
+                            said["tries"] = tries[*key].clone();
                         }
+                        came.push(((*key).clone(), one));
                     }
                     came
                 })
@@ -75,29 +83,35 @@ pub fn settle(
             take(document, right);
         }
     }
-    let mut refused: Vec<(String, Value)> = came
-        .into_iter()
-        .filter_map(|(key, one)| match one {
-            Came::Refused(said) => Some((key, said)),
-            Came::Right => None,
-        })
-        .collect();
-    refused.sort_by(|a, b| a.0.cmp(&b.0));
-    Some(refused.into_iter().map(|(_, said)| said).collect())
+    let lost = |key: &String| {
+        let why = match came.iter().find(|(of, _)| of == key) {
+            Some((_, Came::Right)) => return None,
+            Some((_, Came::Lost(said))) => return Some(said.clone()),
+            None => "the part comes as finished shape for another reason",
+        };
+        Some(json!({"part": key, "tries": tries[key], "refused": [], "why": why}))
+    };
+    Some(keys.iter().filter_map(lost).collect())
 }
 
 /// What came of building a trial.
 enum Came {
     /// Its bodies are exactly Fusion's.
     Right,
-    /// What SolidCraft refused in it, as [`versions::Versions::fell_back`] says it.
-    Refused(Value),
+    /// What SolidCraft refused in it, as [`versions::Versions::fell_back`] says it, or `why` alone.
+    Lost(Value),
 }
 
-/// What to say about a trial that wasn't taken, from what [`settle`] gives. None when no step is named.
+/// What to say about a trial that wasn't taken, from what [`settle`] gives.
 pub fn note(model: &Value, lost: &Value) -> Option<String> {
-    let refused = lost["refused"].as_array()?;
-    let step = refused.iter().find(|step| step["name"].is_string())?;
+    let refused = lost["refused"].as_array().map_or(&[][..], Vec::as_slice);
+    let step = refused.iter().find(|step| step["name"].is_string());
+    let step = step.or(refused.last()).unwrap_or(lost);
+    let said = step["why"].as_str().unwrap_or("it gave no reason");
+    let why = match step["name"].as_str() {
+        Some(name) => format!("SolidCraft refused {name} in it: {said}"),
+        None => said.to_string(),
+    };
     let key = lost["part"].as_str()?;
     let (_, part) = solidcraft_emit::parts(model)
         .into_iter()
@@ -108,11 +122,9 @@ pub fn note(model: &Value, lost: &Value) -> Option<String> {
         .filter_map(Value::as_str)
         .collect();
     Some(format!(
-        "{}: the most likely reading of {} wasn't used, because SolidCraft refused {} in it: {}",
+        "{}: the most likely reading of {} wasn't used, because {why}",
         crate::part_name(part),
         tries.join(", "),
-        step["name"].as_str()?,
-        step["why"].as_str().unwrap_or("it gave no reason")
     ))
 }
 
@@ -158,9 +170,15 @@ fn with_trial(document: &Value, keep: bool) -> Value {
     part
 }
 
-/// Build the trial of the part `key` alone. None when it can't be built or compared, and SolidCraft names
-/// no step for that.
-fn build(
+/// Build the trial of the part `key` alone.
+fn build(model: &Value, names: &ParameterNames, key: &str, name: &OsStr, cli: &Path) -> Came {
+    build_alone(model, names, key, name, cli).unwrap_or_else(|| {
+        Came::Lost(json!({"part": key, "refused": [], "why": "it couldn't be built or compared"}))
+    })
+}
+
+/// None when nothing says why the trial doesn't fit.
+fn build_alone(
     model: &Value,
     names: &ParameterNames,
     key: &str,
@@ -174,7 +192,6 @@ fn build(
         alone::model_of(model, names, key)
     };
     let document = crate::document_mut(&mut model, key)?;
-    let tries = document[TRIAL]["tries"].clone();
     *document = with_trial(document, false);
     let folder = Folder::new("trial").ok()?;
     let model_path = folder.path().join("model.json");
@@ -204,9 +221,11 @@ fn build(
     if done.report.ok && done.report.json["compared"] == json!(true) && from_steps {
         return Some(Came::Right);
     }
-    let mut said = found.versions.fell_back(key)?;
-    said["tries"] = tries;
-    Some(Came::Refused(said))
+    if let Some(said) = found.versions.fell_back(key) {
+        return Some(Came::Lost(said));
+    }
+    let why = found.forced.get(key)?;
+    Some(Came::Lost(json!({"part": key, "refused": [], "why": why})))
 }
 
 #[cfg(test)]
@@ -252,9 +271,59 @@ mod tests {
             "Block: the most likely reading of Move1 wasn't used, because SolidCraft refused Round1 in it: no solid"
         );
         // A trial that only gives another shape names no step.
-        let differs =
-            json!({"part": "part", "tries": ["Move1"], "refused": [{"why": "another shape"}]});
-        assert_eq!(note(&model, &differs), None);
+        for differs in [
+            json!({"part": "part", "tries": ["Move1"], "refused": [{"why": "another shape"}]}),
+            json!({"part": "part", "tries": ["Move1"], "refused": [], "why": "another shape"}),
+        ] {
+            assert_eq!(
+                note(&model, &differs).unwrap(),
+                "Block: the most likely reading of Move1 wasn't used, because another shape"
+            );
+        }
+    }
+
+    #[test]
+    fn no_trial_ends_without_a_word() {
+        let mut whole = part();
+        whole["source"] = json!({"document": "Block"});
+        let missing = Path::new("/no/such/solidcraft-cli");
+        let forced = BTreeMap::from([("part".to_string(), "no solid".to_string())]);
+        let mut model = whole.clone();
+        let lost = settle(
+            &mut model,
+            Path::new("part.json"),
+            Some(missing),
+            &forced,
+            1,
+        )
+        .unwrap();
+        assert_eq!(lost.len(), 1);
+        assert!(model.get(TRIAL).is_none());
+        assert_eq!(
+            note(&model, &lost[0]).unwrap(),
+            "Block: the most likely reading of Move1 wasn't used, because the part comes as finished shape for another reason"
+        );
+        // One that can't be built says so too.
+        let mut model = whole.clone();
+        let lost = settle(
+            &mut model,
+            Path::new("part.json"),
+            Some(missing),
+            &BTreeMap::new(),
+            1,
+        );
+        let lost = lost.unwrap();
+        let said = note(&model, &lost[0]).unwrap();
+        assert!(said.contains("Move1 wasn't used, because"), "{said}");
+        // Without a trial there is nothing to say.
+        assert!(settle(
+            &mut model,
+            Path::new("part.json"),
+            None,
+            &BTreeMap::new(),
+            1
+        )
+        .is_none());
     }
 
     #[test]

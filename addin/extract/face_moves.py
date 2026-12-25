@@ -849,9 +849,103 @@ def _loose_pairs(was, now):
     return changed, [i for i in rest if i not in found]
 
 
+def _goes_along(c, way):
+    """Whether a chamfer or a round moved by exactly `way`."""
+    a, b = c.a, c.b
+    if a.kind == "Plane":
+        return abs(b.level - a.level - geometry.dot(a.normal, way)) <= _LENGTH
+    if a.kind == "Cone":
+        return _parallel(a.axis, b.axis) and _near(_add(a.apex, way), b.apex)
+    if a.kind in ("Cylinder", "Torus") and _parallel(a.axis, b.axis) and a.sense == b.sense:
+        gap = _sub(b.origin, _add(a.origin, way))
+        return (abs(a.radius - b.radius) <= _LENGTH and abs(getattr(a, "minor", 0) - getattr(b, "minor", 0)) <= _LENGTH
+                and _length(gap if a.kind == "Torus" else _across(gap, a.axis)) <= _LENGTH)
+    return False
+
+
+def _blend_again(top, c, was):
+    """The row that puts the chamfer or the round `c` back once it's deleted and the flat face `top` has
+    moved, or None when its edge can't be worked out: it's where the wall beside `c` meets the moved face."""
+    up, at, slant = top.a.normal, c.b.point, c.b.normal
+    out = _across(slant, up)
+    if _length(out) < _TURN:
+        return None
+    out = geometry.normalize(out)
+    rise = top.a.level + top.motion[1] - geometry.dot(up, at)
+    best = None
+    for n in c.a.beside - {top.index}:
+        wall = was.faces[n]
+        if wall.kind == "Plane":
+            lean = geometry.dot(wall.normal, out)
+            if abs(geometry.dot(wall.normal, up)) > _TURN or abs(lean) < _TURN:
+                continue
+            reach, normal = (wall.level - geometry.dot(wall.normal, at)) / lean, wall.normal
+        elif wall.kind == "Cylinder" and _parallel(wall.axis, up):
+            spoke = _across(_sub(at, wall.origin), wall.axis)
+            if _length(spoke) < _LENGTH:
+                continue
+            away = geometry.normalize(spoke)
+            lean = geometry.dot(away, out)
+            reach, normal = (wall.radius - _length(spoke)) * lean, [wall.sense * v for v in away]
+        else:
+            continue
+        # The wall that the blend runs along is the one that faces it most.
+        if best is None or abs(lean) > best[0]:
+            best = abs(lean), reach, normal
+    if best is None or best[0] < 1 - _TURN:
+        return None
+    _, reach, wall_normal = best
+    edge = _mm(_add(_add(at, up, rise), out, reach))
+    if c.a.kind in ("Cylinder", "Torus"):
+        radius = c.a.radius if c.a.kind == "Cylinder" else c.a.minor
+        return {"kind": "fillet", "tangent_chain": False,
+                "edge_sets": [{"radius_mm": units.cm_to_mm(radius), "edges": [{"point": edge}]}]}
+    steep, flat = geometry.dot(slant, up), geometry.dot(slant, out)
+    if abs(steep) < _TURN:
+        return None
+    on_top, on_wall = abs(reach + steep * rise / flat), abs(rise + flat * reach / steep)
+    if min(on_top, on_wall) <= _LENGTH:
+        return None
+    row = {"kind": "chamfer", "distance_mm": units.cm_to_mm(on_top), "edges": [edge]}
+    if abs(on_top - on_wall) > _LENGTH:
+        if abs(up[2] - wall_normal[2]) < _TURN:
+            return None  # nothing says which of the two faces is the first one
+        row.update(distance2_mm=units.cm_to_mm(on_wall), reference_flip=up[2] < wall_normal[2])
+    return row
+
+
+def _with_blends(offsets, changed, was):
+    """The moves of flat faces that took the chamfers and rounds beside them along. SolidCraft moves one
+    face at a time, so the blends are deleted, the flat face moves alone, and they come back on its new
+    edges. Gives the rows and the changes they cover."""
+    rows, covered = [], []
+    for top in offsets:
+        if top.a.kind != "Plane":
+            continue
+        way = [top.motion[1] * v for v in top.a.normal]
+        along = [c for c in changed if c.index in top.a.beside and _goes_along(c, way)]
+        again = [_blend_again(top, c, was) for c in along]
+        if not along or None in again or any(c is one for c in along for one in covered):
+            continue
+        own = {}
+        for row in again:
+            # Edges with the same size go into one step, as they can meet at corners.
+            edges = "edges" if row["kind"] == "chamfer" else "edge_sets"
+            size = [(key, round(value, 6) if isinstance(value, float) else value)
+                    for key, value in row.items() if key != edges]
+            same = own.setdefault(tuple(size), row)
+            if same is not row:
+                same[edges] += row[edges]
+        rows += [{"kind": "delete_faces", "faces": [_mm(c.a.point) for c in along], "heal": True},
+                 _offset_row(top.motion[1], [top]), *own.values()]
+        covered += [top, *along]
+    return rows, covered
+
+
 def likely_moves(before, after):
     """The rows (fields, body name) of the most likely move of faces, without a proof that they give what
-    Fusion made: the faces that grow the body go first, all that go equally far in one step."""
+    Fusion made: the faces that grow the body go first, all that go equally far in one step. A flat face that
+    took a chamfer or a round along moves without it, and gets it again."""
     if set(before) != set(after):
         raise Unsupported(NO_STEP)
     rows = []
@@ -865,6 +959,9 @@ def likely_moves(before, after):
         for c in changed:
             c.body = name
         travel = [c for c in changed if c.motion[0] == "shift"]
+        again, covered = _with_blends(offsets, changed, was)
+        rows += [(row, name) for row in again]
+        offsets, travel = ([c for c in some if not any(c is one for one in covered)] for some in (offsets, travel))
         groups = []
         for c in sorted(offsets, key=lambda c: -c.motion[1]):
             if groups and abs(groups[-1][0].motion[1] - c.motion[1]) <= _LENGTH:
@@ -876,7 +973,7 @@ def likely_moves(before, after):
         pushed = {n for c in offsets for n in c.a.beside}
         steps += [({"kind": "move_face", "face": _mm(c.a.point), "translate": _mm(_translation([c]))}, name)
                   for c in travel if c.index not in pushed]
-        if not steps:
+        if not steps and not again:
             raise Unsupported(NO_STEP)
         rows += steps
     if not rows:
@@ -948,7 +1045,7 @@ def inner_points(entry, bodies):
             return _mm(_xyz(inner_point(here[0]))) if here else point
         if "face" in step:
             step["face"] = inside(step["face"])
-        else:
+        elif "faces" in step:
             step["faces"] = [inside(point) for point in step["faces"]]
 
 

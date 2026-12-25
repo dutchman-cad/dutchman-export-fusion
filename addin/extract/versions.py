@@ -318,11 +318,12 @@ def _read_trial(each, budget):
             part["warnings"].append(f"Info: {each.name}: trying the most likely reading of "
                                     f"{', '.join(reading.ctx.tried)} keeps no more steps editable, because a step "
                                     "after it can't be exported")
-    except OutOfTime:
-        budget.out_of_time()
+        else:
+            part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: "
+                                    "an earlier step can't be exported")
     except Exception as exc:
-        part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: "
-                                f"{str(exc) or type(exc).__name__}")
+        why = "it would take too long" if isinstance(exc, OutOfTime) else str(exc) or type(exc).__name__
+        part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: {why}")
     budget.used += now() - began
 
 

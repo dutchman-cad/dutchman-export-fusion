@@ -746,8 +746,8 @@ def test_a_step_that_fusion_does_not_prove_is_tried():
     assert rows(part) == [('base_step', 'MoveFace1 start'), ('fillet', 'Round1')]
     assert any('MoveFace1' in note and 'meet or pass each other' in note for note in part['warnings'])
     trial = part['trial']
-    assert rows(trial) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('offset_faces', 'MoveFace1'),
-                           ('offset_faces', 'MoveFace1_2'), ('fillet', 'Round1')]
+    assert rows(trial) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('delete_faces', 'MoveFace1'),
+                           ('offset_faces', 'MoveFace1_2'), ('chamfer', 'MoveFace1_3'), ('fillet', 'Round1')]
     assert trial['tries'] == ['MoveFace1']
     said, = [note for note in trial['warnings'] if note.startswith('Info: MoveFace1:')]
     assert 'meet or pass each other' in said and "matches Fusion's" in said
@@ -1203,6 +1203,41 @@ def test_a_trial_is_read_again_from_behind_a_step_that_solidcraft_refuses(looked
     assert made.steps == ['Round3', 'Round4', 'Round5', 'Round6']
     assert (made.result['validated'], made.run, len(converter.models)) == (True, 3, 3)
     assert any('keeps 3 more step(s) editable' in line for line in made.result['messages'])
+
+
+def endings():
+    """Each way in which the reading for a trial can go, and what the part then says."""
+    def raising(error):
+        def read(reading):
+            raise error
+        return read
+
+    def giving(names, *more):
+        def read(reading):
+            reading.ctx = NS(tried=list(names), step_places={'t1': 1, 't2': 2})
+            return dict(timeline=[dict(id='t1', kind='fillet', name='Round1'), *more], warnings=[])
+        return read
+    second = dict(id='t2', kind='fillet', name='Round2')
+    return [
+        (raising(versions.OutOfTime()), "couldn't be tried: it would take too long"),
+        (raising(ValueError('no point')), "couldn't be tried: no point"),
+        (giving([]), "couldn't be tried: an earlier step can't be exported"),
+        (giving(['Round2']), 'trying the most likely reading of Round2 keeps no more steps editable'),
+        (giving(['Round2'], dict(second, kind='unsupported')), 'keeps no more steps editable'),
+        (giving(['Round2'], second), None),
+    ]
+
+
+@pytest.mark.parametrize('read, said', endings())
+def test_no_reading_for_a_trial_ends_without_a_word(read, said):
+    part = dict(timeline=[dict(id='t1', kind='fillet', name='Round1')], warnings=[])
+    first = NS(took=1.0, shapes=None, said=[], ctx=NS(tried=['Round2'], step_places={'t1': 1, 't2': 2}))
+    versions._read_trial(NS(part=part, first=first, read=read, name='Plate'), versions.Budget())
+    if said is None:
+        assert part['trial']['tries'] == ['Round2'] and part['warnings'] == []
+    else:
+        note, = part['warnings']
+        assert 'trial' not in part and note.startswith('Info: Plate: ') and said in note
 
 
 @pytest.mark.parametrize('refused, runs', [(['Round5'], 1), (['Round2', 'Round6'], 1)])

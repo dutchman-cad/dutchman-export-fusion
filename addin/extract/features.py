@@ -5251,6 +5251,7 @@ def extract_shell(feature, tid, name, suppressed, ctx):
              "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
     if both and not suppressed:
         entry["_shell"] = _shell_growth(selections, outside)
+    _state_owners(entry, _bodies_picked(selections, feature, ctx))
     return entry
 
 
@@ -6699,6 +6700,11 @@ _TAKES_TARGETS = {"extrude", "sweep", "loft", "thicken"}
 _TAKES_NONE = {"revolve", "coil", "coil_native"}
 
 
+# The steps that pick faces by a point. Without a body's name, SolidCraft changes the first body with a
+# face there. The timeline reader keeps the name when SolidCraft knows it.
+PICKS_FACES = ("offset_faces", "move_face", "delete_faces", "shell")
+
+
 def _one_picked_body(picks, ctx):
     names = {str(getattr(getattr(pick, "body", None), "name", None) or "") for pick in picks}
     if len(names) != 1 or not names <= ctx.named_bodies:
@@ -6712,7 +6718,7 @@ def settle_copied_bodies(feature, entry, ctx):
     kind = entry.get("kind")
     if not ctx.body_copies or entry.get("suppressed") or kind == "unsupported" or kind in _BODIES_STATED:
         return
-    if kind in ("offset_faces", "move_face") and (entry.get("body") or entry.get("_owners")):
+    if kind in PICKS_FACES and (entry.get("body") or entry.get("_owners")):
         return
     if kind in ("fillet", "chamfer", "shell") and entry.get("body"):
         return  # worked out from the bodies around the step
@@ -6758,7 +6764,7 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
     # The timeline reader rolls before this feature, where deleted faces still exist.
     said = None  # what Fusion raised for a selection, to tell an empty step from an unreadable one
     try:
-        faces = []
+        faces, owned = [], []
         for key in ("deletedFaces", "faces", "inputFaces", "inputEntities"):
             try:
                 selection = getattr(feature, key)
@@ -6786,6 +6792,7 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
             if not all(math.isfinite(v) and abs(v) < 1e9 for v in pick):
                 raise ValueError("a deleted face's point is out of range")
             points.append(pick)
+            owned.append(face)
     except Exception as exc:
         why = ("a linked design's timeline isn't rolled" if getattr(ctx, "read_only", False) else str(exc))
         raise Unsupported(f"DeleteFaceFeature: the deleted faces can't be read just before the step ({why})") from None
@@ -6803,8 +6810,10 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
         # workspace's Delete), and some versions don't report the setting. The
         # rebuild check still compares the result with Fusion's bodies.
         heal = True
-    return {"id": tid, "name": name, "kind": "delete_faces", "suppressed": suppressed,
-            "faces": points, "heal": heal}
+    entry = {"id": tid, "name": name, "kind": "delete_faces", "suppressed": suppressed,
+             "faces": points, "heal": heal}
+    _state_owners(entry, _bodies_picked(owned, feature, ctx))
+    return entry
 
 
 _CLEAR = 1e-3  # cm that a picked point keeps from the edges of its face
@@ -6997,7 +7006,7 @@ def check_face_bodies(entry, known, ctx, bodies):
     doesn't know the name, the point has to say which body is meant, so it can't be on another one of
     `bodies` too, which are those just before the step."""
     for step in [entry, *entry.get("_more_steps", [])]:
-        points = step["faces"] if "faces" in step else [step["face"]]
+        points = step.get("faces") or [step[key] for key in ("face",) if key in step]  # an edge step has neither
         owners = step.get("_owners") or [step.get("body")] * len(points)
         for owner, point in zip(owners, points):
             if owner is None or owner in known:
@@ -7022,7 +7031,8 @@ def _state_owners(entry, owners):
 
 
 def split_by_body(entry, known, ctx):
-    """An offset of faces on several bodies as one step for each body: SolidCraft's works on one."""
+    """An offset or deletion of faces on several bodies as one step for each body: SolidCraft's works
+    on one."""
     owners = entry.pop("_owners", None)
     if owners is None:
         return entry

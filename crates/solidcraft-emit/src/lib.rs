@@ -4903,11 +4903,11 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         .get("heal")
                         .and_then(Value::as_bool)
                         .ok_or("delete_faces: heal must be explicit")?;
-                    commands.push(cmd(
-                        "face.delete",
-                        json!({"name": name,
-                        "faces": faces, "heal": heal}),
-                    ));
+                    let mut params = json!({"name": name, "faces": faces, "heal": heal});
+                    if let Some(body) = item.get("body").and_then(Value::as_str) {
+                        params["body"] = body.into();
+                    }
+                    commands.push(cmd("face.delete", params));
                 }
                 "offset_faces" => {
                     let faces = arr_of(item, "faces");
@@ -7870,6 +7870,15 @@ mod delete_face_tests {
                 json!({"name":"Delete",
                 "faces":[[20,15,10],[10,0,0]], "heal":heal})
             );
+            // Another body can touch the face, so a stated body goes along.
+            let mut model = model.clone();
+            model["timeline"][0]["body"] = json!("Body1");
+            let output = emit(&model).unwrap();
+            let command = arr_of(&output.script, "commands")
+                .iter()
+                .find(|c| c["command"] == "face.delete")
+                .unwrap();
+            assert_eq!(command["params"]["body"], json!("Body1"));
         }
     }
 }

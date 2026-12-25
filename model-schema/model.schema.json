@@ -2519,6 +2519,10 @@
           "items": {
             "$ref": "#/$defs/point3"
           }
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
