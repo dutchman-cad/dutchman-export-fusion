@@ -178,7 +178,7 @@ def _roll_after(timeline, obj, marker, what):
                                    f"so {what} can't be read")
 
 
-def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern"):
+def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern", tries=lambda why: False):
     """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
     The marker is just before the pattern, and is there again afterward. `what` says whether it is
     a pattern or a mirror."""
@@ -195,10 +195,14 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="patter
                    or component_key(step[1].parentComponent) == key]
     # Every move of the timeline makes Fusion's older objects stale, so each one is fetched again.
     makers = features.face_makers(faces, [(made_by, native(made_by.entity), entry)
-                                          for made_by, _, entry in earlier], what)
+                                          for made_by, _, entry in earlier], what, tries)
     for (made_by, _, entry), now in makers:
         _roll_after(timeline, made_by, marker, f"the faces {entry['name']} made")
-        features.check_faces_unchanged(native(made_by.entity), entry["name"], now, what)
+        try:
+            features.check_faces_unchanged(native(made_by.entity), entry["name"], now, what)
+        except features.Unsupported as why:
+            if not tries(str(why)):
+                raise
     if not _roll(timeline, obj, True, marker):
         raise features.Unsupported(f"Fusion couldn't roll its timeline back to just before this {what}")
     return [native(made_by.entity) for (made_by, _, _), _ in makers]
@@ -409,7 +413,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
                         and not suppressed):
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
-                                                   "mirror" if ftype == "MirrorFeature" else "pattern")
+                                                   "mirror" if ftype == "MirrorFeature" else "pattern",
+                                                   lambda why, name=name: ctx.tries(name, why))
                     if options["seeds"]:
                         entity = native(tobj.entity)
                 try:

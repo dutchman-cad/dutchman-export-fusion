@@ -5646,10 +5646,11 @@ def _same_entity(a, b):
     return a is b or token(a) == token(b) or bool(a == b)
 
 
-def face_makers(faces, earlier, what="pattern"):
+def face_makers(faces, earlier, what="pattern", tries=lambda why: False):
     """The earlier steps that made exactly the selected faces, as (step, faces as they are now).
     `earlier` holds (timeline object, feature, exported entry); the marker is just before
-    the step, and `what` names its kind."""
+    the step, and `what` names its kind. `tries` says whether the features may be repeated although the
+    selected faces don't prove that this does the same (see Context.tries)."""
     owners = [[] for _ in faces]
     makers, unread = [], []
     for step in earlier:
@@ -5665,14 +5666,21 @@ def face_makers(faces, earlier, what="pattern"):
         for i in {i for found in hits for i in found}:
             owners[i].append(name)
         makers.append((step, own, sum(map(bool, hits))))
+    repeats = [maker for maker in makers if maker[0][2].get('kind') == _FACE_MAKERS.get(type_name(maker[0][1]), '')
+               and maker[0][2].get('operation', 'cut') in ('join', 'cut')]
     for names in owners:
         if len(names) > 1:
-            raise Unsupported(f'{what} of faces: ' + ' and '.join(names) + ' both made or changed a selected face')
+            why = f'{what} of faces: ' + ' and '.join(names) + ' both made or changed a selected face'
+            if not repeats or not tries(why):
+                raise Unsupported(why)
+            makers = repeats  # the other steps only changed the faces
+            break
     for (_, feature, entry), own, selected in makers:
         name = entry['name']
         if selected < len(own):
-            raise Unsupported(f'{what} of faces: only some of the faces of {name} are selected '
-                              f'({selected} of {len(own)})')
+            why = f'{what} of faces: only some of the faces of {name} are selected ({selected} of {len(own)})'
+            if not repeats or not tries(why):
+                raise Unsupported(why)
         if entry.get('kind') == 'unsupported':
             raise Unsupported(f"{what} of faces: {name} made them, and it can't be exported itself")
         if entry.get('kind') != _FACE_MAKERS.get(type_name(feature), ''):

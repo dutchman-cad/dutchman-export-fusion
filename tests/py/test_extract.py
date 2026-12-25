@@ -5882,6 +5882,37 @@ def test_joined_copies_need_a_body_of_just_two_halves(volume, center, operations
         assert _order(before, after, operations, True, cut) == ('joined', None)
 
 
+def _tried_makers(steps, selected):
+    """The features a pattern of faces repeats when it is tried, and why it isn't certain."""
+    said = []
+    earlier = [(None, step, {'name': name, 'kind': kind, 'operation': operation})
+               for name, step, kind, operation in steps]
+    made = features.face_makers(selected, earlier, tries=lambda why: said.append(why) or True)
+    return [step[1] for step, _ in made], said
+
+
+def test_a_tried_pattern_of_faces_repeats_the_step_that_made_them():
+    faces, wall = _pocket_faces(0.5), _hole_wall(1)
+    pocket, hole = _made_pocket(faces), _made_hole([wall])
+    fillet = obj('FilletFeature', name='Fillet1', faces=[wall])
+    made, said = _tried_makers([('Pocket1', pocket, 'extrude', 'cut')], faces[1:])
+    assert made == [pocket] and 'only some of the faces of Pocket1 are selected' in said[0]
+    made, said = _tried_makers([('Hole1', hole, 'hole', 'cut'), ('Fillet1', fillet, 'fillet', 'cut')], [wall])
+    assert made == [hole] and 'Hole1 and Fillet1 both made or changed' in said[0]
+
+
+def test_a_pattern_of_some_faces_is_tried_with_the_whole_step():
+    from extract import versions
+    from extract.model import _extract_part
+    faces = _pocket_faces(0.5)
+    design, _ = box_design([fakes.timeline_object(_made_pocket(faces), 'Pocket1'),
+                            fakes.timeline_object(_edge_pattern(inputEntities=faces[1:]), 'Copies')])
+    reading = versions.Reading(trying=True)
+    entry = _extract_part(fakes.fake_app(), design, reading=reading)['timeline'][-1]
+    assert entry['kind'] == 'rectangular_pattern' and entry['parameters'] == {'features': ['Pocket1'], **_ROW}
+    assert reading.ctx.tried == ['Copies']
+
+
 def test_pattern_of_part_of_a_features_faces_is_refused():
     faces = _pocket_faces(0.5)
     entry = _face_pattern([_made_pocket(faces)], faces[1:])
