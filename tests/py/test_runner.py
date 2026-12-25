@@ -1202,6 +1202,13 @@ def test_the_colors_are_announced_just_before_fusion_writes_them():
     assert "Reading shapes" in lines[lines.index(last[0]):]
 
 
+@pytest.mark.parametrize("theirs", ["part.solidcraft.json.checked", "part.solidcraft.json.bodies", "Part.SolidCraft.json.old"])
+def test_a_name_whose_working_folders_are_there_already_is_not_used(tmp_path, theirs):
+    (tmp_path / theirs).mkdir()
+    chosen = runner.free_script_path(str(tmp_path / "part.sc"))
+    assert os.path.basename(chosen) == "part (2).solidcraft.json"
+
+
 def test_a_canceled_export_deletes_only_its_own_files(tmp_path):
     script = str(tmp_path / "part.solidcraft.json")
     for name in ("part.step", "part.solidcraft.old.txt", "partner.model.json"):

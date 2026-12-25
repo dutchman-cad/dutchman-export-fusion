@@ -105,15 +105,25 @@ def find_solidcraft(environ=None, which=shutil.which, installed=None, runner=sub
 def free_script_path(chosen):
     """The script path for the .sc name the person chose: the same name, or the next free `name (2)`.
 
-    Neither the design nor the two files beside it replace anything.
+    Neither the design nor the two files beside it replace anything. The export also makes files and
+    folders that begin with the script's name, and deletes some of them, so none may be there either.
     """
     base = chosen
     for suffix in (".sc", SCRIPT_SUFFIX):
         if base.lower().endswith(suffix):
             base = base[: -len(suffix)]
             break
+    try:
+        there = [name.lower() for name in os.listdir(os.path.dirname(base) or ".")]
+    except OSError:
+        there = []
+
+    def taken(path):
+        ours = (os.path.basename(path) + SCRIPT_SUFFIX + ".").lower()
+        return (any(os.path.lexists(path + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json", STEPS_SUFFIX))
+                or any(name.startswith(ours) for name in there))
     free, number = base, 2
-    while any(os.path.lexists(free + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json", STEPS_SUFFIX)):
+    while taken(free):
         free, number = "%s (%d)" % (base, number), number + 1
     return free + SCRIPT_SUFFIX
 
