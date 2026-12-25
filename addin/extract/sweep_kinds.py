@@ -143,7 +143,7 @@ def _check(feature, entry, asked, ctx, made, known, faces):
     if asked.taper:
         check.candidates = _tapers(check, entry, circles)
     elif asked.rail:
-        check.candidates = _rails(check, entry, asked.rail, ctx, sketches, plane["origin"], normal)
+        check.candidates = _rails(feature, check, entry, asked.rail, ctx, sketches, plane["origin"], normal)
     else:
         check.candidates = _parts(check)
     if not check.candidates:
@@ -320,22 +320,40 @@ def _inner_radius(check, start, way):
     return reach
 
 
-def _rails(check, entry, rail, ctx, sketches, origin, normal):
+def _rails(feature, check, entry, rail, ctx, sketches, origin, normal):
     """One straight rail beside a straight path: the profile grows evenly on both, so its size at the
     end shows how it grows all the way."""
     only = "a guide rail is only exported when it and the path are straight sketch lines in one plane, and the path is " \
            "square to the profile"
-    if not check.straight or len(rail) != 1:
+    if not check.straight or not rail:
         raise Unsupported(only)
-    picked = getattr(rail[0], "entity", rail[0])
-    curve = native(picked)
-    parent = getattr(curve, "parentSketch", None)
-    sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
-    eid = ctx.resolve(ctx.entity_ids, curve)
-    if type_name(curve) != "SketchLine" or sid is None or eid is None:
-        raise Unsupported(only)
+    if len(rail) > 1:
+        # Several sketch lines can state the same straight rail. Keep their order and require one
+        # exported sketch, just as the command does. A bent or disconnected chain still fails.
+        refs = []
+        for entity in rail:
+            curve = native(getattr(entity, "entity", entity))
+            sid = ctx.resolve(ctx.sketch_ids, getattr(curve, "parentSketch", None))
+            eid = ctx.resolve(ctx.entity_ids, curve)
+            if type_name(curve) != "SketchLine" or sid is None or eid is None:
+                raise Unsupported(only)
+            refs.append(dict(sketch=sid, curve=eid))
+        if len({ref["sketch"] for ref in refs}) != 1:
+            raise Unsupported(only)
+        line = Path(refs, sketches)
+        if not line.straight():
+            raise Unsupported(only)
+        first, last = line.point(0.0), line.point(line.length)
+        along = geometry.normalize(sub(last, first))
+        for piece in line.pieces:
+            for end in (0.0, piece.length):
+                away = sub(piece.at(end)[0], first)
+                if math.dist(away, [v * geometry.dot(away, along) for v in along]) > JOINT:
+                    raise Unsupported(only)
+        sid, ids = refs[0]["sketch"], [ref["curve"] for ref in refs]
+    else:
+        line, sid, ids = _one_rail(feature, check, entry, rail[0], ctx, sketches, only)
     path = check.path
-    line = Path([{"sketch": sid, "curve": eid}], sketches)
     start, way = path.point(0.0), path.direction(0.0)
     if abs(geometry.dot(sub(line.point(0.0), origin), normal)) > JOINT:
         line.reverse()
@@ -354,9 +372,32 @@ def _rails(check, entry, rail, ctx, sketches, origin, normal):
     grown = geometry.dot(end, check.across)
     if math.dist(end, [v * grown for v in check.across]) > JOINT or grown <= JOINT:
         raise Unsupported(only)
-    entry["guide_rail"] = {"sketch": sid, "curves": [eid]}
+    entry["guide_rail"] = {"sketch": sid, "curves": ids}
     fits = ("scale",) if abs(grown - reach) <= JOINT else ("scale", "stretch")
     return [_candidate(0.0, path.length, scale=grown / reach, fit=fit) for fit in fits]
+
+
+def _one_rail(feature, check, entry, entity, ctx, sketches, only):
+    picked = getattr(entity, "entity", entity)
+    curve = native(picked)
+    parent = getattr(curve, "parentSketch", None)
+    sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
+    eid = ctx.resolve(ctx.entity_ids, curve)
+    if type_name(curve) == "BRepEdge":
+        from .guide_edges import capture
+        row = capture(picked, feature=feature, tid=entry["id"] + "_rail", name=entry["name"],
+                      suppressed=entry["suppressed"], ctx=ctx)
+        # Only the straight guide case already checked below has a known rule for sizing every
+        # section. An exact curved edge still needs another proof, so it stays refused.
+        if len(row["lines"]) != 1 or row.get("arcs") or row.get("splines"):
+            raise Unsupported(only)
+        sid, eid = row["id"], row["lines"][0]["id"]
+        sketches[sid] = check.own[sid] = row
+        entry["_path_sketches"].append(row)
+    elif type_name(curve) != "SketchLine" or sid is None or eid is None:
+        raise Unsupported(only)
+    line = Path([{"sketch": sid, "curve": eid}], sketches)
+    return line, sid, [eid]
 
 
 def _image(check, candidate, point, station):
@@ -489,6 +530,9 @@ def settle(feature, entry, check, ctx):
                  f"{chosen.scale:.6g} times the profile, which is the same shape here")
     if asked.rail:
         entry["rail_fit"] = chosen.fit
+        if entry["guide_rail"]["sketch"] in check.own:
+            ctx.warn(f"Info: {name}: model-edge guides get exact sketch copies; later changes to the edges "
+                     "don't change those copies")
     if chosen.low > JOINT or chosen.high < check.path.length - JOINT:
         ctx.warn(f"Info: {name}: SolidCraft's sweep always follows its whole path, so the swept part of the "
                  f"path, {chosen.high - chosen.low:.6g} of {check.path.length:.6g} mm, is exported as a path of its own")

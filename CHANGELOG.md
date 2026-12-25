@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep straight model edges and connected straight sketch chains as sweep guide rails, with the same end-face checks as before. Keep planar model-edge chains as loft rails or center lines by writing exact sketch copies. Unrepresentable or unproven guides are still refused.
 - Describe every step that couldn't stay editable in a file of its own, `<design>.steps-to-report.json`: its settings, the picked faces, edges, and profiles as geometry, and what it did to the bodies. The file holds no names, texts, or paths of the design, and nothing is sent by itself.
 - Try steps that Fusion says too little about to be certain of them. The part is read once more with the most likely step, SolidCraft builds it, and the step is only kept when every body matches Fusion's. That covers moved faces, offsets of faces that end at a chamfer, fillets with changing radii, rounds that overlap, rounds in several parts, and surface offsets across a sharp edge. It also covers a pattern or mirror of single faces of a step, and a mirror of faces that an offset moved.
 - Compare a surface body only with its own shape when SolidCraft can't read another one of the part. The report named a wrong surface before.

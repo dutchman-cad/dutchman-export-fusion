@@ -398,6 +398,10 @@ it works on. [Details](fusion-copied-bodies.md).
 
 ## Sweep
 
+One straight model edge can be its guide rail. It gets an exact sketch copy, and the finished end
+face must pass the same checks as for a sketch rail. Several connected lines of one sketch can
+also be one rail when the whole chain is straight. Bent, short, or misplaced rails are still refused.
+
 SolidCraft's sweep has a twist, an end size, and guide rails. It has no taper angle and no way to stop part
 way along a path. This is how the two compare:
 
@@ -418,6 +422,14 @@ show. When none or several fit, a taper, a guide rail, and a part of a path are 
 A path of several curves is cut in the curve where the sweep ends, and the other curves keep their
 sketches. A closed path has no end faces, so a part of one is refused, and a twist around one comes
 over with a warning. So does a twist whose path crosses the profile's plane more than once.
+
+## Loft guides
+
+A loft's guide rails or center line may be model edges. Each guide gets an exact sketch copy of
+its lines, arcs, and supported planar splines. Several edges of a guide must form a connected chain
+in one plane; every spline control point and each arc's plane must fit it. Spatial chains and
+curves that can't be held exactly are refused. Changing the original edges doesn't change the copy.
+The limits on the number of rails and on end conditions still apply.
 
 ## Split Body
 

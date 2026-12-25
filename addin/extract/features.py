@@ -7670,9 +7670,17 @@ def settle_scale(feature, entry):
             raise Unsupported(f'ScaleFeature {name}: the volume of {body_name} does not follow its factors')
 
 
-def _loft_chain(path, ctx):
+def _loft_chain(path, ctx, feature=None, tid=None, name=None, suppressed=False, made=None):
+    picked = _raw(path)
+    if picked and feature is not None:
+        raw = [getattr(entity, 'entity', entity) for entity in picked]
+        if all(type_name(native(edge)) == 'BRepEdge' for edge in raw):
+            from .guide_edges import capture_chain
+            sketch, curves = capture_chain(raw, feature, tid, name, suppressed, ctx)
+            made.append(sketch)
+            return dict(sketch=sketch['id'], curves=curves)
     curves, sid = [], None
-    for entity in items(path):
+    for entity in picked:
         curve = native(getattr(entity, 'entity', entity))
         current = ctx.resolve(ctx.sketch_ids, getattr(curve, 'parentSketch', None))
         eid = ctx.resolve(ctx.entity_ids, curve)
@@ -7733,11 +7741,12 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     guides = getattr(feature, 'centerLineOrRails', None)
     if guides is None or not hasattr(guides, 'count'):
         raise Unsupported('LoftFeature rails/centerline state unavailable')
-    options = {}
+    options, guide_sketches = {}, []
     if guides.count:
         if not hasattr(guides, 'item') and not hasattr(guides, '__iter__'):
             raise Unsupported('LoftFeature rails/centerline: collection unavailable')
-        chains = [_loft_chain(_required(g, 'entity'), ctx) for g in items(guides)]
+        chains = [_loft_chain(_required(g, 'entity'), ctx, feature, f'{tid}_guide_{index}', name,
+                              suppressed, guide_sketches) for index, g in enumerate(items(guides), 1)]
         center = bool(_required(guides, 'isCenterLine'))
         if center and len(chains) != 1:
             raise Unsupported('LoftFeature centerline: expected one chain')
@@ -7818,7 +7827,11 @@ def extract_loft(feature, tid, name, suppressed, ctx):
             options['_loft'] = check
     if made:
         ctx.warn('Loft section captured from a model face')
-        options['_path_sketches'] = made
+    if guide_sketches:
+        ctx.warn(f'Info: {name}: model-edge guides get exact sketch copies; later changes to the edges '
+                 "don't change those copies")
+    if made or guide_sketches:
+        options['_path_sketches'] = made + guide_sketches
     return {'id': tid, 'name': name, 'kind': 'loft', 'suppressed': suppressed,
             'sections': sections, **options,
             'operation': _operation(feature, ctx, name),
