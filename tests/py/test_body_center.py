@@ -1,10 +1,12 @@
 """Fusion states a wrong center of mass for some solids: the component's origin, wherever they are."""
 
+import sys
 from types import SimpleNamespace as NS
 
 import pytest
 from fakes import pt
 
+from extract import bodies
 from extract.bodies import extract_bodies
 
 SIDES = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
@@ -77,3 +79,77 @@ def test_a_mesh_that_does_not_fit_changes_nothing_and_says_so(stated, wrong):
 def test_a_center_on_the_side_of_the_box_is_inside():
     body = solid((3.0 + 1e-6, 3.5, 5.0), AWAY)
     assert export(body)[1] == [] and not body.asked
+
+
+# The measurements of a body, and what is said when one can't be read.
+
+class Levels:
+    VeryHighCalculationAccuracy, HighCalculationAccuracy = 3, 2
+    MediumCalculationAccuracy, LowCalculationAccuracy = 1, 0
+
+
+def measured(monkeypatch, volumes, is_solid=True):
+    """bodies._properties of a body with these volumes, from the highest accuracy to the lowest; None
+    fails. Returns the volume, the area, and the accuracies that were asked for."""
+    api = NS(CalculationAccuracy=Levels)
+    monkeypatch.setitem(sys.modules, "adsk", NS(fusion=api))
+    monkeypatch.setitem(sys.modules, "adsk.fusion", api)
+    asked = []
+
+    def properties(level):
+        asked.append(level)
+        if volumes[3 - level] is None:
+            raise RuntimeError("no result")
+        return NS(volume=volumes[3 - level], area=50.0 + level, centerOfMass=pt(level, 0, 0))
+    body = NS(isSolid=is_solid, getPhysicalProperties=properties, physicalProperties=NS(volume=7.0, area=1.0))
+    found = bodies._properties(body)
+    return found.volume, found.area, asked
+
+
+@pytest.mark.parametrize("volumes, found", [
+    ([24.0], (24.0, 53.0, [3])),
+    ([0.0, None, 23.9], (23.9, 53.0, [3, 2, 1])),  # the area stays the most accurate one
+    ([0.0, 0.0, 0.0, 0.0], (0.0, 53.0, [3, 2, 1, 0])),
+    ([None], (7.0, 1.0, [3])),
+])
+def test_a_volume_of_zero_is_measured_at_the_next_accuracy(monkeypatch, volumes, found):
+    assert measured(monkeypatch, volumes) == found
+
+
+def test_a_surface_has_no_volume_to_look_for(monkeypatch):
+    assert measured(monkeypatch, [0.0], is_solid=False) == (0.0, 53.0, [3])
+
+
+def rows_of(*found, read=bodies.extract_bodies, parts=("Part",)):
+    notes = []
+    design = NS(allComponents=[NS(name=name, entityToken=name, bRepBodies=list(found)) for name in parts])
+    return read(design, NS(warn=notes.append)), notes
+
+
+def test_a_body_that_cannot_be_measured_is_named_and_the_others_stay():
+    lost = NS(name="Body2", isSolid=True)
+    rows, notes = rows_of(solid((2.0, 3.5, 5.0), AWAY), lost)
+    assert [row["name"] for row in rows] == ["Body1"]
+    note, = notes
+    assert note.startswith("Part/Body2: ") and note.endswith("; left native")
+
+
+def test_a_hidden_body_without_a_box_is_still_listed():
+    body = solid((2.0, 3.5, 5.0), AWAY)
+    body.isLightBulbOn = False
+    del body.boundingBox
+    (row,), notes = rows_of(body)
+    assert (row["visible"], "bounds_mm" in row, notes) == (False, False, [])
+
+
+def test_bodies_of_two_components_say_whose_space_they_are_in():
+    rows, notes = rows_of(solid((2.0, 3.5, 5.0), AWAY), parts=("One", "Two"))
+    assert len(rows) == 2
+    assert notes == ["the design has more than one component; body properties are in each component's own space"]
+
+
+def test_a_surface_that_cannot_be_measured_is_named():
+    rows, notes = rows_of(NS(name="Sheet1", isSolid=False, faces=[NS()]), read=bodies.extract_surface_bodies)
+    assert rows == []
+    note, = notes
+    assert note.startswith("Info: Part/Sheet1: surface body not measured: ")

@@ -453,3 +453,26 @@ def test_the_note_lists_a_few_of_many_bodies():
     screen._failed = {"why": [f"Part/Body{i}" for i in range(1200)]}
     note, = screen.notes()
     assert "Part/Body9, and 1,190 more (why)" in note and "Body10" not in note
+
+
+def test_a_look_is_given_only_to_the_body_it_belongs_to():
+    looks = {"Body1": (1.0, None, [])}
+    mesh = {"name": "Body1", "kind": "mesh", "opacity": 0.5}
+    other = {"name": "Body2", "opacity": 0.5}
+    row = {"name": "Body1", "opacity": 0.5, "color": [1, 2, 3], "face_colors": [{"color": [4, 5, 6]}]}
+    apply_looks([mesh, other, row], looks)
+    assert mesh == {"name": "Body1", "kind": "mesh", "opacity": 0.5} and other == {"name": "Body2", "opacity": 0.5}
+    # Opaque now, and with no color stated the one it has stays.
+    assert row == {"name": "Body1", "color": [1, 2, 3]}
+
+
+def test_a_body_whose_look_cannot_be_read_keeps_what_its_own_design_gave():
+    class Nameless:
+        isSolid = True
+
+        @property
+        def name(self):
+            raise RuntimeError("3 : object is invalid")
+    component = NS(bRepBodies=[NS(name="Body1"), Nameless(), NS(name="Sheet1", isSolid=False)])
+    looks, uneven = placed_looks(component, None, screen_colors.ScreenColors())
+    assert list(looks) == ["Body1"] and uneven == []

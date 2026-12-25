@@ -4,7 +4,8 @@ import math
 import pytest
 from fakes import NS, obj, pt
 import fakes
-from extract import extract_design
+from extract import extract_design, region as checks
+from extract.common import Context
 
 
 def seg(a, b):
@@ -411,3 +412,116 @@ def test_a_step_that_lists_a_line_too_short_to_draw_is_written_without_it():
     assert outline(result) == ['l1', 'l2', 'l3', 'l4']
     [warning] = result['warnings']
     assert warning.startswith('sketch Outline:') and 'a step listed it' in warning
+
+
+# The checks on their own.
+
+def loop(*pairs):
+    return [NS(geometry=seg(a, b)) for a, b in pairs]
+
+
+TRIANGLE = (((0, 0), (4, 0)), ((4, 0), (0, 3)), ((0, 3), (0, 0)))
+NO_ENDS = fakes.curve3d('NurbsCurve3D', evaluator=NS(getEndPoints=lambda: (False, None, None)))
+
+
+def test_a_closed_loop_gives_its_corners_in_order():
+    wrong, points, note = checks.check_loop(loop(*TRIANGLE), 'Outline')
+    assert wrong is None and note is None
+    assert points == [(0, 0), (40, 0), (40, 0), (0, 30), (0, 30), (0, 0)]
+    turned = [TRIANGLE[2], TRIANGLE[0][::-1], TRIANGLE[1]]
+    assert checks.check_loop(loop(*turned), 'Outline')[0] is None
+
+
+def test_the_widest_gap_is_the_one_that_is_named():
+    open_loop = [((0, 0), (4, 0)), ((4.001, 0), (0, 3)), ((0, 2.9), (0, 0))]
+    wrong, points, note = checks.check_loop(loop(*open_loop), 'Outline')
+    assert (points, note) == (None, None)
+    assert "sketch Outline: the curves that Fusion lists for a region don't close: there is a gap of 1 mm" in wrong
+    assert '(0, 29)' in wrong and '(0, 30)' in wrong and wrong.endswith('so a curve is missing')
+
+
+def test_an_outline_that_touches_itself_is_closed_but_has_no_one_way_round():
+    two = [*TRIANGLE, ((0, 0), (-4, 0)), ((-4, 0), (0, -3)), ((0, -3), (0, 0))]
+    assert checks.check_loop(loop(*two), 'Outline') == (None, None, None)
+
+
+def test_a_loop_shorter_than_a_corner_is_refused():
+    wrong, _, _ = checks.check_loop(loop(((0, 0), (5e-6, 0))), 'Outline')
+    assert wrong == 'sketch Outline: an outline of a region is shorter than a corner is wide'
+
+
+def test_a_whole_circle_is_a_loop_of_its_own():
+    round_ = evaluated([(math.cos(a), math.sin(a)) for a in (math.pi * n / 45 for n in range(91))], 'Circle3D')
+    wrong, points, note = checks.check_loop([NS(geometry=round_)], 'Outline')
+    assert (wrong, len(points), note) == (None, 91, None)
+    # Beside other curves it is no chain, so the area isn't compared.
+    assert checks.check_loop([NS(geometry=round_), *loop(*TRIANGLE)], 'Outline') == (None, None, None)
+
+
+def test_a_loop_that_fusion_cannot_state_is_not_judged():
+    assert checks.check_loop([NS()], 'Outline') == (None, None, None)
+    wrong, points, note = checks.check_loop([NS(geometry=NO_ENDS)], 'Outline')
+    assert (wrong, points) == (None, None) and note.startswith("Info: sketch Outline: Fusion couldn't give the ends")
+
+
+def test_a_curve_without_strokes_leaves_the_area_open():
+    pieces = loop(*TRIANGLE)
+    ends = dict(startPoint=pt(4, 0), endPoint=pt(0, 3))
+    pieces[1] = NS(geometry=fakes.curve3d('Arc3D', evaluator=NS(getParameterExtents=lambda: (False, 0, 0)), **ends))
+    assert checks.check_loop(pieces, 'Outline') == (None, None, None)
+
+
+def test_the_points_of_a_piece_are_its_ends_and_its_middle():
+    assert checks.piece_points(loop(TRIANGLE[0])[0]) == [(0, 0), (40, 0), (20, 0)]
+    dome = evaluated([(1, 0), (0, 1), (-1, 0)], 'Arc3D', startPoint=pt(1, 0), endPoint=pt(-1, 0))
+    dome.evaluator.getPointAtParameter = lambda t: (True, pt(0, 1))
+    assert checks.piece_points(NS(geometry=dome)) == [(10, 0), (-10, 0), (0, 10)]
+    dome.evaluator = NS()
+    assert checks.piece_points(NS(geometry=dome)) == [(10, 0), (-10, 0)]
+    assert checks.piece_points(NS()) == checks.piece_points(NS(geometry=NO_ENDS)) == []
+
+
+BOX = [(0, 0), (40, 0), (40, 30), (0, 30)]
+HOLE = [(10, 10), (20, 10), (20, 20), (10, 20)]
+
+
+@pytest.mark.parametrize('stated,chains,wrong', [
+    (12, [(True, BOX)], None), (12.05, [(True, BOX)], None), (11, [(True, BOX), (False, HOLE)], None),
+    (12, [(True, BOX), (False, HOLE)], 'enclose 1100 mm2, and Fusion states 1200 mm2'),
+    (12, [(True, BOX), (False, None)], None), (12, [], None),
+])
+def test_the_loops_have_to_enclose_the_stated_area(stated, chains, wrong):
+    found = checks.check_area(NS(areaProperties=lambda: NS(area=stated)), chains, 'Outline')
+    assert found is None if wrong is None else wrong in found
+
+
+def test_without_a_stated_area_nothing_is_compared():
+    assert checks.check_area(NS(), [(True, HOLE)], 'Outline') is None
+
+
+def test_the_lines_that_a_region_uses_are_found_or_unknown():
+    sketch = square([speck(5e-4)])
+    region(sketch, [piece(c) for c in sketch.sketchCurves.sketchLines[:4]])
+    lines = [(f'l{n}', each) for n, each in enumerate(sketch.sketchCurves.sketchLines, 1)]
+    assert checks.lines_of_profiles(sketch, lines, Context()) == {'l1', 'l2', 'l3', 'l4'}
+    assert checks.lines_of_profiles(NS(), lines, Context()) is None
+
+
+def test_a_dropped_line_leaves_the_constraints_and_only_its_own_sketch():
+    notes = []
+
+    def picked(sketch):
+        return {'sketch': sketch, 'loops': [{'curves': ['l1', 'l5']}]}
+    drawn = {'id': 't1', 'kind': 'sketch', 'name': 'Outline',
+             'lines': [{'id': 'l1', 'start': [0, 0]}, {'id': 'l5', 'start': [40, 0]}],
+             'constraints': [{'entities': ['l1', 'l5']}], 'dimensions': [{'entities': ['l5']}]}
+    loft = {'id': 't3', 'kind': 'loft', 'sections': [picked('t1'), picked('t2')]}
+    ctx = NS(tiny_lines={('t1', 'l5'): (5e-7, True, True), ('t1', 'l9'): (5e-7, True, False),
+                         ('t8', 'l5'): (5e-7, True, False)}, warn=notes.append)
+    checks.drop_tiny_lines([drawn, loft], ctx)
+    assert [row['id'] for row in drawn['lines']] == ['l1']
+    assert (drawn['constraints'], drawn['dimensions']) == ([{'entities': ['l1']}], [{'entities': []}])
+    # The other sketch has a line with the same id, which stays.
+    assert [row['loops'][0]['curves'] for row in loft['sections']] == [['l1'], ['l1', 'l5']]
+    assert notes == ['sketch Outline: the line of 5e-07 mm at (40, 0) mm is left out: it is shorter than SolidCraft '
+                     'can draw; a step listed it, and is written without it']
