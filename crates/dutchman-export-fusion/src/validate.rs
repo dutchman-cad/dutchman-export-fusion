@@ -23,6 +23,10 @@ const MESH_TOLERANCE: f64 = 5e-5;
 /// ... and how far that one may be off the volume that Fusion states.
 const MESH_FROM_STATED: f64 = 1e-3;
 
+/// The two programs measure the area of threads and other free-form faces a little differently. This is
+/// how far it may be off for a body that is Fusion's own finished shape, when all else is right.
+const STORED_AREA_TOLERANCE: f64 = 1e-3;
+
 /// Where [`run`] puts the part of each component into the assembly it checks.
 const COMPONENTS: &str = "part_of_component";
 
@@ -806,6 +810,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let mut body_ok = true;
         let mut volume_ok = false;
         let mut mesh = None;
+        let mut area_off = None;
         if let (Some(ev), Some(av)) = (ev, av) {
             let off = volume_off(e, ev, av);
             volume_ok = off.stated <= TOLERANCE;
@@ -817,7 +822,11 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         }
         if let (Some(ea), Some(aa)) = (ea, aa) {
             let err = rel_error(aa, ea);
-            body_ok &= err <= TOLERANCE;
+            if err > TOLERANCE && err <= STORED_AREA_TOLERANCE && only_stored(model, part) {
+                area_off = Some(err);
+            } else {
+                body_ok &= err <= TOLERANCE;
+            }
             entry["area_mm2"] = json!({"expected": ea, "actual": aa, "rel_error": err});
         } else {
             body_ok = false;
@@ -838,7 +847,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let fits = check_box(&format!("body {name}"), e, a, &mut entry, &mut problems);
         // Without a box in the model nothing says that it fits, so the mesh doesn't count then.
         let rest_ok = body_ok && fits && entry.get("bounds_mm").is_some();
-        if let (true, Some(mesh)) = (rest_ok, mesh) {
+        if let (true, None, Some(mesh)) = (rest_ok, area_off, mesh) {
             volume_ok = true;
             entry["volume_mm3"]["imprecise"] = json!(true);
             entry["volume_mm3"]["mesh"] = json!(mesh.volume);
@@ -847,6 +856,18 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
             if noted.insert((part, own)) {
                 notes.push(imprecise_note(model, part, own, &mesh));
+            }
+        }
+        if let Some(off) = area_off {
+            // Only a volume that agrees by itself, the center, and the box speak for such an area.
+            if rest_ok && volume_ok {
+                entry["area_mm2"]["imprecise"] = json!(true);
+                let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+                if noted.insert((part, own)) {
+                    notes.push(area_note(model, part, own, off));
+                }
+            } else {
+                body_ok = false;
             }
         }
         let mass_ok = body_ok && volume_ok;
@@ -919,16 +940,51 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
     }
 }
 
-/// What to say about a body that is right although its volume isn't the one that Fusion states.
-fn imprecise_note(model: &Value, part: Option<&str>, body: &str, mesh: &MeshVolume) -> String {
-    let document = parts(model)
+/// The document of the part with this key.
+fn document_of<'a>(model: &'a Value, part: Option<&str>) -> Option<&'a Value> {
+    parts(model)
         .into_iter()
         .find(|(key, _)| Some(*key) == part)
-        .map(|(_, document)| part_name(document));
-    let place = match document {
-        Some(document) => format!("{document}/{body}"),
+        .map(|(_, document)| document)
+}
+
+/// Whether a part has no step that builds its bodies, only finished shapes from Fusion.
+fn only_stored(model: &Value, part: Option<&str>) -> bool {
+    let rows = document_of(model, part).and_then(|document| document["timeline"].as_array());
+    let mut stored = false;
+    for row in rows.into_iter().flatten() {
+        if row["suppressed"] == json!(true) {
+            continue;
+        }
+        match row["kind"].as_str() {
+            Some("base_step") => stored = true,
+            Some("sketch" | "construction_plane") => {}
+            _ => return false,
+        }
+    }
+    stored
+}
+
+/// How a note calls a body: with its part, when that is known.
+fn place_of(model: &Value, part: Option<&str>, body: &str) -> String {
+    match document_of(model, part) {
+        Some(document) => format!("{}/{body}", part_name(document)),
         None => body.to_string(),
-    };
+    }
+}
+
+/// What to say about a finished shape whose area the two programs measure differently.
+fn area_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> String {
+    format!(
+        "Info: {}: this body is Fusion's own finished shape and counts as right, although the area that SolidCraft measures is {:.4}% off the one that Fusion states; its volume, center of mass, and box agree",
+        place_of(model, part, body),
+        off * 100.0
+    )
+}
+
+/// What to say about a body that is right although its volume isn't the one that Fusion states.
+fn imprecise_note(model: &Value, part: Option<&str>, body: &str, mesh: &MeshVolume) -> String {
+    let place = place_of(model, part, body);
     format!(
         "Info: {place}: the volume that Fusion states is the imprecise one, so this body counts as right: a fine mesh of it is {:.4}% off that volume, and SolidCraft's volume is {:.4}% off the mesh",
         mesh.stated_off * 100.0,
@@ -1955,6 +2011,49 @@ echo 'MEASURED'
         let mut mesh = surface(50.0, 20.0);
         mesh["measured_by"] = json!("mesh");
         assert!(compared(&listed, vec![eval(12000.0)["bodies"][0].clone(), mesh]).ok);
+    }
+
+    #[test]
+    fn only_a_finished_shape_may_have_a_slightly_different_area() {
+        let stored = json!({"id": "t1", "name": "Import", "kind": "base_step"});
+        let with = |rows: Value| {
+            let mut model = meshed_model();
+            model["bodies"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("mesh_volume_mm3");
+            model["timeline"] = rows;
+            model
+        };
+        let mut built = eval(10000.0);
+        built["bodies"][0]["area_mm2"] = json!(3800.9); // 0.024% more
+        let shape = with(json!([stored]));
+        let report = compare(&shape, &built);
+        assert!(report.ok, "{}", report.json);
+        let said = notes(&report.json);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Info: Shell/Body1: "), "{said:?}");
+        assert!(said[0].contains("0.0237%"), "{said:?}");
+        // A step can make such a body wrong, so its area has to agree.
+        for rows in [
+            json!([]),
+            json!([stored, {"id": "t2", "name": "Fillet1", "kind": "fillet"}]),
+        ] {
+            assert!(!compare(&with(rows), &built).ok);
+        }
+        // Nothing else may be off, and the area not by much.
+        for (at, value) in [
+            ("/bodies/0/area_mm2", json!(3804.0)),
+            ("/bodies/0/volume_mm3", json!(10003.0)),
+            ("/bodies/0/center_of_mass", json!([20.0, 15.1, 5.0])),
+            ("/bodies/0/bbox/max", json!([40.0, 31.0, 10.0])),
+        ] {
+            let mut other = built.clone();
+            *other.pointer_mut(at).unwrap() = value;
+            let report = compare(&shape, &other);
+            assert!(!report.ok, "{at}");
+            assert!(notes(&report.json).is_empty(), "{at}");
+        }
     }
 
     /// Fusion states 10000 mm3, and a fine mesh of the body has 10005: 5e-4 more.
