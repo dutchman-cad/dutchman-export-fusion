@@ -160,9 +160,10 @@ each body behind its cut. The versions are read once all parts of the design
 were read, those of the part with the most steps to save first. In each part the
 last cut comes first, as it takes the least time.
 
-All versions of a design together may take as long as the first reading of its
-steps, and five minutes at most. A part for which no time is left has all its
-steps, but no version. An Info note of the design counts these parts.
+The versions of a part may take four times as long as the first reading of its
+steps, and five minutes at most. Each part has a time of its own. A part whose
+versions would take longer has all its steps, but no version. An Info note of
+the design counts these parts.
 
 An Info note of each part that was read again gives the timeline moves, the STEP
 files, and the time. A shape that an earlier reading stored at the same place in

@@ -2976,7 +2976,8 @@ fn mirror_commands(bodies: &[String]) -> Vec<Value> {
 }
 
 /// A name for a part in the assembly's tree: the part's own name, made unique.
-/// SolidCraft finds components by name, and `root` is the design itself.
+/// SolidCraft finds components by name, and `root` is the design itself. It takes a plain number for
+/// the id of a component, so the bodies of a part called `0` landed in the design instead.
 fn component_name(
     document: &str,
     occurrence: &str,
@@ -2997,7 +2998,8 @@ fn component_name(
     let base = format!("{base}{suffix}");
     let mut name = base.clone();
     let mut number = 1;
-    while name.eq_ignore_ascii_case("root") || !used.insert(name.to_lowercase()) {
+    let is_id = |name: &str| name.parse::<u64>().is_ok_and(|id| id.to_string() == name);
+    while name.eq_ignore_ascii_case("root") || is_id(&name) || !used.insert(name.to_lowercase()) {
         number += 1;
         name = format!("{base} ({number})");
     }
@@ -7785,6 +7787,20 @@ mod assembly_recovery_tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn a_component_never_has_the_name_of_an_id() {
+        let mut used = HashSet::new();
+        let mut name = |part: &str| component_name(part, "", "", &mut used);
+        assert_eq!(name("0"), "0 (2)");
+        assert_eq!(name("0"), "0 (3)");
+        assert_eq!(name("17"), "17 (2)");
+        assert_eq!(name("Root"), "Root (2)");
+        // SolidCraft finds these by their name.
+        for part in ["01", "+1", "1.5", "M3 x 8", "0:1"] {
+            assert_eq!(name(part), part);
+        }
     }
 
     #[test]

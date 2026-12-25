@@ -6,8 +6,8 @@ the converter then has the finished shape alone. So a part with a step of a kind
 refuses is read again from behind that step on, and the converter picks the version that works.
 
 The first reading keeps what it knows behind each such step. A version goes on from there, so it costs
-only the steps that it has. All versions of a design together may take as long as the first reading of
-its steps, and LONGEST at most.
+only the steps that it has. The versions of a part may take TIMES as long as the first reading of its
+steps, and LONGEST at most. Each part has a time of its own, so it loses no version to another part.
 """
 
 import copy
@@ -27,7 +27,9 @@ OFTEN_REFUSED = {"offset_faces": 8, "move_face": 8, "fillet": 4, "chamfer": 3, "
                  "combine": 1}
 # How many versions a part gets at most. The converter tries no more than that either.
 MOST = 4
-# How many seconds the versions of one design may take in all, however long its first reading took.
+# How long the versions of one part may take in all: so many times what the first reading of its steps
+# took, and no more than so many seconds.
+TIMES = 4
 LONGEST = 300.0
 # Stands for the reason in the note about the cut. The converter puts SolidCraft's words there, so
 # crates/dutchman-export-fusion/src/versions.rs has the same text.
@@ -244,21 +246,16 @@ def of(part):
 
 
 class Budget:
-    """Reads the other versions of a design's parts, in the time that they may take."""
+    """Reads the other versions of a design's parts, each part in the time that its versions may take."""
 
     def __init__(self):
-        self.first = 0.0     # seconds that the first reading of the steps took
-        self.used = 0.0      # seconds that the versions took
+        self.used = 0.0      # seconds that the versions of all parts took
         self._waiting = []
         self._without = 0    # how many parts got no version for want of time
-
-    def left(self):
-        return max(0.0, min(self.first, LONGEST) - self.used)
 
     def add(self, part, component, first, read):
         """Plan the versions of a part. `first` is the Reading that gave the part, and `read` gives the
         timeline and the warnings for another one. Gives whether `run` has anything to read for it."""
-        self.first += first.took
         ctx = first.ctx
         # Without a design that writes STEP files, the shape behind a step can't be stored.
         if (ctx is None or ctx.read_only or ctx.starts.component is None
@@ -283,7 +280,8 @@ class Budget:
         """What to say about the parts read since the last call."""
         count, self._without = self._without, 0
         return [f"Info: {count} part(s) got no version for a SolidCraft that refuses one of their steps. Reading the "
-                f"versions may take as long as reading the steps did, and {LONGEST / 60:g} minutes at most"
+                f"versions of a part may take {TIMES} times as long as reading its steps did, and {LONGEST / 60:g} "
+                "minutes at most"
                 ] if count else []
 
 
@@ -292,30 +290,32 @@ def _read_versions(each, budget):
     it under "other". Whatever goes wrong here costs only the version."""
     from .model import _roll
     part, first, lead = each.part, each.first, f"Info: {each.name}: "
-    chosen = choose(each.cuts, budget.left())
+    left = min(TIMES * first.took, LONGEST)
+    chosen = choose(each.cuts, left)
     began, moves, files, tried, late = now(), _roll.moves, 0, 0, not chosen
     found = []
     # The last cut comes first. It takes the least time, and is enough for any refusal.
     for cut in reversed(chosen):
         started = now()
-        reading = Reading(first.marks.at[cut.place], part, first.shapes, started + budget.left())
+        reading = Reading(first.marks.at[cut.place], part, first.shapes, started + left)
         tried += 1
         try:
             version = each.read(reading)
             rows = version["timeline"]
             if any(row.get("kind") == "unsupported" and not row.get("suppressed") for row in rows):
                 raise Unsupported("one of the later steps can't be exported")
-            left = len({place for place, _ in _step_places(rows, reading.ctx.step_places)})
-            if not left:
+            saved = len({place for place, _ in _step_places(rows, reading.ctx.step_places)})
+            if not saved:
                 raise Unsupported("no step after it can be kept")
             if all(rows != other["timeline"] for _, other in found):
                 names = [other.name for other in each.cuts if other.place <= cut.place]
-                found.append((left, {"timeline": rows, "warnings": version["warnings"], "without": names}))
+                found.append((saved, {"timeline": rows, "warnings": version["warnings"], "without": names}))
         except OutOfTime:
             late = True
         except Exception as exc:
             part["warnings"].append(f"{lead}it has no version without {cut.name}: {str(exc) or type(exc).__name__}")
         budget.used += now() - started
+        left = max(0.0, left - (now() - started))
         if reading.ctx is not None:
             files += reading.ctx.step_files
         if late:

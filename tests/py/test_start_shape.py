@@ -848,16 +848,17 @@ def begins(part):
     return [version['without'][-1] for version in versions.of(part)]
 
 
-def test_the_versions_take_no_longer_than_the_first_reading(monkeypatch):
+def test_the_versions_take_four_times_the_first_reading_at_most(monkeypatch):
     clock, budget = Clock(monkeypatch), versions.Budget()
-    part = clock.part(budget, 'Block', 5)
+    # Five seconds to read, so twenty for the versions. Their steps take five times as long.
+    part = clock.part(budget, 'Block', 5, slower=5)
     budget.run()
-    assert begins(part) == ['Block2', 'Block4']
-    assert clock.time == budget.used == 4 and budget.left() == 1
-    assert budget.notes() == []
+    assert versions.TIMES == 4
+    assert clock.read == [('Block', 'Block4'), ('Block', 'Block3'), ('Block', 'Block2')]
+    assert begins(part) == ['Block3', 'Block4'] and clock.time == budget.used <= 20 + 5
 
 
-def test_the_versions_of_a_design_never_take_more_than_five_minutes(monkeypatch):
+def test_the_versions_of_a_part_never_take_more_than_five_minutes(monkeypatch):
     clock, budget = Clock(monkeypatch), versions.Budget()
     part = clock.part(budget, 'Block', 5, seconds=200)
     budget.run()
@@ -865,24 +866,36 @@ def test_the_versions_of_a_design_never_take_more_than_five_minutes(monkeypatch)
     assert begins(part) == ['Block4'] and clock.time == 200
 
 
-def test_the_part_with_the_most_steps_to_save_comes_first_and_the_others_are_counted(monkeypatch):
-    clock, budget = Clock(monkeypatch), versions.Budget()
-    small = clock.part(budget, 'Small', 2)
-    big = clock.part(budget, 'Big', 5, slower=3)
+def test_a_part_loses_no_version_to_the_other_parts(monkeypatch):
+    alone, budget = Clock(monkeypatch), versions.Budget()
+    part = alone.part(budget, 'Block', 5)
     budget.run()
-    # Seven seconds in all, and the steps take three times as long as they did at first.
-    assert clock.read == [('Big', 'Big4'), ('Big', 'Big3'), ('Big', 'Big2')]
-    assert begins(big) == ['Big3', 'Big4']
+    wanted = begins(part)
+    assert wanted == ['Block1', 'Block2', 'Block3', 'Block4']
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    first = clock.part(budget, 'Big', 9, seconds=100)
+    parts = [clock.part(budget, 'Block', 5) for _ in range(3)]
+    budget.run()
+    assert begins(first) and [begins(part) for part in parts] == [wanted] * 3
+
+
+def test_the_part_with_the_most_steps_to_save_comes_first_and_those_without_a_version_are_counted(monkeypatch):
+    clock, budget = Clock(monkeypatch), versions.Budget()
+    small = clock.part(budget, 'Small', 2, seconds=301)
+    big = clock.part(budget, 'Big', 5)
+    budget.run()
+    assert [name for name, _ in clock.read] == ['Big'] * 4
+    assert begins(big) == ['Big1', 'Big2', 'Big3', 'Big4']
     assert 'other' not in small and small['warnings'] == []
     assert budget.notes() == [
-        'Info: 1 part(s) got no version for a SolidCraft that refuses one of their steps. Reading the versions may '
-        'take as long as reading the steps did, and 5 minutes at most']
+        'Info: 1 part(s) got no version for a SolidCraft that refuses one of their steps. Reading the versions of '
+        'a part may take 4 times as long as reading its steps did, and 5 minutes at most']
     assert budget.notes() == []  # each part is counted once
 
 
 def test_a_version_that_takes_too_long_is_dropped_and_its_part_counted(monkeypatch):
     clock, budget = Clock(monkeypatch), versions.Budget()
-    part = clock.part(budget, 'Block', 3, kinds=['fillet', 'extrude', 'extrude'], slower=9)
+    part = clock.part(budget, 'Block', 3, kinds=['fillet', 'extrude', 'extrude'], slower=13)
     budget.run()
     assert clock.read == [('Block', 'Block1')]
     assert 'other' not in part
