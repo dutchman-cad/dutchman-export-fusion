@@ -16,10 +16,11 @@ _here = os.path.dirname(os.path.realpath(__file__))
 if _here not in sys.path:
     sys.path.insert(0, _here)
 
+from extract import progress  # noqa: E402
 from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
-from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked  # noqa: E402
+from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked, reading_again  # noqa: E402
 from extract.runner import export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
-from extract.runner import summary_box_text  # noqa: E402
+from extract.runner import remove_unfinished, summary_box_text, written_files  # noqa: E402
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
 PANEL_ID = "SolidScriptsAddinsPanel"
@@ -37,7 +38,37 @@ def _ask_for_path(ui, design_name):
     return free_script_path(dlg.filename)
 
 
+def _left(model):
+    """What the person has to know about the open designs, also when no file is written."""
+    return [line for line in model["warnings"]
+            if line.startswith((UNRESTORED, RECOMPUTED, LINKED_ASKS)) or line == MODIFIED]
+
+
+def _write(ui, model, path, again=None):
+    """(what export_files says, the saved design or None, a sentence about it). After a click on Cancel
+    none of the files is left. A click while parts are read again only ends that."""
+    before = written_files(path)
+    with progress.reporting(progress.Dialog(ui)) as told:
+        try:
+            result = export_files(model, path, runner=told.run, again=again)
+            told.check()
+        except progress.Canceled as canceled:
+            left = remove_unfinished(path, before)
+            if left:
+                canceled.notes.append("These unfinished files couldn't be deleted: " + ", ".join(left))
+            canceled.notes += [model["error"]] if model.get("error") else _left(model)
+            canceled.unchanged = not model.get("error") and not any(
+                line.startswith((UNRESTORED, RECOMPUTED)) for line in canceled.notes)
+            raise
+        design_path, sentence = (save_design(result["script_path"], runner=told.run) if result["emitted"]
+                                 else (None, None))
+    return result, design_path, sentence
+
+
 def _export(app, ui):
+    if progress.busy():
+        ui.messageBox("An export is running already.")
+        return
     design = adsk.fusion.Design.cast(app.activeProduct)
     if design is None:
         ui.messageBox("Open a design first.")
@@ -45,20 +76,19 @@ def _export(app, ui):
     open_linked = has_linked(design) and ui.messageBox(
         LINKED_QUESTION, "Linked designs",
         adsk.core.MessageBoxButtonTypes.YesNoButtonType) == adsk.core.DialogResults.DialogYes
-    model = extract_preserving_design(app, design, open_linked=open_linked)
+    with progress.reporting(progress.Dialog(ui)):
+        model = extract_preserving_design(app, design, open_linked=open_linked)
     path = _ask_for_path(ui, model["source"]["document"])
     if not path:
         # Nothing was saved, but the user still has to know when a part couldn't be put back.
-        moved = [line for line in model["warnings"]
-                 if line.startswith((UNRESTORED, RECOMPUTED, LINKED_ASKS)) or line == MODIFIED]
+        moved = _left(model)
         if moved:
             ui.messageBox("\n".join(moved))
         return
-    result = export_files(model, path)
+    result, design_path, sentence = _write(ui, model, path, reading_again(app, design, open_linked))
     lines = ["Model: " + result["model_path"]]
     if result["emitted"]:
         lines.append("Script: " + result["script_path"])
-        design_path, sentence = save_design(result["script_path"])
         if design_path:
             lines.insert(0, "Open this design in SolidCraft: " + design_path)
             lines.insert(1, sentence)
@@ -87,6 +117,8 @@ class _ExecuteHandler(adsk.core.CommandEventHandler):
         ui = app.userInterface
         try:
             _export(app, ui)
+        except progress.Canceled as canceled:
+            ui.messageBox(canceled.message())
         except ExportStopped as stopped:
             ui.messageBox(str(stopped) + "\n\nDetails:\n" + traceback.format_exc())
         except Exception:

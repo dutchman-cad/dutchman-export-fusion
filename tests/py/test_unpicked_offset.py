@@ -204,3 +204,42 @@ def test_in_a_linked_design_it_is_refused():
     with pytest.raises(Unsupported, match="timeline isn't rolled"):
         extract_offset_faces(obj('OffsetFacesFeature', distance=fakes.param(.5)), 't3', 'Offset1', False,
                              NS(read_only=True))
+
+
+@pytest.mark.parametrize('distance', [float('nan'), float('inf')])
+def test_a_distance_that_is_no_number_is_refused(distance):
+    with pytest.raises(Unsupported, match='distance is unavailable or zero'):
+        unpicked_offset.read(obj('OffsetFacesFeature', distance=fakes.param(distance)), 't3', 'Offset1', False, NS())
+
+
+@pytest.mark.parametrize('component', [None, NS(bRepBodies=[block(), block()])])
+def test_bodies_that_cannot_be_read_before_it_are_refused(component):
+    feature = obj('OffsetFacesFeature', distance=fakes.param(.5), parentComponent=component)
+    with pytest.raises(Unsupported, match="the bodies just before it can't be read"):
+        unpicked_offset.read(feature, 't3', 'Offset1', False, NS())
+
+
+def test_the_part_being_read_is_compared_and_not_the_component_of_the_step():
+    # A step of another component can offset faces of this part.
+    here, other = NS(bRepBodies=[block()]), NS(bRepBodies=[])
+    feature = obj('OffsetFacesFeature', distance=fakes.param(.5), parentComponent=other)
+    entry = unpicked_offset.read(feature, 't3', 'Offset1', False, NS(starts=NS(component=here)))
+    component, before, distance, _ = entry['_unpicked']
+    assert component is here and list(before) == ['Body1'] and distance == .5
+
+
+def test_bodies_that_cannot_be_read_after_it_are_refused():
+    state = NS(bRepBodies=[block(), block()]), face_moves.shapes_of([block()]), .5, {}
+    with pytest.raises(Unsupported, match="the bodies just after it can't be read: two bodies have the name Body1"):
+        unpicked_offset.settle({'id': 't3', 'name': 'Offset1'}, state, obj('OffsetFacesFeature'))
+
+
+class Gone:
+    @property
+    def faces(self):
+        raise RuntimeError('2 : InternalValidationError')
+
+
+@pytest.mark.parametrize('feature', [Gone(), NS(faces=[]), NS(), NS(faces=[NS(tempId=1)])])
+def test_a_result_that_fusion_does_not_list_is_not_compared(feature):
+    assert unpicked_offset._listed(feature, NS(entityToken='block')) is None

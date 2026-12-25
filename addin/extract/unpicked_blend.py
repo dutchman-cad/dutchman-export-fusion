@@ -14,6 +14,7 @@ A step is refused when a face is gone altogether: then the edges on either side 
 sizes, can explain the same change.
 """
 
+import itertools
 import math
 from types import SimpleNamespace
 
@@ -123,13 +124,14 @@ def _stated(feature, kind):
 
 
 def _plain_corner(feature, kind):
-    """Whether Fusion says that corners have the shape that SolidCraft gives them."""
+    """How many edges may meet at a vertex and still have the corner that SolidCraft gives them."""
     try:
         if kind == "chamfer":
-            return int(getattr(feature, "cornerType", 0) or 0) in (0, 1)  # the default, and mitered
-        return getattr(feature, "isRollingBallCorner", True) is not False
+            # The default and mitered corners, and a blended one, which only differs from three edges on.
+            return {0: math.inf, 1: math.inf, 2: 2}.get(int(getattr(feature, "cornerType", 0) or 0), 1)
+        return 1 if getattr(feature, "isRollingBallCorner", True) is False else math.inf
     except (RuntimeError, TypeError, ValueError):
-        return False
+        return 1
 
 
 # The bodies around the step
@@ -608,21 +610,67 @@ def _tidy(value):
     return value if isinstance(value, bool) else round(value, 6)
 
 
+def _sticks_out(now, pick):
+    """Whether a rounded edge stuck out: then it was outside of its round, and else it is in the material
+    that the round added. None for a surface that doesn't tell."""
+    gap = _gap(now.faces[pick.new[0]], pick.edge.samples[2])
+    return None if gap is None or abs(gap[0]) <= _FIT else gap[0] > 0
+
+
+def _flat_corners(now, picks, fields):
+    """(corners, a point on what they leave of each edge), in mm, where three chamfers of one distance meet
+    at a square corner and the step left the flat x + y + z = 2d there. None when that isn't proven for every
+    corner where three or more meet. features._flat_corners() tells where the flat is."""
+    if fields.keys() != {"distance_mm"} or any(len(pick.edge.ends) != 2 for pick in picks):
+        return None
+    distance, corners = picks[0].size[0], []
+    for at in [end for pick in picks for end in pick.edge.ends]:
+        meeting = [pick.edge for pick in picks if any(geometry.close(at, end) for end in pick.edge.ends)]
+        if len(meeting) < 3 or any(geometry.close(at, known) for known in corners):
+            continue
+        if len(meeting) > 3 or any(_to_line(point, edge.ends) > _FIT for edge in meeting for point in edge.samples):
+            return None
+        ways = [geometry.normalize(_add(next(end for end in edge.ends if not geometry.close(at, end)), at, -1))
+                for edge in meeting]
+        if any(abs(geometry.dot(a, b)) > 1e-9 for a, b in itertools.combinations(ways, 2)):
+            return None
+        out = [-sum(each) / math.sqrt(3) for each in zip(*ways)]
+        level = geometry.dot(out, at) - 2 * distance / math.sqrt(3)
+        if not any(face.kind == "Plane" and math.dist(face.normal, out) <= _FIT and abs(face.level - level) <= _FIT
+                   for face in now.faces):
+            return None
+        corners.append(at)
+    points = []
+    for edge in [pick.edge for pick in picks]:
+        middle = edge.samples[2]
+        if any(geometry.close(end, corner) for end in edge.ends for corner in corners):
+            middle = features._past_corners(*edge.ends, corners, distance)
+        if middle is None:
+            return None
+        points.append(_mm(middle))
+    return ([_mm(at) for at in corners], points) if corners else None
+
+
+def _other_points(picks):
+    """(the middle of each edge, its point at 0.3 of the way) in mm, for features.name_other_points()."""
+    return [(_mm(pick.edge.samples[2]), _mm(pick.edge.samples[1])) for pick in picks]
+
+
 def _blend_rows(state, after):
     """[(fields, body name)] of the steps that make the same fillet or chamfer."""
     rows, used = [], set()
+    cuts = []  # (row, how to cut its flat corners, or None when they aren't proven)
     everything = []  # (body name, its picks)
     for name, was in state.before.items():
         now = after[name]
         picks, meet = _picked_edges(was, now, name, state.kind, state.stated)
-        if meet and not state.plain_corner:
+        if meet and (state.plain_corner < 2
+                     or features._edges_meet([pick.edge.ends for pick in picks], state.plain_corner + 1)):
             _refuse("its edges meet, and Fusion doesn't say that their corner is the plain kind, the only one that "
                     "can be exported")
         _check_away(was, now, name, picks)
         # Only a corner of three or more has a flat of its own, beside those of its edges.
-        state.flats |= state.kind == "chamfer" and any(
-            sum(any(geometry.close(point, end) for end in other.edge.ends) for other in picks) > 2
-            for pick in picks for point in pick.edge.ends)
+        state.flats |= state.kind == "chamfer" and features._edges_meet([pick.edge.ends for pick in picks], 3)
         if picks:
             everything.append((name, picks))
     if not everything:
@@ -651,11 +699,22 @@ def _blend_rows(state, after):
             # One step holds several radii, and makes their corners together, as Fusion does.
             rows.append(({"kind": "fillet", "tangent_chain": False, "edge_sets": [
                 {**fields, "edges": [{"point": _mm(pick.edge.samples[2])} for pick in own]}
-                for fields, own in groups]}, name))
+                for fields, own in groups], "_ways": features.rounding_ways([
+                    (fields["radius_mm"], [(_mm(pick.edge.samples[2]), _sticks_out(after[name], pick)) for pick in own])
+                    for fields, own in groups])}, name))
+            features.name_other_points(rows[-1][0], _other_points(picks))
             continue
         _check_apart(groups)
-        rows += [({"kind": "chamfer", **fields, "edges": [_mm(pick.edge.samples[2]) for pick in own]}, name)
-                 for fields, own in groups]
+        for fields, own in groups:
+            rows.append(({"kind": "chamfer", **fields, "edges": [_mm(pick.edge.samples[2]) for pick in own]}, name))
+            features.name_other_points(rows[-1][0], _other_points(own))
+            if features._edges_meet([pick.edge.ends for pick in own], 3):
+                cut = _flat_corners(after[name], own, fields) if name in state.named else None
+                cuts.append((rows[-1][0], cut))
+    if cuts and all(cut for _, cut in cuts):  # one note is about the whole step, so it's all or nothing
+        state.flats = False
+        for row, cut in cuts:
+            row["_cut"] = cut
     if state.kind == "chamfer" and state.stated:
         # Sets of one size can't be told apart, and needn't be.
         for number, size in enumerate(state.stated):
@@ -738,6 +797,8 @@ def _shell_rows(state, after):
         if not _differs(was, now):
             continue
         opened = _walls(was, now, name, inside, outside)
+        if any(len(pair & set(opened)) == 1 for pair in state.smooth[name]):
+            _refuse(features.SMOOTH_OPENING)
         # An outer wall can hold more or less than the solid it replaces, but an inner one always less.
         if not outside and now.volume >= was.volume:
             _refuse(f"the volume of {name} changes the other way than its direction says")
@@ -748,6 +809,17 @@ def _shell_rows(state, after):
 
 
 # The step
+
+def _smooth_pairs(component, before):
+    """{body name: the pairs of faces, by their numbers, that go over into each other smoothly}."""
+    pairs = {name: [] for name in before}
+    for body in items(component.bRepBodies):
+        for edge in items(getattr(body, "edges", None)) if str(body.name) in before else ():
+            if features.runs_smoothly(edge):
+                keys = before[str(body.name)].keys
+                pairs[str(body.name)].append({keys[face_moves.face_key(face)] for face in items(edge.faces)})
+    return pairs
+
 
 def _start(feature, tid, name, ctx, kind):
     if getattr(ctx, "read_only", False):
@@ -762,16 +834,24 @@ def _start(feature, tid, name, ctx, kind):
     before = _read(component, "before", kind != "shell", True)
     if not before:
         _refuse("this part has no solid body just before it")
+    try:
+        smooth = _smooth_pairs(component, before) if kind == "shell" else None
+    except KeyError:
+        _refuse("the edges of its bodies can't be read")
     return {"id": tid, "name": name, "kind": kind, "suppressed": False, "_lost_picks": SimpleNamespace(
         kind=kind, component=component, before=before, stated=stated, walls=walls,
-        plain_corner=kind == "shell" or _plain_corner(feature, kind), flats=False)}
+        smooth=smooth, named=set(getattr(ctx, "named_bodies", None) or ()),
+        plain_corner=math.inf if kind == "shell" else _plain_corner(feature, kind), flats=False)}
 
 
 def _extract(kind, reader, feature, tid, name, suppressed, ctx):
     """What `reader` reads, or the step with the bodies just before it, for settle(), when Fusion
     doesn't give its picks."""
     try:
-        return reader(feature, tid, name, suppressed, ctx)
+        entry = reader(feature, tid, name, suppressed, ctx)
+        if kind != "shell" and not getattr(ctx, "read_only", False):
+            features.note_other_points(entry, feature)
+        return entry
     except features.NothingHere:
         raise
     except (Unsupported, AttributeError, RuntimeError, TypeError) as exc:
@@ -849,9 +929,13 @@ def settle(entry, state, feature, ctx):
     changed = face_moves.fill_steps(entry, rows, len(state.before) > 1)
     if len(rows) > 1:  # what a pattern or mirror of this step repeats
         getattr(ctx, "split_steps", {})[name] = [name] + [step["name"] for step in entry["_more_steps"]]
-    for step in [entry, *entry.get("_more_steps", [])]:
+    for step, (_, body) in zip([entry, *entry.get("_more_steps", [])], rows):
         if step.get("faces") == []:
             step["body"] = changed[0] if len(rows) == 1 else step["body"]  # no picked point tells it
+        features._name_ways(step, step.pop("_ways", None))
+        cut = step.pop("_cut", None)
+        if cut:
+            features.cut_corners(step, *cut, body)
     return changed
 
 

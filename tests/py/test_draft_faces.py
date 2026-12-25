@@ -250,6 +250,16 @@ def test_a_side_that_leaned_already_ends_at_the_angle(was):
     assert any('leaned already' in text for text in model['warnings'])
 
 
+@pytest.mark.parametrize('was', [-3, 3, 12])
+def test_a_side_that_leaned_already_turns_by_the_angle(was):
+    """As Fusion does it: 3 degrees outward and a draft of 5 degrees leave 2 degrees inward."""
+    definition = obj('AngleExtentDefinition', angle=NS(value=math.radians(5), expression='lean'))
+    model, (row,) = draft(walls(lean=was, only=('x1',)), walls(lean=was + 5, only=('x1',)), draftDefinition=definition)
+    assert row['parameters']['angle'] == pytest.approx(5)
+    assert row['formulas'] == {'parameters.angle': 'lean'}
+    assert not any('leaned already' in text for text in model['warnings'])
+
+
 def test_sides_that_lean_differently_take_a_step_each():
     before = walls(lean=3, only=('x1',)) + walls(only=('y1',))
     _, rows = draft(before, walls(lean=5, only=('x1', 'y1')))

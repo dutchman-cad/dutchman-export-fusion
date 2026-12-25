@@ -22,6 +22,7 @@ _RAYS = 16  # points of the profile that are looked at
 _MARGIN = 1.0  # mm that a cut runs past the box of its bodies
 _INSIDE, _OUTSIDE = 0, 2  # adsk.fusion.PointContainment
 _POINTS = ("BRepVertex", "ConstructionPoint", "SketchPoint")
+SAME_WAY = "two-sided extrude: a through-all side together with a side that goes the same way"
 MIXED = ("two-sided extrude: mixed point-target and distance extents are unsupported; "
          "SolidCraft requires two distance sides")
 
@@ -34,7 +35,7 @@ def _frame(profile):
 def outward_along(target, point, way, normal):
     """1 when the outside of a face lies along the extrude at this point, -1 when it lies against it.
     For a face whose normal Fusion doesn't give: the solid is on one side of the face only."""
-    refusal = Unsupported("to-entity offset: the target face's outside is unavailable")
+    refusal = Unsupported("to-entity offset: Fusion doesn't show which side of the target face is outside")
     try:
         import adsk.core
         here = units.vector3(point)
@@ -53,6 +54,11 @@ def reach(feature, ctx, profile, start_offset, read_only):
     """How far in mm the boxes of the bodies that a through-all cut works on reach from its start,
     along the profile's normal and against it. Nothing of the bodies lies farther away, so a cut of
     more than that goes through, whatever the last face looks like."""
+    return _reach_of(worked_on(feature, ctx, profile, read_only), profile, start_offset)
+
+
+def worked_on(feature, ctx, profile, read_only):
+    """The bodies that a through-all works on, just before it."""
     # A step shared between parts may list only another part's bodies.
     bodies = getattr(ctx, "cut_bodies", None) or (
         [] if read_only else items(getattr(feature, "participantBodies", None)))
@@ -68,6 +74,10 @@ def reach(feature, ctx, profile, start_offset, read_only):
                     f"through-all participant: it is in another component ({other[1]}), and "
                     f"the sketch is carried over from component {profile.source}")
         bodies = [native(body) for body in bodies]
+    return bodies
+
+
+def _reach_of(bodies, profile, start_offset):
     origin, normal = _frame(profile)
     projections = []
     for body in bodies:
@@ -79,6 +89,11 @@ def reach(feature, ctx, profile, start_offset, read_only):
     if not projections:
         raise Unsupported("through-all extrude has no evaluated participant bounds")
     return max(projections), -min(projections)
+
+
+def states_side(defn):
+    """Whether Fusion's definition of a through-all says which way it goes."""
+    return hasattr(defn, "isFlipDirection") or int(getattr(defn, "direction", -1)) in (0, 1, 2)
 
 
 def through_cut(defn, two, ahead, behind):
@@ -175,7 +190,10 @@ def two_ends(feature, ctx, profile, start_offset, suppressed, read_only):
                               "the other side's distance isn't positive")
         return {"type": "two_sides"}, None, (side, sides[1 - side], why), False, False
     if through is not None and on_face is None and sides[1 - through] < 0:
-        raise Unsupported("two-sided extrude: a through-all side together with a side that goes the same way")
+        if suppressed or read_only or sides[through] - _MARGIN + sides[1 - through] <= _LEVEL:
+            raise Unsupported(SAME_WAY)
+        # `through_side.settle_start` proves both ends, so nothing is left for `check_heights`.
+        turned = False
     if on_face is None:
         return None, tuple(sides), None, turned, False
     side, extent = on_face
@@ -212,6 +230,26 @@ def settle_way(feature, entry, either):
     if len(ways) != 1:
         raise Unsupported(lead + "the end faces don't show which way it goes")
     entry["extent"] = either[ways[0]]
+
+
+def settle_text_side(feature, entry, frame):
+    """Turn a text's extrude around when its end faces lie at the distance on the other side of the sketch.
+    Fusion runs such an extrude the other way than its stated distance. Where the finished step shows no
+    flat end, the stated way stays, and the comparison with Fusion's body decides."""
+    from .object_end import _flat_height
+    extent, start = entry["extent"], entry["start_offset_mm"]
+    ways = {"positive": 1, "negative": -1}
+    if extent.get("type") != "distance" or extent.get("direction") not in ways:
+        return False
+    try:
+        heights = [_flat_height(face, *frame) for face in _step_faces(feature, "endFaces")]
+    except (AttributeError, RuntimeError, TypeError, ValueError, Unsupported):
+        return False
+    other = start - ways[extent["direction"]] * extent["distance_mm"]
+    if not heights or any(height is None or abs(height - other) > _LEVEL for height in heights):
+        return False
+    entry["extent"] = {**extent, "direction": "negative" if extent["direction"] == "positive" else "positive"}
+    return True
 
 
 def _step_faces(feature, *keys):

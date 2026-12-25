@@ -276,7 +276,13 @@ def only_numbers_missing(model, report):
     if any("SolidCraft built" in str(problem) for problem in report["problems"]):
         return False
     return bool(report["bodies"]) and all(
-        body[key]["rel_error"] <= report["tolerance"] for body in report["bodies"] for key in keys if key in body)
+        not differs(report, body[key]) for body in report["bodies"] for key in keys if key in body)
+
+
+def differs(report, value):
+    """Whether one compared number of a body is off. `validate` marks a volume where only the one that
+    Fusion states is imprecise, and that body is right."""
+    return value["rel_error"] > report["tolerance"] and not value.get("imprecise")
 
 
 def differences(report):
@@ -286,7 +292,7 @@ def differences(report):
     for body in report.get("bodies") or []:
         for key, label in (("volume_mm3", "volume"), ("area_mm2", "area"), ("center_of_mass_mm", "center of mass")):
             value = body.get(key)
-            if value and value["rel_error"] > report["tolerance"]:
+            if value and differs(report, value):
                 yield f"{body['name']}: {label} {value['actual']} in SolidCraft, {value['expected']} in Fusion"
 
 

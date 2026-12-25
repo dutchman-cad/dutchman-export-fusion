@@ -10,7 +10,11 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import traceback
+from types import SimpleNamespace
+
+from . import progress
 
 PROGRAM = "dutchman-export-fusion"
 SCRIPT_SUFFIX = ".solidcraft.json"
@@ -100,17 +104,54 @@ def find_solidcraft(environ=None, which=shutil.which, installed=None, runner=sub
 def free_script_path(chosen):
     """The script path for the .sc name the person chose: the same name, or the next free `name (2)`.
 
-    Neither the design nor the two files beside it replace anything.
+    Neither the design nor the two files beside it replace anything. The export also makes files and
+    folders that begin with the script's name, and deletes some of them, so none may be there either.
     """
     base = chosen
     for suffix in (".sc", SCRIPT_SUFFIX):
         if base.lower().endswith(suffix):
             base = base[: -len(suffix)]
             break
+    try:
+        there = [name.lower() for name in os.listdir(os.path.dirname(base) or ".")]
+    except OSError:
+        there = []
+
+    def taken(path):
+        ours = (os.path.basename(path) + SCRIPT_SUFFIX + ".").lower()
+        return (any(os.path.lexists(path + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json"))
+                or any(name.startswith(ours) for name in there))
     free, number = base, 2
-    while any(os.path.lexists(free + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json")):
+    while taken(free):
         free, number = "%s (%d)" % (base, number), number + 1
     return free + SCRIPT_SUFFIX
+
+
+def written_files(script_path):
+    """The names of the files that an export to `script_path` writes and that are there now, apart
+    from the finished .sc design."""
+    folder, name = os.path.split(os.path.abspath(script_path))
+    base = os.path.basename(model_path_for(name))[: -len(".model.json")]
+    try:
+        return {each for each in os.listdir(folder) if each.startswith((base + ".model.json", base + ".solidcraft."))}
+    except OSError:
+        return set()
+
+
+def remove_unfinished(script_path, before):
+    """Delete what a canceled export wrote. `before` is `written_files` from just before it: none of
+    those is touched. Returns the names of those that couldn't be deleted."""
+    folder = os.path.dirname(os.path.abspath(script_path))
+    for name in written_files(script_path) - before:
+        path = os.path.join(folder, name)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError:
+            continue  # named below
+    return sorted(written_files(script_path) - before)
 
 
 def design_path_for(script_path):
@@ -229,6 +270,9 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
         if os.path.isfile(script_path):
             with open(script_path, encoding="utf-8") as source:
                 script = json.load(source)
+        # `complete` found it to be more than this computer's memory can hold.
+        if script.get("not_built"):
+            return None, f"There is no .sc design, because {script['not_built']}. The script is saved."
         visibility = script.get("occurrence_visibility")
         if visibility:
             schema = _run([cli, "commands", "--id", "browser.visibility"], runner)
@@ -274,20 +318,46 @@ def _say(result, stderr):
             result["messages"].append(line.strip())
 
 
-def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which):
+def save_model(model, path):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(model, f, indent=2)
+        f.write("\n")
+
+
+def _complete(program, cli, model, script_path, keep, runner):
+    """Write the model beside `script_path` and run `complete` on it. Gives `validated` (as in
+    `export_files`), `messages`, and the `model` as the program saved it, or in words why it failed."""
+    progress.current().stage(progress.WRITING)
+    model_path = model_path_for(script_path)
+    save_model(model, model_path)
+    done = _run([program, "complete", model_path, "-o", script_path, "--solidcraft-cli", cli,
+                 "--keep-design", keep], runner, os.path.dirname(script_path))
+    if done.returncode not in _COMPLETE_RESULTS:
+        why = (done.stderr or "").strip().splitlines()
+        return why[-1] if why else "it gave no reason"
+    told = {"messages": []}
+    _say(told, done.stderr)
+    with open(model_path, encoding="utf-8") as source:
+        saved = json.load(source)
+    return SimpleNamespace(validated=_COMPLETE_RESULTS[done.returncode], messages=told["messages"], model=saved,
+                           check=saved.get("check"))
+
+
+def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which, again=None):
     """Write model.json, then make the script. With solidcraft-cli, `complete` also compares each
     part with Fusion and brings the parts that differ, or that SolidCraft stops at, over as their
     finished shape.
 
+    `again` (see `reading_again`) reads parts once more in Fusion, without a step that SolidCraft
+    refused, so that the steps behind it can stay editable. Without it the first result is the last.
+
     Returns a dict: model_path, script_path, emitted, validated (True, False or
     None when nothing was compared), messages (sentences for the person).
     """
+    progress.current().stage(progress.WRITING)
     script_path = os.path.abspath(script_path)
-    folder = os.path.dirname(script_path)
     model_path = model_path_for(script_path)
-    with open(model_path, "w", encoding="utf-8") as f:
-        json.dump(model, f, indent=2)
-        f.write("\n")
+    save_model(model, model_path)
     result = {
         "model_path": model_path, "script_path": script_path,
         "emitted": False, "validated": None, "messages": [],
@@ -303,10 +373,6 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
         )
         return result
 
-    def reload():
-        with open(model_path, encoding="utf-8") as source:
-            model.update(json.load(source))
-
     found = find_solidcraft(environ, which, runner=runner)
     cli, _, problem = found if found else (None, None, None)
     unchecked = None
@@ -315,56 +381,68 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     elif problem:
         unchecked = NOT_CHECKED + ". " + problem
     else:
-        keep = checked_design(script_path, design_path_for(script_path))
-        done = _run([program, "complete", model_path, "-o", script_path, "--solidcraft-cli", cli,
-                     "--keep-design", keep], runner, folder)
-        if done.returncode in _COMPLETE_RESULTS:
-            result["emitted"] = True
-            result["validated"] = _COMPLETE_RESULTS[done.returncode]
-            reload()
-            _say(result, done.stderr)
+        design = design_path_for(script_path)
+        # The program saves its own result in the model's file, and another run needs what was read.
+        source = json.loads(json.dumps(model)) if again is not None else None
+        began = time.monotonic()
+        done = _complete(program, cli, model, script_path, checked_design(script_path, design), runner)
+        took = time.monotonic() - began
+        if not isinstance(done, str):
+            result.update(emitted=True, validated=done.validated, messages=done.messages)
+            model.clear()
+            model.update(done.model)
+            if again is not None and done.check:
+                from .second_look import look_again
+
+                def complete(changed, path):
+                    # SolidCraft names a design after its file, so it has the same name there.
+                    tried = _complete(program, cli, changed, path, checked_design(path, design), runner)
+                    return None if isinstance(tried, str) else tried
+                look_again(result, model, source, again, complete, took)
             if result["validated"] is False:
                 result["messages"].append("The script built in SolidCraft does not match the Fusion bodies.")
             return result
-        why = (done.stderr or "").strip().splitlines()
-        unchecked = NOT_CHECKED + ", because the check failed: " + (why[-1] if why else "it gave no reason")
+        unchecked = NOT_CHECKED + ", because the check failed: " + done
     # The script of a failed check may be half done: this writes the plain one.
     done = _run([program, "emit", model_path, "-o", script_path], runner)
     if done.returncode != 0:
         result["messages"].append("emit failed: " + (done.stderr or "").strip())
         return result
     result["emitted"] = True
-    reload()
+    with open(model_path, encoding="utf-8") as saved:
+        model.update(json.load(saved))
     _say(result, "\n".join(line for line in (done.stderr or "").splitlines() if NOT_CHECKED not in line))
     result["messages"].append(unchecked)
     return result
 
 
+def measure_body(body):
+    """((volume, area, center) in cm, the mass properties they come from or None) of one body."""
+    from .bodies import _properties
+    try:
+        if getattr(body, "isSolid", True) is False:
+            # Its mass properties didn't show a trim that was undone in a real Fusion. Its area does.
+            return (0.0, float(body.area), (0.0, 0.0, 0.0)), None
+        props = _properties(body)
+        center = props.centerOfMass
+        return (float(props.volume), float(props.area),
+                (float(center.x), float(center.y), float(center.z))), props
+    except Exception:
+        # A consistently unreadable body cannot supply a mass comparison;
+        # extraction records its named diagnostic in the model.
+        return (0.0, 0.0, (0.0, 0.0, 0.0)), None
+
+
+def body_label(component, body):
+    """(part name, body name), as the notes name a body."""
+    return str(getattr(component, "name", "a part")), str(getattr(body, "name", "a body"))
+
+
 def design_bodies(design, keep=lambda component: True):
     """(part name, body name, mass properties) of every body, including non-solid ones."""
-    from .bodies import _properties
     from .common import items
-    bodies = []
-    for component in filter(keep, items(design.allComponents)):
-        for body in items(component.bRepBodies):
-            try:
-                if getattr(body, "isSolid", True) is False:
-                    # Its mass properties didn't show a trim that was undone in a real Fusion. Its area does.
-                    bodies.append((str(getattr(component, "name", "a part")),
-                                   str(getattr(body, "name", "a body")),
-                                   (0.0, float(body.area), (0.0, 0.0, 0.0))))
-                    continue
-                props = _properties(body)
-                center = props.centerOfMass
-                measured = (float(props.volume), float(props.area),
-                            (float(center.x), float(center.y), float(center.z)))
-            except Exception:
-                # A consistently unreadable body cannot supply a mass comparison;
-                # extraction records its named diagnostic in the model.
-                measured = (0.0, 0.0, (0.0, 0.0, 0.0))
-            bodies.append((str(getattr(component, "name", "a part")), str(getattr(body, "name", "a body")),
-                           measured))
-    return bodies
+    return [(*body_label(component, body), measure_body(body)[0])
+            for component in filter(keep, items(design.allComponents)) for body in items(component.bRepBodies)]
 
 
 def design_state(design):
@@ -375,16 +453,59 @@ def design_state(design):
     return (timeline.markerPosition, timeline.count, bodies)
 
 
-def changed_bodies(before, after):
-    """What to call the bodies that differ between two results of design_bodies, or None."""
-    changed = [f"body {a[1]} of part {a[0]}" for a, b in zip(before, after)
-               if not _same_bodies([a[2]], [b[2]])]
-    extra = before[len(after):] or after[len(before):]
-    changed += [f"body {row[1]} of part {row[0]} (added or removed)" for row in extra]
+def _number(value):
+    return f"{value:,.2f}" if abs(value) >= 100 else f"{value:.4g}"
+
+
+def how_much(before, after):
+    """In what two measurements of one body differ, and by how much, or None."""
+    found = []
+    for label, unit, factor, allowed, old, new in (
+            ("volume", "mm3", 1000, _MASS_REL_TOL, before[0], after[0]),
+            ("area", "mm2", 100, _AREA_REL_TOL, before[1], after[1])):
+        if not math.isclose(old, new, rel_tol=allowed, abs_tol=0.0):
+            found.append(f"{label} {_number(old * factor)} to {_number(new * factor)} {unit}"
+                         + (f", {100 * (new - old) / abs(old):+.3g}%" if old else ""))
+    if not all(math.isclose(u, v, rel_tol=0.0, abs_tol=_center_tolerance(before))
+               for u, v in zip(before[2], after[2])):
+        found.append(f"center of mass moved by {math.dist(before[2], after[2]) * 10:.3g} mm")
+    return "; ".join(found) or None
+
+
+def body_changes(before, after):
+    """(part name, body name, what changed) of each body that differs between two results of
+    design_bodies. Bodies are paired by their names, so one that came or went shifts no other."""
+    left = {}
+    for part, body, measured in after:
+        left.setdefault((part, body), []).append(measured)
+    changed = []
+    for part, body, measured in before:
+        same = left.get((part, body))
+        if not same:
+            changed.append((part, body, "removed"))
+            continue
+        at = next((i for i, other in enumerate(same) if _same_bodies([measured], [other])), 0)
+        how = how_much(measured, same.pop(at))
+        if how:
+            changed.append((part, body, how))
+    return changed + [(part, body, "added") for (part, body), rows in left.items() for _ in rows]
+
+
+_BODIES_NAMED = 5
+
+
+def name_changes(changed):
+    """The bodies of body_changes in words, or None without any."""
     if not changed:
         return None
-    more = len(changed) - 1
-    return changed[0] + (f" and {more} more" if more else "")
+    more = len(changed) - _BODIES_NAMED
+    return ", ".join(f"body {body} of part {part} ({how})" for part, body, how in changed[:_BODIES_NAMED]) + (
+        f", and {more} more" if more > 0 else "")
+
+
+def changed_bodies(before, after):
+    """What to call the bodies that differ between two results of design_bodies, or None."""
+    return name_changes(body_changes(before, after))
 
 
 def recompute(design):
@@ -585,6 +706,16 @@ def has_linked(design):
                for occurrence in items(getattr(root, "allOccurrences", None)))
 
 
+def _advice(was_modified):
+    return ("Close this design without saving." if was_modified is False else
+            "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
+
+
+def _first_roll(changed, was_modified, more=""):
+    return (f"{RECOMPUTED} this design when the export first rolled its timeline: {changed}.{more} "
+            f"{_advice(was_modified)}")
+
+
 def _changed_by_linked(design, named, marker, count, places, poses, was_modified):
     """The warning when reading the linked designs left the assembly different, else None."""
     from .common import timeline_of
@@ -601,13 +732,14 @@ def _changed_by_linked(design, named, marker, count, places, poses, was_modified
         what = f"it can't be checked: {exc}"
     if not what:
         return None
-    advice = ("Close this design without saving." if was_modified is False else
-              "It had unsaved changes before the export. Check it yourself and use Undo in Fusion.")
-    return f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. {advice}"
+    return (f"{RECOMPUTED} this design while the linked designs were read: {what}. The export was read before that. "
+            f"{_advice(was_modified)}")
 
 
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
             "rolled its timeline back and forward, so you can close it without saving.")
+
+
 class ExportStopped(Exception):
     """The export left the timeline marker, parts, or joints somewhere it couldn't put back."""
 
@@ -691,7 +823,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     `open_linked` then opens linked designs for their steps, after the assembly has been read and
     found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
     """
-    from . import scratch, stray
+    from . import on_screen, scratch, stray
     from .common import timeline_of
     # A linked design is read by a run of its own inside the export's. That one uses the export's
     # scratch document and leaves opening, closing, and the notes to it.
@@ -702,6 +834,8 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     # Where everything stands is noted before anything is touched: opening a group can already undo a
     # move that was never captured, and then nothing would show that a part had stood elsewhere.
     stands = joint_poses(design), placements(design)
+    if outer is None:
+        on_screen.take(design)  # the first roll, or opening a group, can already change a body
     # Positions in the timeline count the steps of open groups only, so the groups are open for the
     # whole export: every position below means the same.
     opened = expand_groups(timeline)
@@ -716,7 +850,7 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
                     session.open()
                 session.seal()
             session.strayed = False
-            model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands)
+            model = _extract_guarded(app, design, extractor, open_linked, was_modified, stands, outer is None)
             if outer is not None and session.strayed:
                 raise RuntimeError("Fusion couldn't make it the active document again")
     except Exception as exc:
@@ -725,12 +859,16 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         if outer is not None:
             raise  # nothing inside the export may take this for one design's failure
         failed = ExportStopped(str(lost), [])
+    except progress.Canceled as canceled:
+        failed = canceled
     finally:
         stuck = collapse_groups(opened)
         if opened:
             # Closing a group can undo such a move once more.
             elsewhere = put_back(*stands)
         stray.forget()
+        if outer is None:
+            on_screen.forget()
         opened = timeline = stands = None
         let_go(failed or sys.exc_info()[1])
     notes = [] if outer is not None else session.notes
@@ -738,6 +876,9 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
         model.setdefault("warnings", []).extend(notes)
     if failed is not None:
         try:
+            if isinstance(failed, progress.Canceled) and not elsewhere:
+                failed.notes += [note for note in notes if note == scratch.LEFT_OPEN]
+                raise failed
             if not elsewhere and not notes:
                 raise failed
             # No model comes back to hold these names and notes, so the error has to say them.
@@ -758,6 +899,22 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     return model
 
 
+def reading_again(app, design, open_linked=False):
+    """What `export_files` takes as `again`: it reads parts of `design` once more, behind the same guard as
+    the first reading. Its caller names the parts and the steps to do without (see second_look.py)."""
+    document = getattr(app, "activeDocument", None)
+
+    def again(asks):
+        if getattr(app, "activeDocument", None) != document:
+            raise RuntimeError("another document is active now")
+
+        def read(app, design, later=None):
+            from .model import extract_design
+            return extract_design(app, design, later=later, again=asks)
+        return extract_preserving_design(app, design, read, open_linked)
+    return again
+
+
 def put_back(poses, places):
     """Put joints and occurrences back where they stood. Returns the names of those that stand elsewhere."""
     # Joints first: they carry their parts along.
@@ -766,8 +923,10 @@ def put_back(poses, places):
     return sorted(set(stuck + restore_joint_poses(poses) + displaced(places) + posed_off(poses)))
 
 
-def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
-    from . import scratch, stray
+def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, outermost):
+    """`outermost` is False for a linked design that is read inside the export of an assembly. What was
+    on screen belongs to the assembly then, and linked.py compares the linked design itself."""
+    from . import on_screen, scratch, stray
     if extractor is None:
         from .model import extract_design
         extractor = extract_design
@@ -777,18 +936,24 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
     marker, count = timeline.markerPosition, timeline.count
     poses, places = stands
     before = None
+    at_first = None  # the bodies that differ from what was on screen after the first roll
     error = None
     try:
         # Measure "before" on recomputed geometry: Fusion re-evaluates some bodies (a modeled
         # thread's area moved 1.6e-6) the first time the timeline rolls after opening, and the
-        # export rolls it. Without this the guard called an unchanged design changed.
+        # export rolls it. Without this the guard called an unchanged design changed. A larger
+        # change is named below: everything that is read from here on shows the changed body.
         recompute(design)
         stray.note(design, places)  # what the roll left elsewhere than on screen
         # That roll also undoes a move that was never captured, and puts joints to rest. The
         # positions are read next, so put back what was on screen first.
         unmoved = sorted(set(restore_joint_poses(poses) + restore_placements(places)))
-        before = (marker,) + design_state(design)[1:]
+        now = design_bodies(design)
+        before = (marker, timeline_of(design).count, [measured for _, _, measured in now])
+        if outermost:
+            at_first = on_screen.after_first_roll(now)
         model = extractor(app, design, later=later) if open_linked else extractor(app, design)
+        progress.current().check()  # a click during the last step counts too
         if unmoved:
             model["warnings"].append(f"Fusion moved these back when it recomputed, and they couldn't be "
                                      f"put back: {', '.join(unmoved)}. Check where they stand.")
@@ -799,22 +964,28 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
         # The joints and placements are put back even when the marker can't be.
         marker_note = restore_marker(design, marker, count)
         stuck = put_back(poses, places)
+    # What is measured from here on starts behind the first roll, so what that changed is said on every way out.
+    first = _first_roll(at_first, was_modified) if at_first else None
+    if first and isinstance(error, progress.Canceled):
+        error.unchanged = False
+        error.notes.append(first)
     if isinstance(error, scratch.Lost):
         # No model may come back from this one, as an error model would let the export go on.
-        said = [marker_note] if marker_note else []
+        said = [note for note in (marker_note, first) if note]
         said += [UNRESTORED + ", ".join(stuck)] if stuck else []
         if said:
             error.args = ("\n".join([str(error), *said]),)
         raise error.with_traceback(error.__traceback__)
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.
-        raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, marker_note) from error
+        note = "\n".join([marker_note] + ([first] if first and not isinstance(error, progress.Canceled) else []))
+        raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, note) from error
     after = design_state(design)
     if before is None:
         # The recompute itself failed: only the marker can be compared, and the error is raised below.
         before = (marker,) + after[1:]
-    if error is not None and stuck and isinstance(error, Exception):
-        raise ExportStopped(error, stuck) from error
+    if error is not None and stuck and isinstance(error, (Exception, progress.Canceled)):
+        raise ExportStopped(error, stuck, None if isinstance(error, progress.Canceled) else first) from error
     if stuck or after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
         labels = ("timeline marker", "timeline count", "body mass properties")
         changed = [label for label, a, b in zip(labels, before, after) if a != b]
@@ -842,6 +1013,8 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
                 details.append(f"body[{i}] {label}: before={old!r} after={new!r} abs={delta!r} "
                                f"rel={relative}; exceeded {kind} (allowed_abs={tolerance!r})")
         message = "Export changed the design. Undo in Fusion before exporting again: " + ", ".join(changed) + "; " + "; ".join(details)
+        if isinstance(error, progress.Canceled):
+            raise ExportStopped(error, [], message) from error
         if error is not None:
             message += f"; the export had also stopped: {error}"
         # Return a serializable failure, so callers that open model.json before
@@ -852,22 +1025,45 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
                 "timeline": [], "bodies": [], "warnings": [message], "error": message}
 
     if error is not None:
-        if stuck and isinstance(error, Exception):
-            # The user must learn what stayed moved, not only why the export failed.
-            raise ExportStopped(error, stuck) from error
+        if (stuck or first) and isinstance(error, Exception):
+            # The user must learn what stayed moved or changed, not only why the export failed.
+            raise ExportStopped(error, stuck, first) from error
+        if isinstance(error, progress.Canceled) and not first and was_modified is False and _modified(app):
+            error.notes.append(MODIFIED)
         raise error.with_traceback(error.__traceback__)
     recomputed = None
     if later:
         # Everything of the assembly is in the model by now, and it was found unchanged.
-        named = design_bodies(design)
-        for finish in later:
-            finish(model)
+        named, said, canceled = design_bodies(design), set(model["warnings"]), None
+        try:
+            for finish in later:
+                finish(model)
+            progress.current().check()
+        except progress.Canceled as exc:
+            canceled = exc
         recomputed = _changed_by_linked(design, named, marker, count, places, poses, was_modified)
+        if canceled is not None:
+            canceled.unchanged = not recomputed and not first
+            canceled.notes += [first] if first else []
+            canceled.notes += [note for note in model["warnings"] if note not in said]
+            if recomputed:
+                canceled.notes.append(recomputed.replace(" The export was read before that.", ""))
+            elif not first and was_modified is False and _modified(app):
+                canceled.notes.append(MODIFIED)
+            raise canceled
         if recomputed:
             model["warnings"].append(recomputed)
+    if outermost and isinstance(model, dict):
+        said = on_screen.notes()
+        if at_first:
+            said.insert(0, _first_roll(at_first, was_modified,
+                                       " Linked parts are compared with what was on screen before that. The design's "
+                                       "own parts are exported as Fusion computed them now."))
+        if said:
+            model.setdefault("warnings", []).extend(said)
     if stuck and isinstance(model, dict):
         model.setdefault("warnings", []).append(UNRESTORED + ", ".join(stuck))
-    elif not recomputed and was_modified is False and _modified(app) and isinstance(model, dict):
+    elif not recomputed and not at_first and was_modified is False and _modified(app) and isinstance(model, dict):
         model.setdefault("warnings", []).append(MODIFIED)
     return model
 

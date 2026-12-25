@@ -181,9 +181,9 @@ def test_delete_faces_report_missing_inputs(suppressed):
         assert entry["kind"] == "unsupported"
         assert entry["fusion_type"] == "DeleteFaceFeature"
         assert entry["suppressed"] is suppressed
-        assert "deleted faces unavailable in the input state" in entry["reason"]
+        assert "the deleted faces can't be read just before the step" in entry["reason"]
     model = extract_design(fakes.fake_app(), design)
-    assert any("deleted faces unavailable in the input state" in warning
+    assert any("the deleted faces can't be read just before the step" in warning
                for warning in model["warnings"])
 
 
@@ -849,7 +849,9 @@ class _LostProfile:
 def test_a_feature_that_lost_its_input_says_what_fusion_says(state, message, said):
     entry = fakes.timeline_object(_LostProfile(), "Pocket")
     entry.healthState, entry.errorOrWarningMessage = state, message
-    result = extract_design(fakes.fake_app(), fakes.fake_design([entry]))
+    # The body has no box, so it can't be shown that a failed step changed nothing.
+    body = fakes.fake_body("Body1", 12.0, 38.0, (2.0, 1.5, 0.5))
+    result = extract_design(fakes.fake_app(), fakes.fake_design([entry], [body]))
     step = result["timeline"][-1]
     assert step["kind"] == "unsupported"
     assert step["reason"].startswith("ExtrudeFeature Pocket: Fusion doesn't give its profile "
@@ -966,7 +968,7 @@ def test_centered_thin_extrude_preserves_wall(monkeypatch, enum_name, short_memb
     for location in (18, 19):
         feature.thinExtrudeWallLocationOne = location
         refused = extract_design(fakes.fake_app(), design)
-        assert "only Wall Location Center" in refused["timeline"][1]["reason"]
+        assert "side faces that it left can't be read" in refused["timeline"][1]["reason"]
 
     for location, reason in ((None, "location one is unavailable"),
                              (999, "not a recognized Fusion enum")):
@@ -1061,6 +1063,37 @@ def test_fusion_shell_matches_shared_model(inside, outside, direction):
     assert entry['thickness_mm'] == (inside or outside) * 10
     assert entry['faces'] == [[20, 15, 10]]
     validate(model)
+
+
+def _open_top(beside, picked=('top',)):
+    """The row of a shell that opens faces of a block. The normal of the wall beside its top is `beside` at
+    the edge that they share."""
+    faces = {name: obj('BRepFace', token=name, pointOnFace=pt(*at), evaluator=NS(
+        getNormalAtPoint=lambda point, normal=normal: (True, pt(*normal))))
+        for name, at, normal in (('top', (2, 1.5, 1), (0, 0, 1)), ('side', (4, 1.5, .5), beside))}
+    edge = obj('BRepEdge', faces=list(faces.values()), pointOnEdge=pt(4, 1.5, 1))
+    for face in faces.values():
+        face.edges = [edge]
+    feature = obj('ShellFeature', insideThickness=fakes.param(.1), outsideThickness=fakes.param(0), shellType=0,
+                  inputEntities=[faces[name] for name in picked])
+    design, _ = box_design([fakes.timeline_object(feature, 'Shell1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model['timeline'][-1]
+
+
+def test_a_shell_that_opens_a_face_running_smoothly_into_its_neighbor_is_refused():
+    # Measured on a flat top that goes over into a round: Fusion leaves 14 faces and 9,605.717 mm3, and
+    # SolidCraft 11 faces and 9,929.521 mm3.
+    entry = _open_top((0, 0, 1))
+    assert entry['kind'] == 'unsupported'
+    assert 'an opened face runs smoothly into a face that stays' in entry['reason']
+
+
+def test_a_shell_with_a_sharp_edge_or_with_both_faces_opened_is_kept():
+    assert _open_top((1, 0, 0))['kind'] == 'shell'
+    # Nothing is left of the smooth edge when both of its faces are opened.
+    assert _open_top((0, 0, 1), ('top', 'side'))['kind'] == 'shell'
 
 
 def _emboss(depth=.1, centroid=(2, 1.5), volume=13.2, **change):
@@ -1678,7 +1711,7 @@ def test_thread_cosmetic_and_modeled_are_distinguished(mode):
     ({'suppressedElements': [1]}, 'suppressed elements'),
     ({'quantityOne': fakes.param(2.5)}, 'integer'),
     ({'inputEntities': [obj('BRepFace', name='Face')]}, 'face'),
-    ({'inputEntities': [obj('BRepFace')]}, 'pattern face selections'),
+    ({'inputEntities': [obj('BRepFace')]}, 'made all the selected faces'),
     ({'inputEntities': [obj('Occurrence', name='Instance')]}, 'pattern occurrence selections'),
     ({'inputEntities': [obj('BRepFace'), obj('Occurrence')]}, 'pattern face and occurrence selections'),
     ({'inputEntities': [obj('BRepBody', name='Solid'), obj('ExtrudeFeature', name='Seed')]},
@@ -2431,7 +2464,6 @@ def test_a_direction_end_is_exported_when_it_leaves_square_to_its_section(monkey
 
 
 @pytest.mark.parametrize('change, reason', [
-    (dict(lean=.1), 'leans by'),
     (dict(centerLineOrRails='center'), 'together with a center line'),
     (dict(centerLineOrRails='rails'), 'guide rails'),
     (dict(faces=[]), "doesn't give the faces"),
@@ -2464,6 +2496,203 @@ def test_solidcrafts_pairing_is_only_taken_when_it_is_certain():
     # An eighth of a turn is as far from one corner as from the next.
     turned = [[1, 1 - 2 ** .5], [1 + 2 ** .5, 1], [1, 1 + 2 ** .5], [1 - 2 ** .5, 1]]
     assert _pairing(square, turned, ([1, 1], [1, 1]), (4, 4)) is None
+
+
+def test_solidcrafts_pairing_joins_a_square_to_a_longer_rectangle():
+    from extract.loft_ends import _pairing
+    # Scaled to the area 1, the corners are at (.5, .5) and (.87, .29), so a pair costs .42. A corner that
+    # is left alone costs at least .1 and .5, because one of the two sides there is square to any side.
+    square = [[0, 0], [2, 0], [2, 2], [0, 2]]
+    long = [[0, 0], [3, 0], [3, 1], [0, 1]]
+    assert _pairing(square, long, ([1, 1], [1.5, .5]), (4, 3)) == 0
+    # At four times as long as wide it costs .56, and at nine times 1.0, which isn't certain any more.
+    assert _pairing(square, [[0, 0], [9, 0], [9, 1], [0, 1]], ([1, 1], [4.5, .5]), (4, 9)) is None
+
+
+# A 2 x 2 cm square on z = 0, and the same one after a quarter turn and 30 degrees about the y axis. A corner
+# at the distance r from that axis goes to (0, y, r), or to r (cos 30, y, sin 30).
+_SQUARE = [(1, -1, 0), (3, -1, 0), (3, 1, 0), (1, 1, 0)]
+_UPRIGHT = [(0, -1, 1), (0, -1, 3), (0, 1, 3), (0, 1, 1)]
+_COS, _SIN = math.cos(math.radians(30)), math.sin(math.radians(30))
+_LEANING = [(_COS, -1, _SIN), (3 * _COS, -1, 3 * _SIN), (3 * _COS, 1, 3 * _SIN), (_COS, 1, _SIN)]
+
+
+def _loft_in_space(monkeypatch, before, after, conditions=('Free', 'Free'), first=None, last=None, turn=0, facing=0.0):
+    """A loft in cm whose corner `before[j]` goes to `after[j + turn]`, along the cubic with the derivatives
+    `first(chord)` and `last(chord)` at its ends. They are the straight line by default. The faces beside the
+    sections lean by `facing` degrees."""
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    count = len(before)
+
+    def row(j, t):
+        p, q = before[j % count], after[(j + turn) % count]
+        chord = [b - a for a, b in zip(p, q)]
+        d, e = (shape(chord) if shape else chord for shape in (first, last))
+        parts = 2 * t ** 3 - 3 * t ** 2 + 1, 3 * t ** 2 - 2 * t ** 3, t ** 3 - 2 * t ** 2 + t, t ** 3 - t ** 2
+        return [sum(part * v for part, v in zip(parts, place)) for place in zip(p, q, d, e)]
+
+    def edge(at, faces=()):
+        return NS(geometry=NS(objectType='adsk::core::Line3D', startPoint=at(0), endPoint=at(1)), faces=list(faces),
+                  evaluator=NS(getParameterExtents=lambda: (True, 0.0, 1.0),
+                               getPointAtParameter=lambda t: (True, at(t))))
+
+    def wall(j):
+        def place(s, t):
+            return [a + (b - a) * s for a, b in zip(row(j, t), row(j + 1, t))]
+
+        def nearest(point):
+            aim = [point.x, point.y, point.z]
+            s, t = min(((a / 6, b / 6) for a in range(7) for b in range(7)),
+                       key=lambda way: math.dist(place(*way), aim))
+            for _ in range(15):
+                miss = [a - b for a, b in zip(aim, place(s, t))]
+                across = [b - a for a, b in zip(row(j, t), row(j + 1, t))]
+                along = [(b - a) / 2e-6 for a, b in zip(place(s, t - 1e-6), place(s, t + 1e-6))]
+                aa, ab, bb = (sum(a * b for a, b in zip(m, n)) for m, n in
+                              ((across, across), (across, along), (along, along)))
+                a, b = (sum(m * n for m, n in zip(way, miss)) for way in (across, along))
+                size = aa * bb - ab * ab
+                if size < 1e-12:
+                    break
+                s = min(max(s + (a * bb - b * ab) / size, -.5), 1.5)
+                t = min(max(t + (b * aa - a * ab) / size, -.5), 1.5)
+            return True, NS(s=s, t=t)
+        return obj('BRepFace', edges=[edge(lambda t, i=i: pt(*row(i, t))) for i in (j, j + 1)],
+                   evaluator=NS(getParameterAtPoint=nearest,
+                                isParameterOnFace=lambda at: all(-1e-6 <= v <= 1 + 1e-6 for v in (at.s, at.t)),
+                                getPointAtParameter=lambda at: (True, pt(*place(at.s, at.t)))))
+
+    def cross(a, b):
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    def flat(corners):
+        sides = [[b - a for a, b in zip(p, q)] for p, q in zip(corners, corners[1:] + corners[:1])]
+        normal = cross(sides[0], sides[1])
+        normal = [v / math.hypot(*normal) for v in normal]
+        face = obj('BRepFace', geometry=obj('Plane', origin=pt(*corners[0]), normal=pt(*normal)))
+        edges = []
+        for corner, side in zip(corners, sides):
+            out = [v / math.hypot(*side) for v in cross(side, normal)]
+            lean = [v + math.tan(math.radians(facing)) * n for v, n in zip(out, normal)]
+            beside = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda _, lean=lean: (True, pt(*lean))))
+            edges.append(edge(lambda s, p=corner, way=side: pt(*[a + b * s for a, b in zip(p, way)]), [face, beside]))
+        face.loops = [NS(isOuter=True, edges=edges)]
+        return face
+    ends = [obj(f'Loft{kind}EndCondition', tangencyWeight=fakes.param(1.0)) if kind == 'Tangent'
+            else obj(f'Loft{kind}EndCondition') for kind in conditions]
+    return obj('LoftFeature', loftSections=[NS(entity=flat(corners), endCondition=end)
+                                            for corners, end in zip((before, after), ends)],
+               centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3,
+               bodies=[NS(name='Body2')], faces=[wall(j) for j in range(count)])
+
+
+def _along(*way):
+    """A derivative of SolidCraft's square end: as long as the way between the two corners."""
+    return lambda chord: [math.hypot(*chord) * v for v in way]
+
+
+@pytest.mark.parametrize('after, arrives', [(_UPRIGHT, (-1, 0, 0)), (_LEANING, (-_SIN, 0, _COS))])
+@pytest.mark.parametrize('start', [0, 1, 2])
+def test_square_ends_between_sections_at_an_angle_are_exported(monkeypatch, after, arrives, start):
+    # Each corner goes to the one at its own distance from the y axis, wherever the second outline starts. At 90
+    # degrees its way is r sqrt(2) long, and at 30 degrees 2 r sin(15). It leaves along +Z.
+    after = after[start:] + after[:start]
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, after, ('Tangent', 'Direction'),
+                                         _along(0, 0, 1), _along(*arrives), turn=-start))
+    assert entry['continuity'] == ['g1', 'g1']
+    assert not {'leave', 'connectors', '_loft'} & set(entry)
+
+
+@pytest.mark.parametrize('conditions', [('Tangent', 'Free'), ('Free', 'Tangent')])
+def test_one_square_end_between_sections_at_an_angle_is_quadratic(monkeypatch, conditions):
+    leaves, arrives = _along(0, 0, 1), _along(-1, 0, 0)
+    if conditions[0] == 'Tangent':
+        def arrives(chord):
+            return [2 * c - d for c, d in zip(chord, leaves(chord))]
+    else:
+        square = arrives
+
+        def leaves(chord):
+            return [2 * c - d for c, d in zip(chord, square(chord))]
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, _UPRIGHT, conditions, leaves, arrives))
+    assert entry['continuity'] == ['g1' if kind == 'Tangent' else 'g0' for kind in conditions]
+
+
+@pytest.mark.parametrize('after', [_UPRIGHT, _LEANING, [(0, -.5, 1), (0, -.5, 4), (0, .5, 4), (0, .5, 1)]])
+def test_plain_ends_between_sections_at_an_angle_need_nothing_when_the_pairs_agree(monkeypatch, after):
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, after))
+    assert not {'continuity', 'leave', 'connectors', '_loft'} & set(entry)
+
+
+@pytest.mark.parametrize('after', [_UPRIGHT, _LEANING])
+def test_plain_ends_get_connectors_where_fusion_joins_other_corners(monkeypatch, after):
+    # Fusion's edge from (1, -1, 0) goes to the outer corner here, one place on from where SolidCraft joins it.
+    entry = _settled_loft(_loft_in_space(monkeypatch, _SQUARE, after, turn=1))
+    assert entry['connectors'] == [[dict(curve=a, at=0), dict(curve=b, at=0)] for a, b in
+                                   (('e1', 'e2'), ('e2', 'e3'), ('e3', 'e4'), ('e4', 'e1'))]
+
+
+def test_a_square_end_that_joins_other_corners_is_refused_with_the_pair(monkeypatch):
+    with pytest.raises(features.Unsupported) as why:
+        _settled_loft(_loft_in_space(monkeypatch, _SQUARE, _UPRIGHT, ('Tangent', 'Tangent'),
+                                     _along(0, 0, 1), _along(-1, 0, 0), turn=1))
+    assert ('Fusion joins the corner (10, -10, 0) mm of the first section to (0, -10, 30) mm, '
+            'and SolidCraft joins it to (0, -10, 10) mm') in str(why.value)
+
+
+def test_a_cut_between_sections_at_an_angle_shows_its_pairs_on_what_is_left_of_its_edges(monkeypatch):
+    feature = _loft_in_space(monkeypatch, _SQUARE, _UPRIGHT)
+    for wall in feature.faces:
+        wall.evaluator.isParameterOnFace = lambda _: False
+        for edge in wall.edges:
+            whole = edge.evaluator.getPointAtParameter
+            edge.evaluator.getPointAtParameter = lambda t, whole=whole: whole(.2 + t / 2)
+    assert 'connectors' not in _settled_loft(feature)
+    feature.faces = feature.faces[:1]
+    with pytest.raises(features.Unsupported, match='only 2 of the 4 edges'):
+        _settled_loft(feature)
+
+
+def test_a_leaning_end_is_exported_when_one_angle_and_strength_give_its_walls(monkeypatch):
+    # From 2 x 2 to 2.6 x 2.6 cm over 3 cm, each side leans outward by atan(.1). Leaving at 20 degrees takes
+    # the rest as the angle. A corner then rises by hypot(.3, 3) cos 20 for a strength of 1, and by 2 here.
+    small = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    large = [(1.3 * x, 1.3 * y, 3) for x, y, _ in small]
+    out = 2 * math.tan(math.radians(20))
+    entry = _settled_loft(_loft_in_space(
+        monkeypatch, small, large, ('Tangent', 'Free'), facing=-20,
+        first=lambda chord: [math.copysign(out, chord[0]), math.copysign(out, chord[1]), 2]))
+    first, last = entry['leave']
+    assert first == dict(angle=pytest.approx(20 - math.degrees(math.atan(.1))),
+                         strength=pytest.approx(2 / (math.hypot(.3, 3) * math.cos(math.radians(20)))))
+    assert last is None
+    assert 'continuity' not in entry
+
+
+def test_a_leaning_end_that_the_command_cannot_state_is_refused_with_its_angle(monkeypatch):
+    # Every corner leaves 10 degrees toward +X, so one wall leans inward, one outward, and two not at all.
+    turn = math.radians(10)
+    with pytest.raises(features.Unsupported) as why:
+        _settled_loft(_loft_in_space(monkeypatch, _SQUARE, _UPRIGHT, ('Tangent', 'Tangent'),
+                                     _along(math.sin(turn), 0, math.cos(turn)), _along(-1, 0, 0), facing=10))
+    assert "At the start, an edge of Fusion's loft leans by 10 degrees" in str(why.value)
+    assert 'A face beside the start section leans by 10 degrees' in str(why.value)
+
+
+def test_a_round_section_at_an_angle_is_refused_with_a_tangent_end():
+    from extract.loft_ends import prepare, prepare_plain
+    regions = [dict(loops=[dict(outer=True, curves=['c1'])])]
+    rows = [dict(plane=dict(origin=origin, x_dir=[0, 1, 0], y_dir=y),
+                 circles=[dict(id='c1', center=[0, 0], radius_mm=5)])
+            for origin, y in (([20, 0, 0], [1, 0, 0]), ([0, 0, 20], [0, 0, 1]))]
+    sections = [dict(sketch=name, profiles=regions) for name in 'ab']
+    with pytest.raises(features.Unsupported, match='arcs or circles stands at an angle'):
+        prepare(rows, sections, (True, True), [], 'Loft: ')
+    assert prepare_plain(rows, sections) is None  # such a loft goes on without the comparison
 
 
 def test_a_tangent_loft_in_a_timeline_has_a_sketch_for_each_face(monkeypatch):
@@ -2594,7 +2823,7 @@ def _refused_fillets():
          'fillet edge sets 1 and 2 share a vertex'),
         ('variable chain', [_variable_set(_straight_edge(*upright, [_straight_edge(*top)]), .1, .2),
                             _constant_set([_straight_edge(*far)], .3)], dict(isTangentChain=True),
-         'a chain of edges can only be exported when it is straight'),
+         'can only be proven along straight edges and arcs'),
         ('unread chain', [_constant_set([unread], .3), _variable_set(_straight_edge(*far), .1, .2)],
          dict(isTangentChain=True), "ConstantRadiusFilletEdgeSet 1: its tangent chain can't be read"),
         ('unknown chain', [_constant_set([_straight_edge(*upright, [_straight_edge(*top)])], .3),
@@ -2757,11 +2986,6 @@ def test_one_radius_all_along_is_a_constant_round_on_any_edges():
 
 
 def _refused_chains():
-    def bent():
-        edges = _six_long()
-        edges[1].geometry = obj('Arc3D')
-        return edges
-
     def curved_side():
         edges = _six_long()
         edges[1].faces[0].geometry = obj('Cylinder')
@@ -2772,15 +2996,13 @@ def _refused_chains():
     return [
         ('closed', _closed_edges(), {}, 'close on themselves'),
         ('branch', branch, {}, 'branch'),
-        ('separate', [_on_top_front(0, 1), _on_top_front(3, 6)], dict(chain=False), 'separate edges in one set'),
-        ('arc', bent(), {}, "doesn't place the radii by length along a curved edge"),
         ('corner', corner, dict(chain=False), 'meet at a corner'),
         ('part of a chain', _six_long()[:2], dict(chain=False), 'only a part of their tangent chain'),
         ('curved side', curved_side(), {}, 'between two flat faces'),
         ('suppressed', _six_long(), dict(suppressed=True), 'the step is suppressed'),
         ('linked', _six_long(), dict(ctx=NS(read_only=True)), 'in a linked design'),
         ('no round', _six_long(), {}, "don't show its radii"),
-        ('another round', _six_long(), dict(radius=lambda s: .1 + .2 * s * s), "don't show its radii"),
+        ('another round', _six_long(), dict(radius=lambda s: .1 + .2 * s * s), "SolidCraft's would have"),
         ('no position', _six_long(), _between(at=[], radii=[.3]), 'radii: 1, positions: 0'),
         ('position as a length', _six_long(), _between(at=[2.5], radii=[.3]), 'shares of the length'),
         ('0 between', _six_long(), _between(at=[.5], radii=[0]), 'a radius of 0 between the ends'),
@@ -2792,6 +3014,198 @@ def test_chains_that_stay_refused(picks, options, message):
     from extract.features import Unsupported
     with pytest.raises(Unsupported, match=message):
         _variable_round(picks, .1, .2, **options)
+
+
+def _rail(at):
+    """An edge of a face through the points at(0) to at(1), in cm."""
+    return obj('BRepEdge', evaluator=NS(
+        getParameterExtents=lambda: (True, 0, 1), getPointAtParameter=lambda s: (True, pt(*at(s))),
+        getStrokes=lambda _low, _high, _tolerance: (True, [pt(*at(i / 720)) for i in range(721)])))
+
+
+def _on_circle(degrees, radius=1.0, z=1.0, center=(0, 0)):
+    a = math.radians(degrees)
+    return center[0] + radius * math.cos(a), center[1] + radius * math.sin(a), z
+
+
+def _rim(first, last, *, wall='Cylinder', lean=0.0, around=False, center=(0, 0), connected=()):
+    """The arc of the top rim of a round part with a radius of 1 cm, from one angle to another in degrees,
+    between the flat top and a wall whose normal leans up by `lean` degrees."""
+    edge = _rail(lambda s: _on_circle(first + (last - first) * s, center=center))
+    edge.pointOnEdge = pt(*_on_circle((first + last) / 2, center=center))
+    edge.startVertex, edge.endVertex = (NS(geometry=pt(*_on_circle(a, center=center))) for a in (first, last))
+    edge.geometry = obj('Arc3D', center=pt(*center, 1), normal=pt(0, 0, 1))
+    up, out = math.sin(math.radians(lean)), math.cos(math.radians(lean))
+
+    def outward(point):
+        x, y = point.x - center[0], point.y - center[1]
+        return True, pt(out * x / math.hypot(x, y), out * y / math.hypot(x, y), up)
+    foot = _rail(lambda s: _on_circle(360 * s if around else first + (last - first) * s, z=0, center=center))
+    edge.faces = [obj('BRepFace', geometry=obj('Plane'), evaluator=NS(getNormalAtPoint=lambda _p: (True, pt(0, 0, 1)))),
+                  obj('BRepFace', geometry=obj(wall), edges=[edge, foot], evaluator=NS(getNormalAtPoint=outward))]
+    edge.tangentiallyConnectedEdges = [edge, *connected]
+    return edge
+
+
+def _rim_round(first, last, radius, reach=1.0, down=(0, 1.0), center=(0, 0)):
+    """The round of such a rim, whose radius (cm) at the share s of the length is radius(s). Its borders are
+    `reach` times the radius from the edge: inward on the top, and along `down` (outward, downward) on the wall."""
+    def angle(s):
+        return first + (last - first) * s
+
+    def on_wall(s):
+        far = reach * radius(s)
+        return _on_circle(angle(s), 1 + down[0] * far, 1 - down[1] * far, center)
+    return obj('BRepFace', edges=[
+        _rail(lambda s: _on_circle(angle(s), 1 - reach * radius(s), center=center)), _rail(on_wall)])
+
+
+def _prove(picks, faces, start, end, **kw):
+    """The entry of a variable fillet with these finished faces, the notes, and the context."""
+    from extract.common import Context
+    from extract.features import extract_fillet, settle_variable_fillets
+    feature = obj('FilletFeature', faces=faces, edgeSets=[obj(
+        'VariableRadiusFilletEdgeSet', edges=picks, startRadius=fakes.param(start), endRadius=fakes.param(end),
+        **{'isTangentChain': False, **kw})])
+    ctx = Context()
+    entry = extract_fillet(feature, 'v', 'Round', False, ctx)
+    return entry, settle_variable_fillets(feature, entry), ctx
+
+
+def test_a_place_on_an_arc_is_a_share_of_its_length():
+    # 90 degrees with a radius of 10 mm, from 1 to 3 mm: at 30 degrees it is 1 + 2 * 30 / 90 = 1.6667 mm.
+    from extract import features
+    edge = _rim(0, 90)
+    [[arc]] = features._open_chains([edge])
+    arc.read_sides()
+    assert arc.length == pytest.approx(5 * math.pi)
+    assert arc.at(1 / 3)[0] == pytest.approx([10 * math.sqrt(3) / 2, 5, 10])
+    borders = [features._edge_line(rail)[0] for rail in _rim_round(0, 90, lambda s: .1 + .2 * s).edges]
+    assert features._measured_radius(arc, 1 / 3, 1, borders) == pytest.approx(5 / 3, abs=1e-4)
+    assert features._measured_radius(arc, 1 / 3, -1, borders) is None
+    low, high = features._solidcraft_positions([arc], 0, 1 / 3, False)
+    assert features._radius_at([(0, 1), (1, 3)], low, False) == pytest.approx(5 / 3)
+    assert low == pytest.approx(high)
+
+
+@pytest.mark.parametrize('backward', [False, True])
+@pytest.mark.parametrize('first,last', [(0, 90), (90, 0), (300, 420)])
+def test_a_changing_radius_along_an_arc_beside_a_round_wall(first, last, backward):
+    entry, notes, _ctx = _prove([_rim(first, last)], [
+        _rim_round(first, last, lambda s: .1 + .2 * (1 - s if backward else s))], .1, .3)
+    assert entry['fillet_type'] == 'variable' and entry['tangent_chain'] is False
+    assert entry['start'] == pytest.approx([10 * v for v in _on_circle(last if backward else first)])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+    assert not {'mid', 'smooth', '_law'} & entry.keys()
+    assert notes == ['Info: Round: its radius changes along an arc, which needs SolidCraft 0.69 or newer. '
+                     'An older one puts the radii in slightly different places']
+
+
+def test_a_changing_radius_along_an_arc_beside_a_cone():
+    # The wall's normal leans up by 30 degrees, so the two normals are 60 degrees apart. The ball touches both
+    # faces r * tan(30) from the edge, and the wall runs down and outward: sin(30) out, cos(30) down.
+    entry, _notes, _ctx = _prove([_rim(0, 90, wall='Cone', lean=30)], [_rim_round(
+        0, 90, lambda s: .1 + .2 * s, reach=math.tan(math.radians(30)), down=(.5, math.sqrt(3) / 2))], .1, .3)
+    assert entry['start'] == pytest.approx([10, 0, 10])
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 3))
+
+
+def test_a_smooth_change_between_the_ends_of_an_arc():
+    # As on a straight edge: through 1, 4, and 1 mm, without a sharp change.
+    def smooth(s):
+        u = min(s, 1 - s) * 2
+        return .1 + .3 * (u + u * u - u ** 3)
+    entry, _notes, _ctx = _prove([_rim(0, 90)], [_rim_round(0, 90, smooth)], .1, .1, **_between(at=[.5], radii=[.4]))
+    assert entry['smooth'] is True and entry['mid'] == [pytest.approx([.5, 4])]
+
+
+def test_a_radius_between_the_ends_that_changes_nothing_is_left_out():
+    entry, _notes, _ctx = _prove([_rim(0, 90)], [_rim_round(0, 90, lambda s: .1 + .2 * s)], .1, .3,
+                                 **_between(at=[.25], radii=[.15]))
+    assert 'mid' not in entry and entry['radius2_mm'] == pytest.approx(3)
+
+
+def _line_and_arc():
+    """10 mm straight to the corner of a plate, then a quarter of a circle with a radius of 10 mm."""
+    arc = _rim(270, 360, center=(1, 1))
+    line = _on_top_front(0, 1)
+    return _in_one_chain(line, arc)
+
+
+def test_the_share_of_an_arc_in_a_chain_is_only_known_roughly():
+    # By length, the arc begins at 10 / (10 + 15.708) = 0.38898. As one piece in SolidCraft, it counts as
+    # 10 * sqrt(2) = 14.142 mm, so it begins at 10 / 24.142 = 0.41421. Both are possible places.
+    from extract import features
+    [chain] = features._open_chains(_line_and_arc())
+    assert features._solidcraft_positions(chain, 0, 1, False) == pytest.approx((.38898, .38898), abs=1e-5)
+    low, high = features._solidcraft_positions(chain, 0, 1, True)
+    assert low < .38898 < .41421 < high
+
+
+def test_a_chain_with_an_arc_is_refused_with_the_place_and_the_radii():
+    from extract.features import Unsupported
+    total = 10 + 5 * math.pi
+
+    def radius(length):
+        return .1 + .2 * length / total
+    faces = [_finished_round(lambda s: radius(10 * s), length=1),
+             _rim_round(270, 360, lambda s: radius(10 + 5 * math.pi * s), center=(1, 1))]
+    with pytest.raises(Unsupported, match=r'at \(.*\), the finished round in Fusion has a radius of .* mm, and '
+                                          r"SolidCraft's is only known to be from .* to .* mm: it gives each edge of"):
+        _prove(_line_and_arc(), faces, .1, .3)
+
+
+def test_a_chain_with_an_arc_whose_radius_hardly_changes_is_exported():
+    # The place of the arc doesn't matter when the radius changes by only 0.001 mm in all.
+    faces = [_finished_round(lambda s: .1 + .0001 * s * 10 / 25.708, length=1),
+             _rim_round(270, 360, lambda s: .1 + .0001 * (10 + 15.708 * s) / 25.708, center=(1, 1))]
+    entry, notes, _ctx = _prove(_line_and_arc(), faces, .1, .1001)
+    assert entry['tangent_chain'] is True and entry['start'] == pytest.approx([0, 0, 10])
+    assert len(notes) == 1
+
+
+@pytest.mark.parametrize('first,last,options,radius,between,message', [
+    # At 1/4 the straight change gives 1.5 mm, and this round has 1 + 2 / 16 = 1.125 mm there.
+    pytest.param(0, 90, {}, lambda s: .1 + .2 * s * s, {}, "SolidCraft's would have", id='another round'),
+    pytest.param(0, 90, {}, lambda s: _peak(s), _between(at=[.25], radii=[.4]), 'sharp change of the radius on an arc',
+                 id='sharp change'),
+    pytest.param(0, 90, dict(around=True), lambda s: .1 + .2 * s, {}, 'goes all the way around', id='full wall'),
+    pytest.param(0, 270, {}, lambda s: .1 + .2 * s, {}, 'goes all the way around', id='three quarters'),
+    pytest.param(0, 90, dict(wall='Sphere'), lambda s: .1 + .2 * s, {}, 'flat, cylindrical, and conical faces',
+                 id='sphere')])
+def test_arcs_that_stay_refused(first, last, options, radius, between, message):
+    from extract.features import Unsupported
+    end = .2 if between else .3
+    with pytest.raises(Unsupported, match=message):
+        _prove([_rim(first, last, **options)], [_rim_round(first, last, radius)], .1, end, **between)
+
+
+def test_a_curve_that_is_no_arc_is_refused():
+    from extract.features import Unsupported
+    edge = _on_top_front(0, 6)
+    edge.geometry = obj('NurbsCurve3D')
+    with pytest.raises(Unsupported, match='along straight edges and arcs'):
+        _prove([edge], [_finished_round(lambda s: .1 + .2 * s)], .1, .3)
+
+
+def test_separate_chains_in_one_set_are_one_step_each():
+    # The arc is on another part of the body, and its radii run the other way.
+    picks = [_on_top_front(0, 6), _rim(0, 90, center=(20, 20))]
+    faces = [_finished_round(lambda s: .1 + .2 * s), _rim_round(0, 90, lambda s: .3 - .2 * s, center=(20, 20))]
+    entry, notes, ctx = _prove(picks, faces, .1, .3)
+    [other] = entry['_more_steps']
+    assert (entry['name'], other['name']) == ('Round_s1', 'Round_s2') == tuple(ctx.split_steps['Round'])
+    assert entry['start'] == pytest.approx([0, 0, 10]) and other['start'] == pytest.approx([200, 210, 10])
+    for step in (entry, other):
+        assert step['tangent_chain'] is False and '_law' not in step
+        assert (step['edge_sets'][0]['radius_mm'], step['radius2_mm']) == pytest.approx((1, 3))
+    assert len(notes) == 1 and notes[0].startswith('Info: Round_s2: ')
+
+
+def test_one_chain_that_shows_no_round_refuses_the_whole_set():
+    from extract.features import Unsupported
+    with pytest.raises(Unsupported, match="don't show its radii at"):
+        _prove([_on_top_front(0, 6), _on_top_front(8, 9)], [_finished_round(lambda s: .1 + .2 * s)], .1, .3)
 
 
 def test_a_chain_beside_a_constant_set_is_a_step_of_its_own():
@@ -4755,9 +5169,9 @@ def test_delete_faces_input_state(heal, property_name, selection_name):
 
 
 @pytest.mark.parametrize("attrs,reason", [
-    ({"deletedFaces": []}, "deleted faces unavailable"),
+    ({"deletedFaces": []}, "the deleted faces can't be read"),
     ({"deletedFaces": [obj("BRepFace", pointOnFace=pt(float('nan'), 0, 0))]},
-     "deleted faces unavailable"),
+     "the deleted faces can't be read"),
 ])
 def test_delete_faces_invalid_inputs(attrs, reason):
     feature = obj("DeleteFaceFeature", **attrs)
@@ -5049,7 +5463,7 @@ def test_remove_resolves_stated_inputs(selection, occurrence):
     validate(extract_design(fakes.fake_app(), design))
 
 
-NO_SHAPE_TYPES = ["RigidGroup", "MotionLink", "Canvas", "Decal", "UserCoordinateSystem"]
+NO_SHAPE_TYPES = ["RigidGroup", "MotionLink", "TangentRelationship", "Canvas", "Decal", "UserCoordinateSystem"]
 
 
 @pytest.mark.parametrize("position", [0, 1, 2])
@@ -5868,7 +6282,7 @@ def test_delete_faces_refusal_says_what_was_read(read_only, selection, why):
 
     ctx = Context()
     ctx.read_only = read_only
-    with pytest.raises(Unsupported, match="unavailable in the input state.*" + why):
+    with pytest.raises(Unsupported, match="can't be read just before the step.*" + why):
         extract_delete_faces(Delete(), "t1", "Delete", False, ctx)
 
 
@@ -6305,12 +6719,12 @@ def test_a_placement_shows_its_own_body_appearance():
 
 
 @pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
-@pytest.mark.parametrize('health, second_normal, kept', [
-    (2, (0, 0, 1), False),   # failed in Fusion, on the line of a split face: there is nothing to cut
-    (0, (0, 0, 1), True),
-    (2, (1, 0, 0), True),    # failed for another reason, on a sharp edge
+@pytest.mark.parametrize('health, second_normal, there, left', [
+    (2, (0, 0, 1), True, []),   # failed in Fusion, on the line of a split face: there is nothing to cut
+    (0, (0, 0, 1), False, None),
+    (2, (1, 0, 0), True, ['unsupported']),    # failed for another reason, on a sharp edge
 ])
-def test_a_failed_fillet_or_chamfer_on_smooth_edges_is_skipped(kind, health, second_normal, kept):
+def test_a_failed_fillet_or_chamfer_on_smooth_edges_is_skipped(kind, health, second_normal, there, left):
     from extract.common import Context
     from extract.model import extract_timeline
 
@@ -6323,10 +6737,12 @@ def test_a_failed_fillet_or_chamfer_on_smooth_edges_is_skipped(kind, health, sec
     feature = obj('FilletFeature' if kind == 'fillet' else 'ChamferFeature',
                   edgeSets=[obj(edge_set, edges=[edge], isTangentChain=False, **size)])
     step = NS(entity=feature, name='Step1', isSuppressed=False, healthState=health)
+    # A body without a box: the comparison of the bodies can't show that the step did nothing.
+    bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))] if there else []
     ctx = Context()
-    rows = extract_timeline(fakes.fake_design([step]), ctx)
-    assert [row['kind'] for row in rows] == ([kind] if kept else []), rows
-    assert any('changes no shape' in warning for warning in ctx.warnings) != kept
+    rows = extract_timeline(fakes.fake_design([step], bodies), ctx)
+    assert [row['kind'] for row in rows] == ([kind] if left is None else left), rows
+    assert any('changes no shape' in warning for warning in ctx.warnings) == (left == [])
 
 
 @pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
@@ -7149,23 +7565,25 @@ def test_no_interior_point_is_given_where_it_would_be_doubtful(shape):
     assert features._interior_point(shape) is None
 
 
-def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=True, shape=None):
+def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=True, shape=None, written=None):
     """A part with `count` solids in one component, and a Fusion that counts the components added to
-    the open design and the documents opened."""
+    the open design, the documents opened, and the files written. `written` gives the text of a file with
+    a list of bodies."""
     import sys
     from extract.features import extract_base
     from extract.common import Context
-    seen = dict(components=0, documents=0, closed=[])
+    seen = dict(components=0, documents=0, closed=[], files=[])
 
     class Bodies(list):
         def add(self, body, base=None):
             self.append(body)
             return body
 
-    def body(name, holder):
-        made = NS(name=name, isSolid=is_solid)
+    def body(name, holder, source=None):
+        made = NS(name=name, isSolid=is_solid, source=source, temporary=False)
+        made.isLightBulbOn = getattr(source, 'isLightBulbOn', True)
         made.deleteMe = lambda: holder.remove(made)
-        made.copyToComponent = lambda target: target.bRepBodies.add(body(name, target.bRepBodies))
+        made.copyToComponent = lambda target: target.bRepBodies.add(body(name, target.bRepBodies, made))
         return made
 
     class Manager:
@@ -7177,6 +7595,11 @@ def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=Tr
             with open(path, 'w') as stream:
                 if shape:
                     stream.write(shape)
+                    return True
+                if written:
+                    shown = [each for each in component.bRepBodies if each.isLightBulbOn]
+                    seen['files'].append(len(shown))
+                    stream.write(written(shown))
                     return True
                 for each in component.bRepBodies:
                     stream.write("#1=MANIFOLD_SOLID_BREP('%s',#2);\n" % each.name)
@@ -7206,7 +7629,8 @@ def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=Tr
     app.documents = NS(add=add_document)
 
     def copied(source):
-        made = body('Body1', root.bRepBodies)
+        made = body('Body1', root.bRepBodies, source)
+        made.temporary = True
         made.copyToComponent = source.copyToComponent
         return made
 
@@ -7338,6 +7762,155 @@ def test_one_body_that_cannot_be_copied_does_not_take_the_others_color(tmp_path,
         result = run()
     assert [e['step_text'].endswith('colored') for e in result['step_bodies']] == [False, False, True]
     assert len(asked) == 1 and len(session.notes) == 1 and 'Solid0' in session.notes[0]
+
+
+def _surface_file(bodies, unit='.MILLI.'):
+    """A made-up STEP file of surfaces that each have one corner and one color, last body first. A
+    temporary copy comes out gray."""
+    records, shapes, styles = [], [], []
+    for index, body in enumerate(reversed(bodies)):
+        source, first = body.source or body, 100 + 10 * index
+        red = 0.5 if body.temporary else source.red
+        records += [f"#{first}=SHELL_BASED_SURFACE_MODEL('{body.name}',(#{first + 1}));",
+                    f"#{first + 1}=OPEN_SHELL('',(#{first + 2}));",
+                    f"#{first + 2}=ADVANCED_FACE('',(#{first + 3}),$,.T.);",
+                    f"#{first + 3}=VERTEX_POINT('',#{first + 4});",
+                    f"#{first + 4}=CARTESIAN_POINT('',({10.0 * source.x},0.,0.));",
+                    f"#{first + 5}=STYLED_ITEM('',(#{first + 6}),#{first});",
+                    f"#{first + 6}=COLOUR_RGB('',{red},0.,0.);"]
+        shapes.append(f"#{first}")
+        styles.append(f"#{first + 5}")
+    return "\n".join([
+        "ISO-10303-21;", "HEADER;", "ENDSEC;", "DATA;",
+        f"#1=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({','.join(styles)}),#3);",
+        f"#2=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',({','.join(shapes)}),#3);",
+        f"#3=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({unit},.METRE.));",
+        *records, "ENDSEC;", "END-ISO-10303-21;", ""])
+
+
+def _loose_surfaces(monkeypatch, tmp_path, count, written=_surface_file):
+    """A part of `count` surfaces of 100 mm2, one cm apart."""
+    app, run, seen = _stored_bodies(monkeypatch, tmp_path, count, is_solid=False, written=written)
+    for x, body in enumerate(run.bodies):
+        body.faces = [NS()]
+        body.area = 1.0
+        body.red = round(x / 10000, 4)
+        _put_at(body, x)
+    run.directory = str(tmp_path)
+    return app, run, seen
+
+
+def _put_at(body, x):
+    body.x = x
+    body.vertices = [NS(geometry=fakes.pt(x, 0.0, 0.0))]
+    body.boundingBox = NS(minPoint=fakes.pt(x, 0.0, 0.0), maxPoint=fakes.pt(x + 1.0, 1.0, 0.0))
+
+
+def _stored_surfaces(app, run):
+    """The stored bodies, and the notes about them."""
+    from extract import scratch
+    ctx = Context()
+    ctx.step_directory = run.directory
+    with scratch.Session(app):
+        return run(ctx)['step_bodies'], ctx.warnings
+
+
+def _has_only_itself(entry, body):
+    """Whether a stored body's file has this surface with its corner and its color, and no other."""
+    text = entry['step_text']
+    return (entry['name'] == body.name and text.count('SHELL_BASED_SURFACE_MODEL(') == 1
+            and f"SHELL_BASED_SURFACE_MODEL('{body.name}'," in text
+            and re.findall(r"CARTESIAN_POINT\('',\(([^,]*),", text) == [str(10.0 * body.x)]
+            and re.findall(r"COLOUR_RGB\('',([^,]*),", text) == [str(body.red)])
+
+
+@pytest.mark.parametrize('count, files', [(30, [30]), (1200, [500, 500, 200])])
+def test_many_loose_surfaces_are_written_together(tmp_path, monkeypatch, count, files):
+    app, run, seen = _loose_surfaces(monkeypatch, tmp_path, count)
+    # A STEP file leaves a hidden body out, so its copy has to be shown.
+    run.bodies[4].isLightBulbOn = False
+    stored, notes = _stored_surfaces(app, run)
+    assert notes == [] and len(stored) == count
+    assert all(_has_only_itself(entry, body) for entry, body in zip(stored, run.bodies))
+    assert stored[3]['area_mm2'] == pytest.approx(100.0)
+    assert stored[3]['bounds_mm'] == [[30.0, 0.0, 0.0], [40.0, 10.0, 0.0]]
+    # Each group once for the shapes and once for the colors.
+    assert seen['files'] == [size for size in files for _ in range(2)]
+    assert seen['components'] == 0 and run.bodies[4].isLightBulbOn is False
+
+
+@pytest.mark.parametrize('count', [10, 20])
+def test_a_few_loose_surfaces_are_written_one_by_one(tmp_path, monkeypatch, count):
+    app, run, seen = _loose_surfaces(monkeypatch, tmp_path, count)
+    stored, notes = _stored_surfaces(app, run)
+    assert notes == [] and set(seen['files']) == {1}
+    assert all(_has_only_itself(entry, body) for entry, body in zip(stored, run.bodies))
+    assert not any('area_mm2' in entry for entry in stored)
+
+
+@pytest.mark.parametrize('change, reason', [
+    (lambda bodies: _surface_file(bodies[:7] + bodies[8:]), 'it lacks 1 of 30 surfaces, such as Solid7'),
+    (lambda bodies: _surface_file(bodies).replace("'surface-7'", "''"), "it doesn't say which surface is which"),
+    (lambda bodies: _surface_file(bodies).replace("'surface-7'", "'surface-8'"),
+     'it has more than one surface for Solid8'),
+    # The same area and box size in two places, with the names exchanged.
+    (lambda bodies: _surface_file(bodies).replace("'surface-7'", "'x'").replace("'surface-8'", "'surface-7'")
+     .replace("'x'", "'surface-8'"), "the surface that it calls Solid7 has none of that body's corners"),
+    (lambda bodies: _surface_file(bodies, unit='$'), "it isn't in millimeters"),
+])
+def test_surfaces_that_are_not_clear_in_a_shared_file_are_written_one_by_one(tmp_path, monkeypatch, change, reason):
+    def written(bodies):
+        return change(bodies) if len(bodies) > 1 else _surface_file(bodies)
+
+    app, run, seen = _loose_surfaces(monkeypatch, tmp_path, 30, written)
+    stored, notes = _stored_surfaces(app, run)
+    assert notes == ["Info: Stored: 30 surface bodies are written one by one, because their shared file can't "
+                     "be used: " + reason]
+    assert all(_has_only_itself(entry, body) for entry, body in zip(stored, run.bodies))
+    # The shared file is tried once.
+    assert [size for size in seen['files'] if size > 1] == [30]
+
+
+def test_surfaces_that_are_the_same_or_have_one_name_are_told_apart(tmp_path, monkeypatch):
+    app, run, seen = _loose_surfaces(monkeypatch, tmp_path, 30)
+    # Two exactly the same, in one place and with one name, and one more of that name elsewhere.
+    _put_at(run.bodies[12], 11)
+    for body in run.bodies[11:14]:
+        body.name = "Hull's skin"
+    run.bodies[12].red = run.bodies[11].red
+    stored, notes = _stored_surfaces(app, run)
+    assert notes == [] and [entry['name'] for entry in stored[11:14]] == ["Hull's skin"] * 3
+    assert all("SHELL_BASED_SURFACE_MODEL('Hull''s skin'," in entry['step_text'] for entry in stored[11:14])
+    assert '(110.0,0.,0.)' in stored[11]['step_text'] and '(110.0,0.,0.)' in stored[12]['step_text']
+    assert '(130.0,0.,0.)' in stored[13]['step_text']
+
+
+def test_surfaces_keep_their_shared_shapes_when_their_colors_come_one_by_one(tmp_path, monkeypatch):
+    def written(bodies):
+        whole = bodies if len(bodies) == 1 or bodies[0].temporary else bodies[1:]
+        return _surface_file(whole)
+
+    app, run, seen = _loose_surfaces(monkeypatch, tmp_path, 30, written)
+    stored, notes = _stored_surfaces(app, run)
+    assert notes == [] and all(_has_only_itself(entry, body) for entry, body in zip(stored, run.bodies))
+    assert all('area_mm2' in entry for entry in stored)
+
+
+def test_a_shared_file_whose_surfaces_hang_together_is_not_taken_apart():
+    from extract import step_groups
+    bodies = [NS(name=f'surface-{x}', source=None, temporary=False, x=x, red=0.1) for x in range(2)]
+    text = _surface_file(bodies)
+    wanted = {body.name: (f'Skin{body.x}', [[10.0 * body.x, 0.0, 0.0]]) for body in bodies}
+    files = step_groups.split(text, wanted)
+    assert "('Skin0'," in files['surface-0'] and "('Skin1'," in files['surface-1']
+    ends = "ENDSEC;\nEND-ISO"
+    for changed, reason in [
+            (text.replace(ends, "#9=GROUP('',(#100,#110));\n" + ends), 'a GROUP in it ties'),
+            (text.replace(ends, "#9=MANIFOLD_SOLID_BREP('',#101);\n" + ends), 'it holds a solid'),
+            (text.split(ends)[0], "it isn't complete"),
+            (text.replace('DATA;', ''), 'it has no data')]:
+        with pytest.raises(step_groups.Unclear, match=reason):
+            step_groups.split(changed, wanted)
 
 
 def test_the_notes_of_the_scratch_document_are_in_the_error(tmp_path, monkeypatch):

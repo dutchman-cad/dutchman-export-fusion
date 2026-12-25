@@ -36,6 +36,10 @@
           "type": "string",
           "description": "The document's name."
         },
+        "design": {
+          "type": "string",
+          "description": "The name of the design that a linked part was made in. Where two designs have different parameters of one name, it goes into the name of the second one."
+        },
         "up_axis": {
           "enum": [
             "X",
@@ -103,6 +107,24 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1
+              },
+              "area_mm2": {
+                "type": "number",
+                "minimum": 0,
+                "description": "The area of a surface body that came out of a file with several. SolidCraft's body has to have it when it is read from a shared file."
+              },
+              "bounds_mm": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/point3"
+                },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "The low and the high corner of the box around that body."
+              },
+              "own_file": {
+                "type": "boolean",
+                "description": "Set by the converter for a surface body that can't be read from a shared file."
               }
             }
           }
@@ -118,12 +140,15 @@
         {
           "type": "array",
           "minItems": 2,
-          "maxItems": 3,
+          "maxItems": 4,
           "items": {
             "$ref": "#/$defs/version"
           }
         }
       ]
+    },
+    "check": {
+      "$ref": "#/$defs/check"
     },
     "require_complete_timeline": {
       "type": "boolean",
@@ -193,6 +218,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/assemblyJoint"
+          }
+        },
+        "motion_links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/motionLink"
           }
         }
       },
@@ -583,6 +614,11 @@
         "volume_mm3": {
           "type": "number"
         },
+        "mesh_volume_mm3": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The volume of a fine triangle mesh of a solid with spline faces. Only there when two fine meshes agree on it and `volume_mm3`, which the application states, is imprecise."
+        },
         "area_mm2": {
           "type": "number"
         },
@@ -746,6 +782,7 @@
             "surface_stitch",
             "surface_trim",
             "surface_extend",
+            "surface_offset",
             "loft",
             "rib",
             "web",
@@ -832,6 +869,24 @@
                     "type": "number",
                     "minimum": 0,
                     "maximum": 1
+                  },
+                  "area_mm2": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "The area of a surface body that came out of a file with several. SolidCraft's body has to have it when it is read from a shared file."
+                  },
+                  "bounds_mm": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/point3"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "description": "The low and the high corner of the box around that body."
+                  },
+                  "own_file": {
+                    "type": "boolean",
+                    "description": "Set by the converter for a surface body that can't be read from a shared file."
                   }
                 }
               }
@@ -976,6 +1031,9 @@
           "$ref": "#/$defs/surface_extend"
         },
         {
+          "$ref": "#/$defs/surface_offset"
+        },
+        {
           "$ref": "#/$defs/loft"
         },
         {
@@ -1069,6 +1127,9 @@
               "end": {
                 "$ref": "#/$defs/point2"
               },
+              "centerline": {
+                "type": "boolean"
+              },
               "construction": {
                 "type": "boolean"
               }
@@ -1158,7 +1219,7 @@
         },
         "constraints": {
           "type": "array",
-          "description": "Recorded as read; not yet used when emitting.",
+          "description": "Recorded as read. The emitter uses `relations`.",
           "items": {
             "type": "object",
             "required": [
@@ -1180,7 +1241,7 @@
         },
         "dimensions": {
           "type": "array",
-          "description": "Recorded as read; not yet used when emitting.",
+          "description": "Recorded as read. The emitter uses `relations`.",
           "items": {
             "type": "object",
             "required": [
@@ -1245,6 +1306,142 @@
                   "type": "number",
                   "exclusiveMinimum": 0
                 }
+              },
+              "construction": {
+                "type": "boolean"
+              },
+              "fit_points": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "$ref": "#/$defs/point2"
+                },
+                "description": "SolidCraft draws this same curve through these points."
+              },
+              "ellipse": {
+                "type": "object",
+                "description": "This same curve as a whole ellipse; major is an end of its major axis.",
+                "required": [
+                  "center",
+                  "major",
+                  "minor_radius"
+                ],
+                "properties": {
+                  "center": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "major": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "minor_radius": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                }
+              },
+              "conic": {
+                "type": "object",
+                "description": "This same curve as a conic.",
+                "required": [
+                  "start",
+                  "end",
+                  "apex",
+                  "rho"
+                ],
+                "properties": {
+                  "start": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "end": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "apex": {
+                    "$ref": "#/$defs/point2"
+                  },
+                  "rho": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "relations": {
+          "type": "array",
+          "description": "What holds the sketch: constraints, dimensions, and fixed curves between exported curves and points.",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "refs"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "coincident",
+                  "horizontal",
+                  "vertical",
+                  "parallel",
+                  "perpendicular",
+                  "collinear",
+                  "concentric",
+                  "midpoint",
+                  "tangent",
+                  "equal",
+                  "symmetry",
+                  "curvature",
+                  "polygon",
+                  "fix",
+                  "distance",
+                  "radius",
+                  "diameter",
+                  "angle",
+                  "major_radius",
+                  "minor_radius",
+                  "linear_diameter"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Curve ids, or points: l1.start, a1.center, a point's own id, or origin."
+              },
+              "part": {
+                "type": "boolean",
+                "description": "One of several relations that state one of the source's, so it isn't named when the others already give it."
+              },
+              "why": {
+                "enum": [
+                  "fixed",
+                  "projected"
+                ]
+              },
+              "value": {
+                "type": "number",
+                "description": "Millimeters or degrees."
+              },
+              "expression": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string",
+                "description": "The name of the dimension's own parameter."
+              },
+              "driven": {
+                "type": "boolean",
+                "description": "It measures and holds nothing."
+              },
+              "orientation": {
+                "enum": [
+                  "aligned",
+                  "horizontal",
+                  "vertical"
+                ]
               }
             }
           }
@@ -1341,9 +1538,24 @@
               "exclusiveMinimum": 0
             },
             "side": {
-              "const": "center"
+              "enum": [
+                "center",
+                "inside",
+                "outside"
+              ],
+              "description": "Which side of its curves the wall is on. Inside is the area that a closed outline goes around, the side that an open chain bends to, and the left of a straight chain along its first listed curve as drawn."
             }
           }
+        },
+        "curves": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Only with thin, and without profiles: the ids of the open sketch curves that the wall runs along."
         },
         "sketch": {
           "type": "string",
@@ -1431,6 +1643,11 @@
                 },
                 "extend_to_face": {
                   "type": "boolean"
+                },
+                "body": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The exported surface body that the point is on. Every other object leaves it out."
                 }
               }
             },
@@ -1580,6 +1797,12 @@
     },
     "fillet": {
       "properties": {
+        "other_points": {
+          "$ref": "#/$defs/otherPoints"
+        },
+        "other_ways": {
+          "$ref": "#/$defs/otherWays"
+        },
         "body": {
           "type": "string",
           "minLength": 1,
@@ -1628,8 +1851,18 @@
         "fillet_type": {
           "enum": [
             "chord",
-            "variable"
+            "variable",
+            "full_round"
           ]
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "Only with the type full_round: a point on a flat side face, on the flat face that becomes the round, and on the parallel side face. The distance between the sides gives the radius."
         },
         "radius2_mm": {
           "type": "number",
@@ -1687,9 +1920,57 @@
         }
       },
       "required": [
-        "kind",
-        "edge_sets"
-      ]
+        "kind"
+      ],
+      "if": {
+        "required": [
+          "fillet_type"
+        ],
+        "properties": {
+          "fillet_type": {
+            "const": "full_round"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "faces"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "edge_sets"
+              ]
+            },
+            {
+              "required": [
+                "tangent_chain"
+              ]
+            },
+            {
+              "required": [
+                "corner"
+              ]
+            },
+            {
+              "required": [
+                "setbacks"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "edge_sets"
+        ],
+        "not": {
+          "required": [
+            "faces"
+          ]
+        }
+      }
     },
     "sheet_face": {
       "required": [
@@ -1770,6 +2051,20 @@
         "edges"
       ],
       "properties": {
+        "flat_corners": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Square corners where three of the edges meet and have a flat of their own: the plane that cuts the corner off at twice the distance along each edge. Needs an equal distance and the body. The edge points are then on what this leaves of the edges.",
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "other_points": {
+          "$ref": "#/$defs/otherPoints"
+        },
+        "other_ways": {
+          "$ref": "#/$defs/otherWays"
+        },
         "body": {
           "type": "string",
           "minLength": 1,
@@ -2747,7 +3042,7 @@
         },
         "tool": {
           "type": "object",
-          "description": "Another surface body, which cuts as it is and never past its end.",
+          "description": "A surface body that cuts as it is and never past its end or, with a point, its face there, extended.",
           "required": [
             "body"
           ],
@@ -2755,6 +3050,9 @@
             "body": {
               "type": "string",
               "minLength": 1
+            },
+            "point": {
+              "$ref": "#/$defs/point3"
             }
           }
         }
@@ -2776,6 +3074,41 @@
           ]
         }
       ]
+    },
+    "surface_offset": {
+      "type": "object",
+      "description": "Faces of one body copied along their normals, as a new surface body.",
+      "required": [
+        "body",
+        "faces",
+        "distance_mm",
+        "body_name"
+      ],
+      "properties": {
+        "kind": {
+          "const": "surface_offset"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point3"
+          },
+          "description": "A point on every face it copies, the tangent ones too, as they are just before the step."
+        },
+        "distance_mm": {
+          "type": "number",
+          "description": "Positive: out of the solid. Negative: into it. 0 copies the faces."
+        },
+        "body_name": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     },
     "surface_extend": {
       "type": "object",
@@ -2862,6 +3195,33 @@
             ]
           },
           "description": "How the loft meets the straight extrusion of its first and its last section: g0 only passes through the section, and g1 leaves it square to its plane."
+        },
+        "connectors": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "required": [
+                "curve",
+                "at"
+              ],
+              "properties": {
+                "curve": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            }
+          },
+          "description": "Points that the walls join: for each connector one on every section, in order, as a curve of the section's sketch and the place along it from 0 to 1. Not together with a continuity above g0."
         },
         "leave": {
           "type": "array",
@@ -3152,6 +3512,43 @@
       },
       "additionalProperties": false
     },
+    "motionLink": {
+      "description": "Value ib of joint b follows value ia of joint a: ratio * a + offset, in degrees and mm.",
+      "type": "object",
+      "required": [
+        "a",
+        "ia",
+        "b",
+        "ib",
+        "ratio",
+        "offset"
+      ],
+      "properties": {
+        "a": {
+          "type": "string"
+        },
+        "ia": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "b": {
+          "type": "string"
+        },
+        "ib": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "ratio": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
     "assemblyJoint": {
       "type": "object",
       "required": [
@@ -3343,6 +3740,100 @@
         }
       }
     },
+    "check": {
+      "type": "object",
+      "description": "What the converter's `complete` adds to the saved model when a part lost steps because SolidCraft refused one of them, or because the steps gave another shape. The add-in then asks Fusion for the part without the step. `complete` ignores and replaces what is there.",
+      "required": [
+        "compared",
+        "wrong_bodies",
+        "extra_bodies",
+        "editable_steps",
+        "fell_back"
+      ],
+      "properties": {
+        "compared": {
+          "type": "boolean",
+          "description": "Whether the bodies were compared with Fusion's."
+        },
+        "wrong_bodies": {
+          "type": "array",
+          "description": "The bodies that differ from Fusion's, by their place in the comparison. It is the same in every run on one model.",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "extra_bodies": {
+          "type": "array",
+          "description": "The names of the bodies that SolidCraft built and Fusion doesn't have.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "editable_steps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many steps of all parts can be edited. A part that is written as its finished shape has none."
+        },
+        "fell_back": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "part",
+              "refused"
+            ],
+            "properties": {
+              "part": {
+                "type": "string",
+                "description": "The part's document key, or `part` for a model that is not an assembly."
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Which entry of the part's `other` was used in the end. Without it the part has its finished shape."
+              },
+              "refused": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Each build that went wrong at the part, in the order they were made.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "why"
+                  ],
+                  "properties": {
+                    "step": {
+                      "description": "The id of the timeline item that SolidCraft stopped at. Without a name and an id the steps gave another shape, or the step isn't known.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "why": {
+                      "type": "string",
+                      "description": "SolidCraft's words, or the difference from Fusion."
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Which entry of the part's `other` was built. Without it these were the part's own steps."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "version": {
       "type": "object",
       "required": [
@@ -3465,10 +3956,78 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1
+              },
+              "area_mm2": {
+                "type": "number",
+                "minimum": 0,
+                "description": "The area of a surface body that came out of a file with several. SolidCraft's body has to have it when it is read from a shared file."
+              },
+              "bounds_mm": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/point3"
+                },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "The low and the high corner of the box around that body."
+              },
+              "own_file": {
+                "type": "boolean",
+                "description": "Set by the converter for a surface body that can't be read from a shared file."
               }
             }
           }
         }
+      }
+    },
+    "otherPoints": {
+      "description": "Another point of an edge, beside the one in its middle that the step picks it by. The converter takes it, once, when SolidCraft refuses the step because edges of its body meet at that point, and keeps it only while the finished bodies match.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "point",
+          "instead"
+        ],
+        "properties": {
+          "point": {
+            "$ref": "#/$defs/point3"
+          },
+          "instead": {
+            "$ref": "#/$defs/point3"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "otherWays": {
+      "description": "Other steps that can stand for this one, in the order to try them. The converter takes the first when SolidCraft refuses the step, the next when it refuses that one or the shape differs, and uses a way only while the finished bodies match. A pattern or mirror of the step then repeats every step of the way.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "steps"
+        ],
+        "properties": {
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/timelineItem"
+            }
+          },
+          "if_shape_differs": {
+            "type": "boolean",
+            "description": "Whether the way is also tried when no step was refused but the shape differs."
+          },
+          "note": {
+            "type": "string",
+            "description": "What the report says when this way is used."
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

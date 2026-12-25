@@ -27,16 +27,28 @@ m = json.load(open(a[1])); json.dump(m, open(a[3], "w")); m["warnings"].append("
 SOLIDCRAFT = '''#!{python}
 import json, sys
 a = sys.argv[1:]
-open(sys.argv[0] + ".calls", "a").write(a[0] + "\\n")
-m = json.load(open(a[1]))
-if a[0] == "run":
+asked = "--in" in a
+open(sys.argv[0] + ".calls", "a").write(("ask" if asked else a[0]) + "\\n")
+m = json.load(open(a[a.index("--in") + 1] if asked else a[1]))
+if asked:
+    assert "--save" not in a and "--results" in a
+    said, stop = [], None
+    for step in json.load(open(a[1]))["commands"]:
+        name = step["command"]
+        if name not in m.get("says", {}):
+            stop = dict(step=len(said) + 1, command=name, error="unknown command")
+            break
+        said.append(m["says"][name])
+    json.dump(dict(results=said, error=stop) if stop else said, open(a[a.index("--json-out") + 1], "w"))
+    sys.exit(1 if stop else 0)
+elif a[0] == "run":
     if m.get("stops"): sys.exit("error: step 3 (solid.fillet): too large")
     json.dump(m, open(a[3], "w"))
 else:
     f = m.get("factor", 1)
     rows = [dict(name=b["name"], volume_mm3=b["volume_mm3"] * f, area_mm2=b["area_mm2"], center_of_mass=b["center_of_mass_mm"],
                  bbox=dict(min=[0, 0, 0], max=[9, 9, 9])) for b in m["bodies"]]
-    json.dump(dict(bodies=rows), open(a[3], "w"))
+    json.dump(dict(bodies=rows + m.get("more_bodies", [])), open(a[3], "w"))
 '''
 needs_scripts = pytest.mark.skipif(os.name == "nt", reason="the stand-ins are scripts with a #! line")
 
@@ -433,3 +445,474 @@ def test_an_open_surface_that_solidcraft_lists_among_the_solids(tmp_path, monkey
     monkeypatch.setattr(check.subprocess, "run", run)
     solids, surfaces = check.solidcraft_bodies(tmp_path / "lid.sc", "solidcraft-cli")
     assert solids == [] and [body["name"] for body in surfaces] == ["Lid"]
+
+
+# What else a person sees
+
+FLAT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+
+
+def at(x=0, y=0, z=0, axes=(1, 0, 0, 0, 1, 0, 0, 0, 1)):
+    a = axes
+    return [a[0], a[1], a[2], x, a[3], a[4], a[5], y, a[6], a[7], a[8], z]
+
+
+def columns(matrix):
+    """The same placement as SolidCraft prints it: a list of columns."""
+    return [[matrix[row * 4 + column] for row in range(3)] + [1 if column == 3 else 0] for column in range(4)]
+
+
+def solidcraft(parts=(), bodies=(), **more):
+    """SolidCraft's answers. `parts` are (id, name, body names, [(placement id, name, matrix)]), all in the design."""
+    nodes = [{"id": 0, "name": "Box", "parent": None, "bodies": [], "sketches": [], "construction": [], "occurrences": [], "children": []}]
+    for number, name, own, placements in parts:
+        nodes.append({"id": number, "name": name, "parent": 0, "bodies": own, "sketches": [], "construction": [], "children": [],
+                      "occurrences": [{"id": i, "component": number, "parent": 0, "name": n, "grounded": False,
+                                       "transform": columns(m)} for i, n, m in placements]})
+    said = {"inspect.measure": {"body_count": len(bodies), "bodies": [{"name": a, "definition": b} for a, b in bodies]},
+            "component.list": {"active": 0, "components": nodes},
+            "document.inspect": {"name": "Box", "bodies": [{"name": a, "visible": True} for a, _ in bodies], "sketches": [],
+                                 "hidden_origin": []},
+            "joint.list": {"joints": []},
+            "appearance.list": {"in_design": [], "bodies": {}, "faces": [], "components": []}}
+    for name, change in more.items():
+        said[{"document": "document.inspect", "joints": "joint.list", "looks": "appearance.list"}[name]].update(change)
+    return said
+
+
+def assembly(documents, placements, **more):
+    """`placements` are (name, part or None, matrix)."""
+    rows = [{"name": n, "suppressed": False, "visible": True, "grounded": False, "matrix_mm": m, **({"document": k} if k else {})}
+            for n, k, m in placements]
+    return {"documents": documents, "occurrences": rows, "refusals": [], **more}
+
+
+def empty(name):
+    return {**model(name), "bodies": [], "timeline": []}
+
+
+@pytest.fixture
+def compared(monkeypatch):
+    """The Kind of each comparison, for a model and what SolidCraft says about the design."""
+    def go(value, says, why="SolidCraft did not say"):
+        monkeypatch.setattr(check, "solidcraft_says", lambda design, cli: (
+            {name: says[command] for name, command, _ in check.QUESTIONS if command in says}, why))
+        wanted = check.fusion_bodies(value, "bodies")
+        built = [{key: body[key] for key in ("volume", "area", "center", "box")} for body in wanted]
+        names = [body["name"] for body in says.get("inspect.measure", {}).get("bodies", [])]
+        rows, _ = check.match(wanted, [{**body, "name": name} for body, name in zip(built, names)])
+        return check.compare_kinds(value, "a.sc", "cli", rows)
+    return go
+
+
+def test_every_component_has_its_place_also_without_a_body(compared):
+    turn = (0, -1, 0, 1, 0, 0, 0, 0, 1)
+    value = model("Box", bodies=[], assembly=assembly(
+        {"a": empty("Lid"), "b": empty("Pin"), "c": empty("Cap"), "d": empty("Ring")},
+        [("Lid:1", "a", at(10)), ("Lid:2", "a", at(20)), ("Pin:1", "b", at()), ("Cap:1", "c", at(5)), ("Ring:1", "d", at())]))
+    says = solidcraft([(1, "Lid", [], [(11, "Lid:1", at(20)), (12, "Lid:2", at(13))]), (2, "Pin", [], [(13, "Pin:1", at(axes=turn))]),
+                       (4, "Ring", [], [(14, "Ring:1", at(0.001))]), (5, "Knob", [], [(15, "Knob:1", at())])])
+    kind = compared(value, says)["places"]
+    assert kind.right == 2
+    assert kind.wrong == ["moved by 3.00 mm: Lid:1", "turned by 90.000 degrees: Pin:1", "missing: Cap:1", "extra, not in Fusion: Knob:1"]
+    assert kind.cell() == "no: moved by 3.00 mm: Lid:1 (and 3 more)"
+
+
+def test_a_component_inside_others_is_compared_where_it_stands_in_the_design(compared):
+    inner = {"name": "Pin:1", "suppressed": False, "visible": True, "grounded": False, "matrix_mm": at(1), "document": "b"}
+    outer = {"name": "Group:1", "suppressed": False, "visible": True, "grounded": False, "matrix_mm": at(10), "children": [inner]}
+    value = model("Box", bodies=[], assembly={"documents": {"b": empty("Pin")}, "refusals": [], "occurrences": [outer]})
+    kind = compared(value, solidcraft([(2, "Pin", [], [(13, "Pin:1", at(11))])]))["places"]
+    assert (kind.state, kind.right) == ("yes", 1) and "1 subassemblies" in kind.notes[0]
+    says = solidcraft([(1, "Group", [], [(12, "Group:1", at(10))]), (2, "Pin", [], [(13, "Pin:1", at(1))])])
+    says["component.list"]["components"][2]["occurrences"][0]["parent"] = 1
+    kind = compared(value, says)["places"]
+    assert (kind.state, kind.right, kind.notes) == ("yes", 1, [])
+
+
+def test_a_mirrored_placement_is_the_mirrored_part(compared):
+    value = model("Box", bodies=[], assembly=assembly({"a": empty("Lid")}, [("Lid:1", "a", at(4, axes=(-1, 0, 0, 0, 1, 0, 0, 0, 1)))]))
+    assert compared(value, solidcraft([(1, "Lid (mirrored)", [], [(11, "Lid (mirrored):1", at(4))])]))["places"].state == "yes"
+    assert compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at(4))])]))["places"].state == "no"
+
+
+def test_a_place_that_the_export_names_as_left_out_is_not_compared(compared):
+    value = model("Box", bodies=[], assembly=assembly({"a": empty("Lid")}, [("Lid:1", "a", at()), ("Pin:1", None, at())]))
+    value["assembly"]["refusals"] = ["Occurrence Pin:1: it can't be read", "Box/Occurrence Cap:1: not rigid; left native"]
+    kind = compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at())])]))["places"]
+    assert (kind.right, kind.wrong, len(kind.unknown)) == (1, [], 2)
+    value["assembly"]["refusals"] = []
+    assert compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at())])]))["places"].wrong == ["missing: Pin:1"]
+
+
+def test_what_solidcraft_does_not_say_is_never_right(compared):
+    kinds = compared(model(), {}, why="SolidCraft did not answer component.list: unknown command")
+    assert {kind.state for kind in kinds.values()} == {"not compared"}
+    assert "unknown command" in kinds["places"].cell()
+
+
+def test_the_left_over_component_of_a_finished_shape_is_no_extra_part(compared):
+    kind = compared(model(), solidcraft([(1, "__base_0_0", [], [(11, "__base_0_0:1", at())])]))["places"]
+    assert (kind.state, len(kind.notes)) == ("yes", 1)
+
+
+@needs_scripts
+def test_the_table_has_the_places_and_an_older_one_still_works(loop):
+    lid = {"documents": {"a": empty("Lid")}, "refusals": [],
+           "occurrences": [{"name": "Lid:1", "document": "a", "suppressed": False, "visible": True, "matrix_mm": FLAT}]}
+    good = model("Box", assembly=lid, says=solidcraft([(1, "Lid", [], [(11, "Lid:1", at())])]))
+    good["assembly"]["documents"]["b"] = model("Body")
+    good["assembly"]["occurrences"].append({"name": "Body:1", "document": "b", "suppressed": False, "visible": True, "matrix_mm": FLAT})
+    good["says"] = solidcraft([(1, "Lid", [], [(11, "Lid:1", at())]), (2, "Body", ["Body1 (Body)"], [(12, "Body:1", at())])],
+                              [("Body1", "Body1 (Body)")])
+    loop.export("box", good)
+    assert loop.run()[0] == 0
+    assert loop.table("results.csv")[0]["places"] == "yes"
+    old = loop.folder / "old.csv"
+    old.write_text("design,steps,blocked,bodies,matches,first_problem\nbox.model.json,1,0,1,yes,\n", encoding="utf-8")
+    good["says"]["component.list"]["components"][1]["occurrences"][0]["transform"] = columns(at(7))
+    loop.export("box", good)
+    code, said = loop.run("new", "--before", str(old))
+    assert code == 0 and "Nothing got worse." in said
+    code, said = loop.run("new", "--before", str(loop.folder / "found" / "results.csv"))
+    assert code == 1 and "WORSE: box.model.json: places matched Fusion before; now no: moved by 7.00 mm: Lid:1" in said
+    row = loop.table("results.csv", "new")[0]
+    assert (row["matches"], row["places"]) == ("yes", "no: moved by 7.00 mm: Lid:1")
+
+
+@needs_scripts
+def test_surface_bodies_are_compared_with_surface_bodies(loop):
+    sheet = {"name": "Skin", "volume_mm3": None, "area_mm2": 100.0, "center_of_mass": None, "measured_by": "smlib",
+             "bbox": {"min": [0, 0, 0], "max": [10, 10, 0]}}
+    listed = [{"name": "Skin", "visible": True, "area_mm2": 100.0, "bounds_mm": [[0, 0, 0], [10, 10, 0]]}]
+    loop.export("same", model(surface_bodies=listed, more_bodies=[sheet]))
+    loop.export("smaller", model(surface_bodies=listed, more_bodies=[{**sheet, "area_mm2": 90.0}]))
+    loop.export("unlisted", model(more_bodies=[sheet]))
+    assert loop.run()[0] == 0
+    assert {row["design"]: row["matches"] for row in loop.table("results.csv")} == {
+        "same.model.json": "yes", "smaller.model.json": "no", "unlisted.model.json": "yes"}
+
+
+def body(name, x=0, **more):
+    return {"name": name, "volume_mm3": 1000.0, "area_mm2": 600.0, "center_of_mass_mm": [x + 5, 5, 5],
+            "bounds_mm": [[x, 0, 0], [x + 10, 10, 10]], **more}
+
+
+def one_part(bodies, names, **more):
+    """A design with one part, and SolidCraft's answers, whose bodies have these names."""
+    says = solidcraft(bodies=[(name, name) for name in names], **more)
+    says["component.list"]["components"][0]["bodies"] = list(names)
+    return model("Bracket", bodies=bodies, timeline=[]), says
+
+
+@pytest.mark.parametrize("wanted, built, wrong", [
+    (["Plate", "Pin"], ["Plate", "Pin"], []),
+    (["Plate", "Pin"], ["Plate", "Body2"], ["body Pin is called Body2"]),
+    (["Plate", "Plate"], ["Plate", "Plate (2)"], []),
+    (["Plate", "Pin"], ["Plate (2)", "Pin"], ["body Plate is called Plate (2)"]),
+    (["Plate", "Pin"], ["plate", "Pin"], ["body Plate is called plate"]),
+])
+def test_the_names_of_bodies(compared, wanted, built, wrong):
+    kind = compared(*one_part([body(name, 20 * n) for n, name in enumerate(wanted)], built))["names"]
+    assert (kind.wrong, kind.right) == (wrong, len(wanted) - len(wrong))
+
+
+def test_the_names_of_components_and_the_bodies_in_them(compared):
+    parts = {"a": {**empty("Lid"), "bodies": [body("Body1")]}, "b": {**empty("lid"), "bodies": [body("Body1")]},
+             "c": {**empty("Cap"), "bodies": [body("Body1")]}}
+    value = model("Box", bodies=[], assembly=assembly(parts, [
+        ("Lid:1", "a", at()), ("Lid:2", "a", at(20)), ("lid:1", "b", at(40)), ("Cap:1", "c", at(60))]))
+    says = solidcraft([(1, "Lid", ["Body1 (Lid)"], [(11, "Lid:1", at()), (12, "Lid:2", at(20))]),
+                       (2, "lid (2)", ["Body1 (lid (2))"], [(13, "lid (2):1", at(40))]),
+                       (3, "Cover", ["Body1 (Cover)"], [(14, "Cover:1", at(60))])],
+                      [("Body1 (Lid)", "Body1 (Lid)"), ("Body1 (Lid) (Lid:2)", "Body1 (Lid)"),
+                       ("Body1 (lid (2))", "Body1 (lid (2))"), ("Body1 (Cover)", "Body1 (Cover)")])
+    kinds = compared(value, says)
+    assert kinds["places"].state == "yes", "the body in it says which component it is, whatever its name"
+    assert kinds["names"].wrong == ["component Cap is called Cover"]
+    assert kinds["names"].right == 5
+
+
+def test_the_name_of_a_body_that_was_not_found_is_not_compared(compared):
+    kind = compared(*one_part([body("Plate"), body("Pin", 20)], ["Plate"]))["names"]
+    assert (kind.state, kind.right) == ("not compared", 1)
+
+
+def look(color, opacity=1.0):
+    return {"name": "Custom", "color": color, "opacity": opacity}
+
+
+@pytest.mark.parametrize("wanted, built, state", [
+    ({"color": [200, 0, 16]}, look("#c80010"), "yes"),
+    ({"color": [200, 0, 16]}, look("#c7010f"), "yes"),
+    ({"color": [200, 0, 16]}, look("#c80030"), "no"),
+    ({"color": [200, 0, 16], "opacity": 0.3}, look("#c80010", 0.301), "yes"),
+    ({"color": [200, 0, 16], "opacity": 0.3}, look("#c80010"), "no"),
+    ({"color": [200, 0, 16]}, look("#c80010", 0.3), "no"),
+    ({"color": [200, 0, 16]}, None, "no"),
+    ({"opacity": 0.3}, look("#a0a0a0", 0.3), "not compared"),
+    ({"opacity": 0.3}, look("#a0a0a0"), "no"),
+    ({}, look("#a0a0a0"), "not compared"),
+])
+def test_the_color_of_a_body(compared, wanted, built, state):
+    value, says = one_part([body("Plate", **wanted)], ["Plate"], looks={"bodies": {"Plate": built} if built else {}})
+    assert compared(value, says)["colors"].state == state
+
+
+def test_a_color_from_a_file_or_of_a_component_counts_too(compared):
+    value, says = one_part([body("Plate", color=[200, 0, 16])], ["Plate"],
+                           looks={"in_design": [{**look("#c80010"), "imported_bodies": ["Plate"]}]})
+    assert compared(value, says)["colors"].state == "yes"
+    says["appearance.list"]["components"] = [{"component": 0, "appearance": look("#00ff00")}]
+    assert compared(value, says)["colors"].wrong == ["Plate: #c80010 in Fusion, #00ff00 in SolidCraft"]
+
+
+def faces(*rows):
+    return [{"body": "Plate", "point": point, "appearance": look(color)} for point, color in rows]
+
+
+@pytest.mark.parametrize("built, state", [
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff")), "yes"),
+    (faces(([5, 5, 10], "#000000"), ([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff")), "yes"),  # the last one shows
+    (faces(([5, 5, 10], "#ffffff")), "no"),
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#0000ff")), "no"),
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff"), ([0, 5, 5], "#0000ff")), "no"),
+    (faces(([5, 5, 10], "#ffffff"), ([5, 5, 0], "#ffffff"), ([0, 5, 5], "#c80010")), "yes"),  # the body's own color
+])
+def test_the_colors_of_faces(compared, built, state):
+    white = [{"color": [255, 255, 255], "points_mm": [[5, 5, 10], [5, 5, 0]]}]
+    value, says = one_part([body("Plate", color=[200, 0, 16], face_colors=white)], ["Plate"],
+                           looks={"bodies": {"Plate": look("#c80010")}, "faces": built})
+    assert compared(value, says)["colors"].state == state
+
+
+def test_a_face_color_that_solidcraft_or_the_export_does_not_place_is_not_compared(compared):
+    white = [{"color": [255, 255, 255], "points_mm": [[5, 5, 10]]}]
+    value, says = one_part([body("Plate", color=[200, 0, 16], face_colors=white)], ["Plate"], looks={"in_design": [
+        {**look("#c80010"), "imported_bodies": ["Plate"]}, {**look("#ffffff"), "imported_faces": [{"body": "Plate", "face": 1}]}]})
+    kind = compared(value, says)["colors"]
+    assert (kind.state, kind.right) == ("not compared", 1)
+    value, says = one_part([body("Plate", color=[200, 0, 16])], ["Plate"], looks={"bodies": {"Plate": look("#c80010")}})
+    value["warnings"] = ["Info: Plate: the colors of 2 faces with an appearance of their own are not exported: their color can't be told"]
+    assert compared(value, says)["colors"].state == "not compared"
+
+
+def test_the_colors_of_the_faces_of_a_mirrored_part(compared):
+    white = [{"color": [255, 255, 255], "points_mm": [[5, 5, 10]]}]
+    part = {**empty("Lid"), "bodies": [body("Plate", color=[200, 0, 16], face_colors=white)]}
+    value = model("Box", bodies=[], assembly=assembly({"a": part}, [("Lid:1", "a", at(axes=(-1, 0, 0, 0, 1, 0, 0, 0, 1)))]))
+    name = "Plate (Lid (mirrored))"
+    says = solidcraft([(1, "Lid (mirrored)", [name], [(11, "Lid (mirrored):1", at())])], [(name, name)], looks={
+        "bodies": {name: look("#c80010")}, "faces": [{"body": name, "point": [-5, 5, 10], "appearance": look("#ffffff")}]})
+    kinds = compared(value, says)
+    assert [kinds[name].cell() for name in ("places", "names", "colors")] == ["yes"] * 3
+
+
+def hinge(**more):
+    """A joint in the export, and the same one in SolidCraft."""
+    side = {"point": [10, 0, 0], "x": [1, 0, 0], "z": [0, 0, 1]}
+    joint = {"name": "Hinge", "type": "revolute", "as_built": False, "a": {"occurrence": "Lid:1", **side},
+             "b": {"occurrence": "Base:1", **side}, "limits": [[-30, 90]]}
+    frame = {"origin": [10, 0, 0], "z": [0, 0, 1]}
+    built = {"id": 9, "name": "Hinge", "type": "revolute", "a": 11, "b": 12, "suppressed": False, "frame_a": frame, "frame_b": frame,
+             "values": [{"name": "angle", "value": 0, "unit": "deg", "limits": [-30, 90]}]}
+    return joint, {**built, **more}
+
+
+def jointed(compared, joint, built, notes=()):
+    value = model("Box", bodies=[], warnings=list(notes), assembly=assembly(
+        {"a": empty("Lid"), "b": empty("Base")}, [("Lid:1", "a", at()), ("Base:1", "b", at())], joints=joint))
+    says = solidcraft([(1, "Lid", [], [(11, "Lid:1", at())]), (2, "Base", [], [(12, "Base:1", at())])], joints={"joints": built})
+    return compared(value, says)["joints"]
+
+
+@pytest.mark.parametrize("change, wrong", [
+    ({}, []),
+    ({"frame_a": {"origin": [10, 0, 8], "z": [0, 0, 1]}}, []),  # along its own axis
+    ({"frame_a": {"origin": [12, 0, 0], "z": [0, 0, 1]}}, ["Hinge: the axis of side a is 2.00 mm away"]),
+    ({"frame_b": {"origin": [10, 0, 0], "z": [0, 1, 0]}}, ["Hinge: the axis of side b is turned by 90.000 degrees"]),
+    ({"type": "slider"}, ["Hinge: revolute in Fusion, slider in SolidCraft"]),
+    ({"b": 11}, ["Hinge: it holds Base:1 in Fusion, Lid:1 in SolidCraft"]),
+    ({"b": 4, "b_inside": [12]}, []),
+    ({"suppressed": True}, ["Hinge: it is suppressed in SolidCraft"]),
+    ({"values": [{"name": "angle", "unit": "deg", "limits": None}]}, ["Hinge: angle limits: -30.00 to 90.00 deg in Fusion, none in SolidCraft"]),
+    ({"values": [{"name": "angle", "unit": "deg", "limits": [-30, 80]}]},
+     ["Hinge: angle limits: -30.00 to 90.00 deg in Fusion, -30.00 to 80.00 deg in SolidCraft"]),
+])
+def test_a_joint(compared, change, wrong):
+    joint, built = hinge(**change)
+    kind = jointed(compared, [joint], [built])
+    assert (kind.wrong, kind.unknown) == (wrong, [])
+
+
+def test_a_joint_that_is_only_in_one_design(compared):
+    joint, built = hinge()
+    assert jointed(compared, [joint], []).wrong == ["Hinge: it isn't in SolidCraft, and no note says why"]
+    assert jointed(compared, [], [built]).wrong == ["Hinge: this joint is only in SolidCraft"]
+    kind = jointed(compared, [joint], [], ['Info: joint "Hinge": Hinge: origin axes must be orthonormal; skipped'])
+    assert (kind.wrong, len(kind.unknown), kind.state) == ([], 1, "not compared")
+
+
+def test_a_joint_that_the_export_left_out_has_to_be_named_in_its_notes(compared):
+    item = "Info: Box/Hinge: Joint timeline item skipped; placements and joints read separately"
+    joint, built = hinge()
+    assert jointed(compared, [joint], [built], [item]).state == "yes"
+    assert jointed(compared, [], [], [item]).wrong == ["Hinge: this joint of Fusion isn't in the export, and no note says why"]
+    kind = jointed(compared, [], [], [item, "Info: Box/Hinge: joint axes are not parallel where the parts stand; skipped"])
+    assert (kind.wrong, len(kind.unknown)) == ([], 1)
+    assert jointed(compared, [], [], [item, "Info: Box/Hinge: suppressed joint skipped"]).state == "yes"
+    assert jointed(compared, [], [], ["Box/Group1: the rigid group isn't carried over; nothing holds them together"]).state == "not compared"
+
+
+def test_what_is_not_known_of_a_joint_is_not_right(compared):
+    joint, built = hinge(frame_a=None)
+    kind = jointed(compared, [joint], [built])
+    assert (kind.right, kind.wrong, kind.unknown) == (0, [], ["Hinge: SolidCraft doesn't say where side a is"])
+    joint, built = hinge()
+    one_side = "Info: Box/Hinge: exported without angle limits: only the minimum (-30) is set"
+    del joint["limits"]
+    built["values"][0]["limits"] = None
+    kind = jointed(compared, [joint], [built], [one_side])
+    assert (kind.right, kind.wrong, len(kind.unknown)) == (0, [], 1)
+
+
+def test_an_as_built_joint_has_one_axis_for_both_sides(compared):
+    joint, built = hinge()
+    joint.update(as_built=True, b={**joint["b"], "point": [0, 0, 0]})
+    assert jointed(compared, [joint], [built]).state == "yes"
+
+
+def sketched(sketches, built, construction=(), hidden=(), **more):
+    """A part with these sketches, (name, visible or None), and SolidCraft's, (name, visible)."""
+    value = model("Bracket", bodies=[body("Plate", visible=True)], timeline=[
+        {"kind": "sketch", "name": name, "suppressed": False, **({} if shown is None else {"visible": shown})}
+        for name, shown in sketches], **more)
+    says = solidcraft(bodies=[("Plate", "Plate")], document={
+        "sketches": [{"id": n, "name": name, "visible": shown} for n, (name, shown) in enumerate(built)], "hidden_origin": list(hidden)})
+    says["component.list"]["components"][0].update(sketches=[name for name, _ in built], construction=list(construction))
+    return value, says
+
+
+@pytest.mark.parametrize("sketches, built, wrong", [
+    ([("A", None), ("B", False)], [("A", True), ("B", False)], []),
+    ([("A", None), ("B", False)], [("A", False), ("B", True)],
+     ["sketch A: Fusion shows it, SolidCraft hides it", "sketch B: Fusion hides it, SolidCraft shows it"]),
+    ([("A", None), ("B", False)], [("B", False)], ["sketch A: it isn't in SolidCraft, and no note says why"]),
+    ([("A", None), ("B", False)], [("A", True)], []),  # nobody misses a hidden one
+    ([("B", False)], [("B", False), ("C", True), ("D", False)], ["sketch C: SolidCraft shows it, and it isn't in Fusion"]),
+    ([("A", None), ("A", False)], [("A", True), ("A 2", False)], []),
+    ([("A", None), ("A", False)], [("A", True), ("A 2", True)], ["sketch A: Fusion hides it, SolidCraft shows it"]),
+])
+def test_the_sketches_that_are_shown(compared, sketches, built, wrong):
+    kind = compared(*sketched(sketches, built))["shown"]
+    assert (kind.wrong, kind.unknown) == (wrong, [])
+
+
+def test_what_is_not_known_about_sketches_is_not_compared(compared):
+    assert compared(*sketched([("A", None)], [("A", True)]))["shown"].state == "not compared", "an old export marks no sketch"
+    value, says = sketched([("A", None), ("B", False)], [("B", False)])
+    value["warnings"] = ["sketch A: it has no plane; skipped"]
+    assert compared(value, says)["shown"].unknown == ["sketch A: left out, as the export says"]
+    value["warnings"] = []
+    value["timeline"].append({"kind": "unsupported", "name": "Hem1", "fusion_type": "HemFeature", "reason": "not supported yet"})
+    assert compared(value, says)["shown"].state == "not compared"
+
+
+def test_construction_geometry(compared):
+    plane = {"kind": "construction_plane", "name": "Plane1"}
+    value, says = sketched([("B", False)], [("B", False)])
+    value["timeline"].append(plane)
+    assert compared(value, says)["shown"].unknown[0].startswith("1 construction planes, axes, and points of Fusion")
+    kind = compared(*sketched([("B", False)], [("B", False)], construction=["Fill1 plane 1"]))["shown"]
+    assert kind.wrong == ["construction plane Fill1 plane 1: SolidCraft doesn't hide it, and it isn't in Fusion"]
+    assert compared(*sketched([("B", False)], [("B", False)], construction=["Fill1 plane 1"], hidden=["Fill1 plane 1"]))["shown"].state == "yes"
+
+
+@pytest.mark.parametrize("fusion, solid, state", [(True, True, "yes"), (False, False, "yes"), (True, False, "no"), (False, True, "no"),
+                                                  (None, True, "not compared")])
+def test_a_hidden_body(compared, fusion, solid, state):
+    value, says = one_part([body("Plate", **({} if fusion is None else {"visible": fusion}))], ["Plate"])
+    says["document.inspect"]["bodies"] = [{"name": "Plate", "visible": solid}]
+    assert compared(value, says)["shown"].state == state
+
+
+def test_the_sketches_and_bodies_of_a_hidden_component(compared):
+    part = {**empty("Lid"), "bodies": [body("Plate", visible=True)], "timeline": [{"kind": "sketch", "name": "A"}]}
+    value = model("Box", bodies=[], assembly=assembly({"a": part}, [("Lid:1", "a", at())]))
+    value["assembly"]["occurrences"][0]["visible"] = False
+    name = "Plate (Lid)"
+    says = solidcraft([(1, "Lid", [name], [(11, "Lid:1", at())])], [(name, name)], document={
+        "bodies": [{"name": name, "visible": False}], "sketches": [{"id": 5, "name": "A (Lid)", "visible": False}]})
+    says["component.list"]["components"][1]["sketches"] = ["A (Lid)"]
+    assert compared(value, says)["shown"].cell() == "yes"
+    says["document.inspect"]["bodies"][0]["visible"] = says["document.inspect"]["sketches"][0]["visible"] = True
+    assert len(compared(value, says)["shown"].wrong) == 2
+
+
+@needs_scripts
+def test_one_design_in_plain_words(loop):
+    pin = {**model()["bodies"][0], "name": "Pin", "color": [200, 0, 16]}
+    value, says = one_part([pin], ["Pin"], looks={"bodies": {"Pin": look("#0000ff")}})
+    source = loop.export("a", value)
+    design = loop.folder / "a.sc"
+    design.write_text(json.dumps({**value, "says": says}), encoding="utf-8")
+    call = ["one", str(source), str(design), "--solidcraft-cli", str(loop.folder / "solidcraft")]
+    assert check.main(call) == 1
+    said = loop.capsys.readouterr().out.splitlines()
+    assert "Names: 1 right, 0 wrong, 0 not compared" in said and "Joints: none in either design" in said
+    assert "  wrong: Pin: #c80010 in Fusion, #0000ff in SolidCraft" in said
+    says["appearance.list"]["bodies"]["Pin"] = look("#c80010")
+    design.write_text(json.dumps({**value, "says": says}), encoding="utf-8")
+    assert check.main(call) == 0
+    design.write_text(json.dumps(value), encoding="utf-8")
+    assert check.main(call) == 0, "what can't be compared isn't wrong, but it is said"
+    assert "Colors: 0 right, 0 wrong, 1 not compared" in loop.capsys.readouterr().out
+
+
+# Fusion's volume of a solid with spline faces can be off, and a fine mesh in the model shows it.
+
+def block(volume=10005.1, area=3800.0, center=(20.0, 15.0, 5.0), top=10.0, low=0.0):
+    return {"name": "Body1", "volume": volume, "area": area, "center": list(center),
+            "box": [[low, 0.0, 0.0], [40.0, 30.0, top]]}
+
+
+def states(*built, **change):
+    body = {"name": "Body1", "volume_mm3": 10000.0, "mesh_volume_mm3": 10005.0, "area_mm2": 3800.0,
+            "center_of_mass_mm": [20.0, 15.0, 5.0], "bounds_mm": [[0.0, 0.0, 0.0], [40.0, 30.0, 10.0]], **change}
+    rows, extra = check.match(check.fusion_bodies({"bodies": [body]}, "bodies"), list(built))
+    return [row["state"] for row in rows], list(check.tell(rows, extra, 5))
+
+
+def test_a_volume_that_only_a_fine_mesh_confirms_is_right_with_a_note():
+    state, said = states(block())
+    assert state == ["right"]
+    note, = said
+    assert note.startswith("  note: Body1: right, but") and "0.0500% off it" in note and "0.0010% off the mesh" in note
+    assert states(block(volume=10000.5)) == (["right"], [])
+
+
+@pytest.mark.parametrize("built, change", [
+    (block(area=3801.0), {}),
+    (block(center=(20.0, 15.1, 5.0)), {}),
+    (block(top=11.0), {}),
+    (block(volume=10003.0), {}),
+    (block(volume=10011.0), {"mesh_volume_mm3": 10011.0}),
+    (block(), {"mesh_volume_mm3": None}),
+    (block(), {"bounds_mm": None}),
+], ids=["area", "center", "box", "neither volume", "a mesh far from Fusion", "no mesh", "no box"])
+def test_a_mesh_excuses_nothing_but_the_stated_volume(built, change):
+    assert states(built, **change)[0] != ["right"]
+
+
+def test_separate_lumps_with_the_volume_of_the_mesh():
+    lumps = [{**block(5002.55, 1900.0, (x, 15.0, 5.0)), "box": [[x - 10, 0.0, 0.0], [x + 10, 30.0, 10.0]]} for x in (10.0, 30.0)]
+    state, said = states(*lumps)
+    assert state == ["right"] and len(said) == 1
+    lumps[1]["center"] = [30.0, 16.0, 5.0]
+    assert states(*lumps)[0] != ["right"]
+
+
+def test_the_limits_are_those_of_the_exporter():
+    source = (HERE.parents[2] / "crates" / "dutchman-export-fusion" / "src" / "validate.rs").read_text(encoding="utf-8")
+    for name, value in (("TOLERANCE", check.SIZE), ("MESH_TOLERANCE", check.MESH_SIZE), ("MESH_FROM_STATED", check.MESH_STATED)):
+        assert float(source.split(f"const {name}: f64 = ")[1].split(";")[0]) == value

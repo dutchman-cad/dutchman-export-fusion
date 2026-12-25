@@ -174,9 +174,16 @@ every other path, we work out where each copy belongs:
 1. The pieces of the path are put end to end. Lines and arcs have an exact length.
    The length of a spline or an ellipse is integrated along its NURBS curve.
 2. The copies stand at equal lengths along the path, counted from the start point.
-   They keep their direction, or turn with the path, as Fusion states.
+   They keep their direction, or turn with the path, as Fusion states. Fusion measures
+   the pattern's distance from the beginning of the path, not from the start point. With
+   a start 2 cm along and a distance of 3 cm, the copies share the 1 cm between the two.
 3. Every instance must be where one of these copies is, to 1e-5 cm. For copies that
-   turn, the faces must be there, because the `transform` doesn't say it.
+   turn, the faces must be there.
+
+Fusion turns a copy about the point of the path that is nearest to the original.
+SolidCraft turns it about the start point. When these differ, or no copy fits for
+another reason, we take the `transform` of each instance. The faces after the step must
+stand exactly there too. Each copy is then a step of its own.
 
 Fusion doesn't state which way the path runs, whether an extent covers both sides
 of a symmetric pattern, or whether an extent all around a closed path leaves room
@@ -195,10 +202,10 @@ the others is a step of its own then, on every kind of path.
 
 These are refused by name:
 
-- copies that turn along a path that isn't flat, or that stand on one of its corners
 - a path whose pieces don't meet in the order that Fusion lists them
 - a start point or an orientation that Fusion doesn't give
-- instances that are somewhere else, or that Fusion doesn't show
+- instances whose faces aren't where their `transform` puts them, or that Fusion doesn't
+  show, when they aren't where the length along the path puts them either
 - suppressed copies, when the faces don't show which ones they are
 
 ## Mirrors
@@ -227,3 +234,6 @@ empty design. It writes what Fusion gives just before and just after each one.
 
 `scripts/read-path-patterns.py` only reads the active design. It lists what Fusion
 says about path patterns and mirrors.
+
+`scripts/step-facts.py` does the same for path patterns, mirrors, and the other steps whose
+facts are still open. Its first comment lists each case, and which answer proves the exporter right.

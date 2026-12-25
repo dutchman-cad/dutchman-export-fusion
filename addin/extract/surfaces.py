@@ -1,5 +1,5 @@
 """Reads the steps that make and change surface bodies: extrudes and revolves of open curves, Patch,
-Stitch, Trim, and Extend.
+Stitch, Trim, Extend, and Offset.
 
 Each reader takes its inputs with the timeline marker just before the step, and states what the
 step has to leave behind: its area, its reach, or its bodies. `settle` compares that with the
@@ -12,14 +12,15 @@ from types import SimpleNamespace
 from . import cuts, formulas, geometry, units
 from .common import component_key, items, native, param_value, token, type_name
 from .cuts import curve_points as _curve_points
-from .features import (Unsupported, _box, _carried_point, _operation, _reference, _required,
-                       _split_tool_plane, inner_point)
+from .features import (LostInput, Unsupported, _box, _carried_point, _clearance, _operation, _reference,
+                       _required, _same_entity, _split_tool_plane, _tangent_faces, inner_point,
+                       offset_surface_name)
 
 NEAR = 1e-4  # cm: two places that count as one
 AREA = 1e-4  # relative
 
 # Rows that work on bodies they name.
-ON_BODIES = ("surface_patch", "surface_stitch", "surface_trim", "surface_extend")
+ON_BODIES = ("surface_patch", "surface_stitch", "surface_trim", "surface_extend", "surface_offset")
 
 
 def _refuse(feature_type, name, why):
@@ -184,8 +185,6 @@ def open_profile(feature, ctx):
 
 def check_extrude(feature):
     """Refuse what SolidCraft's Surface Extrude doesn't take, before any of it is read."""
-    if bool(getattr(feature, "isThinExtrude", False)):
-        raise Unsupported("a thin extrude can't be a surface")
     if int(feature.operation) not in (3, 4):
         raise Unsupported("a surface extrude that isn't a new body")
     extents = ([feature.extentOne, feature.extentTwo] if bool(getattr(feature, "hasTwoExtents", False))
@@ -500,7 +499,12 @@ def extract_trim(feature, tid, name, suppressed, ctx):
             entry["keep"] = keep_mm[:1]
         else:
             _refuse(kind, name, "the pieces on each side of its tool don't show what it cuts")
-        entry["plane"] = dict(origin=[units.cm_to_mm(v) for v in plane[0]], normal=plane[1])
+        made = offset_surface_name(tool, feature, ctx)
+        if made is not None:
+            # The same plane, as the face that it is on, so that the trim follows the offset.
+            entry["tool"] = dict(body=made, point=units.point3_mm(inner_point(tool)))
+        else:
+            entry["plane"] = dict(origin=[units.cm_to_mm(v) for v in plane[0]], normal=plane[1])
     entry["_surface"] = dict(area=sum(float(cell.cellBody.area) for cell in kept),
                              points=(keep, gone, proven))
     return entry
@@ -761,8 +765,259 @@ def _strip(edge, distance, aligned, tangent, name):
     return distance * (length + longer) / 2
 
 
+# ---- Offset
+
+_SIDE = 1e-3     # cm: how far off a face to look for the outside of its body
+_INSIDE, _OUTSIDE = 0, 2  # adsk.fusion.PointContainment
+_OUTLINE = 3e-4  # cm between two outlines that are one; the points along an edge are within 1e-4 of it
+
+
+def _lands(face, point):
+    """Whether a point (cm) lies on a face, inside its edges."""
+    import adsk.core
+    evaluator = face.evaluator
+    ok, at = evaluator.getParameterAtPoint(adsk.core.Point3D.create(*point))
+    if not ok or not evaluator.isParameterOnFace(at):
+        return False
+    # Off the surface, Fusion gives the parameter of the nearest point on it.
+    ok, nearest = evaluator.getPointAtParameter(at)
+    return bool(ok) and math.dist(units.vector3(nearest), point) <= NEAR
+
+
+def _normal(face, point):
+    import adsk.core
+    ok, normal = face.evaluator.getNormalAtPoint(adsk.core.Point3D.create(*point))
+    if not ok:
+        raise ValueError("a face doesn't give its normal")
+    return geometry.normalize(units.vector3(normal))
+
+
+def _along_normal(point, normal, distance):
+    return [p + distance * n for p, n in zip(point, normal)]
+
+
+def _edge_chains(face):
+    """The points along each edge of a face, in cm."""
+    chains = []
+    for edge in items(face.edges):
+        ok, low, high = edge.evaluator.getParameterExtents()
+        ok, points = edge.evaluator.getStrokes(low, high, 1e-4) if ok else (False, [])
+        if not ok or len(items(points)) < 2:
+            raise ValueError("an edge can't be measured")
+        chains.append([units.vector3(point) for point in items(points)])
+    return chains
+
+
+def _inner_points(face, first, chains):
+    """`first` and more points well inside a face, spread over it."""
+    import adsk.core
+    evaluator, steps = face.evaluator, 4
+    span = evaluator.parametricRange()
+    low, high = span.minPoint, span.maxPoint
+    found = [first]
+    for i in range(steps):
+        for j in range(steps):
+            at = adsk.core.Point2D.create(low.x + (high.x - low.x) * (i + .5) / steps,
+                                          low.y + (high.y - low.y) * (j + .5) / steps)
+            if not evaluator.isParameterOnFace(at):
+                continue
+            ok, point = evaluator.getPointAtParameter(at)
+            if ok and _clearance(units.vector3(point), chains) > _SIDE:
+                found.append(units.vector3(point))
+    return found
+
+
+def _outside(body, point, normal):
+    """1 when a face's normal leads out of its solid at a point, -1 when it leads into it."""
+    import adsk.core
+    ahead, behind = (int(body.pointContainment(adsk.core.Point3D.create(*_along_normal(point, normal, way))))
+                     for way in (_SIDE, -_SIDE))
+    if (ahead, behind) == (_OUTSIDE, _INSIDE):
+        return 1
+    if (ahead, behind) == (_INSIDE, _OUTSIDE):
+        return -1
+    raise ValueError("Fusion doesn't show which side of a face is outside")
+
+
+def _face_before(face, body):
+    """A face just before the step, as numbers only: points in it and along its edges, each with the
+    normal that leads out of the body."""
+    first = units.vector3(inner_point(face))
+    chains = _edge_chains(face)
+    points = _inner_points(face, first, chains)
+    sense = 1 if body.isSolid is False else _outside(body, first, _normal(face, first))
+
+    def with_normal(point):
+        return point, [sense * v for v in _normal(face, point)]
+    return dict(point=[units.cm_to_mm(v) for v in first], inner=[with_normal(point) for point in points],
+                border=[with_normal(point) for chain in chains for point in chain], chains=chains)
+
+
+def _offset_picks(feature, name):
+    """The faces the step picks, just before it."""
+    kind, said, picks = "OffsetFeature", None, []
+    # With Chain Selection on, these are all the tangent faces. The step's `faces` are the ones it made.
+    try:
+        picks = items(getattr(feature, "entities", None))
+    except RuntimeError as exc:  # what Fusion raises for a selection that is gone
+        said = str(exc)
+    if not picks:
+        raise LostInput(f"{kind} {name}: Fusion doesn't give the faces it offsets just before it"
+                        + (f" ({said})" if said else ""))
+    faces = []
+    for pick in picks:
+        what = type_name(pick)
+        if what not in ("BRepFace", "BRepBody"):
+            why = f"it picks a {what}, not a face" if what else "a face it picks is gone just before it"
+            raise LostInput(f"{kind} {name}: {why}")
+        for face in items(pick.faces) if what == "BRepBody" else [pick]:
+            if not any(_same_entity(face, other) for other in faces):
+                faces.append(face)
+    return faces
+
+
+def _offset_source(feature, faces, name):
+    """The one body of the step's own component that the picked faces are on."""
+    kind = "OffsetFeature"
+    owners = [getattr(face, "body", None) for face in faces]
+    if any(owner is None for owner in owners):
+        raise LostInput(f"{kind} {name}: a face it picks is on no body just before it")
+    body, home = owners[0], getattr(feature, "parentComponent", None)
+    there = [getattr(owner, "parentComponent", None) for owner in owners]
+    if home is None or any(owner is None for owner in there):
+        _refuse(kind, name, "Fusion doesn't say which component its faces are in")
+    if any(component_key(owner) != component_key(home) for owner in there):
+        _refuse(kind, name, "its faces are in another component")
+    source = str(getattr(body, "name", None) or "")
+    if any(str(owner.name) != source for owner in owners):
+        _refuse(kind, name, "its faces are on more than one body")
+    if not source or [str(other.name) for other in items(home.bRepBodies)].count(source) != 1:
+        _refuse(kind, name, "the name of the body of its faces doesn't name exactly one body")
+    return body, source
+
+
+def extract_offset(feature, tid, name, suppressed, ctx):
+    """Faces of one body copied at a distance, as a surface body. `_settle_offset` finds in that body
+    which way they went and which tangent faces came along."""
+    kind = "OffsetFeature"
+    if suppressed:
+        _refuse(kind, name, "a suppressed offset has no surface to check")
+    if getattr(ctx, "read_only", False):
+        _refuse(kind, name, "a linked design's timeline isn't rolled, so its faces can't be read just before it")
+    distance = param_value(_required(feature, "distance"))
+    if not isinstance(distance, (int, float)) or not math.isfinite(distance):
+        _refuse(kind, name, "its distance is unavailable")
+    if 0 < abs(distance) < _SIDE:
+        _refuse(kind, name, "its distance is too small to tell the two sides of a face apart")
+    if int(_required(feature, "operation")) != 3:
+        _refuse(kind, name, "its surface isn't a new body of this component")
+    picked = _offset_picks(feature, name)
+    body, source = _offset_source(feature, picked, name)
+    if not isinstance(body.isSolid, bool):
+        _refuse(kind, name, f"Fusion doesn't say whether {source} is solid")
+    if distance and not body.isSolid:
+        # On a solid, both programs count outward. A surface has no outside.
+        _refuse(kind, name, f"{source} is a surface body, and it isn't known which way its faces look in "
+                            "SolidCraft")
+    try:
+        tangent = _tangent_faces(picked)
+    except Unsupported:
+        tangent = []  # a face that came along anyway then fits none of the picked ones
+    faces, rows = [], []
+    for number, face in enumerate(picked + tangent):
+        try:
+            row = _face_before(face, body)
+        except (AttributeError, ImportError, RuntimeError, TypeError, ValueError, Unsupported) as exc:
+            if number < len(picked):
+                _refuse(kind, name, f"a face it picks can't be measured just before it: {exc}")
+            continue
+        faces.append(face)
+        rows.append({**row, "picked": number < len(picked), "sharp": []})
+    if distance:
+        for i, face in enumerate(faces):
+            rows[i]["sharp"] = _sharp_beside(face, faces, name)
+    return dict(id=tid, name=name, kind="surface_offset", suppressed=suppressed, body=source, body_name=None,
+                faces=[], distance_mm=0.0, _surface=dict(distance=abs(float(distance)), rows=rows))
+
+
+def _sharp_beside(face, faces, name):
+    """The places in `faces` of those that meet `face` at a sharp edge."""
+    found = []
+    try:
+        for edge in items(face.edges):
+            at = units.vector3(edge.pointOnEdge)
+            for other in items(edge.faces):
+                place = next((i for i, known in enumerate(faces) if _same_entity(known, other)), None)
+                if (place is not None and not _same_entity(other, face)
+                        and geometry.dot(_normal(face, at), _normal(other, at)) < 1 - 1e-6):
+                    found.append(place)
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        _refuse("OffsetFeature", name, f"it can't be read how the faces it picks meet: {exc}")
+    return found
+
+
+def _same_outline(row, face, way):
+    """Whether the edges of a face are those of the picked one, each point moved along its normal."""
+    chains = _edge_chains(face)
+    if bool(chains) != bool(row["chains"]):
+        return False
+    if any(_clearance(_along_normal(point, normal, way), chains) > _OUTLINE for point, normal in row["border"]):
+        return False
+    # The new surface can face either way. Its normals are turned to the picked face's.
+    point, normal = row["inner"][0]
+    sense = math.copysign(1, geometry.dot(_normal(face, _along_normal(point, normal, way)), normal))
+    return all(_clearance(_along_normal(at, _normal(face, at), -way * sense), row["chains"]) <= _OUTLINE
+               for chain in chains for at in chain)
+
+
+def _landed(rows, faces, way):
+    """The row that each face of the finished surface is the offset of, when all of its points lie on
+    that face at `way` (cm, outward), or None when one of the faces or picks has no partner."""
+    found = []
+    for face in faces:
+        fits = [i for i, row in enumerate(rows) if i not in found
+                and all(_lands(face, _along_normal(point, normal, way)) for point, normal in row["inner"])]
+        if len(fits) != 1:
+            return None
+        found.append(fits[0])
+    return found if all(i in found for i, row in enumerate(rows) if row["picked"]) else None
+
+
+def _settle_offset(feature, entry, check):
+    kind, name, rows = "OffsetFeature", entry["name"], check["rows"]
+    # Fusion lists the body of the picked faces beside the new surface.
+    made = [body for body in items(_required(feature, "bodies")) if str(body.name) != entry["body"]]
+    if len(made) != 1:
+        _refuse(kind, name, f"it leaves {len(made)} new bodies, and only one can be followed")
+    body = made[0]
+    if body.isSolid is not False:
+        _refuse(kind, name, "it leaves something other than a surface body")
+    faces, size = items(body.faces), check["distance"]
+    try:
+        # Fusion's sign isn't taken: the finished surface shows on which side of the faces it is.
+        sides = [(way, found) for way in ((size, -size) if size else (0.0,))
+                 for found in [_landed(rows, faces, way)] if found]
+        if len(sides) != 1:
+            _refuse(kind, name, "its surface is at its distance on both sides of the picked faces" if sides else
+                    f"the faces of its surface aren't the picked ones {units.cm_to_mm(size):g} mm away, on "
+                    "either side")
+        way, found = sides[0]
+        if size and any(other in found for i in found for other in rows[i]["sharp"]):
+            _refuse(kind, name, "two of its faces meet at a sharp edge, and not every version of SolidCraft "
+                                "joins their offsets there")
+        if not all(_same_outline(rows[i], face, way) for i, face in zip(found, faces)):
+            _refuse(kind, name, "the edges of its surface aren't those of the picked faces moved straight "
+                                "off them")
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError) as exc:
+        _refuse(kind, name, f"its surface can't be measured: {exc}")
+    entry["faces"] = [rows[i]["point"] for i in sorted(found)]
+    entry["distance_mm"] = units.cm_to_mm(way)
+    entry["body_name"] = str(body.name)
+
+
 _SETTLE = {"surface_extrude": _settle_swept, "surface_revolve": _settle_swept, "surface_patch": _settle_patch,
-           "surface_stitch": _settle_stitch, "surface_trim": _settle_changed, "surface_extend": _settle_changed}
+           "surface_stitch": _settle_stitch, "surface_trim": _settle_changed, "surface_extend": _settle_changed,
+           "surface_offset": _settle_offset}
 
 
 def settle(feature, entry):

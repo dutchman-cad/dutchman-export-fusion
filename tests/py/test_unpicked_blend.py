@@ -296,7 +296,8 @@ def test_a_chamfer_is_found_from_its_flat(sets, mirrored, y):
     before = prism(BOX, mirrored=mirrored)
     row, = steps(chamfer(*sets), before, prism(*cut(BOX, {2: (.2, .2)}), mirrored=mirrored))
     assert row == {'id': 't3', 'name': 'Step1', 'kind': 'chamfer', 'suppressed': False,
-                   'distance_mm': pytest.approx(2), 'edges': [[20, y, 10]]}
+                   'distance_mm': pytest.approx(2), 'edges': [[20, y, 10]],
+                   'other_points': [{'point': [20, y, 10], 'instead': [12, y, 10]}]}
 
 
 def test_a_chamfer_of_a_round_edge_is_found_from_its_cone():
@@ -382,7 +383,8 @@ def test_a_fillet_is_found_from_its_round(sets, mirrored, y):
     row, = steps(fillet(*sets), prism(BOX, mirrored=mirrored),
                  prism(*cut(BOX, {2: (.2, .2)}, rounded=True), mirrored=mirrored))
     assert row == {'id': 't3', 'name': 'Step1', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
-                   'edge_sets': [{'radius_mm': pytest.approx(2), 'edges': [{'point': [20, y, 10]}]}]}
+                   'edge_sets': [{'radius_mm': pytest.approx(2), 'edges': [{'point': [20, y, 10]}]}],
+                   'other_points': [{'point': [20, y, 10], 'instead': [12, y, 10]}]}
 
 
 def rule(size, constant=True):
@@ -403,6 +405,17 @@ def test_two_radii_of_one_fillet_stay_one_step():
                  prism(*cut(BOX, {2: (.2, .2), 3: (.3, .3)}, rounded=True)))
     assert [(each['radius_mm'], each['edges']) for each in row['edge_sets']] == [
         (pytest.approx(2), [{'point': [20, 30, 10]}]), (pytest.approx(3), [{'point': [20, 0, 10]}])]
+    # Both edges stick out, so the one other way is a step for each radius.
+    way, = row['other_ways']
+    assert [step['name'] for step in way['steps']] == ['Step1_s1', 'Step1_s2']
+
+
+def test_a_fillet_of_edges_that_go_in_and_stick_out_has_another_way():
+    row, = steps(fillet(radius(.2)), prism(STEP), prism(*cut(STEP, {2: (.2, .2), 3: (.2, .2)}, rounded=True)))
+    assert len(row['edge_sets'][0]['edges']) == 2
+    way, = row['other_ways']
+    assert [(step['name'], step['edge_sets'][0]['edges']) for step in way['steps']] == [
+        ('Step1_concave', [{'point': [20, 20, 10]}]), ('Step1_convex', [{'point': [20, 30, 10]}])]
 
 
 def test_a_fillet_of_an_edge_that_goes_in():
@@ -423,10 +436,31 @@ def test_the_corner_where_three_rounds_meet():
     assert sorted(each['point'] for each in own['edges']) == [[20, 30, 10], [40, 15, 10], [40, 30, 5]]
 
 
-def test_the_flat_where_three_chamfers_meet_has_a_note():
+MITERED = [[20, 30, 10], [40, 15, 10], [40, 30, 5]]
+
+
+def test_the_flat_where_three_chamfers_meet_is_cut_off_first():
+    # The flat x + y + z = 2d of a corner at (40, 30, 10) mm, for a distance of 2 mm.
     model = run(chamfer(equal(.2)), corner(), corner(.2, chamfered=True))
     row, = model['timeline'][2:]
-    assert (row['kind'], sorted(row['edges'])) == ('chamfer', [[20, 30, 10], [40, 15, 10], [40, 30, 5]])
+    assert (row['kind'], row['body'], row['distance_mm']) == ('chamfer', 'Body1', pytest.approx(2))
+    assert row['flat_corners'] == [pytest.approx([40, 30, 10])]
+    assert sorted(row['edges']) == [pytest.approx([18, 30, 10]), pytest.approx([40, 13, 10]), pytest.approx([40, 30, 3])]
+    way, = row['other_ways']
+    assert way['if_shape_differs'] is True and 'chamfered edges meet' in way['note']
+    assert sorted(way['steps'][0]['edges']) == MITERED
+    assert not any('chamfered edges meet' in text for text in model['warnings'])
+
+
+def test_a_flat_that_stands_somewhere_else_has_a_note():
+    after = corner(.2, chamfered=True)
+    flat = next(face for face in after.faces if face.tempId == 9)
+    for at in (flat.pointOnFace, flat.geometry.origin):
+        at.x -= .02
+    model = run(chamfer(equal(.2)), corner(), after)
+    row, = model['timeline'][2:]
+    assert (row['kind'], sorted(row['edges'])) == ('chamfer', MITERED)
+    assert 'flat_corners' not in row and 'other_ways' not in row
     assert sum('chamfered edges meet' in text for text in model['warnings']) == 1
 
 
@@ -514,6 +548,24 @@ def test_a_hollow_body_of_an_earlier_step_stays_out():
 
 def test_walls_of_another_thickness_are_refused():
     assert "no wall of the step's thickness" in refusal(shell(.15), hollow(), hollow(.1, 0, (TOP,)))
+
+
+def smooth_top():
+    """The block, with a side that turns up at its top edge, so that it runs smoothly into the top."""
+    block = hollow()
+    side, top = block.faces[1], block.faces[5]
+    side.evaluator = NS(getNormalAtPoint=lambda at: (True, pt(0, 0, 1) if at.z == 1 else pt(1, 0, 0)))
+    block.edges = [NS(faces=[top, side], pointOnEdge=pt(4, 1.5, 1))]
+    return block
+
+
+def test_an_opened_face_that_runs_smoothly_into_its_neighbor_is_refused():
+    for opened in ((TOP,), (RIGHT,)):
+        assert 'an opened face runs smoothly into a face that stays' in refusal(
+            shell(.1), smooth_top(), hollow(.1, 0, opened))
+    for opened in ((LEFT,), (RIGHT, TOP)):
+        row, = steps(shell(.1), smooth_top(), hollow(.1, 0, opened))
+        assert row['faces'] == [MIDDLES[each] for each in opened]
 
 
 def test_a_shell_that_changed_nothing_is_refused():

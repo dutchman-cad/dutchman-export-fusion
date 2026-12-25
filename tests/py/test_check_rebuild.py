@@ -287,3 +287,11 @@ def test_the_kinds_that_shape_nothing_are_kinds_of_the_schema():
     schema = json.loads((ROOT / "model-schema" / "model.schema.json").read_text(encoding="utf-8"))
     kinds = set(schema["$defs"]["timelineItem"]["properties"]["kind"]["enum"])
     assert check_rebuild.NO_SHAPE | check_rebuild.STORED < kinds
+
+
+def test_a_volume_that_only_fusion_states_wrongly_is_no_difference():
+    volume = {"expected": 10000.0, "actual": 10005.0, "rel_error": 5e-4}
+    report = {"tolerance": 1e-4, "problems": [], "bodies": [{"name": "Body1", "volume_mm3": volume}]}
+    assert len(list(check_rebuild.differences(report))) == 1
+    volume["imprecise"] = True
+    assert list(check_rebuild.differences(report)) == []

@@ -56,6 +56,23 @@ def test_shared_assembly_reuses_component_part_path():
     assert design.timeline.markerPosition == original_marker
 
 
+def test_a_sketch_of_a_component_placed_twice_keeps_its_relations_once():
+    design, _ = assembly_design()
+    sketch = design.timeline.item(0).entity
+    lines = sketch.sketchCurves.sketchLines
+    sketch.geometricConstraints = [fakes.obj('HorizontalConstraint', line=lines[0])]
+    sketch.sketchDimensions = [fakes.obj(
+        'SketchLinearDimension', entityOne=lines[0].startSketchPoint, entityTwo=lines[0].endSketchPoint,
+        orientation=1, isDriving=True, parameter=NS(name='Width', value=4, expression='40 mm'))]
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    part, = model['assembly']['documents'].values()
+    assert part['timeline'][0]['relations'] == [
+        {'type': 'horizontal', 'refs': ['l1']},
+        {'type': 'distance', 'refs': ['l1.start', 'l1.end'], 'value': 40, 'expression': '40 mm',
+         'parameter': 'Width', 'orientation': 'horizontal'}]
+
+
 def test_captured_positions_skipped_without_changing_model():
     design, _ = assembly_design()
     expected = extract_design(fakes.fake_app(), design)
@@ -290,7 +307,7 @@ def test_named_joint_origin_and_placement_refusals():
     model = extract_design(fakes.fake_app(), design)
     a = model['assembly']
     assert any('Block:1' in r for r in a['refusals'])
-    assert any('Hinge' in r and 'limits and offsets' in r for r in model['warnings'])
+    assert any('Hinge' in r and 'limits, and offsets' in r for r in model['warnings'])
     assert sum('Pin origin' in r for r in model['warnings']) == 1
 
 
@@ -354,7 +371,7 @@ def test_joint_types_frames_and_limits(kind, as_built):
     design, _ = assembly_design()
     bounds = NS(isMinimumValueEnabled=True, isMaximumValueEnabled=True,
                 minimumValue=-1, maximumValue=1)
-    motion = NS(jointType=kind, slideDirection=2, **{key: bounds for key in (
+    motion = NS(jointType=kind, slideDirection=0 if kind == 4 else 2, **{key: bounds for key in (
         'rotationLimits', 'slideLimits', 'primarySlideLimits', 'secondarySlideLimits',
         'rollLimits', 'pitchLimits', 'yawLimits')})
     for key in ('rotationValue', 'slideValue', 'primarySlideValue', 'secondarySlideValue',
@@ -367,6 +384,8 @@ def test_joint_types_frames_and_limits(kind, as_built):
                geometryOrOriginTwo=joint_geometry(), isFlipped=True,
                offset=NS(value=0.2), angle=NS(value=0.5))
     joint.geometryOrOriginOne.origin = NS(x=0, y=0, z=0.2)  # where the 2 mm offset puts it
+    if kind == 6:  # a ball joint can't have one
+        joint.offset.value = joint.geometryOrOriginOne.origin.z = 0
     row = extract_joint(joint, as_built)
     assert row['type'] == TYPES[kind]
     # Side b is the one SolidCraft moves; Fusion moves occurrenceOne.
@@ -374,8 +393,8 @@ def test_joint_types_frames_and_limits(kind, as_built):
     assert row['a']['occurrence'] == 'Block:2'
     assert row['a']['z'] == [0, 0, 1]
     if not as_built:
-        assert row['offset'] == 2
-        assert row['angle'] == pytest.approx(0.5*180/3.141592653589793)
+        assert row['offset'] == (0 if kind == 6 else 2)
+        assert row['angle'] == pytest.approx(0 if kind == 6 else 0.5*180/3.141592653589793)
     setattr(design.rootComponent, 'asBuiltJoints' if as_built else 'joints', [joint])
     model = extract_design(fakes.fake_app(), design)
     validate(model)
@@ -530,7 +549,7 @@ def test_slider_custom_or_offset_refuses():
     from extract.joints import extract_joint
     with pytest.raises(ValueError, match='slideDirection'):
         extract_joint(_slider(3))
-    with pytest.raises(ValueError, match='offset'):
+    with pytest.raises(ValueError, match='position does not match'):  # the parts stand at zero
         extract_joint(_slider(0, offset=0.1))
 
 
@@ -710,15 +729,46 @@ def test_slider_unverified_direction_refuses(direction, message):
         extract_joint(joint)
 
 
-@pytest.mark.parametrize('attribute', ['flip', 'offset', 'angle'])
-def test_non_z_slider_origin_adjustment_refuses(attribute):
+@pytest.mark.parametrize('direction,offsets,moved,stated', [
+    # The slide is the joint's Z in the export. Its X and Y are the next two axes of Fusion's frame.
+    (0, dict(offset=.2), (.3, 0, .2), dict(offset=0, offset_y=2)),
+    (1, dict(offset=.2), (0, .3, .2), dict(offset=0, offset_x=2)),
+    (0, dict(offsetX=.5), (.8, 0, 0), dict(offset=5)),
+    (2, dict(offsetX=.5, offsetY=-.4), (.5, -.4, .3), dict(offset=0, offset_x=5, offset_y=-4))])
+def test_a_slider_keeps_its_offset_across_the_slide(direction, offsets, moved, stated):
+    from extract.joints import extract_joint
+    joint = slider_joint(direction)
+    joint.geometryOrOriginOne.origin = NS(**dict(zip('xyz', moved)))
+    for member, value in offsets.items():
+        setattr(joint, member, NS(value=value))
+    row = extract_joint(joint)
+    assert {key: row[key] for key in row if key.startswith('offset')} == pytest.approx(stated)
+    assert row['values'] == [3]
+
+
+@pytest.mark.parametrize('moved,z', [((.3, 0, 0), [1, 0, 0]), ((-.3, 0, 0), [-1, 0, 0]), ((0, .3, 0), None)])
+def test_a_slider_with_a_half_turn_follows_the_side_its_travel_shows(moved, z):
     from extract.joints import extract_joint
     joint = slider_joint(0)
-    if attribute == 'flip':
-        joint.isFlipped = True
-    else:
-        getattr(joint, attribute).value = 0.2
-    with pytest.raises(ValueError, match='non-Z slider with flip, origin offset, or angle'):
+    joint.angle.value = math.pi
+    joint.geometryOrOriginOne.origin = NS(**dict(zip('xyz', moved)))
+    joint.geometryOrOriginOne.secondaryAxisVector = NS(x=-1, y=0, z=0)
+    if z is None:
+        with pytest.raises(ValueError, match='position does not match'):
+            extract_joint(joint)
+        return
+    row = extract_joint(joint)
+    assert row['a']['z'] == row['b']['z'] == z
+    assert row['a']['x'] == row['b']['x']
+    assert (row['flip'], row['angle'], row['values'], row['limits']) == (True, 0, [3], [[-7, 19]])
+
+
+def test_a_slider_with_a_half_turn_at_zero_is_refused():
+    from extract.joints import extract_joint
+    joint = slider_joint(0)
+    joint.jointMotion.slideValue = 0
+    joint.geometryOrOriginOne.secondaryAxisVector = NS(x=-1, y=0, z=0)
+    with pytest.raises(ValueError, match='two sides give different slide directions'):
         extract_joint(joint)
 
 
@@ -740,7 +790,7 @@ def test_suppressed_joint_skipped_before_frame_access(collection, nested):
 def test_planar_root_frame_named_refusal():
     from extract.joints import extract_joint
     joint = NS(jointMotion=NS(jointType=5), occurrenceOne=None, occurrenceTwo=NS())
-    with pytest.raises(ValueError, match='planar joint root-component endpoint: root-local origin frames are not mapped yet'):
+    with pytest.raises(ValueError, match="planar joint: one side is on the top component itself, and such a joint can't be exported yet"):
         extract_joint(joint)
 
 
@@ -828,6 +878,7 @@ def test_linked_root_token_matches_host_root():
     host, linked = a['occurrences'][:2]
     assert host['document'] != linked['document']
     assert a['documents'][host['document']]['timeline'] == []
+    assert 'design' not in a['documents'][host['document']]['source']
     part = a['documents'][linked['document']]
     assert [entry['kind'] for entry in part['timeline']] == ['sketch', 'extrude']
     assert part['bodies'][0]['volume_mm3'] == 12000
@@ -1280,28 +1331,28 @@ def test_a_joint_side_that_cannot_be_placed_is_refused():
 
     def mirrored(leaf, frame, hinge):
         frame.occurrences[0].transform2 = NS(asArray=lambda: MIRROR)
-    assert refusal(mirrored) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+    assert refusal(mirrored) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
                                  'mirrored placement: Frame:1/Block:1; skipped']
 
     def unreadable(leaf, frame, hinge):
         frame.occurrences[0].transform2 = NS(asArray=lambda: [2] + STILL[1:])
-    assert refusal(unreadable) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+    assert refusal(unreadable) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
                                  'placement was not exported '
                                    '(occurrence transform is not rigid): Frame:1/Block:1; skipped']
 
     def suppressed(leaf, frame, hinge):
         frame.occurrences[0].isSuppressed = True
-    assert refusal(suppressed) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+    assert refusal(suppressed) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
                                  'suppressed placement: Frame:1/Block:1; skipped']
 
     def absent(leaf, frame, hinge):
         hinge.occurrenceTwo = at('Block:9', leaf)
-    assert refusal(absent) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+    assert refusal(absent) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
                                  'missing occurrence: Frame:1/Block:9; skipped']
 
     def without(leaf, frame, hinge):
         hinge.occurrenceOne = None
-    assert refusal(without) == ['Info: Frame/Hinge: origin frames, limits and offsets: '
+    assert refusal(without) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
                                 'missing occurrence: the joint has no occurrenceOne; skipped']
 
     def subassembly(leaf, frame, hinge):
@@ -1316,7 +1367,7 @@ def test_a_joint_side_that_cannot_be_placed_is_refused():
     def twins(leaf, frame, hinge):
         frame.occurrences[1].name = 'Block:1'
     assert refusal(twins) == [
-        'Info: Frame/Hinge: origin frames, limits and offsets: cannot be tied to one placed part, '
+        'Info: Frame/Hinge: origin frames, limits, and offsets: cannot be tied to one placed part, '
         'two occurrences share the name: Frame:1/Block:1; skipped']
 
 
@@ -1679,10 +1730,22 @@ def test_a_position_is_worked_out_from_where_the_parts_stand(kind, arm, values):
     (1, times(ARM, TURN_X), 'does not match where the parts stand'),
     (2, turned_arm(), 'does not match where the parts stand'),
     (5, shifted(ARM, z=.1), 'does not match where the parts stand'),
-    (6, turned_arm(), "a ball joint can't be derived from its parts")])
+    (4, shifted(ARM, y=.1), 'does not match where the parts stand'),
+    (6, shifted(ARM, x=.1), 'does not match where the parts stand')])
 def test_a_motion_the_joint_cannot_make_is_refused(kind, arm, reason):
-    design = second_arm(kind, arm, slideDirection=2)
+    design = second_arm(kind, arm, slideDirection=0 if kind == 4 else 2)
     assert reason in refused(design, 'Frame:2/Hinge')
+
+
+def test_a_pin_and_a_ball_stand_where_each_placement_has_them():
+    joints, notes = exported(second_arm(4, shifted(turned_arm(math.pi/6), x=.4), slideDirection=0))
+    assert notes == []
+    assert next(j for j in joints if j['name'] == 'Frame:2/Hinge')['values'] == pytest.approx([30, 4])
+    joints, notes = exported(second_arm(6, turned_arm(math.pi/6)))
+    assert notes == []
+    ball = next(j for j in joints if j['name'] == 'Frame:2/Hinge')
+    assert ball['values'] == [0, 0, 0]
+    assert {**ball['a'], 'occurrence': ''} == {**ball['b'], 'occurrence': ''}
 
 
 @pytest.mark.parametrize('low,high,expected', [
@@ -1829,7 +1892,7 @@ def test_a_joint_that_names_no_placement_is_refused_for_two_placements(monkeypat
         'position in each is unknown')
 
 
-@pytest.mark.parametrize('kind', ['RigidGroup', 'MotionLink', 'Canvas', 'Decal', 'UserCoordinateSystem'])
+@pytest.mark.parametrize('kind', ['RigidGroup', 'MotionLink', 'TangentRelationship', 'Canvas', 'Decal', 'UserCoordinateSystem'])
 @pytest.mark.parametrize('owner', ['leaf', 'root', None])
 def test_items_without_shape_keep_component_features(kind, owner):
     design, leaf = assembly_design()
@@ -2550,9 +2613,7 @@ def unstated(motion, member):
         slideLimits=bounds(-1, 1), slideValue=.5), 'as-built pin_slot joint with nonzero motion'),
     (NS(jointType=5, normalDirection=2, primarySlideLimits=bounds(-1, 1), primarySlideValue=.5,
         secondarySlideLimits=bounds(), secondarySlideValue=0, rotationLimits=bounds(), rotationValue=0),
-     'as-built planar joint with nonzero motion'),
-    (NS(jointType=6, rollLimits=bounds(), rollValue=0, pitchLimits=bounds(), pitchValue=0,
-        yawLimits=bounds(-1, 1), yawValue=.5), 'ball joint away from its rest position')])
+     'as-built planar joint with nonzero motion')])
 def test_an_as_built_joint_that_cannot_be_rebased_is_refused(motion, reason):
     from extract.joints import extract_joint
     joint = top_joint(motion, as_built=True).rootComponent.asBuiltJoints[0]
@@ -2598,13 +2659,208 @@ def test_an_uncertain_custom_slide_direction_is_refused(change, reason):
     assert len(notes) == 1 and reason in notes[0] and notes[0].endswith('; skipped')
 
 
-@pytest.mark.parametrize('as_built', [False, True])
-def test_a_custom_slide_direction_inside_a_component_is_refused(as_built):
-    design, _, frame, hinge = frame_with_hinge(as_built)
-    hinge.jointMotion = custom()
-    design.rootComponent.occurrences = [at('Frame:1', frame)]
-    seen_through(hinge, *design.rootComponent.occurrences)
+@pytest.mark.parametrize('motion,moved,z,x,values', [
+    (NS(jointType=1, rotationAxis=0, rotationLimits=bounds(), rotationValue=degrees(20)), (0, 0, 0),
+     [1, 0, 0], [0, 1, 0], [20]),
+    (NS(jointType=3, rotationAxis=1, rotationLimits=bounds(), rotationValue=0, slideLimits=bounds(), slideValue=.3),
+     (0, .3, 0), [0, 1, 0], [0, 0, 1], [0, 3]),
+    (NS(jointType=4, rotationAxis=2, slideDirection=1, rotationLimits=bounds(), rotationValue=0,
+        slideLimits=bounds(-1, 2), slideValue=.3), (0, .3, 0), [0, 0, 1], [0, 1, 0], [0, 3]),
+    (NS(jointType=5, normalDirection=0, primarySlideDirection=1, primarySlideLimits=bounds(), primarySlideValue=.3,
+        secondarySlideLimits=bounds(), secondarySlideValue=.4, rotationLimits=bounds(), rotationValue=0),
+     (0, .3, .4), [1, 0, 0], [0, 1, 0], [3, 4, 0])])
+def test_a_joint_moves_along_the_axes_fusion_names(motion, moved, z, x, values):
+    joints, notes = exported(top_joint(motion, moved=moved))
+    assert notes == []
+    assert (joints[0]['a']['z'], joints[0]['a']['x']) == (z, x)
+    assert joints[0]['values'] == pytest.approx(values)
+
+
+@pytest.mark.parametrize('motion,reason', [
+    (NS(jointType=4, rotationAxis=2, slideDirection=2, rotationLimits=bounds(), rotationValue=0,
+        slideLimits=bounds(), slideValue=0), 'slideDirection of the pin-slot joint is its rotationAxis'),
+    (NS(jointType=4, rotationAxis=2, slideDirection=3, rotationLimits=bounds(), rotationValue=0,
+        slideLimits=bounds(), slideValue=0), 'custom slideDirection of a pin-slot joint'),
+    (NS(jointType=5, normalDirection=2, primarySlideDirection=1, primarySlideLimits=bounds(), primarySlideValue=0,
+        secondarySlideLimits=bounds(-1, 2), secondarySlideValue=0, rotationLimits=bounds(), rotationValue=0),
+     'which way that slide counts as positive')])
+def test_a_motion_along_axes_that_are_not_known_is_refused(motion, reason):
+    joints, notes = exported(top_joint(motion))
+    assert joints == [] and len(notes) == 1 and reason in notes[0]
+
+
+def test_a_hinge_about_x_with_an_offset_is_refused():
+    design = top_joint(NS(jointType=1, rotationAxis=0, rotationLimits=bounds(), rotationValue=0), moved=(0, 0, .2))
+    design.rootComponent.joints[0].offset.value = .2
     joints, notes = exported(design)
+    assert joints == [] and 'through which of its two points that axis runs' in notes[0]
+
+
+@pytest.mark.parametrize('stated,z', [((0, 0, 1), [0, 0, 1]), ((0, 1, 0), [0, 1, 0]), ((1, 0, 0), None), (None, None)])
+def test_a_hinge_with_a_tilted_side_turns_about_the_stated_axis(stated, z):
+    vector = dict(rotationAxisVector=fakes.pt(*stated)) if stated else {}
+    design = top_joint(turn(bounds(), degrees(30), **vector))
+    tilted_side = design.rootComponent.joints[0].geometryOrOriginOne
+    tilted_side.primaryAxisVector = fakes.pt(0, 1, 0)
+    joints, notes = exported(design)
+    if z is None:
+        assert joints == [] and 'joint axes are not parallel where the parts stand' in notes[0]
+        return
+    assert notes == []
+    row = joints[0]
+    assert row['a']['z'] == row['b']['z'] == z and row['flip'] is True
+    # The moving side's X is 30 degrees further about that axis.
+    assert sum(p*q for p, q in zip(row['a']['x'], row['b']['x'])) == pytest.approx(math.cos(math.pi/6))
+
+
+@pytest.mark.parametrize('stated,z', [((0, 0, -1), [0, 0, -1]), ((0, 0, 1), [0, 0, 1]), (None, None)])
+def test_a_flipped_joint_origin_needs_a_stated_direction(stated, z):
+    vector = dict(rotationAxisVector=fakes.pt(*stated)) if stated else {}
+    design = top_joint(turn(bounds(-1, 2), **vector))
+    joint = design.rootComponent.joints[0]
+    joint.geometryOrOriginTwo = NS(geometry=joint_geometry(), angle=NS(value=0), isFlipped=True)
+    joints, notes = exported(design)
+    if z is None:
+        assert joints == [] and 'which way the joint counts as positive' in notes[0]
+    else:
+        assert notes == []
+        assert joints[0]['a']['z'] == z and joints[0]['flip'] is (z == [0, 0, 1])
+
+
+def test_a_flipped_joint_origin_on_the_moving_side_changes_nothing():
+    design = top_joint(turn(bounds()))
+    joint = design.rootComponent.joints[0]
+    joint.geometryOrOriginOne = NS(geometry=joint_geometry(), angle=NS(value=.3), isFlipped=True)
+    joints, notes = exported(design)
+    assert notes == []
+    assert (joints[0]['a']['z'], joints[0]['b']['z'], joints[0]['flip']) == ([0, 0, 1], [0, 0, -1], False)
+
+
+def test_a_planar_joint_keeps_its_offset_in_the_plane():
+    motion = NS(jointType=5, normalDirection=2, primarySlideLimits=bounds(), primarySlideValue=.1,
+                secondarySlideLimits=bounds(), secondarySlideValue=0, rotationLimits=bounds(), rotationValue=0)
+    design = top_joint(motion, moved=(.5, 0, .2))
+    joint = design.rootComponent.joints[0]
+    joint.offsetX, joint.offset = NS(value=.4), NS(value=.2)
+    joints, notes = exported(design)
+    assert notes == []
+    row = joints[0]
+    assert (row['values'], row['offset'], row['offset_x']) == ([1, 0, 0], 2, 4)
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_ball_joint_stands_at_zero_without_its_limits(as_built):
+    motion = NS(jointType=6, rollLimits=bounds(), rollValue=0, pitchLimits=bounds(), pitchValue=0,
+                yawLimits=bounds(-1, 1), yawValue=.5)
+    joints, notes = exported(top_joint(motion, as_built, second=TURN_X))
+    assert joints[0]['limits'] == [None]*3
+    assert joints[0].get('values', [0]*3) == [0]*3
+    assert len(notes) == 2 and 'without its roll, pitch, and yaw limits' in notes[0]
+    assert 'that position counts as zero' in notes[1]
+
+
+def test_an_as_built_planar_joint_without_limits_may_stand_anywhere():
+    motion = NS(jointType=5, normalDirection=2, primarySlideLimits=bounds(), primarySlideValue=.5,
+                secondarySlideLimits=bounds(), secondarySlideValue=0, rotationLimits=bounds(), rotationValue=.3)
+    joints, notes = exported(top_joint(motion, as_built=True, first=TURN_Z))
+    assert notes == [] and joints[0]['limits'] == [None]*3 and 'values' not in joints[0]
+
+
+def test_a_value_past_its_own_limits_is_refused():
+    joints, notes = exported(top_joint(turn(bounds(0, degrees(90)), degrees(100))))
+    assert joints == [] and "its parts stand outside the joint's limits" in notes[0]
+    joints, notes = exported(top_joint(slide(bounds(-1, 1), 1.5), moved=(0, 0, 1.5)))
+    assert joints == [] and "its parts stand outside the joint's limits" in notes[0]
+    # A whole turn away, the parts stand the same.
+    joints, notes = exported(top_joint(turn(bounds(0, degrees(90)), degrees(-350))))
+    assert notes == [] and joints[0]['values'] == [pytest.approx(10)]
+    joints, notes = exported(top_joint(slide(bounds(.5, 1)), as_built=True))
+    assert joints == [] and 'as-built joint stands outside its limits' in notes[0]
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_locked_joint_is_held_where_it_stands(as_built):
+    design = top_joint(slide(bounds(-.7, 1.9), .3), as_built, moved=(0, 0, .3))
+    collection = 'asBuiltJoints' if as_built else 'joints'
+    getattr(design.rootComponent, collection)[0].isLocked = True
+    joints, notes = exported(design)
+    assert joints[0]['limits'] == ([[0, 0]] if as_built else [[3, 3]])
+    assert notes == ['Info: Root/Travel: it is locked in Fusion, so its limits hold it where it stands; '
+                     'its own limits (-7 to 19 mm) were left out']
+
+
+@pytest.mark.parametrize('state,reason', [
+    (2, 'Fusion shows it as failed, so what it holds is not known (The part is gone)'),
+    (4, 'it is rolled back past the timeline marker')])
+def test_a_joint_that_holds_nothing_in_fusion_is_left_out(state, reason):
+    design = top_joint(turn(bounds()))
+    joint = design.rootComponent.joints[0]
+    joint.timelineObject = NS(healthState=state)
+    joint.errorOrWarningMessage = 'The part\nis gone'
+    joints, notes = exported(design)
+    assert joints == [] and len(notes) == 1 and reason in notes[0]
+
+
+@pytest.mark.parametrize('state', [0, 1, None])
+def test_a_rigid_joint_that_fusion_solved_holds_the_parts_where_they_stand(state):
+    design = top_joint(NS(jointType=0), moved=(.5, 0, 0))
+    joint = design.rootComponent.joints[0]
+    joint.offsetX = NS(value=.5)
+    if state is not None:
+        joint.timelineObject = NS(healthState=state)
+    joints, notes = exported(design)
+    if state != 0:
+        assert joints == [] and 'the joint sets an offset along X' in notes[0]
+        return
+    frame = dict(point=[0, 0, 0], z=[0, 0, 1], x=[1, 0, 0])
+    assert joints == [dict(name='Travel', type='rigid', as_built=True, a=dict(frame, occurrence='Block:2'),
+                           b=dict(frame, occurrence='Block:1'))]
+    assert len(notes) == 1 and 'it holds the parts where they stand' in notes[0]
+
+
+def test_contact_sets_and_tangent_relationships_are_named():
+    design = top_joint(turn(bounds()))
+    design.contactSets = [NS(name='Contact1'), NS(name='Contact2', isSuppressed=True)]
+    design.rootComponent.tangentRelationships = [NS(name='Tangent1')]
+    joints, notes = exported(design)
+    assert len(joints) == 1 and len(notes) == 3
+    assert any('Tangent1: the tangent relationship isn\'t carried over' in note for note in notes)
+    assert any('Contact1: the contact set isn\'t carried over' in note for note in notes)
+    assert any(note.startswith('Info: ') and 'Contact2: suppressed contact set skipped' in note for note in notes)
+
+
+def test_a_motion_link_names_its_joints_and_what_is_missing():
+    from extract.motion_links import why_left_out
+    link = NS(jointOne=NS(name='Crank'), jointTwo=NS(name='Slide'))
+    assert why_left_out(link).startswith('it links Crank and Slide; ')
+    assert why_left_out(NS()).startswith("Fusion's values for its ratio")
+
+
+@pytest.mark.parametrize('reverse,ratio,offset', [(False, .1, 1), (True, -.1, 5)])
+def test_a_motion_link_keeps_both_joints_where_they_stand(reverse, ratio, offset):
+    # A quarter turn moves the slider by 9 mm. They stand at 20 degrees and 3 mm.
+    from extract.motion_links import link
+    crank = dict(name='Crank', type='revolute', values=[20], limits=[None])
+    slider = dict(name='Slide', type='slider', values=[3], limits=[None])
+    row = link((crank, 0), (slider, 0), 90, 9, reverse)
+    assert row == dict(a='Crank', ia=0, b='Slide', ib=0, ratio=pytest.approx(ratio), offset=pytest.approx(offset))
+    with pytest.raises(ValueError, match='no motion number 2'):
+        link((crank, 1), (slider, 0), 90, 9)
+    with pytest.raises(ValueError, match='by nothing'):
+        link((crank, 0), (slider, 0), 0, 9)
+
+
+@pytest.mark.parametrize('as_built', [False, True])
+def test_a_custom_slide_direction_inside_a_component_needs_one_meaning(as_built):
+    def design(placement):
+        design, _, frame, hinge = frame_with_hinge(as_built)
+        hinge.jointMotion = custom()
+        design.rootComponent.occurrences = [at('Frame:1', frame, placement)]
+        seen_through(hinge, *design.rootComponent.occurrences)
+        return design
+    joints, notes = exported(design(STILL))  # every space gives the same direction
+    assert notes == [] and joints[0]['a']['z'] == pytest.approx([.6, .8, 0])
+    joints, notes = exported(design(TURN_Z))
     assert joints == []
     assert len(notes) == 1 and 'not supported yet for a joint inside a component; skipped' in notes[0]
 
@@ -2799,7 +3055,8 @@ def test_a_part_read_without_rolling_that_loses_its_steps_gets_its_finished_shap
     validate(model)
     part = linked_part(model)
     assert [s['kind'] for s in part['timeline']] == ['base_step']
-    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]  # no body row is left to state it
+    # Its rows stay with the shape: they state the color, and what the shape is compared with.
+    assert [(row['name'], row['volume_mm3'], row['color']) for row in part['bodies']] == [('Body1', 1000, [0, 200, 0])]
     assert model['warnings'][-1].endswith('its shape is kept as stored geometry')
     assert written == [('manager', 'Block')]
 
@@ -2816,6 +3073,7 @@ def test_part_with_steps_also_carries_its_stored_shape(monkeypatch):
     part = model['assembly']['documents']['c1']
     assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']
     assert part['source']['linked']
+    assert part['source']['design'] == 'Untitled'
     assert part['stored']['kind'] == 'base_step'
     assert [b['name'] for b in part['stored']['step_bodies']] == ['Body1']
     assert 'Info: stored shapes written beside the steps: 1 STEP file(s) in 1.0 s' in model['warnings']
@@ -2926,6 +3184,7 @@ def test_a_linked_part_gets_its_steps_from_its_own_design(monkeypatch):
     assert part['parameters'][0]['name'] == 'L'
     assert part['bodies'][0]['volume_mm3'] == 1000
     assert part['source']['document'] == 'Block'
+    assert part['source']['design'] == 'linked'  # what tells its parameters from another design's
     assert 'linked' not in part['source']  # so the converter treats it like any other part
     assert part['stored']['kind'] == 'base_step' and part['stored']['id'] == 'stored'
     assert model['warnings'] == [] and model['assembly']['refusals'] == []
@@ -2935,6 +3194,23 @@ def test_a_linked_part_gets_its_steps_from_its_own_design(monkeypatch):
     assert app.activeDocument is assembly and app.documents.opened_now == [assembly]
     assert [o['document'] for o in model['assembly']['occurrences']] == ['c1', 'c1']
     assert written == [('host manager', 'Block')]
+    assert own.timeline.markerPosition == own.timeline.count
+
+
+def test_a_linked_part_is_read_again_only_in_its_own_design(monkeypatch):
+    app, host, _, own, _ = openable(monkeypatch)
+    assembly = app.activeDocument
+    row = linked_part(open_and_extract(app, host))['timeline'][-1]
+    asked = {'c1': {'document': 'Block', 'without': [{'step': row['id'], 'name': row['name']}]}}
+    app.log.clear()
+    failed = extract_design(app, host, again=asked)['failed']
+    assert failed == {'c1': "it comes from a linked design, whose timeline isn't rolled from here"}
+    assert app.log == []
+    found = extract_design(app, host, open_linked=True, again=asked)
+    # The extrude is the last step, so the reading without it has nothing to give.
+    assert found['versions'] == {} and found['failed']['c1'].endswith('no step after it can be kept')
+    assert app.log == [('open', 'linked', 3, False), ('close', 'Block v3')]
+    assert app.activeDocument is assembly
     assert own.timeline.markerPosition == own.timeline.count
 
 
@@ -2977,7 +3253,9 @@ def test_other_bodies_in_the_linked_design_keep_the_stored_shape(monkeypatch, bo
     else:
         component.bRepBodies = [stored_body(), stored_body()]
     model = open_and_extract(app, host)
-    assert_stored(model, 'its bodies differ from those of the linked component')
+    assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
+    assert len(model['warnings']) == 1 and model['warnings'][0].startswith(
+        FALLBACK + 'its bodies differ from those of the linked component: body Body1 of part Block (')
     assert app.log[-1] == ('close', 'Block v3') and app.activeDocument.name == 'Assembly'
 
 
@@ -3342,6 +3620,156 @@ def test_a_recomputed_design_that_stays_open_says_to_close_it(monkeypatch):
     assert [s['kind'] for s in linked_part(model)['timeline']] == ['base_step']
     assert any(w.startswith(RECOMPUTED) and w.endswith('when Fusion asks about it.') for w in model['warnings'])
     assert LINKED_MODIFIED not in model['warnings'] and not users.closed
+
+
+class ChangesOnFirstRoll:
+    """The assembly's timeline. The first time it rolls, Fusion computes something anew."""
+    count = 1
+
+    def __init__(self, change):
+        self.entry, self.position, self.change = fakes.timeline_object(fakes.obj('Snapshot'), 'Position1'), 1, change
+
+    def item(self, index):
+        return self.entry
+
+    @property
+    def markerPosition(self):
+        return self.position
+
+    @markerPosition.setter
+    def markerPosition(self, value):
+        if value != self.position and self.change:
+            self.change()
+            self.change = None
+        self.position = value
+
+
+def grow(body):
+    body.physicalProperties.volume = 1.5
+
+
+GROWN = 'body Body1 of part Block (volume 1,000.00 to 1,500.00 mm3, +50%)'
+
+
+def recomputed_notes(model):
+    return [w for w in model['warnings'] if w.startswith(RECOMPUTED)]
+
+
+@pytest.mark.parametrize('shape', ['shown', 'changed'])
+def test_a_linked_part_is_compared_with_what_was_on_screen_before_the_first_roll(monkeypatch, shape):
+    """Fusion's finished shape can be the one from before the change or the one from after it. The first
+    has to pass the comparison, and the second has to fail it, so the value is the same for both."""
+    app, host, leaf, own, _ = openable(monkeypatch)
+    body = leaf.bRepBodies[0]
+    host.timeline = ChangesOnFirstRoll(lambda: grow(body))
+    monkeypatch.setattr(features, '_step_text', lambda *args: 'STEP of {}'.format(
+        1.0 if shape == 'shown' else body.physicalProperties.volume))
+    model = extract_preserving_design(app, host)
+    part = linked_part(model)
+    assert [row['step_text'] for row in part['timeline'][0]['step_bodies']] == [
+        'STEP of 1.0' if shape == 'shown' else 'STEP of 1.5']
+    assert part['bodies'][0]['volume_mm3'] == 1000
+    said = recomputed_notes(model)
+    assert len(said) == 1 and f'first rolled its timeline: {GROWN}.' in said[0]
+    assert said[0].endswith('Close this design without saving.') and MODIFIED not in model['warnings']
+
+
+def test_a_linked_part_that_changes_on_the_first_roll_gets_the_steps_of_what_was_on_screen(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.timeline = ChangesOnFirstRoll(lambda: grow(leaf.bRepBodies[0]))
+    model = guarded(app, host)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['sketch', 'extrude']  # its own design has that body
+    assert part['bodies'][0]['volume_mm3'] == 1000 and len(recomputed_notes(model)) == 1
+
+
+def test_a_linked_part_that_does_not_change_gets_no_note(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    host.timeline = ChangesOnFirstRoll(lambda: None)
+    model = guarded(app, host)
+    assert linked_part(model)['bodies'][0]['volume_mm3'] == 1000 and recomputed_notes(model) == []
+
+
+def test_a_linked_part_that_changes_when_its_design_is_opened_keeps_what_was_on_screen(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    opening = app.documents.open
+
+    def changing(data_file, visible):
+        grow(own.rootComponent.bRepBodies[0])
+        grow(leaf.bRepBodies[0])
+        return opening(data_file, visible)
+    app.documents.open = changing
+    model = guarded(app, host)
+    part = linked_part(model)
+    assert [s['kind'] for s in part['timeline']] == ['base_step'] and part['bodies'][0]['volume_mm3'] == 1000
+    assert FALLBACK + f'its bodies differ from those of the linked component: {GROWN}' in model['warnings']
+    said = recomputed_notes(model)
+    assert len(said) == 1 and f'while the linked designs were read: {GROWN}.' in said[0]
+
+
+def test_a_linked_part_that_differs_only_while_it_is_read_is_named(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    original, props = model_module._extract_part, leaf.bRepBodies[0].physicalProperties
+
+    def read(*args, **options):
+        props.volume = 1.5
+        try:
+            return original(*args, **options)
+        finally:
+            props.volume = 1
+    monkeypatch.setattr(model_module, '_extract_part', read)
+    model = extract_preserving_design(app, host)
+    assert linked_part(model)['bodies'][0]['volume_mm3'] == 1000
+    assert recomputed_notes(model) == [f'Fusion recomputed a linked part while it was read: {GROWN}. It is compared '
+                                       'with what was on screen before the export']
+
+
+def test_a_linked_part_without_a_volume_on_screen_says_what_it_is_compared_with(monkeypatch):
+    app, host, leaf, own, _ = openable(monkeypatch)
+    props = leaf.bRepBodies[0].physicalProperties
+    props.volume = 0
+    host.timeline = ChangesOnFirstRoll(lambda: setattr(props, 'volume', 1))
+    model = extract_preserving_design(app, host)
+    assert linked_part(model)['bodies'][0]['volume_mm3'] == 1000
+    assert any(w.startswith("Block: these bodies couldn't be measured before the export") and w.endswith(': Body1')
+               for w in model['warnings'])
+
+
+def test_the_box_and_center_of_a_linked_part_come_from_the_screen_too():
+    from extract import on_screen
+    leaf = NS(name='Block', entityToken='block', bRepBodies=[fakes.fake_body('Body1', 1, 6, (1, 1, 1))])
+    leaf.bRepBodies[0].boundingBox = NS(minPoint=fakes.pt(0, 0, 0), maxPoint=fakes.pt(2, 2, 2))
+    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
+    fakes.component_document([root], 'host')
+    fakes.component_document([leaf], 'linked')
+    on_screen.take(NS(rootComponent=root, allComponents=[root]))  # the linked one is only placed
+    try:
+        # Turned about its own center: only its box tells.
+        part = dict(warnings=[], bodies=[dict(name='Body1', volume_mm3=1000.0, area_mm2=600.0, center_of_mass_mm=[
+            10.0, 10.0, 10.0], bounds_mm=[[0.0, 0.0, 5.0], [20.0, 20.0, 15.0]])])
+        on_screen.settle(part, (('file', 'linked'), 'block'), 'Block')
+        assert part['bodies'][0]['bounds_mm'] == [[0, 0, 0], [20, 20, 20]]
+        assert len(on_screen.notes()) == 1 and '(box off by up to 5 mm)' in on_screen.notes()[0]
+    finally:
+        on_screen.forget()
+
+
+@pytest.mark.parametrize('volume, kept', [(1000.0, True), (1001.0, False)])
+def test_the_mesh_volume_of_a_linked_body_that_changed_is_dropped(volume, kept):
+    from extract import on_screen
+    leaf = NS(name='Block', entityToken='block', bRepBodies=[fakes.fake_body('Body1', 1, 6, (1, 1, 1))])
+    root = NS(name='Root', entityToken='root', bRepBodies=[], occurrences=[occurrence('Block:1', leaf)])
+    fakes.component_document([root], 'host')
+    fakes.component_document([leaf], 'linked')
+    on_screen.take(NS(rootComponent=root, allComponents=[root]))
+    try:
+        part = dict(warnings=[], bodies=[dict(name='Body1', volume_mm3=volume, mesh_volume_mm3=1000.5, area_mm2=600.0,
+                                              center_of_mass_mm=[10.0, 10.0, 10.0])])
+        on_screen.settle(part, (('file', 'linked'), 'block'), 'Block')
+        assert part['bodies'][0]['volume_mm3'] == 1000
+        assert ('mesh_volume_mm3' in part['bodies'][0]) == kept
+    finally:
+        on_screen.forget()
 
 
 class Nested:
@@ -4016,8 +4444,8 @@ def test_a_part_that_cannot_be_read_keeps_the_color_of_its_stored_shape(monkeypa
     model = extract_design(fakes.fake_app(), design)
     validate(model)
     part = linked_part(model)
-    assert part['bodies'] == []
-    assert part['timeline'][0]['step_bodies'][0]['color'] == [0, 200, 0]
+    # The row has the color, and the values that the finished shape is compared with.
+    assert [(row['name'], row['volume_mm3'], row['color']) for row in part['bodies']] == [('Body1', 1000, [0, 200, 0])]
 
 
 @pytest.mark.parametrize('bulb, folder, hidden', [
@@ -4163,11 +4591,11 @@ def test_a_body_cut_and_pasted_into_another_component_leaves_one_part_and_is_sto
     block = next(d for d in model['assembly']['documents'].values() if d['source']['document'] == 'Block')
     assert [item['kind'] for item in block['timeline']] == ['sketch', 'extrude', 'extrude', 'remove']
     assert block['timeline'][-1]['bodies'] == ['Body2']
-    assert any('Body2 leaves component Block for component Pasted' in note for note in block['warnings'])
+    assert any('component Block gives Body2 to component Pasted' in note for note in block['warnings'])
     part = pasted_part(model)
     assert [item['kind'] for item in part['timeline']] == ['base_step']
     assert [body['name'] for body in part['timeline'][0]['step_bodies']] == ['Body2']
-    assert any('Body2 comes from another component; its shape is stored in component Pasted' in note
+    assert any('component Pasted gets Body2 from another component, as a stored shape' in note
                for note in part['warnings'])
 
 

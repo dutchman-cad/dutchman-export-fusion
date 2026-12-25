@@ -1,5 +1,8 @@
 # Assemblies and linked components
 
+New to this? Start with [Assemblies and joints: first steps](fusion-assemblies-first-steps.md) and
+[Linked designs](fusion-linked-designs.md).
+
 Linked components from other designs export with their own features. Nested links
 are included, and repeated placements share one component document. Each linked
 design's timeline is read once, with features assigned to their owning components.
@@ -28,7 +31,11 @@ it only moves their timelines back and forward. The message at the end names the
 
 - **Assembly first:** everything of the assembly is read and checked before any linked design
   is opened. If the assembly differs afterwards, the export is kept, and a warning names the
-  first body that differs.
+  bodies that differ, and by how much.
+- **What was on screen:** Fusion can compute a body anew the first time the export moves the
+  timeline. Every body is measured before that. A linked part is compared with these values, so
+  its finished shape passes only when it's the one you saw. A warning names each body that
+  Fusion changed, and by how much.
 - **Recomputed designs:** when a linked design's own bodies change while it is read, its parts
   keep their finished shape, and a warning names the design.
 
@@ -67,6 +74,68 @@ the shape that is then mirrored, and doesn't change the component that isn't mir
 Joints on a mirrored placement are skipped. A rigid group holds it all the same, because it needs no
 frame from Fusion.
 
+## Which joint becomes which
+
+SolidCraft keeps the first part (side `a`) and moves the second one (side `b`). Fusion moves
+`occurrenceOne` along and about the axes of `occurrenceTwo`, so side `a` is `occurrenceTwo`. In
+SolidCraft, a joint turns about the Z axis of side `a` and slides along it.
+
+| Fusion | SolidCraft | Freedom | Axis and positive direction |
+|---|---|---|---|
+| Rigid | `rigid` | The same: none | None. |
+| Revolute | `revolute` | The same | `rotationAxis` becomes Z. The same direction. |
+| Slider | `slider` | The same | `slideDirection` becomes Z. The same direction. |
+| Cylindrical | `cylindrical` | The same | `rotationAxis` becomes Z. The angle comes first, then the slide. |
+| Pin-slot | `pin_slot` | The same | `rotationAxis` becomes Z, `slideDirection` X. |
+| Planar | `planar` | The same | `normalDirection` becomes Z, `primarySlideDirection` X. The second slide is along Y. |
+| Ball | `ball` | The same | Not the same angles. SolidCraft turns about Z, Y, and Z again, and Fusion has roll, pitch, and yaw. |
+
+- **Another axis of the frame:** a hinge about X has the X axis of Fusion's frame as its Z. The
+  axes keep their order, so a positive turn stays positive.
+- **Ball joints:** only the point has to be right. The position the parts stand at counts as
+  zero, and the limits are left out, with a note. The same limits on other angles would stop
+  other motions.
+- **A pin that slides along its own axis:** refused. SolidCraft's pin slides across it.
+- **Limits on the second slide of a planar joint:** when `primarySlideDirection` isn't X,
+  they need a joint that stands away from zero. Fusion doesn't state which way is positive.
+
+## Offsets, flips, and tilts
+
+- **Offset along the axis, and the angle about it:** exported as they are.
+- **Offset across the axis:** exported for a slider and a planar joint, whose motion stays the
+  same. A joint that turns is skipped: Fusion doesn't say which of the two points it turns about.
+  The same is true of a ball joint with any offset.
+- **Flip:** the axis of side `a` gives the positive direction. The axis of side `b` only shows
+  whether the two point the same way.
+- **Joint origin with a flip or an angle:** on side `b` it changes nothing. On side `a`, a flip
+  reverses the positive direction. That is checked against the direction Fusion states for the
+  motion, or against how far the joint stands from zero. When neither shows it, the joint
+  is skipped. It is also skipped when the origin has an offset, or when its X or Y axis is a
+  direction of the motion.
+- **Sides with different axes, slider:** a slider never turns its parts, so either axis could be
+  meant. The travel shows which one. At zero, the direction Fusion states has to match one of them.
+- **Sides with different axes in a revolute joint or a cylindrical joint:** the direction Fusion states has to
+  match one of them. It is compared in the space of the top design, of the joint's component, and
+  of both parts. When two of these give different answers, the joint is skipped.
+
+## Joints that are locked, suppressed, or failed
+
+- **Locked:** the joint gets limits that hold it where it stands. A note names its own limits.
+- **Suppressed:** skipped with a note.
+- **Failed, or rolled back past the timeline marker:** skipped, with Fusion's message. Such a
+  joint holds nothing in Fusion, and it could move a part in SolidCraft.
+- **Standing past its own limits:** skipped. SolidCraft would move the part to the limit. An
+  angle that is inside the limits a whole turn away is exported as that angle.
+
+## Motion links, contact sets, and tangent relationships
+
+None of them comes over, and a warning names each. The parts keep their places.
+
+SolidCraft has the same thing as a motion link: one value of a joint follows one value of
+another, as `ratio * value + offset`. The model can state it as `motion_links`, and the converter
+writes it. It refuses a link that would move a joint from where it stands. The add-in doesn't
+fill it in yet, because what Fusion states for the ratio and the direction isn't confirmed.
+
 ## Joints inside a component
 
 The model lists joints for the top design only, with each side naming one placed part
@@ -87,8 +156,7 @@ twice and its hinge is turned, only the parts of one placement move.
 - **Parts:** each part stands where the top design's list of all occurrences has it.
 - **Frames:** each side's frame stays on its own part, so it moves with that part from the
   placement the joint was read through to the other one.
-- **Position:** the difference between the two placements gives the joint's position for
-  revolute, slider, cylindrical, and planar joints. The top design's list of all joints also
+- **Position:** the difference between the two placements gives the joint's position. The top design's list of all joints also
   has an entry for each placement. If exactly one entry has the same joint type and the same
   full chains on both sides, its values are used. They must agree with the parts to
   0.0001 mm and 0.001 degrees, and so must its origins.
@@ -125,8 +193,6 @@ A joint in a component is skipped with a note that says which of these applies:
   **JointOrigin component axes are not confirmed**: the possible owners give different axes.
   We accept these cases when both readings agree, and keep rigid joints at their placed position.
 
-- **can't be derived from its parts**: a ball or pin-slot joint stands differently in this
-  placement than in the one it was read through.
 - **its parts stand outside the joint's limits**, or **its limits allow more than one turn**:
   no whole turn, or more than one, fits the limits.
 - **Fusion doesn't list where the part stands**: the list of all occurrences has no single
@@ -152,8 +218,10 @@ axis the joint aligned. A rigid joint only holds its parts in place, so when bot
 are at the same point (to 0.001 mm) and there is no offset or angle, both sides are written
 with the frame of the second occurrence. Solving the joint then moves nothing.
 
-Any other joint with axes that aren't parallel, or a rigid one with its origins apart, is
-skipped with "joint axes are not parallel where the parts stand".
+When the frames of a rigid joint don't fit where the parts stand, and Fusion shows the joint as
+healthy, it is written as an as-built joint. That one states no frames of its own, only that the
+two parts are held as they stand. A note says so. When Fusion doesn't show it as healthy, it is
+skipped.
 
 ## Rigid groups
 
@@ -219,7 +287,8 @@ direction stay the same, so no sign changes.
 This covers revolute, slider, and cylindrical joints. Such a joint is skipped when Fusion
 doesn't state its axis direction, or when the parts stand outside its limits. As-built
 pin-slot and planar joints away from zero are skipped, because the direction of their slide
-after a turn isn't confirmed. Every ball joint away from rest is skipped.
+after a turn isn't confirmed. A planar joint without limits is free all over its plane, so it is
+exported wherever it stands. So is a ball joint.
 
 ## Sliders along a custom direction
 
@@ -231,5 +300,5 @@ like the rest of the joint, so it is used only when one of these holds for each 
   not where the part's own space would.
 
 Otherwise the joint is skipped. An as-built joint has no such position to compare, so only
-the first one can apply. A flip, an offset, or an angle is refused. The same is true of a
-slider along X or Y. A slider along a custom direction inside a component is always skipped.
+the first one can apply. Inside a component, a slider along a custom direction is exported only
+when its space, that of the top design, and those of both parts all give the same direction.

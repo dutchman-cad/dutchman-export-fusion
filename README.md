@@ -140,8 +140,10 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
 4. If SolidCraft is installed, the add-in runs `complete` instead of `emit`. That builds the
    script in SolidCraft and compares each part's bodies with the numbers Fusion reported: their
    count, volume, area, center of mass (relative tolerance 1e-4), and box. A surface body has no
-   volume or center, so surface bodies are compared by their count, area, and box. The model lists
-   them under `surface_bodies`, apart from the solid ones in `bodies`. A part that differs comes
+   volume or center, so surface bodies are compared by their count, area, and box. Fusion's volume of
+   a solid with spline faces can be off by more than that; if a fine mesh in Fusion has SolidCraft's
+   volume and all else is right, the body passes, and a note says so. The model lists surface bodies
+   under `surface_bodies`, apart from the solid ones in `bodies`. A part that differs comes
    over as its finished shape, and the report names it and what differs. The add-in then saves
    `<design>.sc` beside the script: open that file in SolidCraft. No existing file is ever replaced;
    the new files get the next free name, such as `<design> (2).sc`. Without SolidCraft, the report
@@ -159,6 +161,15 @@ which version it used. It needs SolidCraft 0.62 or newer. Set `SOLIDCRAFT_CLI` t
 [Which Fusion steps come over editable](docs/fusion-steps.md) lists every kind of step with what keeps it
 editable or leaves it as finished shape. It also covers joints, components,
 linked designs, colors, hidden things, and sketches.
+
+## Guides
+
+- [How to read the notes after an export](docs/fusion-reading-the-notes.md)
+- [What each message means, and what you can do](docs/fusion-warnings.md)
+- [What "kept as stored shape" means](docs/fusion-stored-shape.md)
+- [Assemblies and joints: first steps](docs/fusion-assemblies-first-steps.md)
+- [Linked designs](docs/fusion-linked-designs.md)
+- [Colors](docs/fusion-colors.md)
 
 ## Linked components
 
@@ -178,13 +189,14 @@ evaluated geometry, including frames referencing construction planes.
 Grounding is read only for top-level occurrences; nested occurrences export as
 not grounded, unless a rigid group holds one to a grounded subassembly. Supported joint types are unchanged. Joints inside a component are
 exported once for each placement of it, at the position it has there; one whose position
-doesn't fit where its parts stand is skipped. A rigid joint whose two axes aren't parallel
-is exported when both origins are at one point and it has no offset or angle; any other
-joint with such axes is skipped. A one-sided limit or a rest value is left out with
+doesn't fit where its parts stand is skipped. A joint whose two axes aren't parallel
+is exported when it is rigid, or when its travel or the direction Fusion states shows which
+axis it follows. A one-sided limit or a rest value is left out with
 a warning, and the joint is exported. As-built revolute, slider, and cylindrical joints
 that stand away from zero get limits counted from there. A slider along a custom
-direction is exported only for the top design, and only when that direction is certain.
-Ball joints away from rest are skipped. See [assemblies](docs/fusion-assemblies.md).
+direction is exported only when that direction is certain. A ball joint counts from where
+it stands, without its limits. A locked joint gets limits that hold it. Joints that Fusion shows
+as failed, or that stand past their limits, are skipped. See [assemblies](docs/fusion-assemblies.md).
 
 ## Sidecars and sketch profiles
 
@@ -197,9 +209,9 @@ Sketch profiles preserve resolved lines, circular arcs, and circles. Three-point
 arcs plus offset or projected versions retain their resolved geometry. Evaluated fitted splines,
 control-point splines, fixed splines, ellipses, elliptical arcs, and conics export through exact
 clamped NURBS where SolidCraft 0.61 supports them. Periodic curves, knot vectors that aren't
-clamped, unequal weights above degree 2, a fixed spline that is only part of its NURBS curve,
-and construction splines receive named profile refusals that say what is missing.
-See [mapping validation](docs/fusion-bundle-6.md) for contracts, recipe counts, and validation limits.
+clamped, unequal weights above degree 2, and a fixed spline that is only part of its NURBS curve
+receive named profile refusals that say what is missing. Constraints and dimensions come over where
+SolidCraft can hold them without moving a curve.
 
 An extrude of sketch text exports the outlines Fusion made for its letters, with their holes, in a
 sketch of their own. The shape doesn't depend on the fonts of the computer that opens it, but the
@@ -248,11 +260,11 @@ doesn't tell its name. Mirrors that mix occurrences with bodies or features are 
 Every kind of hem is refused by name: it isn't proven yet how Fusion's size and bend position map
 onto SolidCraft's hem. See [the hem notes](docs/fusion-hem.md).
 
-A split by a sketch arc cuts along the arc's whole cylinder, as Fusion does. SolidCraft
-gets a surface from the arc, splits the body with that face, and removes the surface. It
-is exported when the two pieces prove that cut: one stands wholly inside the cylinder, and
-one wholly outside. Pieces with faces other than flat faces and round faces along the
-cylinder are refused by name.
+A split by a sketch arc cuts along the arc as it is drawn. When Fusion extends the arc, the
+cut goes on from both ends along straight tangent lines. SolidCraft gets a surface from the
+arc, or from the arc with those lines, splits the body with it, and removes the surface. It is
+exported when the body falls into two pieces, and every face that the cut made is on the arc
+or on one of the lines. Anything else is refused by name.
 
 A split face is exported when one plane, flat face, or straight sketch line cuts right across
 flat or cylindrical faces, or when all the curves of one sketch cut flat, cylindrical, or spherical
@@ -291,7 +303,6 @@ Suppressed joints are skipped with an Info note, including as-built joints.
 Base flange profiles retain exact sketch loop selections when Fusion cannot evaluate
 an optional centroid or curve evaluator before the feature. Rule values are read
 with the timeline immediately after the flange. No feature bodies are required.
-See docs/fusion-bundle-6.md for the API assumptions that still need a live Fusion check.
 
 ## Build and test
 

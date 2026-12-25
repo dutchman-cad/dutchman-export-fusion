@@ -1,8 +1,9 @@
-"""Surface steps: extrudes and revolves of open curves, Patch, Stitch, Trim, and Extend."""
+"""Surface steps: extrudes and revolves of open curves, Patch, Stitch, Trim, Extend, and Offset."""
 
 import json
 import math
 import os
+import re
 import sys
 import types
 
@@ -174,6 +175,219 @@ def test_a_closed_region_extruded_as_a_surface_is_not_a_solid():
     entry = run(part, sketch, feature)["timeline"][-1]
     assert entry["kind"] == "surface_extrude", entry.get("reason")
     assert entry["curves"] == ["l1", "l2", "l3", "l4"]
+
+
+# ---- thin extrude: a wall along the curves
+
+LOCATIONS = {"center": 0, "one": 1, "two": 2}
+CORNER = [(0, 0), (4, 0), (4, 3)]  # turns left, so its inside is above the first line
+CORNER_WALLS = {
+    "inside": [[(0, 0), (4, 0), (4, 3), (3.8, 3), (3.8, 0.2), (0, 0.2)]],
+    "outside": [[(0, 0), (4, 0), (4, 3), (4.2, 3), (4.2, -0.2), (0, -0.2)]],
+    "center": [[(0, -0.1), (4.1, -0.1), (4.1, 3), (3.9, 3), (3.9, 0.1), (0, 0.1)]]}
+
+
+def ring(out, into):
+    """The outlines of a wall around a rectangle of 4 x 3, so far out of it and into it."""
+    return [[(-by, -by), (4 + by, -by), (4 + by, 3 + by), (-by, 3 + by)] for by in (out, -into)]
+
+
+RING_WALLS = {"inside": ring(0, 0.2), "outside": ring(0.2, 0), "center": ring(0.1, 0.1)}
+
+
+@pytest.fixture
+def locations(monkeypatch):
+    fusion = types.ModuleType("adsk.fusion")
+    fusion.ThinExtrudeWallLocation = NS(Center=0, Side1=1, Side2=2)
+    adsk = types.ModuleType("adsk")
+    adsk.fusion = fusion
+    monkeypatch.setitem(sys.modules, "adsk", adsk)
+    monkeypatch.setitem(sys.modules, "adsk.fusion", fusion)
+
+
+def side_faces(part, outlines, low=0.0, high=1.0):
+    """The flat side faces over closed outlines, on a body of `part`."""
+    faces = []
+    for outline in outlines:
+        for (ax, ay), (bx, by) in zip(outline, outline[1:] + outline[:1]):
+            size = math.dist((ax, ay), (bx, by))
+            faces.append(obj(
+                "BRepFace", geometry=obj("Plane", origin=pt(ax, ay, low), normal=pt((by - ay) / size, (ax - bx) / size)),
+                pointOnFace=pt((ax + bx) / 2, (ay + by) / 2, (low + high) / 2), edges=[],
+                vertices=[NS(geometry=pt(*spot, z)) for spot in ((ax, ay), (bx, by)) for z in (low, high)],
+                body=NS(parentComponent=part)))
+    return faces
+
+
+def thin(outlines, points=CORNER, closed=False, side="one", faces=None, **change):
+    """A thin extrude of 1 cm with a wall of 0.2 cm. Its finished side faces stand over `outlines`."""
+    if closed:
+        sketch = fakes.box_sketch()
+        profile = fakes.profile_for(sketch)
+    else:
+        sketch, lines = line_sketch(*points)
+        profile = path(*lines)
+    made = fakes.fake_body("Wall", 1.4, 20.0, (2, 1, 0.5))
+    part = Part([], [], [made])
+    attrs = dict(profile=profile, operation=3, hasTwoExtents=False, isThinExtrude=True,
+                 thinExtrudeWallThicknessOne=param(0.2), thinExtrudeWallLocationOne=LOCATIONS[side],
+                 extentDefinition=obj("DistanceExtentDefinition", distance=param(1.0)), taperAngle=param(0.0))
+    attrs.update(change)
+    feature = step("ExtrudeFeature", part, 1, [made], **attrs)
+    feature.inputs = ()
+    feature.sideFaces = side_faces(part, outlines) if faces is None else faces(part)
+    model = run(part, sketch, feature)
+    return model, model["timeline"][-1]
+
+
+@pytest.mark.parametrize("wall", ["inside", "outside"])
+@pytest.mark.parametrize("side", ["one", "two"])
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_faces_show_the_side_of_a_thin_wall(locations, closed, side, wall):
+    # Whatever Fusion calls the side, the faces decide.
+    model, entry = thin((RING_WALLS if closed else CORNER_WALLS)[wall], closed=closed, side=side)
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert entry["thin"] == {"thickness_mm": 2, "side": wall}
+    assert "_thin_wall" not in entry
+    if closed:
+        assert entry["profiles"] == [{"loops": [{"outer": True, "curves": ["l1", "l2", "l3", "l4"]}]}]
+        assert "curves" not in entry
+    else:
+        assert entry["curves"] == ["l1", "l2"] and "profiles" not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize("points, outlines, wall", [
+    (CORNER[::-1], CORNER_WALLS["inside"], "inside"),  # the bend counts, not the way it was drawn
+    ([(0, 0), (4, 0)], [[(0, 0), (4, 0), (4, 0.2), (0, 0.2)]], "inside"),
+    ([(4, 0), (0, 0)], [[(0, 0), (4, 0), (4, 0.2), (0, 0.2)]], "outside"),  # a straight line: its left as drawn
+])
+def test_the_inside_of_an_open_line(locations, points, outlines, wall):
+    _model, entry = thin(outlines, points)
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert entry["thin"]["side"] == wall
+
+
+def with_caps(part):
+    """What Fusion lists as the side faces of a wall along open curves: its bottom and its top as well."""
+    faces = side_faces(part, CORNER_WALLS["inside"])
+    for z in (0.0, 1.0):
+        faces.append(obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, z), normal=pt(0, 0, 1 if z else -1)),
+                         pointOnFace=pt(2, 0.1, z), edges=[], body=NS(parentComponent=part),
+                         vertices=[NS(geometry=pt(*spot, z)) for spot in CORNER_WALLS["inside"][0]]))
+    return faces
+
+
+def test_the_bottom_and_top_of_an_open_wall_do_not_count_as_side_faces(locations):
+    _model, entry = thin([], faces=with_caps)
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert entry["thin"]["side"] == "inside"
+
+
+def test_centered_thin_walls(locations):
+    _model, entry = thin(CORNER_WALLS["center"], side="center")
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert (entry["curves"], entry["thin"]) == (["l1", "l2"], {"thickness_mm": 2, "side": "center"})
+    # Around a region the middle needs no proof, so the faces aren't even read.
+    _model, entry = thin([], closed=True, side="center")
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert entry["thin"] == {"thickness_mm": 2, "side": "center"}
+
+
+def rounded_corner(part):
+    """The wall outside of the corner, with a round where SolidCraft's has a tip."""
+    faces = side_faces(part, CORNER_WALLS["outside"])
+    faces.append(obj("BRepFace", geometry=obj("Cylinder", origin=pt(4, 0), axis=pt(0, 0, 1), radius=0.2),
+                     pointOnFace=pt(4.14, -0.14, 0.5), edges=[], vertices=[], body=NS(parentComponent=part)))
+    return faces
+
+
+@pytest.mark.parametrize("change, why", [
+    (dict(outlines=CORNER_WALLS["center"]), "0 of 6 fit a wall inside its curves; 0 of 6 fit a wall outside its curves"),
+    (dict(outlines=RING_WALLS["center"], closed=True), "0 of 8 fit a wall inside"),
+    (dict(outlines=CORNER_WALLS["inside"], side="center"), "fit a wall in the middle of its curves"),
+    (dict(outlines=[], faces=rounded_corner), "6 of 7 fit a wall outside"),
+    (dict(outlines=[], faces=lambda part: side_faces(part, CORNER_WALLS["inside"])[:4]), "but not every curve has its faces"),
+    (dict(outlines=[]), "side faces that it left can't be read"),
+    (dict(outlines=CORNER_WALLS["inside"], taperAngle=param(0.1)), "with a taper"),
+])
+def test_a_thin_wall_that_its_faces_do_not_show_is_refused(locations, change, why):
+    _model, entry = thin(**change)
+    assert entry["kind"] == "unsupported"
+    assert why in entry["reason"]
+
+
+@pytest.mark.parametrize("above, below, kept", [
+    ("inside", "inside", True), ("inside", "outside", False), ("inside", None, False)])
+def test_two_extents_need_one_wall_that_the_faces_show_on_both_sides(locations, above, below, kept):
+    def faces(part):
+        return side_faces(part, CORNER_WALLS[above]) + (side_faces(part, CORNER_WALLS[below], -0.5, 0.0) if below else [])
+    ends = [obj("DistanceExtentDefinition", distance=param(size)) for size in (1.0, 0.5)]
+    _model, entry = thin([], faces=faces, hasTwoExtents=True, extentOne=ends[0], extentTwo=ends[1],
+                         thinExtrudeWallThicknessTwo=param(0.2), thinExtrudeWallLocationTwo=2)
+    if kept:
+        assert entry["kind"] == "extrude", entry.get("reason")
+        assert entry["thin"]["side"] == "inside"
+        assert entry["extent"] == {"type": "two_sides", "distance_mm": 10, "distance2_mm": 5}
+    else:
+        assert entry["kind"] == "unsupported"
+        assert ("both extents" if below is None else "don't show where its wall is") in entry["reason"]
+
+
+def drawn_row(lines=(), circles=()):
+    return dict(plane=dict(origin=[0, 0, 0], x_dir=[1, 0, 0], y_dir=[0, 1, 0]), arcs=[],
+                lines=[dict(id=f"l{n}", start=list(a), end=list(b)) for n, (a, b) in enumerate(lines, 1)],
+                circles=[dict(id=f"c{n}", center=list(c), radius_mm=r) for n, (c, r) in enumerate(circles, 1)])
+
+
+def settled(row, refs, operation, faces, part):
+    from extract import thin_walls
+    wall = {"thickness_mm": 2.0, "side": "side_one"}
+    proof = thin_walls.before(wall, row, refs, [], [None] * len(refs), False)
+    entry = {"operation": operation, "thin": wall}
+    thin_walls.settle(NS(sideFaces=faces, bodies=[], parentComponent=part), entry, proof)
+    return entry["thin"]["side"]
+
+
+def test_a_cut_needs_one_face_that_is_off_its_curves():
+    from extract.features import Unsupported
+    part, row = Part([]), drawn_row([((0, 0), (40, 0)), ((40, 0), (40, 30))])
+    on_the_line, _corner, _end, _other, off_the_line, _start = side_faces(part, CORNER_WALLS["inside"])
+    assert settled(row, ["l1", "l2"], "cut", [on_the_line, off_the_line], part) == "inside"
+    with pytest.raises(Unsupported, match="not every curve has its faces"):
+        settled(row, ["l1", "l2"], "cut", [on_the_line], part)
+
+
+@pytest.mark.parametrize("radii, wall", [((2.0, 1.8), "inside"), ((2.0, 2.2), "outside")])
+def test_a_thin_wall_around_a_circle(radii, wall):
+    part = Part([])
+    faces = [obj("BRepFace", geometry=obj("Cylinder", origin=pt(1, 1), axis=pt(0, 0, 1), radius=radius),
+                 pointOnFace=pt(1 + radius, 1, 0.5), vertices=[], body=NS(parentComponent=part),
+                 edges=[NS(pointOnEdge=pt(1 - radius, 1, z)) for z in (0, 1)]) for radius in radii]
+    assert settled(drawn_row(circles=[((10, 10), 20)]), ["c1"], "new", faces, part) == wall
+
+
+@pytest.mark.parametrize("lines, why", [
+    ([((0, 0), (40, 0)), ((40, 0), (40, 30)), ((40, 0), (80, 0))], "more than two of its curves"),
+    ([((0, 0), (40, 0)), ((40, 0.0005), (40, 30))], "nearly meet"),
+    ([((0, 0), (40, 0)), ((40, 0), (80, 0.0001))], "bend so little"),
+])
+def test_open_curves_whose_wall_is_not_known(lines, why):
+    from extract import thin_walls
+    from extract.features import Unsupported
+    refs = [f"l{n}" for n in range(1, len(lines) + 1)]
+    with pytest.raises(Unsupported, match=why):
+        thin_walls.before({"thickness_mm": 2.0, "side": "side_one"}, drawn_row(lines), refs, [], [None] * len(refs), False)
+
+
+def test_a_corner_that_solidcraft_cuts_off():
+    from extract import thin_walls
+    from extract.features import Unsupported
+    row = drawn_row([((0, 0), (40, 0)), ((40, 0), (0, 5))])
+    proof = thin_walls.before({"thickness_mm": 2.0, "side": "side_one"}, row, ["l1", "l2"], [], [None, None], False)
+    thin_walls._check_corners(proof["chains"], 2.0, 0.0)  # on the inner side there is no tip
+    with pytest.raises(Unsupported, match="cuts off the tip"):
+        thin_walls._check_corners(proof["chains"], 0.0, 2.0)
 
 
 # ---- revolve
@@ -711,6 +925,349 @@ def test_a_step_on_a_body_nobody_named_is_refused():
     entry = run(part, feature)["timeline"][0]
     assert entry["kind"] == "unsupported"
     assert "no earlier step of this part makes" in entry["reason"]
+
+
+# ---- offset
+
+@pytest.fixture
+def adsk_points(monkeypatch):
+    core = NS(Point3D=NS(create=pt), Point2D=NS(create=lambda x, y: NS(x=x, y=y)))
+    monkeypatch.setitem(sys.modules, "adsk", NS(core=core))
+    monkeypatch.setitem(sys.modules, "adsk.core", core)
+
+
+def shaped(geometry, at, uv, normal, span, rims=((0, 0), (1, 0), (0, 1), (1, 1))):
+    """A face with parameters: `at` gives the point of a parameter, `uv` the reverse. `span` is the
+    range of both. `rims` are its edges, as (which parameter stays, at which end of its range)."""
+    low, high = span
+    face = obj("BRepFace", geometry=geometry, edges=[], evaluator=NS(
+        getParameterAtPoint=lambda p: (True, NS(x=uv(p)[0], y=uv(p)[1])),
+        isParameterOnFace=lambda q: all(a - 1e-9 <= v <= b + 1e-9 for a, v, b in zip(low, (q.x, q.y), high)),
+        getPointAtParameter=lambda q: (True, pt(*at(q.x, q.y))),
+        getNormalAtPoint=lambda p: (True, pt(*normal(p))),
+        parametricRange=lambda: NS(minPoint=NS(x=low[0], y=low[1]), maxPoint=NS(x=high[0], y=high[1]))))
+    face.pointOnFace = pt(*at(*((a + b) / 2 for a, b in zip(low, high))))
+    for fixed, end in rims:
+        def along(share, fixed=fixed, end=end):
+            where = [a + share * (b - a) for a, b in zip(low, high)]
+            where[fixed] = span[end][fixed]
+            return pt(*at(*where))
+        strokes = [along(i / 32) for i in range(33)]
+        face.edges.append(obj("BRepEdge", faces=[face], pointOnEdge=strokes[16], evaluator=NS(
+            getParameterExtents=lambda: (True, 0.0, 1.0),
+            getStrokes=lambda _low, _high, _tolerance, strokes=strokes: (True, strokes)),
+            geometry=NS(objectType="adsk::core::NurbsCurve3D", evaluator=NS(
+                getParameterExtents=lambda: (True, 0.0, 1.0),
+                getStrokes=lambda _low, _high, _tolerance, strokes=strokes: (True, strokes)))))
+    return face
+
+
+def flat_piece(origin, u, v, size, flip=1):
+    """A rectangle from `origin` along the unit vectors `u` and `v`."""
+    normal = [flip * n for n in (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])]
+
+    def uv(p):
+        away = [a - b for a, b in zip((p.x, p.y, p.z), origin)]
+        return [sum(a * b for a, b in zip(away, way)) for way in (u, v)]
+    return shaped(obj("Plane", origin=pt(*origin), normal=pt(*normal)),
+                  lambda s, t: [o + s * a + t * b for o, a, b in zip(origin, u, v)], uv, lambda _p: normal,
+                  ((0, 0), size))
+
+
+def round_piece(radius, start, end, center=(0, 0), height=1.0, flip=1):
+    """A wall about a line along z, from the angle `start` to `end`; a whole one has two rims only."""
+    cx, cy = center
+
+    def angle(p):
+        return start + (math.atan2(p.y - cy, p.x - cx) - start) % (2 * math.pi)
+    rims = ((1, 0), (1, 1)) if end - start > 6.28 else ((0, 0), (1, 0), (0, 1), (1, 1))
+    return shaped(obj("Cylinder", origin=pt(cx, cy, 0), axis=pt(0, 0, 1), radius=radius),
+                  lambda a, z: [cx + radius * math.cos(a), cy + radius * math.sin(a), z], lambda p: (angle(p), p.z),
+                  lambda p: [flip * math.cos(angle(p)), flip * math.sin(angle(p)), 0],
+                  ((start, 0), (end, height)), rims)
+
+
+def body_of(name, faces, inside=None, component=None):
+    body = fakes.fake_body(name, 12.0, 38.0, (2, 1.5, .5))
+    body.objectType, body.entityToken = "adsk::fusion::BRepBody", name
+    body.isSolid, body.area, body.faces, body.parentComponent = inside is not None, 1.0, faces, component
+    body.edges, body.vertices = [edge for face in faces for edge in face.edges], []
+    if inside is not None:
+        body.pointContainment = lambda p: 0 if inside(p.x, p.y, p.z) else 2
+    for face in faces:
+        face.body = body
+    return body
+
+
+X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
+
+
+def block_top(level=1.0, size=(4, 3), flip=1):
+    return flat_piece((0, 0, level), X, Y, size, flip)
+
+
+def in_block(x, y, z):
+    return 0 < x < 4 and 0 < y < 3 and 0 < z < 1
+
+
+def in_can(x, y, z):
+    return math.hypot(x, y) < 1 and 0 < z < 1
+
+
+def offset(source, made, inside, distance=.5, picks=None, later=(), **attrs):
+    """A solid, from an extrude, whose faces `picks` are offset to the faces `made`. `later(part, solid,
+    surface)` gives more steps, each with the bodies it leaves."""
+    part = Part()
+    solid = body_of("Block", source, inside, part)
+    surface = body_of("Sheet", made, None, part)
+    sketch = fakes.box_sketch()
+    extrude = step("ExtrudeFeature", part, 1, [solid], profile=fakes.profile_for(sketch), operation=3,
+                   hasTwoExtents=False, extentDefinition=obj("DistanceExtentDefinition", distance=param(1.0)),
+                   taperAngle=param(0.0))
+    extrude.inputs = ()
+    picks = {"entities": source[:1] if picks is None else picks}
+    feature = step("OffsetFeature", part, 2, [solid, surface], distance=param(distance), **{"operation": 3, **picks, **attrs})
+    more = later(part, solid, surface) if later else []
+    part.stages = [[], [], [solid], [solid, surface], *(bodies for _, bodies in more)]
+    return run(part, sketch, extrude, feature, *(entity for entity, _ in more))
+
+
+def offset_row(*args, **kw):
+    return next(row for row in offset(*args, **kw)["timeline"] if row["name"] == "Offset3")
+
+
+@pytest.mark.parametrize("stated", [.5, -.5])
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("flip", [1, -1])
+def test_a_flat_face_is_offset_to_the_side_where_the_surface_is(adsk_points, side, stated, flip):
+    # Neither the sign Fusion states nor the way the new surface looks says which side it is on.
+    model = offset([block_top()], [block_top(1 + .5 * side, flip=flip)], in_block, stated)
+    row = model["timeline"][-1]
+    assert row == {"id": "t3", "name": "Offset3", "kind": "surface_offset", "suppressed": False, "body": "Block",
+                   "body_name": "Sheet", "faces": [[20, 15, 10]], "distance_mm": 5 * side}
+    validate(model)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_round_wall_is_offset_outward_and_inward(adsk_points, side):
+    row = offset_row([round_piece(1.0, 0, 2 * math.pi)], [round_piece(1 + .25 * side, 0, 2 * math.pi)], in_can, .25)
+    assert row["kind"] == "surface_offset", row.get("reason")
+    assert (row["distance_mm"], row["faces"]) == (2.5 * side, [pytest.approx([-10, 0, 5])])
+
+
+def test_a_normal_that_leads_into_the_solid_is_turned(adsk_points):
+    row = offset_row([block_top(flip=-1)], [block_top(1.5)], in_block)
+    assert (row["kind"], row["distance_mm"]) == ("surface_offset", 5)
+
+
+def smooth_pair(shift=0.0):
+    """A wall at y = 0 that runs on into a quarter of a round wall about (2, 1)."""
+    wall = flat_piece((0, -shift, 0), X, Z, (2, 1))
+    bend = round_piece(1 + shift, -math.pi / 2, 0, (2, 1))
+    seam = next(edge for edge in wall.edges if abs(edge.pointOnEdge.x - 2) < 1e-9)
+    bend.edges[0] = seam
+    seam.faces = [wall, bend]
+    return [wall, bend]
+
+
+def in_smooth(x, y, z):
+    return 0 < z < 1 and (0 < x <= 2 and 0 < y < 1 or x > 2 and y < 1 and math.hypot(x - 2, y - 1) < 1)
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_two_tangent_faces_are_one_offset(adsk_points, both):
+    # Fusion may name the picked face only, and take the tangent one along.
+    source = smooth_pair()
+    row = offset_row(source, smooth_pair(.5), in_smooth, picks=source if both else source[:1])
+    assert (row["kind"], row["distance_mm"]) == ("surface_offset", 5), row.get("reason")
+    slant = 10 * math.sqrt(.5)
+    assert row["faces"] == [pytest.approx([10, 0, 5]), pytest.approx([20 + slant, 10 - slant, 5])]
+
+
+def test_a_tangent_face_that_stays_behind_is_not_written(adsk_points):
+    row = offset_row(smooth_pair(), smooth_pair(.5)[:1], in_smooth)
+    assert row["faces"] == [pytest.approx([10, 0, 5])], row.get("reason")
+
+
+def test_a_copy_at_no_distance(adsk_points):
+    row = offset_row([block_top()], [block_top()], in_block, 0.0)
+    assert (row["kind"], row["distance_mm"]) == ("surface_offset", 0)
+
+
+class Gone(Step):
+    """An offset whose selection Fusion no longer gives."""
+
+    def __getattribute__(self, name):
+        if name == "entities":
+            raise RuntimeError("2 : InternalValidationError : gone")
+        return super().__getattribute__(name)
+
+
+@pytest.mark.parametrize("picks, reason", [
+    ([], "doesn't give the faces"),
+    ([None], "is gone just before it"),
+    ([obj("BRepEdge")], "it picks a BRepEdge, not a face"),
+])
+def test_a_pick_that_is_gone_is_refused(adsk_points, picks, reason):
+    row = offset_row([block_top()], [block_top(1.5)], in_block, picks=picks)
+    assert row["kind"] == "unsupported"
+    assert reason in row["reason"]
+
+
+def test_a_selection_that_fusion_refuses_is_named(adsk_points):
+    from extract import surfaces
+    from extract.features import Unsupported
+    from extract.common import Context
+    gone = Gone(objectType="adsk::fusion::OffsetFeature", distance=param(.5), operation=3, inputs=())
+    with pytest.raises(Unsupported, match="doesn't give the faces.*InternalValidationError"):
+        surfaces.extract_offset(gone, "t3", "Offset3", False, Context())
+
+
+def test_a_surface_with_a_face_that_was_not_picked_is_refused(adsk_points):
+    # One of two picked faces is gone, and Fusion shows what it made from its cache.
+    made = [block_top(1.5), flat_piece((0, -.5, 0), X, Z, (4, 1))]
+    row = offset_row([block_top()], made, in_block)
+    assert "aren't the picked ones 5 mm away" in row["reason"]
+
+
+@pytest.mark.parametrize("made, reason", [
+    (block_top(1.4), "aren't the picked ones 5 mm away, on either side"),
+    (block_top(1.5, (4, 2.9)), "aren't the picked ones|edges of its surface"),
+    (block_top(1.5, (4.2, 3)), "edges of its surface aren't those of the picked faces"),
+])
+def test_a_surface_that_is_not_the_offset_is_refused(adsk_points, made, reason):
+    row = offset_row([block_top()], [made], in_block)
+    assert row["kind"] == "unsupported"
+    assert re.search(reason, row["reason"]), row["reason"]
+
+
+def test_picked_faces_that_meet_at_a_sharp_edge_are_refused(adsk_points):
+    top, front = block_top(), flat_piece((0, 0, 0), X, Z, (4, 1))
+    shared = next(edge for edge in top.edges if abs(edge.pointOnEdge.y) < 1e-9)
+    front.edges = [edge for edge in front.edges if edge.pointOnEdge.z < 1 - 1e-9] + [shared]
+    shared.faces = [top, front]
+    made = [block_top(1.5), flat_piece((0, -.5, 0), X, Z, (4, 1))]
+    row = offset_row([top, front], made, in_block, picks=[top, front])
+    assert "meet at a sharp edge" in row["reason"]
+
+
+@pytest.mark.parametrize("attrs, reason", [
+    ({"operation": 4}, "isn't a new body of this component"),
+    ({"distance": .0005}, "too small to tell the two sides"),
+])
+def test_an_offset_without_a_provable_side_or_place_is_refused(adsk_points, attrs, reason):
+    assert reason in offset_row([block_top()], [block_top(1.5)], in_block, **attrs)["reason"]
+
+
+def test_a_surface_as_the_source_is_refused(adsk_points):
+    made = block_top()
+    row = offset_row([made], [block_top(1.5)], None)
+    assert row["kind"] == "unsupported"
+    assert "Block is a surface body" in row["reason"]
+
+
+def test_an_extrude_up_to_the_surface_ends_on_it_by_name(adsk_points):
+    def post(part, solid, surface):
+        sketch = fakes.box_sketch("sk2", 1.0, 1.0)
+        made = body_of("Post", [], in_block, part)
+        extrude = step("ExtrudeFeature", part, 4, [made], profile=fakes.profile_for(sketch), operation=3,
+                       hasTwoExtents=False, taperAngle=param(0.0),
+                       extentDefinition=obj("ToEntityExtentDefinition", entity=surface.faces[0]))
+        extrude.inputs = ()
+        return [(sketch, [solid, surface]), (extrude, [solid, surface, made])]
+    model = offset([block_top()], [block_top(1.5)], in_block, later=post)
+    row = model["timeline"][-1]
+    assert row["kind"] == "extrude", row.get("reason")
+    assert row["extent"] == {"type": "to_entity", "point_mm": [20, 15, 15], "extend_to_face": True, "body": "Sheet"}
+    validate(model)
+
+
+def known(*names):
+    from extract.common import Context
+    ctx = Context()
+    ctx.offset_surfaces, ctx.named_bodies = {"Sheet"}, {"Sheet", *names}
+    return ctx
+
+
+def test_an_extrude_with_an_offset_from_the_surface_goes_that_much_past_it(adsk_points):
+    from extract.features import _end_on_offset
+    part = Part([])
+    surface = body_of("Sheet", [block_top(1.5)], None, part)
+    part.stages = [[surface]]
+    end = obj("ToEntityExtentDefinition", entity=surface.faces[0], offset=param(.2))
+    profile = fakes.profile_for(fakes.box_sketch())
+    plain = {"type": "distance", "distance_mm": 17, "direction": "positive"}
+    feature = NS(parentComponent=part)
+    assert _end_on_offset(end, plain, profile, 0.0, feature, known())["to_offset"] == pytest.approx(2)
+    # A surface that no exported step names stays a distance.
+    ctx = known()
+    ctx.named_bodies = set()
+    assert _end_on_offset(end, plain, profile, 0.0, feature, ctx) is plain
+
+
+@pytest.mark.parametrize("level, side", [(1.5, 0), (-1.5, 1)])
+def test_one_of_two_sides_ends_on_the_surface(adsk_points, level, side):
+    def post(part, solid, surface):
+        sketch = fakes.box_sketch("sk2", 1.0, 1.0)
+        made = body_of("Post", [], in_block, part)
+        ends = [obj("DistanceExtentDefinition", distance=param(.5))]
+        ends.insert(side, obj("ToEntityExtentDefinition", entity=surface.faces[0]))
+        extrude = step("ExtrudeFeature", part, 4, [made], profile=fakes.profile_for(sketch), operation=3,
+                       hasTwoExtents=True, taperAngle=param(0.0), extentOne=ends[0], extentTwo=ends[1])
+        extrude.inputs = ()
+        return [(sketch, [solid, surface]), (extrude, [solid, surface, made])]
+    source = block_top() if level > 0 else flat_piece((0, 0, 0), Y, X, (3, 4))
+    made = block_top(level) if level > 0 else flat_piece((0, 0, level), Y, X, (3, 4))
+    model = offset([source], [made], in_block, .5 if level > 0 else 1.5, later=post)
+    row = model["timeline"][-1]
+    assert row["kind"] == "extrude", row.get("reason")
+    assert row["extent"] == {"type": "to_entity", "point_mm": [20, 15, 10 * level], "extend_to_face": True,
+                             "body": "Sheet", "distance2_mm": 5}
+    validate(model)
+
+
+@pytest.mark.parametrize("extended, sheet_kind", [(True, "extended"), (False, "faces")])
+def test_a_split_by_a_flat_face_of_the_surface_names_it(adsk_points, extended, sheet_kind):
+    from extract.features import _split_flat_offset
+    part = Part([])
+    surface = body_of("Sheet", [block_top(.5)], None, part)
+    part.stages = [[surface]]
+    feature = NS(parentComponent=part, isSplittingToolExtended=extended)
+    solid = NS(isSolid=True)
+    assert _split_flat_offset(feature, surface.faces[0], [solid], known()) == (
+        {"tool": {"body": "Sheet", "point": [20, 15, 5]}, "tool_sheet": sheet_kind}, "Sheet")
+    surface.name = "Other"
+    assert _split_flat_offset(feature, surface.faces[0], [solid], known()) is None
+
+
+def trimmed_by(tool_face, x=3.0, pick_body=True):
+    """A wall 4 cm long and 1 cm high, cut upright at `x` by the offset surface Sheet."""
+    from extract import surfaces
+    wall_body = sheet("Wall", (0, 0, 0), (4, 0, 0), (4, 0, 1), (0, 0, 1))
+    part = Part([])
+    tool = body_of("Sheet", [tool_face], None, part)
+    part.stages = [[wall_body, tool]]
+    cells = [NS(cellBody=sheet("", (a, 0, 0), (b, 0, 0), (b, 0, 1), (a, 0, 1)), isSelected=b == 4)
+             for a, b in ((0, x), (x, 4))]
+    feature = obj("TrimFeature", bRepCells=cells, trimTool=tool if pick_body else tool_face, parentComponent=part)
+    return surfaces.extract_trim(feature, "t5", "Trim1", False, known("Wall"))
+
+
+@pytest.mark.parametrize("pick_body", [True, False])
+def test_a_trim_by_the_flat_surface_names_its_face(adsk_points, pick_body):
+    row = trimmed_by(flat_piece((3, -1, 0), Y, Z, (2, 1)), pick_body=pick_body)
+    assert row["tool"] == {"body": "Sheet", "point": pytest.approx([30, 0, 5])}
+    assert "plane" not in row and row["keep"] == [[15, 0, 5]]
+
+
+def test_a_trim_by_a_round_surface_cuts_with_the_body_as_it_is(adsk_points):
+    from extract.features import Unsupported
+    row = trimmed_by(round_piece(1.0, -math.pi / 2, math.pi / 2, (2, 0)))
+    assert row["tool"] == {"body": "Sheet"}
+    assert row["keep"] == [[15, 0, 5]] * 2
+    # A surface that ends below the top of the wall doesn't show that Fusion cut with it as it is.
+    with pytest.raises(Unsupported, match="cuts past the (end|edge) of its tool"):
+        trimmed_by(round_piece(1.0, -math.pi / 2, math.pi / 2, (2, 0), height=.6))
 
 
 # ---- coil

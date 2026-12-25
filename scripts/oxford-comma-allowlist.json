@@ -28,5 +28,110 @@
     "path": "addin/extract/model.py",
     "text": ", rolled back or ",
     "reason": "Binary qualification: rolled back or not."
+  },
+  {
+    "path": "docs/fusion-assemblies-first-steps.md",
+    "text": ", Fusion offers **Capture Position** or ",
+    "reason": "Two buttons, not a list."
+  },
+  {
+    "path": "docs/fusion-colors.md",
+    "text": ", when all or ",
+    "reason": "Two amounts, not a list."
+  },
+  {
+    "path": "docs/fusion-reading-the-notes.md",
+    "text": ", but some or ",
+    "reason": "Two amounts, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", without names or ",
+    "reason": "Two things to leave out, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", but no design was built and ",
+    "reason": "Joins two clauses, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", it only moved their timelines back and ",
+    "reason": "One phrase, back and forward."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", choose Capture Position or ",
+    "reason": "Two buttons, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", which agree with the volume and ",
+    "reason": "Two measurements, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", without some or ",
+    "reason": "Two amounts, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", so a change it or ",
+    "reason": "Two alternatives, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", so it can't be removed or ",
+    "reason": "Two alternatives, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", give each its own appearance and ",
+    "reason": "Joins two instructions, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", so the curve list is incomplete or ",
+    "reason": "Two alternatives, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", so its outline with a spline or ",
+    "reason": "Two alternatives, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", which needs SolidCraft 0.69 or ",
+    "reason": "One phrase, or newer."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", often because faces or ",
+    "reason": "Two alternatives, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", so faces appeared or ",
+    "reason": "Two alternatives, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", so the bodies before and ",
+    "reason": "One phrase, before and after."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", without faces that vanish. A sketch and ",
+    "reason": "A new sentence with two things, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", a mirror of bodies and ",
+    "reason": "Two things in one phrase, not a list."
+  },
+  {
+    "path": "docs/fusion-warnings.md",
+    "text": ", not a plane or ",
+    "reason": "Two alternatives, not a list."
   }
 ]

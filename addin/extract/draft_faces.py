@@ -3,9 +3,10 @@
 What a drafted face becomes, with N the pull direction and the lean of a face the angle from N to
 its plane, positive where its outside looks along N:
 
-- Fusion's angle is taken as the lean of the finished face. A flat face turns about its hinge, the
-  line on which it meets the neutral plane or the parting line, until it leans by that angle. A face
-  that leaned by p before and leans by q after it has turned by q - p when its hinge is square to N.
+- Fusion turns a flat face by its angle about its hinge, the line on which it meets the neutral plane
+  or the parting line. A face that leaned by p before leans by p plus the angle after it, when its
+  hinge is square to N (measured: -3 and a draft of 5 degrees give 2). A face that leans by the angle
+  itself in the end is taken as well, because only the finished face decides.
 - A cylinder or cone about N keeps its axis and its circle at the hinge's height. Its half angle is
   the size of the lean: a pin of radius r that leans by q has the radius r - h tan q at the height h,
   and its apex at h = r / tan q.
@@ -121,7 +122,7 @@ def _shape(face, pull, name):
                       "and cones can be checked against the result")
     ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
     if not ok:
-        _refuse(name, "face normal unavailable")
+        _refuse(name, "Fusion doesn't show which side of a face is outside")
     point, normal = units.point3_mm(face.pointOnFace), geometry.normalize(units.vector3(normal))
     lean = math.asin(max(-1.0, min(1.0, geometry.dot(normal, pull))))
     shape = SimpleNamespace(round=kind in _ROUND, kind=kind, point=point, normal=normal, lean=lean,
@@ -244,8 +245,8 @@ def _fit(shape, made, state):
     fit = SimpleNamespace(made=made, hinge=hinge, angles={None} if still else set(), lean=shape.lean, turn=0.0,
                           normal=shape.normal, degrees=None)
     for angle in sorted(set(state.angles)):
-        for degrees in (angle, -angle):
-            lean = math.radians(degrees)
+        for degrees, lean in ((d, start + math.radians(d)) for start in dict.fromkeys((0.0, shape.lean))
+                              for d in (angle, -angle)):
             if still and abs(shape.lean - lean) <= _TURN:
                 fit.angles.add(angle)
                 continue
@@ -601,7 +602,7 @@ def _steps(parts, state, name):
             continue
         leans = abs(group.shape.lean) > _SQUARE
         way = hinge.up if leans and not group.shape.round else pull
-        angle = formulas.derived(math.degrees(fit.turn), *state.angles) if leans else fit.degrees
+        angle = formulas.derived(math.degrees(fit.turn), *state.angles) if leans and _differs(fit) else fit.degrees
         row = drafts.setdefault((face.owner, key(cut["origin"], cut["normal"]), key(way), round(angle, 9)),
                                 dict(cut=cut, way=way, angle=angle, parts=[]))
         row["parts"].append((group, face, side, fit, hinge))
@@ -614,15 +615,20 @@ def _steps(parts, state, name):
     return steps
 
 
+def _differs(fit):
+    """Whether the face turned by something else than the angle of the feature."""
+    return abs(math.degrees(fit.turn) - fit.degrees) > 1e-7
+
+
 def settle(feature, entry, ctx, known):
     """The step or steps that make exactly the faces the draft made, read with the marker just after
     it. `known` holds the bodies that exported steps have named."""
     name, state = entry["name"], entry.pop("_draft")
     parts = _solve(feature, state, name)
     steps = _steps(parts, state, name)
-    if any(abs(part[0].shape.lean) > _SQUARE and abs(part[3].turn) > 1e-9 for part in parts):
+    if any(abs(part[0].shape.lean) > _SQUARE and abs(part[3].turn) > 1e-9 and _differs(part[3]) for part in parts):
         ctx.warn(f"Info: {name}: it drafts a face that leaned already. SolidCraft's angle is how far a face turns, so "
-                 "it differs from Fusion's, which is how far the face leans in the end")
+                 "it differs from Fusion's, which is how far this face leans in the end")
     shown = [fields["angle"] for kind, _, fields in steps if kind == "draft"]
     # An angle that no face took, such as one that is 0 now.
     lost = [] if formulas.is_unstated(*shown) else [

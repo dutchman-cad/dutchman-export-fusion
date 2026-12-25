@@ -44,7 +44,7 @@ def test_resolved_conic_weights():
     c.geometry = obj('Ellipse3D', asNurbsCurve=c.geometry)
     assert _resolved_spline(c, 's1')['weights'] == [1, .5, 1]
     c.isConstruction = True
-    assert _resolved_spline(c, 's1') is None
+    assert _resolved_spline(c, 's1')['construction'] is True
 
 
 def test_a_failed_read_says_where_it_happened():
@@ -330,3 +330,213 @@ def test_a_refused_fixed_spline_says_what_is_missing(changes, missing):
     assert extrude['kind'] == 'unsupported'
     assert 'Projected (SketchFixedSpline): no exact SolidCraft' in extrude['reason']
     assert missing in extrude['reason']
+
+
+def read_sketch(sketch):
+    """The exported row of a sketch, and what the export says."""
+    result = extract_design(fakes.fake_app(), fakes.fake_design([fakes.timeline_object(sketch, 'Sketch1')]))
+    return result['timeline'][0], result['warnings']
+
+
+def rectangle():
+    """A sketch of 40 x 30 mm, its four lines, and the relations' names for their corners."""
+    sketch = fakes.box_sketch()
+    return sketch, sketch.sketchCurves.sketchLines
+
+
+def size(kind, value, name='d1', expression=None, **members):
+    parameter = NS(value=value, expression=expression or f'{value * 10} mm', name=name)
+    return obj(kind, parameter=parameter, **members)
+
+
+def test_constraints_name_lines_and_points():
+    sketch, (one, two, three, four) = rectangle()
+    sketch.geometricConstraints = [
+        obj('HorizontalConstraint', line=one),
+        obj('VerticalPointsConstraint', pointOne=two.startSketchPoint, pointTwo=two.endSketchPoint),
+        obj('ParallelConstraint', lineOne=one, lineTwo=three),
+        obj('PerpendicularConstraint', lineOne=one, lineTwo=two),
+        obj('EqualConstraint', curveOne=two, curveTwo=four),
+        obj('CoincidentConstraint', point=one.startSketchPoint, entity=sketch.originPoint),
+        obj('MidPointConstraint', point=four.endSketchPoint, midPointCurve=three)]
+    row, _ = read_sketch(sketch)
+    assert [(r['type'], r['refs']) for r in row['relations']] == [
+        ('horizontal', ['l1']), ('vertical', ['l2.start', 'l2.end']), ('parallel', ['l1', 'l3']),
+        ('perpendicular', ['l1', 'l2']), ('equal', ['l2', 'l4']), ('coincident', ['l1.start', 'origin']),
+        ('midpoint', ['l4.end', 'l3'])]
+
+
+def test_a_constraint_that_cant_be_stated_is_counted_and_never_stated_in_part():
+    sketch, (one, _two, _three, _four) = rectangle()
+    sketch.geometricConstraints = [
+        obj('ParallelConstraint', lineOne=one, lineTwo=fakes.sketch_line((9, 9), (12, 9), 'elsewhere')),
+        obj('LineOnPlanarSurfaceConstraint', line=one), obj('LineOnPlanarSurfaceConstraint', line=one),
+        obj('TangentConstraint', curveOne=one)]
+    row, warnings = read_sketch(sketch)
+    assert 'relations' not in row
+    said = [w for w in warnings if "can't be carried over" in w]
+    assert len(said) == 3 and any('2 line on planar surface constraints' in w for w in said)
+    assert all(w.startswith('Info: sketch Sketch1: ') for w in said)
+
+
+def test_one_sketch_point_at_the_end_of_a_spline_and_a_line_is_stated():
+    line = fakes.sketch_line((0, 0), (-1, 0), 'line')
+    c = curve()
+    c.startSketchPoint, c.endSketchPoint = line.startSketchPoint, fakes.sketch_point(2, 0, 'far')
+    sketch = fakes.fake_sketch('s', lines=[line])
+    sketch.sketchCurves.sketchFittedSplines = [c]
+    row, _ = read_sketch(sketch)
+    assert row['relations'] == [{'type': 'coincident', 'refs': ['l1.start', 's1.start'], 'part': True}]
+
+
+@pytest.mark.parametrize('turned', [False, True])
+def test_mirrored_lines_are_stated_by_the_ends_that_belong_together(turned):
+    axis = fakes.sketch_line((0, 0), (0, 5), 'axis', construction=True)
+    left, right = ((-1, 1), (-2, 3)), ((1, 1), (2, 3))
+    a = fakes.sketch_line(*left, 'left')
+    b = fakes.sketch_line(*(right[::-1] if turned else right), 'right')
+    sketch = fakes.fake_sketch('s', lines=[axis, a, b])
+    sketch.geometricConstraints = [obj('SymmetryConstraint', entityOne=a, entityTwo=b, symmetryLine=axis)]
+    row, _ = read_sketch(sketch)
+    ends = ['l3.end', 'l3.start'] if turned else ['l3.start', 'l3.end']
+    assert [r['refs'] for r in row['relations']] == [['l2.start', ends[0], 'l1'], ['l2.end', ends[1], 'l1']]
+
+
+def test_dimensions_keep_their_parameter_and_whether_they_drive():
+    sketch, (one, two, three, _four) = rectangle()
+    circle = obj('SketchCircle', centerSketchPoint=fakes.sketch_point(2, 1.5, 'c'), radius=.5, isConstruction=False)
+    sketch.sketchCurves.sketchCircles = [circle]
+    sketch.sketchDimensions = [
+        size('SketchLinearDimension', 4, 'Width', 'Base * 2', entityOne=one.startSketchPoint,
+             entityTwo=one.endSketchPoint, orientation=1, isDriving=True),
+        size('SketchOffsetDimension', 3, line=one, entityTwo=three, isDriving=True),
+        size('SketchAngularDimension', math.pi / 2, 'd3', '90 deg', lineOne=one, lineTwo=two, isDriving=False),
+        size('SketchDiameterDimension', 1, 'd4', entity=circle, isDriving=True),
+        size('SketchRadialDimension', .5, 'd5', entity=circle, isDriving=True)]
+    row, _ = read_sketch(sketch)
+    rows = row['relations']
+    assert rows[0] == {'type': 'distance', 'refs': ['l1.start', 'l1.end'], 'value': 40, 'expression': 'Base * 2',
+                       'parameter': 'Width', 'orientation': 'horizontal'}
+    assert (rows[1]['refs'], rows[1]['value']) == (['l3.start', 'l1'], 30)
+    assert rows[2]['value'] == pytest.approx(90) and rows[2]['driven'] is True
+    assert [(r['type'], r['refs'], r['value']) for r in rows[3:]] == [
+        ('diameter', ['c1'], 10), ('radius', ['c1'], 5)]
+
+
+def test_fixed_and_projected_curves_are_told_apart():
+    sketch, (one, two, _three, _four) = rectangle()
+    one.isFixed, two.isReference = True, True
+    row, warnings = read_sketch(sketch)
+    assert row['relations'] == [{'type': 'fix', 'refs': ['l1'], 'why': 'fixed'},
+                                {'type': 'fix', 'refs': ['l2'], 'why': 'projected'}]
+    assert any('1 projected, included, or intersected curves' in w for w in warnings)
+
+
+@pytest.mark.parametrize('bounds', [True, False])
+def test_a_center_line_that_bounds_a_region_stays_a_plain_line(bounds):
+    sketch, lines = rectangle()
+    lines[0].isCenterLine = True
+    sketch.profiles = [fakes.profile_for(sketch)] if bounds else []
+    row, warnings = read_sketch(sketch)
+    assert ('centerline' in row['lines'][0]) is not bounds
+    assert any('center line' in w for w in warnings) is bounds
+
+
+def quarter_ellipses(a, b):
+    """A whole ellipse as Fusion's exact NURBS: four quarters of a rational quadratic, in cm."""
+    r = math.sqrt(.5)
+    points = [(a, 0), (a, b), (0, b), (-a, b), (-a, 0), (-a, -b), (0, -b), (a, -b), (a, 0)]
+    return nurbs(isPeriodic=False, degree=2, knots=[0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4],
+                 controlPoints=[pt(*p) for p in points], isRational=True, weights=[1, r] * 4 + [1])
+
+
+@pytest.mark.parametrize('minor, eid', [(1, 'e1'), (1.5, 's1')])
+def test_an_ellipse_is_stated_only_when_it_is_the_exact_curve(minor, eid):
+    e = obj('SketchEllipse', isConstruction=False, geometry=quarter_ellipses(2, 1), majorAxisRadius=2,
+            minorAxisRadius=minor, majorAxis=pt(1, 0), centerSketchPoint=fakes.sketch_point(0, 0, 'mid'))
+    sketch = fakes.fake_sketch('s')
+    sketch.sketchCurves.sketchEllipses = [e]
+    row, _ = read_sketch(sketch)
+    spline = row['splines'][0]
+    assert spline['id'] == eid
+    assert spline.get('ellipse') == (
+        {'center': [0, 0], 'major': [20, 0], 'minor_radius': 10} if eid == 'e1' else None)
+
+
+def test_a_conic_is_stated_by_its_apex_and_rho():
+    c = curve(isRational=True, weights=[1, 3, 1])
+    c.objectType = 'adsk::fusion::SketchConicCurve'
+    sketch = fakes.fake_sketch('s')
+    sketch.sketchCurves.sketchConicCurves = [c]
+    row, _ = read_sketch(sketch)
+    assert row['splines'][0]['id'] == 'n1'
+    assert row['splines'][0]['conic'] == {'start': [0, 0], 'end': [20, 0], 'apex': [10, 10], 'rho': .75}
+
+
+@pytest.mark.parametrize('straight', [True, False])
+def test_fit_points_are_stated_only_when_they_give_the_exact_curve(straight):
+    points = [pt(0, 0), pt(1, 0), pt(2, 0), pt(3, 0)] if straight else [pt(0, 0), pt(1, 1), pt(2, 1), pt(3, 0)]
+    c = curve(degree=3, knots=[0] * 4 + [1] * 4, controlPoints=points)
+    c.fitPoints = [fakes.sketch_point(0, 0, 'a'), fakes.sketch_point(3, 0, 'b')]
+    sketch = fakes.fake_sketch('s')
+    sketch.sketchCurves.sketchFittedSplines = [c]
+    row, warnings = read_sketch(sketch)
+    assert row['splines'][0].get('fit_points') == ([[0, 0], [30, 0]] if straight else None)
+    assert any('control points instead of fit points' in w for w in warnings) is not straight
+
+
+def test_an_offset_is_stated_curve_by_curve():
+    outer = [fakes.sketch_line((0, 0), (4, 0), 'o1'), fakes.sketch_line((4, 0), (4, 3), 'o2')]
+    inner = [fakes.sketch_line((0, .5), (3.5, .5), 'i1'), fakes.sketch_line((3.5, .5), (3.5, 3), 'i2')]
+    sketch = fakes.fake_sketch('s', lines=outer + inner)
+    offset = obj('OffsetConstraint', parentCurves=outer, childCurves=inner)
+    sketch.geometricConstraints = [offset]
+    sketch.sketchDimensions = [size('SketchOffsetCurvesDimension', .5, 'Wall', offsetConstraint=offset)]
+    row, _ = read_sketch(sketch)
+    rows = row['relations']
+    assert [(r['type'], r['refs']) for r in rows] == [
+        ('parallel', ['l1', 'l3']), ('parallel', ['l2', 'l4']),
+        ('distance', ['l3.start', 'l1']), ('distance', ['l4.start', 'l2'])]
+    assert [r.get('part', False) for r in rows] == [False, True, False, True]
+    assert {r['parameter'] for r in rows[2:]} == {'Wall'}
+
+
+def test_an_offset_whose_curves_dont_pair_up_is_counted():
+    outer = [fakes.sketch_line((0, 0), (4, 0), 'o1'), fakes.sketch_line((4, 0), (4, 3), 'o2')]
+    inner = [fakes.sketch_line((3.5, .5), (3.5, 3), 'i2'), fakes.sketch_line((0, .5), (3.5, .5), 'i1')]
+    sketch = fakes.fake_sketch('s', lines=outer + inner)
+    sketch.geometricConstraints = [obj('OffsetConstraint', parentCurves=outer, childCurves=inner)]
+    row, warnings = read_sketch(sketch)
+    assert 'relations' not in row
+    assert any("don't pair up" in w for w in warnings)
+
+
+def test_a_pattern_holds_the_sizes_of_its_copies():
+    lines = [fakes.sketch_line((x, 0), (x, 1), f'l{x}') for x in range(3)]
+    sketch = fakes.fake_sketch('s', lines=lines)
+    sketch.geometricConstraints = [
+        obj('RectangularPatternConstraint', entities=lines[:1], createdEntities=lines[1:])]
+    row, warnings = read_sketch(sketch)
+    assert [(r['type'], r['refs']) for r in row['relations']] == [
+        ('equal', ['l1', 'l2']), ('parallel', ['l1', 'l2']), ('equal', ['l1', 'l3']), ('parallel', ['l1', 'l3'])]
+    assert any('not their spacing' in w for w in warnings)
+
+
+def test_a_line_that_is_left_out_leaves_the_relations_too():
+    from extract import relations
+    row = {'lines': [{'id': 'l2', 'start': [0, 0], 'end': [10, 0]}], 'relations': [
+        {'type': 'coincident', 'refs': ['l1.end', 'origin']}, {'type': 'horizontal', 'refs': ['l1']},
+        {'type': 'horizontal', 'refs': ['l2']}]}
+    relations.leave_out(row, 'l1', {'id': 'l1', 'start': [5, 5], 'end': [0, 0]})
+    assert row['relations'] == [{'type': 'coincident', 'refs': ['l2.start', 'origin']},
+                                {'type': 'horizontal', 'refs': ['l2']}]
+
+
+def test_two_sketches_with_one_name_keep_their_own_relations():
+    first, second = fakes.box_sketch('a'), fakes.box_sketch('b')
+    first.geometricConstraints = [obj('HorizontalConstraint', line=first.sketchCurves.sketchLines[0])]
+    second.geometricConstraints = [obj('VerticalConstraint', line=second.sketchCurves.sketchLines[1])]
+    result = extract_design(fakes.fake_app(), fakes.fake_design([
+        fakes.timeline_object(first, 'Sketch1'), fakes.timeline_object(second, 'Sketch1')]))
+    assert [row['relations'] for row in result['timeline']] == [
+        [{'type': 'horizontal', 'refs': ['l1']}], [{'type': 'vertical', 'refs': ['l2']}]]

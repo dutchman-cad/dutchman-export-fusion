@@ -127,7 +127,89 @@ def test_edges_without_a_flat_wall_between_them_stay_one_step(block):
     assert len(fillets(constant(1, block.concave, block.convex))) == 1
 
 
+def solid(block, high):
+    """Give the edges of the block its body: the step up to y = `high`, and the floor beside it."""
+    def containment(p):
+        inside = 0 < p.x and 0 < p.y < (high if p.x < 6 else 2)
+        return 0 if inside else 2
+    for edge in (block.concave, block.convex, block.far):
+        edge.body = NS(name="Body1", pointContainment=containment)
+    return block
+
+
+def ways(step):
+    return [[(made["name"], points(made)) for made in way["steps"]] for way in step.get("other_ways", [])]
+
+
+def test_a_fillet_has_two_other_ways_for_a_solidcraft_that_refuses_it():
+    block = solid(Step(3), 5)
+    convex = [60, 50, 25]
+    step, = fillets(constant(1, block.convex, block.concave), constant(.5, block.far))
+    assert points(step) == [(10, [convex, CONCAVE]), (5, [FAR])]
+    assert ways(step) == [
+        [("Round_concave", [(10, [CONCAVE])]), ("Round_convex", [(10, [convex]), (5, [FAR])])],
+        [("Round_s1", [(10, [convex, CONCAVE])]), ("Round_s2", [(5, [FAR])])]]
+    assert all(made["tangent_chain"] is False and "other_ways" not in made
+               for way in step["other_ways"] for made in way["steps"])
+
+
+def test_a_way_that_equals_another_one_or_the_step_itself_is_left_out():
+    block = solid(Step(3), 5)
+    # One set for each edge: the sets one by one are the concave edge and then the convex one.
+    step, = fillets(constant(1, block.concave), constant(1, block.convex))
+    assert [[name for name, _ in way] for way in ways(step)] == [["Round_concave", "Round_convex"]]
+    # All edges stick out and are in one set, so there is no other way.
+    step, = fillets(constant(1, block.convex, block.far))
+    assert "other_ways" not in step
+
+
+def test_the_sets_are_still_made_one_by_one_when_the_body_can_not_be_asked():
+    block = Step(3)
+    step, = fillets(constant(1, block.convex, block.concave), constant(.5, block.far))
+    assert [[name for name, _ in way] for way in ways(step)] == [["Round_s1", "Round_s2"]]
+
+
 def test_two_convex_edges_stay_one_step():
     block = Step()
     under = line((6, 2, 0), (6, 2, LENGTH), face("under", (0, -1, 0)), block.wall)
     assert len(fillets(constant(1, under, block.convex))) == 1
+
+
+# SolidCraft's body can have a corner in the middle of an edge, so each edge has another point too.
+
+def straight(edge):
+    """Give an edge the curve evaluator that a straight one has in Fusion."""
+    ends = [(p.x, p.y, p.z) for p in (edge.startVertex.geometry, edge.endVertex.geometry)]
+    edge.evaluator = NS(getParameterExtents=lambda: (True, 0, LENGTH), getPointAtParameter=lambda at: (
+        True, pt(*[p + at / LENGTH * (q - p) for p, q in zip(*ends)])))
+    return edge
+
+
+def others(step):
+    return [(each["point"], [round(v, 6) for v in each["instead"]]) for each in step.get("other_points", [])]
+
+
+def test_each_edge_of_a_fillet_has_another_point():
+    block = solid(Step(3), 5)
+    convex = [60, 50, 25]
+    straight(block.convex), straight(block.far)
+    step, = fillets(constant(1, block.convex, block.concave), constant(.5, block.far))
+    # The concave edge can't be evaluated here, so it has no other point.
+    assert others(step) == [(convex, [60, 50, 15]), (FAR, [0, 0, 15])]
+    # The points are on the step itself, not on the steps of its other ways.
+    assert step["other_ways"]
+    assert not any("other_points" in made for way in step["other_ways"] for made in way["steps"])
+
+
+def test_a_fillet_that_is_split_has_the_other_points_on_each_step():
+    block = Step()
+    straight(block.convex), straight(block.concave)
+    first, second = fillets(constant(1, block.convex, block.concave))
+    assert others(first) == [(CONVEX, [60, 38, 15])]
+    assert others(second) == [(CONCAVE, [60, 20, 15])]
+
+
+def test_an_edge_that_can_not_be_evaluated_has_no_other_point():
+    block = Step(3)
+    step, = fillets(constant(1, block.far))
+    assert "other_points" not in step

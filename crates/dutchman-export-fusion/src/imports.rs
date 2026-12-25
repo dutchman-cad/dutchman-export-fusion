@@ -4,11 +4,13 @@
 //! into reading and checking them. SolidCraft keeps what it read, by the file's contents, so a shape
 //! that another run has read is ready when the build comes to it. The script and the design stay
 //! the same. What can't be read here is read by the build, which then also says what is wrong.
+//! These runs and the build have to share SolidCraft's folder of read files, so they get none of
+//! their own.
 
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -21,8 +23,6 @@ const WORTH_IT: u64 = 2_000_000;
 const GROUP: u64 = 1_000_000;
 /// SolidCraft keeps the last 500 files it read. The build adds what isn't read here.
 const KEPT: usize = 450;
-/// Each run can take more than a gigabyte of memory.
-const MOST_RUNS: usize = 4;
 
 /// The imports of a script, each once, with the size of its file.
 fn imports(script: &Value, size: impl Fn(&str) -> Option<u64>) -> Vec<(u64, Value)> {
@@ -89,8 +89,7 @@ pub fn read_ahead(script: &Value, folder: &Path, cli: &str) {
         });
     }
     let scripts = groups(found);
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let runs = (cores / 2).min(MOST_RUNS).min(scripts.len());
+    let runs = crate::runs::at_once().min(scripts.len());
     if runs < 2 {
         return;
     }
@@ -115,11 +114,7 @@ pub fn read_ahead(script: &Value, folder: &Path, cli: &str) {
                 if !folder.as_os_str().is_empty() {
                     command.current_dir(folder);
                 }
-                let _ = command
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                let _ = crate::runs::output(&mut command);
             });
         }
     });

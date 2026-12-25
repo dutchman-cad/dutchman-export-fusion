@@ -67,8 +67,8 @@ def note_copy(feature, entry, ctx):
     before = _bodies(homes, "before")
     missing = [name for name in names if name not in before]
     if missing:
-        raise Unsupported(f"{_COPY}: it copies {', '.join(missing)}, which isn't a body of component "
-                          f"{getattr(homes[0], 'name', 'unnamed')}")
+        raise Unsupported(f"{_COPY}: it copies {', '.join(missing)}, but component "
+                          f"{getattr(homes[0], 'name', 'unnamed')} has no body of that name")
     sources = {name: _shape(name, before[name]) for name in names}
     return {**entry, "copy": True, "_copied": (homes, set(before), sources)}
 
@@ -141,7 +141,7 @@ def settle_cut(feature, entry, state, ctx):
     after = {body: _shape(body, each) for body, each in found.items()}
     changed = [body for body, shape in before.items() if body in after and not _is_at(shape, after[body], _IN_PLACE)]
     if changed:
-        raise Unsupported(f"a cut and pasted body: {', '.join(changed)} of component {here} isn't the same after it")
+        raise Unsupported(f"a cut and pasted body: component {here} has a changed body after it: {', '.join(changed)}")
     gone = [body for body in before if body not in after]
     new = [body for body in after if body not in before]
     if not gone and not new:
@@ -161,8 +161,8 @@ def settle_cut(feature, entry, state, ctx):
         return _split_steps(entry, [(f"s{n}", row) for n, row in enumerate(rows, 1)], ctx)
     if gone:
         target = str(getattr(getattr(feature, "parentComponent", None), "name", "") or "")
-        ctx.warn(f"Info: {name}: {', '.join(gone)} leaves component {here}"
-                 + (f" for component {target}" if target and target != here else ""))
+        ctx.warn(f"Info: {name}: component {here} gives {', '.join(gone)} to "
+                 + (f"component {target}" if target and target != here else "another component"))
         return {**entry, "kind": "remove", "bodies": gone}
     origin = " and ".join(owner for owner in owners if owner != here) or "another component"
     surfaces = [body for body in new if not after[body][0]]
@@ -180,6 +180,6 @@ def settle_cut(feature, entry, state, ctx):
             or any(_solids(row["step_text"]) != 1 for row in shapes)):
         raise Unsupported(f"a cut and pasted body: {', '.join(new)} came from {origin} to component {here}, "
                           "and couldn't be stored as one solid each")
-    ctx.warn(f"Info: {name}: {', '.join(new)} comes from {origin}; its shape is stored in component {here}")
+    ctx.warn(f"Info: {name}: component {here} gets {', '.join(new)} from {origin}, as a stored shape")
     ctx.body_copies = "other component"
     return stored

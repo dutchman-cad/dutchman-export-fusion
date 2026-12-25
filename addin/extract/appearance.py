@@ -317,15 +317,39 @@ def _placed(body, component, placements=None):
     each with its placement. `placements` are those of the assembly that is exported. A linked
     component's own design doesn't have them, nor what that assembly overrides there."""
     try:
-        if placements:
-            occurrences = placements[:_PLACEMENTS_READ]
-        else:
-            root = component.parentDesign.rootComponent
-            occurrences = _as_placed(root.allOccurrencesByComponent(component))[:_PLACEMENTS_READ]
-        placed = [(body.createForAssemblyContext(each), each) for each in occurrences]
+        occurrences = placements or _as_placed(component.parentDesign.rootComponent.allOccurrencesByComponent(component))
+        placed = [(body.createForAssemblyContext(each), each) for each in _telling(occurrences)]
         return [(view, each) for view, each in placed if view is not None]
     except Exception:
         return []
+
+
+def _override_names(occurrence):
+    return tuple(_look_key(look, True) or _look_key(look) for look in _overrides(occurrence) if look is not None)
+
+
+def _telling(occurrences):
+    """The first placements, and of all others one for each further set of overrides that they have:
+    a copy without overrides of its own looks like the first ones."""
+    first, seen = list(occurrences[:_PLACEMENTS_READ]), set()
+    if len(occurrences) <= _PLACEMENTS_READ:
+        return first
+    seen.update(map(_override_names, first))
+    for each in occurrences[_PLACEMENTS_READ:]:
+        names = _override_names(each)
+        if names not in seen:
+            seen.add(names)
+            first.append(each)
+    return first
+
+
+def _copies_like(occurrences, placed):
+    """How many of all placements have the overrides of each one in `placed`."""
+    if len(occurrences or ()) <= _PLACEMENTS_READ:
+        return [1] * len(placed)
+    every = Counter(map(_override_names, occurrences))
+    names = [_override_names(each) for each in placed]
+    return [every[name] / names.count(name) for name in names]
 
 
 def _shown_opacity(view, look, component, opacities, overridden=False):
@@ -462,9 +486,13 @@ def body_look(body, component, opacities, colors, placements=None):
         seen = _display_view(body, _placed(body, component, placements), component)
         return _shown_opacity(seen, every, component, opacities), _appearance_color(every, colors), False
 
-    views = [shown(view, occurrence) for view, occurrence in _placed(body, component, placements)]
+    placed = _placed(body, component, placements)
+    views = [shown(view, occurrence) for view, occurrence in placed]
     alike = {opacity for opacity, _ in views}
-    votes = Counter(color for _, color in views if color is not None)
+    votes = Counter()
+    for (_, color), copies in zip(views, _copies_like(placements, [occurrence for _, occurrence in placed])):
+        if color is not None:
+            votes[color] += copies
     own = shown(body, None) if len(alike) != 1 or not views else None
     # Placements that differ in opacity can't all be followed, so the part's own look is kept.
     opacity = alike.pop() if len(alike) == 1 else own[0]

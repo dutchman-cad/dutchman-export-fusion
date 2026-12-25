@@ -5,6 +5,7 @@
 //! design. The comparison can save the design it measures, and the add-in then takes that one.
 //! A file beside the design says which commands built it, so only the same build is taken.
 
+use crate::runs::Ran;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -69,8 +70,21 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Build `script`, save it as `design`, and give the measurement of its bodies. None when this
-/// script isn't kept or the build didn't go through; the comparison then builds it as before.
-pub fn measure(script: &Path, cli: &str, design: &Path) -> Option<Value> {
+/// script isn't kept or the build didn't go through; the comparison then builds it as before. An error
+/// is the reason why SolidCraft was stopped, and nothing should build the script again.
+pub fn measure(script: &Path, cli: &str, design: &Path) -> Result<Option<Value>, String> {
+    let mut stopped = None;
+    let measured = build(script, cli, design, &mut stopped);
+    match stopped {
+        Some(why) => {
+            let _ = std::fs::remove_file(design);
+            Err(why)
+        }
+        None => Ok(measured),
+    }
+}
+
+fn build(script: &Path, cli: &str, design: &Path, stopped: &mut Option<String>) -> Option<Value> {
     // Never leave a design of an earlier round to be taken.
     let stamp = beside(design, ".json");
     let _ = std::fs::remove_file(design);
@@ -87,13 +101,19 @@ pub fn measure(script: &Path, cli: &str, design: &Path) -> Option<Value> {
     std::fs::write(&build, json!({ "commands": commands }).to_string()).ok()?;
     let report = beside(&design, ".report.json");
     // SolidCraft reads a script's stored files relative to its working folder.
-    let solidcraft = |args: &[&std::ffi::OsStr]| {
+    let mut solidcraft = |args: &[&std::ffi::OsStr]| {
         let mut command = Command::new(cli);
-        command.args(args).stdin(Stdio::null());
+        command.args(args);
         if let Some(folder) = folder {
             command.current_dir(folder);
         }
-        command.output().ok().filter(|out| out.status.success())
+        match crate::runs::output(&mut command).ok()? {
+            Ran::Done(output) => Some(output).filter(|out| out.status.success()),
+            Ran::Stopped(why) => {
+                *stopped = Some(why);
+                None
+            }
+        }
     };
     // With --results, `run` reports the commands and not the bodies.
     let mut args = vec![

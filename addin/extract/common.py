@@ -103,6 +103,8 @@ NOT_CARRIED_OVER = {
     "RigidGroup": "the rigid group isn't carried over; its components keep their places, "
                   "but nothing holds them together",
     "MotionLink": "the motion link isn't carried over; the joints it links move independently",
+    "TangentRelationship": "the tangent relationship isn't carried over; its parts keep their places, "
+                           "but no longer slide along each other",
     "Canvas": "the canvas isn't carried over; its image is missing from the export",
     "UserCoordinateSystem": "the coordinate system isn't carried over; sketches and steps that use it "
                             "keep their places, but no longer follow it",
@@ -208,14 +210,21 @@ class Context:
         self.body_copies = None
         # Bodies the exported steps so far have named.
         self.named_bodies = set()
+        # The names of the surface bodies that exported Offset steps made. A later step that works
+        # with one names it instead of its plane.
+        self.offset_surfaces = set()
         # Names of symmetric patterns exported as two one-sided ones.
         self.split_patterns = set()
         # Mirrors of both bodies and features, which are written as two mirrors: the name of
         # each body they made -> the mirror's name, and the names of the mirrors.
         self.mirrored_bodies = {}
         self.split_mirrors = set()
-        # Places in the timeline of the steps that this reading refuses (see versions.py).
-        self.without = frozenset()
+        # The versions.Marks that a first reading keeps, and when another reading of the part has to be
+        # done (see versions.py).
+        self.marks = None
+        self.until = None
+        # The versions.Without of a reading that does without steps that SolidCraft refused, else None.
+        self.without = None
         # The place in the timeline of the step being read, and the place of each step by its id.
         self.place = None
         self.step_places = {}
