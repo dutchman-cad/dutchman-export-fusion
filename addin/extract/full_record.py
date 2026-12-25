@@ -11,6 +11,7 @@ The record is a dict:
                           only what is new, changed, or gone since the state before
   steps                   {"<body key>|<revision>": {"shape": STEP text, "color": STEP text, "error": text}}
   cost                    seconds and counts by kind of work
+  seconds                 what Fusion took for each property, slowest first
 
 A value is a plain JSON value, or a list with a word in front:
   ["ref", key]            another object of the same state
@@ -98,6 +99,7 @@ class Recorder:
     def __init__(self, design, version="", check=lambda: None):
         self.design = design
         self.check = check
+        self.seconds, self._paused = {}, float("-inf")
         self.pool, self.states, self.steps, self._last = {}, [], {}, {}
         self.kinds, self.refused, self.cost = {}, {}, {"objects": 0, "values": 0, "refused": 0}
         self.version = version
@@ -154,7 +156,7 @@ class Recorder:
         kind = _kind(found)
         if _is_closed(found, kind):
             return ["closed", kind]
-        key = self.key_of(found)
+        key = self._timed("keys", self.key_of, found)
         if key is not None:
             if key not in self._objects and (self.end or not kind.endswith(_ELSEWHERE)):
                 self._queue.append((key, found))
@@ -183,8 +185,7 @@ class Recorder:
 
     def _facts(self, obj, kind, path, depth):
         self.cost["objects"] += 1
-        if self.cost["objects"] % 50 == 0:
-            self.check()
+        self._pause()
         self.kinds[kind] = self.kinds.get(kind, 0) + 1
         plain, asked = _properties(obj)
         slow = _SLOW.get(kind, ())
@@ -192,15 +193,30 @@ class Recorder:
         facts = {}
         for name in plain:
             try:
-                facts[name] = self.value(getattr(obj, name), f"{path}.{name}", depth)
+                facts[name] = self.value(self._timed(f"{kind}.{name}", getattr, obj, name), f"{path}.{name}", depth)
             except (RuntimeError, AttributeError, TypeError, ValueError, NotImplementedError) as exc:
                 self._refuse(kind, name, facts, exc)
         for name in asked:
             try:
-                facts[name + "()"] = self.value(getattr(obj, name)(), f"{path}.{name}()", depth)
+                facts[name + "()"] = self.value(self._timed(f"{kind}.{name}()", getattr(obj, name)), f"{path}.{name}()", depth)
             except (RuntimeError, AttributeError, TypeError, ValueError, NotImplementedError) as exc:
                 self._refuse(kind, name + "()", facts, exc)
         return facts
+
+    def _timed(self, what, read, *args):
+        """What `read` gives. The seconds that Fusion takes for it are added up by property."""
+        began = time.perf_counter()
+        try:
+            return read(*args)
+        finally:
+            self.seconds[what] = self.seconds.get(what, 0.0) + time.perf_counter() - began
+
+    def _pause(self):
+        """Let `check` run twice a second. It can redraw Fusion's window, which takes long in a large design."""
+        now = time.perf_counter()
+        if now - self._paused >= 0.5:
+            self._timed("check", self.check)
+            self._paused = time.perf_counter()
 
     def _refuse(self, kind, name, facts, exc):
         facts[name] = ["error", str(exc)[:300]]
@@ -266,7 +282,7 @@ class Recorder:
             name = f"{self.key_of(body)}|{getattr(body, 'revisionId', None)}"
             if name in self.steps:
                 continue
-            self.check()
+            self._pause()
             began = time.time()
             try:
                 self.steps[name] = write(body)
@@ -277,7 +293,8 @@ class Recorder:
 
     def record(self):
         return {"format": FORMAT, "fusion": self.version, "pool": self.pool, "states": self.states, "steps": self.steps,
-                "cost": self.cost, "kinds": self.kinds, "refused": self.refused}
+                "cost": self.cost, "kinds": self.kinds, "refused": self.refused,
+                "seconds": dict(sorted(self.seconds.items(), key=lambda each: -each[1]))}
 
 
 def record_design(design, version="", write=None, check=lambda: None):

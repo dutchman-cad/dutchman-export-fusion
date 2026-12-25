@@ -143,3 +143,11 @@ def test_a_state_holds_only_what_changed_and_plays_back_like_a_whole_one():
         whole["states"].append({"marker": state["marker"], "objects": objects})
     assert len(record["states"][1]["objects"]) < len(whole["states"][1]["objects"])
     assert Player(record).places == Player(whole).places
+
+
+def test_the_time_of_each_property_is_kept_and_the_window_isnt_redrawn_all_the_time():
+    asked = []
+    record = full_record.record_design(box(), "2.0.0", check=lambda: asked.append(1))
+    assert record["seconds"]["ExtrudeFeature.operation"] >= 0 and "keys" in record["seconds"]
+    assert list(record["seconds"].values()) == sorted(record["seconds"].values(), reverse=True)
+    assert len(asked) <= 4  # once for each place, and once in half a second
