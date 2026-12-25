@@ -57,6 +57,12 @@ _CHANGING = {"Component": ("objectType", "entityToken", "name", "bRepBodies", "p
              "Design": ("objectType", "rootComponent", "designType", "allComponents")}
 # Worked out by Fusion over the whole assembly, and slow in a big one.
 _SLOW = {"Component": {"physicalProperties"}, "Occurrence": {"physicalProperties"}, "Design": {"physicalProperties"}}
+# Left out: a part of a body leads back to the whole shell that it is in, and Fusion measures that one anew each
+# time. In a part with 182 faces this took 13 minutes. A profile's face is a copy that no other object leads to.
+_LEFT_OUT = {"BRepFace": {"shell", "lump"}, "BRepEdge": {"shell", "lump"}, "BRepVertex": {"shell", "lump"},
+             "BRepCoEdge": {"body"}, "BRepLoop": {"body"}, "Profile": {"face"}}
+# Of these only their number and kind matter. Their faces are the body's.
+_ONLY = {"BRepShell": ("objectType", "isClosed", "isVoid"), "BRepLump": ("objectType", "isClosed")}
 _PLAIN = (bool, int, float, str, type(None))
 _names = {}
 
@@ -189,7 +195,9 @@ class Recorder:
         self.kinds[kind] = self.kinds.get(kind, 0) + 1
         plain, asked = _properties(obj)
         slow = _SLOW.get(kind, ())
-        plain = [n for n in plain if n not in slow and (self.end or n in _CHANGING.get(kind, plain))]
+        left_out, only = _LEFT_OUT.get(kind, ()), _ONLY.get(kind, plain)
+        plain = [n for n in plain if n not in slow and n not in left_out and n in only
+                 and (self.end or n in _CHANGING.get(kind, plain))]
         facts = {}
         for name in plain:
             try:

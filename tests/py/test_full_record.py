@@ -151,3 +151,15 @@ def test_the_time_of_each_property_is_kept_and_the_window_isnt_redrawn_all_the_t
     assert record["seconds"]["ExtrudeFeature.operation"] >= 0 and "keys" in record["seconds"]
     assert list(record["seconds"].values()) == sorted(record["seconds"].values(), reverse=True)
     assert len(asked) <= 4  # once for each place, and once in half a second
+
+
+def test_a_face_doesnt_lead_to_the_shell_it_is_in():
+    design = box()
+    shell = fakes.NS(objectType="adsk::fusion::BRepShell", isClosed=True, isVoid=False, volume=24.0)
+    face = fakes.NS(objectType="adsk::fusion::BRepFace", entityToken="face", area=1.0, shell=shell)
+    body = design.allComponents[0].bRepBodies[0]
+    body.faces, body.shells = [face], [shell]
+    record = full_record.record_design(design, "2.0.0")
+    assert not {"BRepFace.shell", "BRepShell.volume"} & set(record["seconds"])
+    again = Player(json.loads(json.dumps(record))).design.allComponents[0].bRepBodies[0]
+    assert (len(again.shells), again.shells[0].isVoid, again.faces[0].area) == (1, False, 1.0)
