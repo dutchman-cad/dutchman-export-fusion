@@ -1259,7 +1259,9 @@ def test_a_design_that_takes_long_to_check_is_not_read_again(looked, monkeypatch
             'once more would take too long') in made.model['warnings']
 
 
-def test_the_converter_runs_four_times_at_most(looked):
+def test_the_converter_runs_only_so_often(looked, monkeypatch):
+    from extract import second_look
+    monkeypatch.setattr(second_look, "RUNS", 4)
     converter = Converter(refused=[f'Round{n}' for n in range(1, 6)])
     made = looked(converter)
     assert (made.steps, made.run, len(converter.models)) == ([], 1, 4)
