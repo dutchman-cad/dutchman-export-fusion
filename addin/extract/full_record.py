@@ -21,6 +21,7 @@ An object without a token, such as an extent, has its owner's key and the proper
 
 import hashlib
 import json
+import re
 import time
 
 FORMAT = 1
@@ -30,6 +31,11 @@ _CLOSED = {"Application", "UserInterface", "Document", "FusionDocument", "Docume
            "DataProject", "DataFolder", "Products", "Materials", "Appearances", "MaterialLibrary", "MeshManager",
            "ExportManager", "UnitsManager", "FusionUnitsManager", "Preferences", "CustomGraphicsGroups",
            "Workspaces", "CAMManager", "RenderManager"}
+# What adsk.core has beside the user interface: shapes and values. Its other objects are menus, commands,
+# and the like, which lead to all of Fusion.
+_CORE = re.compile(r"(Point|Vector|Matrix|Line|InfiniteLine|Circle|Arc|Ellipse|EllipticalArc|EllipticalCon|"
+                   r"EllipticalCyl|Nurbs|Plane|Cylinder|Cone|Sphere|Torus|Curve|Surface|(Oriented)?BoundingBox|Color|"
+                   r"Appearance|Material|ObjectCollection|ValueInput)[A-Za-z0-9]*")
 # Named by key wherever they are met. Only `walk` decides which of them are read.
 _TOPOLOGY = {"BRepFace": "f", "BRepEdge": "e", "BRepVertex": "v"}
 # Objects without a token that are still one and the same wherever they are met.
@@ -75,6 +81,12 @@ def _properties(obj):
                 asked.append(name)
         _names[kind] = plain, asked
     return _names[kind]
+
+
+def _is_closed(obj, kind):
+    said = getattr(obj, "objectType", None)
+    return kind in _CLOSED or (isinstance(said, str) and said.startswith("adsk::core::")
+                               and _CORE.fullmatch(kind) is None)
 
 
 class Recorder:
@@ -137,7 +149,7 @@ class Recorder:
         if isinstance(found, (list, tuple)) or type(found).__name__.endswith("Vector"):
             return ["list", [self.value(each, f"{path}[{at}]", depth) for at, each in enumerate(found)], None]
         kind = _kind(found)
-        if kind in _CLOSED:
+        if _is_closed(found, kind):
             return ["closed", kind]
         key = self.key_of(found)
         if key is not None:
