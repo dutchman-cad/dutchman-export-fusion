@@ -544,7 +544,7 @@ def _halfway(monkeypatch, gone, faces, solid=lambda z: abs(z) < 2, **changes):
     if side:
         through_side.settle(extrude, entry, side, ctx)
     if start:
-        through_side.settle_start(extrude, start, ctx)
+        through_side.settle_start(extrude, entry, start, ctx)
     return entry
 
 
@@ -642,6 +642,26 @@ def test_a_suppressed_or_linked_cut_without_a_side_stays_refused():
 def test_an_intersect_through_all_without_a_side_keeps_what_is_left(monkeypatch, gone, stretch, direction):
     entry = _halfway(monkeypatch, gone, _straight(stretch), operation=2)
     assert entry["extent"] == {"type": "through_all", "direction": direction}
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_a_through_all_can_go_the_other_way_from_the_end_of_its_second_side(monkeypatch, side):
+    way = 1 if side == 0 else -1
+    ends = [obj("ThroughAllExtentDefinition"), _distance(-.5)][::way]
+
+    def cut(gone, **changes):
+        return _halfway(monkeypatch, gone, _straight(sorted((way * -2, way * .5))), hasTwoExtents=True,
+                        extentOne=ends[0], extentTwo=ends[1], **changes)
+
+    entry = cut(lambda z: way * z < .5)
+    # From 5 mm past the sketch, across it, to 1 mm past the block.
+    assert entry["start_offset_mm"] == pytest.approx(0)
+    assert entry["extent"] == {"type": "two_sides", "distance_mm": pytest.approx(5 if side == 0 else 21),
+                               "distance2_mm": pytest.approx(21 if side == 0 else 5)}
+    assert entry["taper2_deg"] == 0
+    # The faces alone prove nothing when the points say something else.
+    with pytest.raises(features.Unsupported, match="don't start where the other side ends"):
+        cut(lambda z: way * z > .5)
 
 
 @pytest.mark.parametrize("side", [0, 1])

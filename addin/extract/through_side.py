@@ -185,11 +185,22 @@ def settle(feature, entry, proof, ctx):
         entry["extent"] = geometry.extrude_extent("one_side", ahead if 1 in ways else -behind)
 
 
-def settle_start(feature, proof, ctx):
+def settle_start(feature, entry, proof, ctx):
     """Refuse a cut whose two sides go the same way, unless it starts exactly where its second side ends
-    and goes through all from there."""
+    and goes through all from there. It can also go the other way from there, across its sketch."""
     lead, way, near = SAME_WAY + ", and ", proof["way"], proof["near"]
-    lows = [min(way * low, way * high) for _face, low, high in _spans(feature, ctx, proof, lead)]
+    spans = _spans(feature, ctx, proof, lead)
+    lows = [min(way * low, way * high) for _face, low, high in spans]
+    highs = [max(way * low, way * high) for _face, low, high in spans]
+    if (abs(max(highs) - near) <= _LEVEL and min(lows) < -_LEVEL
+            and not (entry["taper_deg"] or entry.get("taper2_deg"))):
+        left = _left(feature, ctx, proof, lead)
+        if left["cut"] is not False and False in (left["between"], left["other"]) and \
+                True not in (left["between"], left["other"]):
+            far = proof["back"] + _MARGIN
+            entry.update(extent=geometry.extrude_extent("two_sides", *((near, far) if way == 1 else (far, near))),
+                         start_offset_mm=proof["start"], taper2_deg=entry["taper_deg"])
+            return
     if abs(min(lows) - near) > _LEVEL:
         raise Unsupported(lead + "its side faces don't start where the other side ends")
     left = _left(feature, ctx, proof, lead)

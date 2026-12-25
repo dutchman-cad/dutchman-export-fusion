@@ -1717,7 +1717,7 @@ def _through_proofs(feature, ctx, profiles, start_offset, open_side, same_way, t
         return None, None  # an intersect keeps the way it is stated with
     if open_side:
         return {**proof, "reach": open_side}, None
-    return None, {**proof, "way": way, "near": near}
+    return None, {**proof, "way": way, "near": near, "back": back}
 
 
 def side_without_curve(feature, entry, sketch):

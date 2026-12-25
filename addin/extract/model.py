@@ -607,7 +607,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     through_side.settle(finished("which way it goes through all"), entry, sided, ctx)
                 started = entry.pop("_through_start", None)
                 if started:
-                    through_side.settle_start(finished("where its two sides end"), started, ctx)
+                    through_side.settle_start(finished("where its two sides end"), entry, started, ctx)
                 lettered = entry.pop("_text_side", None)
                 if lettered:
                     extrude_ends.settle_text_side(finished("which way its text goes"), entry, lettered)

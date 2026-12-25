@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep a cut editable whose second side has a negative distance next to a through-all, when the cut runs from that distance across its sketch. The finished step's side faces and points inside its profile both have to show it.
 - Keep an extrude editable when a line of its sketch ends inside the region. Fusion lists such a line, and a hole that it leads to, with the outline, and the step was refused because "a curve is missing".
 - Allow a part that was switched to its finished shape the same small difference in area, 0.1%, as one that is finished shape from the start. The limit was ten times tighter for it, so such a part could read as wrong.
 - Describe every step that couldn't stay editable in a file of its own, `<design>.steps-to-report.json`: its settings, the picked faces, edges, and profiles as geometry, and what it did to the bodies. The file holds no names, texts, or paths of the design, and nothing is sent by itself.
