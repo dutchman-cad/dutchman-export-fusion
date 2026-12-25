@@ -438,6 +438,45 @@ def test_an_extended_face_that_solidcraft_continues_differently_is_refused(shape
     refused(tool_model(round_face(cutter, shape), True, cutter=cutter), f"BRepFace ({shape}) that is extended")
 
 
+def ball_cut(reach=.8, whole=False):
+    """Body1, 4 x 3 x 1 cm, cut by a flat stand-in for a spline face at x = 2 cm. The face goes `reach`
+    beyond the block in y and z, so a negative one ends inside it."""
+    def edge(a, b):
+        return NS(geometry=fakes.straight(a, b), faces=[NS()])
+
+    def wall(low, high):
+        corners = [(2, low[0], low[1]), (2, high[0], low[1]), (2, high[0], high[1]), (2, low[0], high[1])]
+        middle = pt(2, (low[0] + high[0]) / 2, (low[1] + high[1]) / 2)
+        return obj("BRepFace", geometry=obj("NurbsSurface"), pointOnFace=middle,
+                   edges=[edge(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                   evaluator=NS(getParameterAtPoint=lambda at: (True, at[1:]),
+                                isParameterOnFace=lambda at: all(a <= v <= b for a, v, b in zip(low, at, high)),
+                                getPointAtParameter=lambda at: (True, pt(2, *at))))
+    cutter = tool_body(faces=[])
+    face = wall((-reach, -reach), (3 + reach, 1 + reach))
+    cutter.faces, cutter.edges, face.body = [face], face.edges, cutter
+    after = [cut_piece("Body1", 9.0), cut_piece("Body2", 3.0)]
+    for made in after:
+        made.faces = [wall((0, 0), (3, 1)), *made.faces[1:]]
+        for other in made.faces[1:]:
+            other.edges = []
+        made.pointContainment = lambda point: ON if point[0] == 2 else OUTSIDE
+    return tool_model(cutter if whole else face, True, cutter=cutter, after=after)
+
+
+@pytest.mark.parametrize("whole, sheet", [(False, "faces"), (True, "body")])
+def test_an_extended_tool_that_cuts_no_farther_than_its_edge_is_written_as_it_is(whole, sheet):
+    row = split_row(ball_cut(whole=whole))
+    assert row["kind"] == "split", row.get("reason")
+    assert (row["tool"]["body"], row["tool_sheet"]) == ("Cutter", sheet)
+    assert not any(key.startswith("_") for key in row)
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_an_extended_tool_that_cuts_past_its_edge_is_refused(whole):
+    refused(ball_cut(reach=-.2, whole=whole), "that is extended", "cuts past the edge of its tool")
+
+
 @pytest.mark.parametrize("tool", ["face", "body", "line"])
 def test_a_tool_whose_extension_is_not_said_is_refused(tool):
     cutter = tool_body()

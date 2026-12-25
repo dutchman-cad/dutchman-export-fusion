@@ -1043,12 +1043,31 @@ fn flange_unknown_override_is_refused() {
         .as_array_mut()
         .unwrap()
         .last_mut()
-        .unwrap()["parameters"]["offset"] = json!(5);
+        .unwrap()["parameters"]["start_extension"] = json!(5);
     let emitted = emit(&model).unwrap();
     assert!(emitted
         .warnings
         .iter()
         .any(|w| w.contains("unrecognized parameter")));
+}
+
+#[test]
+fn flange_position_and_offset_reach_the_command() {
+    // Tangent to Side at 60 degrees: thickness 1, inner radius 2.
+    let mut model = read(repo_root().join("tests/models/sheet_flange.json"));
+    let last = model["timeline"].as_array().unwrap().len() - 1;
+    model["timeline"][last]["parameters"]["position"] = json!("tangent");
+    model["timeline"][last]["parameters"]["offset"] = json!(-0.401923789);
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let flanges = sheet_commands(&emitted.script, "sheet.flange");
+    let edge = flanges.iter().find(|p| p["type"] == "edge").unwrap();
+    assert_eq!(edge["position"], json!("tangent"));
+    assert_eq!(edge["offset"], json!(-0.401923789));
+    model["timeline"][last]["parameters"]["offset"] = json!("deep");
+    let emitted = emit(&model).unwrap();
+    let flanges = sheet_commands(&emitted.script, "sheet.flange");
+    assert!(!flanges.iter().any(|p| p["type"] == "edge"));
 }
 
 #[test]
@@ -1594,6 +1613,48 @@ fn thread_cosmetic_matches_golden() {
 }
 
 #[test]
+fn a_thread_label_is_written_as_solidcraft_names_it_or_left_out_with_a_note() {
+    let model = |standard: &str, designation: &str, body: &str| {
+        json!({"schema":"dutchman-export.model/1", "timeline":[
+            {"kind":"sketch", "id":"s", "name":"Sketch1", "plane":{"origin":[0,0,0], "x_dir":[1,0,0], "y_dir":[0,1,0]},
+             "circles":[{"id":"c1", "center":[0,0], "radius_mm":5}]},
+            {"kind":"extrude", "id":"e", "name":"Extrude1", "sketch":"s", "operation":"new", "body_name":"Body1",
+             "profiles":[{"loops":[{"outer":true, "curves":["c1"]}]}],
+             "extent":{"type":"distance", "distance_mm":20.0, "direction":"positive"}},
+            {"kind":"thread", "id":"t", "name":"Thread1 (cosmetic)", "parameters":{"standard":standard,
+             "designation":designation, "class":"6g", "hand":"left", "modeled":false,
+             "faces":[{"body":body, "point":[5,0,10]}]}}]})
+    };
+    for (standard, designation, written) in [
+        ("ISO Metric profile", "M10x1.5", "M10x1.5"),
+        ("ANSI Unified Screw Threads", "10-24 UNC", "#10-24 UNC"),
+    ] {
+        let emitted = emit(&model(standard, designation, "Body1")).unwrap();
+        let labels = commands_named(&emitted.script, "solid.thread");
+        assert_eq!(labels.len(), 1, "{:?}", emitted.warnings);
+        assert_eq!(labels[0]["designation"], written);
+        assert_eq!(labels[0]["name"], "Thread1 (cosmetic)");
+        assert_eq!(labels[0]["class"], "6g");
+        assert_eq!(labels[0]["hand"], "left");
+        assert!(labels[0].get("standard").is_none());
+    }
+    for (standard, body) in [
+        ("ISO Pipe Threads", "Body1"),
+        ("ISO Metric profile", "Body9"),
+    ] {
+        let emitted = emit(&model(standard, "M10x1.5", body)).unwrap();
+        assert!(commands_named(&emitted.script, "solid.thread").is_empty());
+        assert_eq!(commands_named(&emitted.script, "solid.extrude").len(), 1);
+        let notes: Vec<_> = emitted
+            .warnings
+            .iter()
+            .filter(|note| note.starts_with("Info: Thread1") && note.contains("isn't carried over"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", emitted.warnings);
+    }
+}
+
+#[test]
 fn thread_modeled_matches_golden() {
     check("thread_modeled");
 }
@@ -1601,6 +1662,45 @@ fn thread_modeled_matches_golden() {
 #[test]
 fn draft_matches_golden() {
     check("draft");
+}
+
+/// A face with two sides: split at half height, then drafted 5 degrees above and 10 below. The block
+/// is 40 x 30 x 10, so 12000 - 30 * 5 * 5 * (tan 5 + tan 10) / 2 = 11901.069133 mm3 are left.
+#[test]
+fn a_draft_with_two_sides_is_a_face_split_and_two_drafts() {
+    let mut model = read(repo_root().join("tests/models/draft.json"));
+    let timeline = model["timeline"].as_array_mut().unwrap();
+    let extrude = timeline
+        .iter_mut()
+        .find(|row| row["kind"] == "extrude")
+        .unwrap();
+    extrude["body_name"] = json!("Body1");
+    timeline.pop();
+    let neutral = json!({"origin": [0, 0, 5], "normal": [0, 0, 1]});
+    let upper = json!({"faces": [[40, 15, 7.5]], "angle": 5, "neutral": neutral, "pull": [0, 0, 1],
+        "name": "Draft1_d1", "body": "Body1"});
+    let lower = json!({"faces": [[40, 15, 2.5]], "angle": -10, "neutral": neutral, "pull": [0, 0, 1],
+        "name": "Draft1_d2", "body": "Body1"});
+    timeline.extend([
+        json!({"id": "t3", "name": "Draft1_s1", "kind": "split_face", "suppressed": false,
+            "body": "Body1", "faces": [[40, 15, 5]], "plane": neutral}),
+        json!({"id": "t3_d1", "name": "Draft1_d1", "kind": "draft", "suppressed": false,
+            "parameters": upper}),
+        json!({"id": "t3_d2", "name": "Draft1_d2", "kind": "draft", "suppressed": false,
+            "parameters": lower}),
+    ]);
+    let emitted = emit(&model).expect("emit");
+    let commands = emitted.script["commands"].as_array().unwrap();
+    assert_eq!(
+        commands[commands.len() - 3..],
+        [
+            json!({"command": "solid.split_face", "params":
+                {"body": "Body1", "faces": [[40, 15, 5]], "plane": neutral}}),
+            json!({"command": "solid.draft", "params": upper}),
+            json!({"command": "solid.draft", "params": lower}),
+        ]
+    );
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
 }
 
 #[test]
@@ -1889,6 +1989,45 @@ fn a_hole_keeps_its_cosmetic_thread_or_says_that_it_does_not() {
 #[test]
 fn twisted_sweep_matches_golden() {
     check("sweep_twist");
+}
+
+/// A 20 x 20 square around a path 10 long grows to 30 x 30: 10 (400 + 600 + 900) / 3 = 6333.33 mm3.
+#[test]
+fn scaled_sweep_matches_golden() {
+    check("sweep_end_scale");
+}
+
+/// The same square, stretched from 20 to 30 wide by a rail and still 20 deep: 20 x 10 x 25 = 5000 mm3.
+#[test]
+fn guided_sweep_matches_golden() {
+    check("sweep_guide_rail");
+}
+
+#[test]
+fn sweep_refuses_a_scale_or_rail_solidcraft_does_not_take() {
+    for (fixture, key, value, why) in [
+        ("sweep_end_scale", "end_scale", json!(0), "end_scale"),
+        ("sweep_end_scale", "end_scale", json!(101), "end_scale"),
+        ("sweep_guide_rail", "end_scale", json!(2), "guide_rail"),
+        ("sweep_guide_rail", "twist_deg", json!(90), "guide_rail"),
+        ("sweep_guide_rail", "rail_fit", json!("none"), "rail_fit"),
+        (
+            "sweep_guide_rail",
+            "guide_rail",
+            json!({"sketch": "gone", "curves": ["r1"]}),
+            "guide_rail",
+        ),
+    ] {
+        let mut model = read(repo_root().join(format!("tests/models/{fixture}.json")));
+        model["timeline"][2][key] = value;
+        let emitted = emit(&model).unwrap();
+        assert!(
+            emitted.warnings.iter().any(|w| w.contains(why)),
+            "{:?}",
+            emitted.warnings
+        );
+        assert!(!emitted.script.to_string().contains("solid.sweep"));
+    }
 }
 
 #[test]
@@ -2371,6 +2510,36 @@ fn standalone_contour_directions_match_goldens() {
     }
 }
 
+/// A step with a bend radius of its own: the side, the place in the thickness, the
+/// radius, and the body reach the command, and a rule without a relief shape is taken.
+#[test]
+fn contour_states_its_side_radius_and_body() {
+    let mut model = read(repo_root().join("tests/models/sheet_contour_positive.json"));
+    let item = &mut model["timeline"][1];
+    item["rule"] = json!({"thickness": 1.5, "bend_radius": 3, "k_factor": 0.44,
+        "unfold_method": "k_factor", "gap": 0.5});
+    for (key, value) in [
+        ("flip", json!(true)),
+        ("orientation", json!("center")),
+        ("radius_mm", json!(4)),
+        ("body_name", json!("Bracket")),
+    ] {
+        item[key] = value;
+    }
+    let emitted = emit(&model).unwrap();
+    assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+    let commands = emitted.script["commands"].as_array().unwrap();
+    let rule = &commands[commands.len() - 2]["params"];
+    assert!(rule.get("bend_relief_shape").is_none(), "{rule}");
+    let params = &commands[commands.len() - 1]["params"];
+    assert_eq!(params["type"], "contour");
+    assert_eq!(params["flip"], true);
+    assert_eq!(params["orientation"], "center");
+    assert_eq!(params["radius"], 4.0);
+    assert_eq!(params["body_name"], "Bracket");
+    assert_eq!(params["rule"], rule["name"]);
+}
+
 #[test]
 fn contour_rejects_invalid_inputs() {
     let original = read(repo_root().join("tests/models/sheet_contour_positive.json"));
@@ -2379,6 +2548,9 @@ fn contour_rejects_invalid_inputs() {
         ("curves", json!([])),
         ("reverse", json!(null)),
         ("rule", json!({})),
+        ("flip", json!("left")),
+        ("orientation", json!("side2")),
+        ("radius_mm", json!(0)),
     ] {
         let mut model = original.clone();
         model["timeline"][1][key] = value;
@@ -2525,6 +2697,27 @@ fn sheet_flange_corner_passes_a_trim_to_bend_notch_through() {
         .unwrap();
     assert_eq!(edge["params"]["corner_relief_shape"], json!("notch"));
     assert_eq!(edge["params"]["corner_relief"], json!(3.0));
+}
+
+#[test]
+fn sheet_flange_corner_passes_a_measured_square_relief_through() {
+    // Thickness 2 and inner radius 2: the bend zone is 4 mm.
+    for (size, kept) in [(8.0, true), (4.0, true), (3.0, false)] {
+        let mut model = read(repo_root().join("tests/models/sheet_flange_corner.json"));
+        let last = model["timeline"].as_array().unwrap().len() - 1;
+        let parameters = &mut model["timeline"][last]["parameters"];
+        parameters["position"] = json!("inside");
+        parameters["corner_relief_shape"] = json!("rectangular");
+        parameters["corner_relief"] = json!(size);
+        let emitted = emit(&model).unwrap();
+        let flanges = sheet_commands(&emitted.script, "sheet.flange");
+        let edge = flanges.iter().find(|p| p["type"] == "edge");
+        assert_eq!(edge.is_some(), kept, "{size}: {:?}", emitted.warnings);
+        if let Some(edge) = edge {
+            assert_eq!(edge["corner_relief_shape"], json!("rectangular"));
+            assert_eq!(edge["corner_relief"], json!(size));
+        }
+    }
 }
 
 #[test]
@@ -2827,6 +3020,102 @@ fn a_trim_by_sketch_curves_names_its_sketch() {
         json!({"sketch": "Sketch1", "curves": ["l1"]})
     );
     assert!(trims[0].get("plane").is_none());
+}
+
+#[test]
+fn a_trim_by_a_surface_body_names_it() {
+    let mut model = read(repo_root().join("tests/models/surface_trim.json"));
+    let mut tool = model["timeline"][1].clone();
+    tool["id"] = json!("t9");
+    tool["name"] = json!("Extrude2");
+    tool["body_name"] = json!("Tool");
+    model["timeline"].as_array_mut().unwrap().insert(2, tool);
+    let step = &mut model["timeline"][3];
+    step.as_object_mut().unwrap().remove("plane");
+    step["tool"] = json!({"body": "Tool"});
+    let emitted = emit(&model).unwrap();
+    let trims = commands_named(&emitted.script, "surface.trim");
+    assert_eq!(trims.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(trims[0]["tool"], json!({"body": "Tool"}));
+    model["timeline"][3]["tool"] = json!({"body": "Elsewhere"});
+    let emitted = emit(&model).unwrap();
+    assert!(commands_named(&emitted.script, "surface.trim").is_empty());
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|note| note.contains("no exported step names its tool Elsewhere")));
+}
+
+#[test]
+fn a_tangent_extension_is_a_strip_square_to_its_edge() {
+    let mut model = read(repo_root().join("tests/models/surface_extend.json"));
+    let step = model["timeline"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    step["mode"] = json!("tangent");
+    let emitted = emit(&model).unwrap();
+    let steps = commands_named(&emitted.script, "surface.extend");
+    assert_eq!(steps.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(steps[0]["mode"], json!("law"));
+    assert_eq!(steps[0]["angle"].as_f64(), Some(0.0));
+    assert!(steps[0].get("neighbours").is_none());
+}
+
+/// A box named Body1, and a step on it.
+fn box_with(step: Value) -> Value {
+    let mut model = read(repo_root().join("tests/models/box.json"));
+    let steps = model["timeline"].as_array_mut().unwrap();
+    steps[1]["body_name"] = json!("Body1");
+    steps.push(step);
+    model
+}
+
+#[test]
+fn a_boundary_fill_joins_the_bodies_it_names() {
+    let step = json!({"id": "t3", "name": "Fill1", "kind": "boundary_fill", "suppressed": false,
+        "parameters": {"tools": ["Body1"], "planes": [{"origin": [10, 0, 0], "normal": [0.6, 0, 0.8]}],
+            "cells": [[5, 5, 15]], "remove_tools": false, "operation": "join",
+            "participants": ["Body1"]}});
+    let model = box_with(step);
+    let emitted = emit(&model).unwrap();
+    let fills = commands_named(&emitted.script, "solid.boundary_fill");
+    assert_eq!(fills.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(fills[0]["operation"], "join");
+    assert_eq!(fills[0]["participants"], json!(["Body1"]));
+    assert_eq!(fills[0]["planes"], json!(["Fill1 plane 1"]));
+    assert!(fills[0].get("body_name").is_none());
+    let planes = commands_named(&emitted.script, "construct.plane.offset");
+    assert_eq!(planes.len(), 1);
+    assert_eq!(planes[0]["name"], "Fill1 plane 1");
+    assert_eq!(planes[0]["base"]["normal"][2].as_f64(), Some(0.8));
+}
+
+#[test]
+fn a_boundary_fill_that_joins_no_named_body_is_refused() {
+    let step = json!({"id": "t3", "name": "Fill1", "kind": "boundary_fill", "suppressed": false,
+        "parameters": {"tools": ["Body1"], "planes": [], "cells": [[5, 5, 5]], "remove_tools": false,
+            "operation": "cut", "participants": []}});
+    let model = box_with(step);
+    let emitted = emit(&model).unwrap();
+    assert!(commands_named(&emitted.script, "solid.boundary_fill").is_empty());
+    assert!(emitted
+        .warnings
+        .iter()
+        .any(|note| note.contains("names the bodies it joins or cuts")));
+}
+
+#[test]
+fn a_face_split_along_a_sketch_joins_the_curves_that_meet() {
+    let step = json!({"id": "t3", "name": "Division", "kind": "split_face", "suppressed": false,
+        "body": "Body1", "faces": [[20, 15, 10]], "sketch": "t1", "loops": true});
+    let model = box_with(step);
+    let emitted = emit(&model).unwrap();
+    let splits = commands_named(&emitted.script, "solid.split_face");
+    assert_eq!(splits.len(), 1, "{:?}", emitted.warnings);
+    assert_eq!(splits[0]["loops"], true);
+    assert_eq!(splits[0]["sketch"], "Sketch1");
 }
 
 fn hidden_sketch_box() -> Value {

@@ -1,9 +1,10 @@
 """Reads a Fusion Sketch."""
 
+import copy
 import math
 
-from . import geometry, region, units
-from .common import component_key, curve_weights, items, token, type_name
+from . import formulas, geometry, region, units
+from .common import component_key, curve_weights, items, native, param_value, token, type_name
 
 _CONSTRAINT_REFS = (
     "line", "lineOne", "lineTwo", "curve", "curveOne", "curveTwo",
@@ -24,8 +25,31 @@ def _plane(sketch):
     plane = {"origin": o, "x_dir": x, "y_dir": y}
     if standard:
         plane["standard"] = standard
-        plane["offset_mm"] = offset
+        plane["offset_mm"] = _with_formula(sketch, offset)
     return plane
+
+
+def _with_formula(sketch, offset):
+    """A sketch's distance from its origin plane in mm. It keeps the formula of the construction plane
+    that the sketch lies on, when that plane is stated as a distance from an origin plane."""
+    try:
+        definition = sketch.referencePlane.definition
+        if type_name(definition) != "ConstructionPlaneOffsetDefinition":
+            return offset
+        size = units.cm_to_mm(param_value(definition.offset))
+        if not formulas.follows(size):
+            return offset
+        owner = sketch.parentComponent
+        origins = {token(owner.xYConstructionPlane), token(owner.xZConstructionPlane),
+                   token(owner.yZConstructionPlane)}
+        if token(native(definition.planarEntity)) in origins:
+            # The origin plane may face the other way than SolidCraft's.
+            for stated in (size, -size):
+                if math.isclose(stated, offset, rel_tol=1e-9):
+                    return formulas.converted(stated, offset)
+        return formulas.converted(formulas.unstated(size), offset)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return offset  # the place counts, also when Fusion doesn't say what it comes from
 
 
 def _refs(obj, names, ids):
@@ -181,6 +205,19 @@ def _note_tiny_lines(sketch, tiny, ends, tid, ctx):
         on_point = any(math.dist(point, a) <= region.JOIN_MM and math.dist(point, b) <= region.JOIN_MM
                        for owner, point in ends if owner != eid)
         ctx.tiny_lines[tid, eid] = (math.dist(a, b), on_point, used is None or eid in used)
+
+
+def copied_row(ctx, sid, new_id, step):
+    """A second row of an exported sketch, for one step that needs it somewhere else. Its curves keep
+    their ids, so a step picks the same regions and curves in it."""
+    row = copy.deepcopy(ctx.sketch_entries[sid])
+    row.update(id=new_id, name=f"{step} sketch from {row['name']}", suppressed=False)
+    ctx.sketch_entries[new_id] = row
+    ctx.sketch_owners[new_id] = ctx.sketch_owners.get(sid)
+    for (owner, eid), found in list(ctx.tiny_lines.items()):
+        if owner == sid:
+            ctx.tiny_lines[new_id, eid] = found
+    return row
 
 
 def extract_sketch(sketch, tid, name, suppressed, ctx):

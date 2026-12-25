@@ -26,7 +26,7 @@ It asks you everything once, and then works alone. Your designs stay on your com
 
 ## Sweep paths
 
-Full-length sweep paths can chain curves from multiple exported sketches. Missing
+Sweep paths can chain curves from multiple exported sketches. Missing
 path sketches are captured before the sweep. Model edges with exact line, circular
 arc, or supported planar clamped spline geometry are captured as auxiliary sketch
 curves; these snapshots do not modify the source body. Spatial spline edges,
@@ -38,10 +38,13 @@ direct spatial spline or helix input. Base wire snapshots do not create a body
 whose edges could be picked.
 
 SolidCraft 0.61 supports perpendicular and parallel orientation and twist through
-±1440 degrees. The exporter preserves these options. Fusion taper angles are
-refused because SolidCraft's linear end scale is a different operation. Guide
-rails, guide surfaces, partial paths, two-sided paths, and other orientations
-retain named refusals. Synthetic command scripts validate the supported path forms;
+±1440 degrees. The exporter preserves these options. A sweep over a part of its
+path, or both ways from its profile, gets a path of exactly that length. A taper
+angle becomes SolidCraft's end scale where the two are the same shape: along a
+straight path, with one circle around it. Straight sides work too when all are equally far from it.
+One straight guide rail works beside a straight path. Fusion's end faces have to
+confirm each of these ([the limits](docs/fusion-steps.md#sweep)). Guide surfaces and
+other orientations retain named refusals. Synthetic command scripts validate the supported path forms;
 real Fusion fixture reruns are still needed to confirm the affected designs.
 
 ## Sheet metal
@@ -52,22 +55,24 @@ Fusion sheet metal exports through SolidCraft's `sheet.flange`:
   K-factor of the active sheet metal rule and the side (side one or side two) of the profile.
 - An **edge flange** on one or more full edges becomes an edge flange with its height, the
   height datum (inner faces, outer faces, tangent to bend), angle, bend radius (the rule's, or
-  the feature's override), flip, and the bend position Inside, Start Edge, or Outside.
-- A **two-offsets width** becomes the edge flange's start and end setbacks, measured from the
-  bend Fusion built. Unequal offsets need the edge to be on the outline of a base flange. See
-  [the two-offsets mapping](docs/fusion-two-offsets-flange.md).
+  the feature's override), flip, and any of Fusion's bend positions
+  ([how](docs/fusion-bend-positions.md)).
+- A **symmetric, two-sided, or two-offsets width** becomes the edge flange's start and end setbacks,
+  measured from the bend Fusion built. Unequal setbacks need smooth faces that join the edge to a base
+  flange. See [how a width is read](docs/fusion-two-offsets-flange.md).
+- A **contour flange** that makes a sheet of its own keeps its sketch lines and tangent arcs. The
+  faces of the finished sheet have to prove the side and the width. See
+  [contour flanges](docs/fusion-contour-flange.md).
 
-These stop with a named reason instead of an approximate shape: a centered base flange, the
-bend positions other than Inside, Start Edge, and Outside
-([why](docs/fusion-bend-positions.md)), a height up to an object, symmetric/two-sided
-widths (not supported yet), a corner relief other than the rule's trim-to-bend at placement No,
+These stop with a named reason instead of an approximate shape: a centered base flange,
+a height up to an object, a width narrower than the edge where flange edges meet, a corner relief other than the rule's trim-to-bend at placement No,
 or its square or round relief at Intersection
 where flange edges meet (other sizes and placements, tear, and weld reliefs are not supported
 yet; [why](docs/fusion-corner-reliefs.md)),
 corner overrides, a bend relief other than Tear where the sheet
-runs on past the bend (other than a two-offsets width's Straight relief from the base rule),
-contour flanges, hems ([why](docs/fusion-hem.md)), bends, unfold, refold, flat
-pattern, and rule edits.
+runs on past the bend (other than a Straight relief beside a width narrower than the edge),
+a contour flange built onto an existing body, hems ([why](docs/fusion-hem.md)), bends, unfold,
+refold, flat pattern, and rule edits.
 
 ## Parts
 
@@ -171,7 +176,7 @@ owner (exported in the root component). Construction axes and points have no mod
 schema item, so they are skipped with an Info note. Joint frames still use Fusion's
 evaluated geometry, including frames referencing construction planes.
 Grounding is read only for top-level occurrences; nested occurrences export as
-not grounded. Supported joint types are unchanged. Joints inside a component are
+not grounded, unless a rigid group holds one to a grounded subassembly. Supported joint types are unchanged. Joints inside a component are
 exported once for each placement of it, at the position it has there; one whose position
 doesn't fit where its parts stand is skipped. A rigid joint whose two axes aren't parallel
 is exported when both origins are at one point and it has no offset or angle; any other
@@ -207,8 +212,10 @@ or an emboss.
 ## Fusion threads
 
 A cosmetic thread resizes its cylinder. We measure the radius just before and just after the
-step and export the difference as `solid.offset_face`. That works for every standard and class. The thread's annotation data isn't carried over. Modeled threads are refused for
-both full-length and partial extents, because their shape differs from Fusion.
+step and export the difference as `solid.offset_face`. That works for every standard and class. An
+ISO metric or Unified thread also gets a cosmetic `solid.thread` with its size, class, hand, and
+length. Modeled threads are refused for both full-length and partial extents, because their shape
+differs from Fusion.
 The live probe confirms the high/low end and offset mapping
 ([measurements and limits](docs/fusion-partial-thread.md)).
 
@@ -219,23 +226,24 @@ distance type, spacing, or total extent ([details](docs/fusion-patterns.md)), an
 named features or bodies. Patterns along straight edges and around round edges run the way
 Fusion's own instances do, and a symmetric direction becomes two patterns. When the direction or
 axis can't be read, the instances must prove it. Circular patterns are proven by the faces of their copies. This
-covers symmetric patterns. It covers suppressed copies too. Symmetric grids, suppressed elements of rectangular
-patterns, and instances whose positions can't be matched are refused by name. A pattern of faces repeats the features that made exactly
+covers symmetric patterns. It covers suppressed copies too. The same holds for patterns that are rectangular
+or on a path. A rectangular pattern can be symmetric in both directions. Patterns on a path follow lines, arcs,
+circles, ellipses, and splines by their true length ([how](docs/fusion-patterns.md)). Instances whose positions
+can't be matched are refused by name. A pattern of faces repeats the features that made exactly
 those faces, and is refused when no features did; occurrences and mixed seed kinds retain named
 refusals. Fusion G2 continuity does not specify SolidCraft's equivalent-setback
 quintic blend shape, so G2 fillets retain a named refusal rather than a shape
 approximation.
 
-A mirror takes bodies, features, or both. One of both is written as two mirrors: first
-the bodies, then the features, so the copies don't also get the mirrored features. It is
-refused by name when it also joins the mirrored bodies to their originals (`isCombine`),
-when that setting can't be read, when it doesn't make exactly one new body for each
-selected body, when body names repeat, when a selected feature creates bodies, when the
-plane cuts through a selected body's bounds, or when it is in a linked design. A later
-step that selects the mirror itself is refused by name too. So is one that names a body it
-made, when where that body stands doesn't tell its name.
-Mirrors of faces are refused, and so are mirrors that mix occurrences with bodies or
-features.
+A mirror takes bodies, features, both, or all the faces of earlier features. A mirror of bodies
+and features together is written as two mirrors: first the bodies, then the features, so the copies
+don't also get the mirrored features. When the plane cuts through a selected body's bounds,
+or the copies are joined to their originals (`isCombine`), the finished bodies have to show
+the order ([how](docs/fusion-patterns.md#mirrors)). It is refused by name when they don't,
+when that setting can't be read, when body names repeat, when a selected feature creates
+bodies, or when it is in a linked design. A later step that selects the mirror itself is
+refused by name too. So is one that names a body it made, when where that body stands
+doesn't tell its name. Mirrors that mix occurrences with bodies or features are refused.
 
 Every kind of hem is refused by name: it isn't proven yet how Fusion's size and bend position map
 onto SolidCraft's hem. See [the hem notes](docs/fusion-hem.md).
@@ -247,7 +255,9 @@ one wholly outside. Pieces with faces other than flat faces and round faces alon
 cylinder are refused by name.
 
 A split face is exported when one plane, flat face, or straight sketch line cuts right across
-flat faces of one body. Other splitting tools are refused by name, with the tool's Fusion type.
+flat or cylindrical faces, or when all the curves of one sketch cut flat, cylindrical, or spherical
+faces along the sketch's normal. Faces of several bodies take one step for each body. Other splitting
+tools are refused by name, with the tool's Fusion type.
 
 Loft ends that are tangent or have a direction are exported only when the finished loft proves them
 ([docs/fusion-loft-ends.md](docs/fusion-loft-ends.md)). Smooth ends are not.

@@ -3,8 +3,11 @@
 import os
 import re
 
-from . import combine_across, extrude_ends, extrude_taper, face_moves, features, loft_ends, object_end, places
-from . import primitive_operation, region, surfaces, unpicked_blend, unpicked_offset, unread, versions
+from . import (boundary_fill, combine_across, contour_flange, draft_faces, emboss, extrude_ends,
+               extrude_taper, face_moves, face_split, features, flange_options, formulas, loft_ends,
+               mirror_proof, object_end, path_patterns, placed_copies, places, primitive_operation, region,
+               surfaces, sweep_kinds, thickening, threads, unpicked_blend, unpicked_offset, unread,
+               versions, walls)
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -33,11 +36,11 @@ _FEATURES = {
     "CircularPatternFeature": features.extract_circular_pattern,
     "MoveFeature": features.extract_move,
     "SplitBodyFeature": features.extract_split,
-    "SplitFaceFeature": features.extract_split_face,
+    "SplitFaceFeature": face_split.extract_split_face,
     "RemoveFeature": features.extract_remove,
 }
 
-_FEATURES["PathPatternFeature"] = features.extract_path_pattern
+_FEATURES["PathPatternFeature"] = path_patterns.extract
 
 _FEATURES["ThickenFeature"] = features.extract_thicken
 # Fusion gives Move Face and some other direct edits only as a plain Feature.
@@ -49,7 +52,7 @@ _FEATURES.update({"LoftFeature": features.extract_loft,
                   "RibFeature": features.extract_rib, "WebFeature": features.extract_web})
 
 _FEATURES["FlangeFeature"] = features.extract_sheet_flange
-_FEATURES["ContourFlangeFeature"] = features.extract_sheet_contour
+_FEATURES["ContourFlangeFeature"] = contour_flange.read
 _FEATURES["HemFeature"] = features.extract_sheet_hem
 for _sheet_type in features.SHEET_METAL_REFUSALS:
     _FEATURES[_sheet_type] = features.refuse_sheet_metal
@@ -134,7 +137,7 @@ def _unsupported(tid, name, suppressed, fusion_type):
 # These hold their own evaluated result, or are refused or skipped whatever the timeline shows, so
 # they read the same at the end of the timeline. Every other type reads faces, edges, points,
 # profiles, or bodies, which later features can change or consume.
-_READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence", "CutPasteBody",
+_READS_NO_GEOMETRY = {"Sketch", "ConstructionPlane", "Joint", "AsBuiltJoint", "Occurrence",
                       *features.SHEET_METAL_REFUSALS}
 
 # These take sketch profiles, of which the feature names only those that still exist.
@@ -174,14 +177,15 @@ def _roll_after(timeline, obj, marker, what):
                                    f"so {what} can't be read")
 
 
-def _face_seeds(timeline, obj, marker, pattern, earlier, read_only):
+def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern"):
     """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
-    The marker is just before the pattern, and is there again afterward."""
+    The marker is just before the pattern, and is there again afterward. `what` says whether it is
+    a pattern or a mirror."""
     faces = features.selected_pattern_faces(features.Reads(pattern))
     if not faces:
         return ()
     if read_only:
-        raise features.Unsupported("pattern of faces: a linked design's timeline isn't rolled, "
+        raise features.Unsupported(f"{what} of faces: a linked design's timeline isn't rolled, "
                                    "so the features that made the faces can't be checked")
     component = getattr(pattern, "parentComponent", None)
     if component is not None:
@@ -190,12 +194,12 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only):
                    or component_key(step[1].parentComponent) == key]
     # Every move of the timeline makes Fusion's older objects stale, so each one is fetched again.
     makers = features.face_makers(faces, [(made_by, native(made_by.entity), entry)
-                                          for made_by, _, entry in earlier])
+                                          for made_by, _, entry in earlier], what)
     for (made_by, _, entry), now in makers:
         _roll_after(timeline, made_by, marker, f"the faces {entry['name']} made")
-        features.check_faces_unchanged(native(made_by.entity), entry["name"], now)
+        features.check_faces_unchanged(native(made_by.entity), entry["name"], now, what)
     if not _roll(timeline, obj, True, marker):
-        raise features.Unsupported("Fusion couldn't roll its timeline back to just before this pattern")
+        raise features.Unsupported(f"Fusion couldn't roll its timeline back to just before this {what}")
     return [native(made_by.entity) for (made_by, _, _), _ in makers]
 
 
@@ -344,13 +348,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if ftype == "SweepFeature" and not suppressed:
                     # A path sketch may not have its own earlier timeline entry.
                     from .common import items
-                    for index, path_entry in enumerate(items(features.Reads(entity).path)):
+                    picks = [(f"{tid}_path_{index + 1}", "sweep path sketch", pick)
+                             for index, pick in enumerate(items(features.Reads(entity).path))]
+                    picks += [(f"{tid}_rail_{index + 1}", "sweep guide rail sketch", pick) for index, pick in
+                              enumerate(items(getattr(features.Reads(entity), "guideRail", None)))]
+                    for sid, what, path_entry in picks:
                         curve = getattr(path_entry, "entity", None)
                         parent = getattr(curve, "parentSketch", None)
                         if parent is not None:
-                            snapshot = features.input_sketch(entity, curve, parent, f"{tid}_path_{index + 1}",
-                                                             name, "sweep path sketch", ctx, read_only,
-                                                             suppressed)
+                            snapshot = features.input_sketch(entity, curve, parent, sid, name, what, ctx,
+                                                             read_only, suppressed)
                             if snapshot:
                                 timeline.append(snapshot)
                                 ctx.sketch_entries[snapshot["id"]] = snapshot
@@ -361,8 +368,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
                 options = {}
-                if ftype in ("RectangularPatternFeature", "CircularPatternFeature") and not suppressed:
-                    options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only)
+                if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
+                        and not suppressed):
+                    options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
+                                                   "mirror" if ftype == "MirrorFeature" else "pattern")
                     if options["seeds"]:
                         entity = native(tobj.entity)
                 try:
@@ -422,6 +431,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                     face_moves.inner_points(entry, features.items(state[0].bRepBodies))
+                if "_cut_paste" in entry:
+                    state = entry.pop("_cut_paste")
+                    entry = placed_copies.settle_cut(finished("where the body went"), entry, state, ctx)
+                    changed = placed_copies.taken(entry)
+                    if not _roll(tl, tobj, True, marker):
+                        raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                   "this feature")
+                    rolled_after, entity = False, native(tobj.entity)
                 proven = "_lost_picks" in entry
                 if proven:
                     state = entry.pop("_lost_picks")
@@ -494,11 +511,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                         entry, starts.named_bodies(timeline + ([start] if start else [])), ctx)
                     ctx.warn(unpicked_blend.note(entry, name))
                 starts.check_bodies(entry, start, timeline)
-                if entry["kind"] in surfaces.ON_BODIES or "_split" in entry:
+                if entry["kind"] in surfaces.ON_BODIES or "_split" in entry or "_copied" in entry:
                     starts.check_named(entry, start, timeline)
+                if ftype == "CutPasteBody":
+                    for step in [entry, *entry.get("_more_steps", [])]:
+                        starts.check_named(step, start, timeline)
                 if start is not None:
                     timeline.append(start)
-                if ("body_name" in entry and not suppressed and operand is None
+                if ("body_name" in entry and not suppressed and operand is None and ftype != "CutPasteBody"
                         and entry.get("operation") not in ("join", "cut", "intersect")):
                     # Rolled to just before the feature, it has no bodies yet: read the body it
                     # makes with the marker just after it, so later targets can name that body.
@@ -512,6 +532,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                                 else "Fusion doesn't say which way its offset from a point goes")
                     ctx.warn(f"Info: {name}: {lost_end}; its flat end covers "
                              "the whole profile, so it is exported as a distance")
+                if "_sweep" in entry:
+                    for snapshot in sweep_kinds.settle(finished("where it ends"), entry, entry.pop("_sweep"), ctx):
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
                 frame, last = entry.pop("_ends_on_model", None), entry.pop("_last_faces", None)
                 if frame and not suppressed:
                     features.fill_through_all_end(finished("where its through-all side ends"), entry, frame, last)
@@ -521,10 +545,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 heights = entry.pop("_end_heights", None)
                 if heights:
                     extrude_ends.check_heights(finished("where its two sides end"), heights)
-                walls = entry.pop("_walls", None)
-                if walls:
+                leaning = entry.pop("_walls", None)
+                if leaning:
                     snapshot = extrude_taper.settle(finished("which way its side faces lean"), entry,
-                                                    walls, ctx.sketch_entries[entry["sketch"]]["plane"])
+                                                    leaning, ctx.sketch_entries[entry["sketch"]]["plane"])
                     if snapshot:
                         timeline.append(snapshot)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
@@ -537,11 +561,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not hasattr(ctx, 'sheet_rule_records'):
                         ctx.sheet_rule_records = {}
                     ctx.sheet_rule_records[entry['id']] = features._rule_signature(features._sheet_rule(entity))
-                if entry.get("kind") == "sheet_contour" and not suppressed:
-                    features.fill_sheet_contour_rule(finished("its sheet metal rule"), entry)
+                if "_contour" in entry:
+                    snapshot = contour_flange.settle(finished("its sheet metal rule and faces"), entry, ctx)
+                    if snapshot:
+                        timeline.append(snapshot)
+                        ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "_width" in entry and not suppressed:
-                    # The bend the width is measured from only exists after the feature.
-                    features.fill_sheet_flange_width(finished("its flange width"), entry, ctx)
+                    # The bend that shows its width and its place only exists after the feature.
+                    entry = flange_options.settle(finished("the bend it makes"), entry, ctx)
                 entry.pop("_width", None)
                 if (entry.get("kind") == "extrude" and not suppressed and not read_only
                         and entry.get("operation") == "new" and entry.get("body_name") is None
@@ -553,6 +580,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     if not suppressed:
                         features.settle_mirror(finished("whether its copies are joined"), entry,
                                                before_names, read_only)
+                if "_mirrored_faces" in entry:
+                    mirrored = entry.pop("_mirrored_faces")
+                    mirror_proof.settle_faces(finished("the faces it makes"), entry, mirrored)
                 if "_combined" in entry:
                     finished("the bodies it leaves")
                     combine_across.settle(starts, entry)
@@ -576,19 +606,31 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     features.check_moved_faces(finished("where it moved the faces"), moved)
                 if "_lost_move" in entry:
                     unread.settle_move(finished("where it moved the bodies"), entry, entry.pop("_lost_move"))
+                if "_copied" in entry:
+                    finished("the copies it made")
+                    placed_copies.settle_copy(entry, entry.pop("_copied"), ctx)
+                if "_thicken" in entry:
+                    thickening.settle(finished("the body it makes"), entry, entry.pop("_thicken"))
                 if "_surface" in entry:
                     surfaces.settle(finished("the surface it leaves"), entry)
                 if "_fill" in entry:
-                    features.settle_boundary_fill(finished("the body it makes"), entry)
+                    boundary_fill.settle_boundary_fill(finished("the body it makes"), entry)
                 if "_loft" in entry:
                     loft_ends.settle(finished("the walls it makes"), entry)
                 if "_emboss" in entry:
                     for note in features.settle_emboss(finished("where the emboss landed"), entry):
                         ctx.warn(note)
+                if "_laid" in entry:
+                    laid, notes = emboss.settle(finished("where the emboss landed"), entry, ctx)
+                    timeline.extend(laid)
+                    for note in notes:
+                        ctx.warn(note)
+                if "_ribs" in entry:
+                    timeline.extend(walls.settle(lambda: finished("the walls it made"), entry, ctx))
                 if "_shell" in entry:
                     features.settle_shell(finished("the box of the shelled body"), entry)
                 if "_split_face" in entry:
-                    features.settle_split_face(finished("the pieces it made"), entry)
+                    face_split.settle_split_face(finished("the pieces it made"), entry)
                 if "_split" in entry:
                     features.settle_split(finished("the pieces it made"), entry, ctx)
                 if "_plane" in entry:
@@ -606,7 +648,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_scale" in entry:
                     features.settle_scale(finished("the bodies it scaled"), entry)
                 if "_draft" in entry:
-                    features.settle_draft(finished("which way its faces lean"), entry)
+                    entry = draft_faces.settle(finished("which way its faces lean"), entry, ctx,
+                                               starts.named_bodies(timeline))
                 if "_derived" in entry:
                     finished("which edges it changed")
                     features.settle_rounding(entry, starts.changed_bodies())
@@ -615,10 +658,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 if "_rounded" in entry:
                     features.settle_fillet(finished("which edges it rounds"), entry)
                 if "_thread" in entry:
-                    rows = features.settle_thread(finished("the size of its cylinder"), entry)
-                    # What a pattern or mirror of this thread repeats.
+                    label, sized = entry.pop("_label", None), finished("the size of its cylinder")
+                    rows = features.settle_thread(sized, entry)
+                    labels = [threads.label_step(sized, entry, label, bool(rows), ctx)] if label else []
+                    labels = [row for row in labels if row]
+                    # What a pattern or mirror of this thread repeats: the shape, not the label.
                     ctx.split_steps[name] = [row["name"] for row in rows]
-                    if not rows:
+                    if not rows and not labels:
                         ctx.warn(f"Info: {name}: the cylinder already has the size of the thread, so it "
                                  "changes no shape; skipped")
                         n -= 1
@@ -627,7 +673,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     for row in rows:
                         if row.get("body") and row["body"] not in known:
                             del row["body"]
-                    entry, *others = rows
+                    entry, *others = rows + labels
                     timeline.append(entry)
                     timeline.extend(others)
                     done.append((tobj, entity, entry))
@@ -646,7 +692,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                 named = entry.get("features") or entry.get("parameters", {}).get("features") or []
                 split = [n for n in named if n in ctx.split_patterns]
                 if split:
-                    raise features.Unsupported(f"it repeats {split[0]}, a symmetric pattern that is exported in two halves")
+                    raise features.Unsupported(f"it repeats {split[0]}, a pattern that is exported as several steps")
                 if entry.get("kind") == "split" and not suppressed and "result_bodies" not in entry:
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 # A step shared between parts may have its faces in another component than its sketch.
@@ -660,16 +706,25 @@ def _extract_timeline(design, ctx, marker, *, read_only=False):
                     for row in (entry, *more_steps, *others):
                         features.check_mirror_links(row, ctx)
                 feature_mirror = entry.pop("_feature_mirror", None)
-                bodies_before = entry.pop("_bodies_before", None)
+                bodies_before, order = entry.pop("_bodies_before", None), "bodies"
+                state = entry.pop("_order", None)
                 if bodies_before is not None:
-                    features.record_mixed_mirror(finished("the bodies it makes"), entry, bodies_before, ctx)
+                    order = features.record_mixed_mirror(finished("the bodies it makes"), entry, bodies_before,
+                                                         ctx, state)
+                if feature_mirror is not None and order == "features":
+                    timeline.append(feature_mirror)
                 timeline.append(entry)
                 timeline.extend(more_steps)
-                if feature_mirror is not None:
-                    timeline.append(feature_mirror)
+                if order == "joined":
+                    ctx.warn(f"Info: {name}: its inputs are bodies and features; written as a mirror of the "
+                             "bodies, because mirroring the features too changes nothing")
+                elif feature_mirror is not None:
+                    if order == "bodies":
+                        timeline.append(feature_mirror)
                     if not suppressed:
                         ctx.warn(f"Info: {name}: its inputs are bodies and features; written as two mirrors, "
-                                 "the bodies first and then the features")
+                                 + ("the bodies first and then the features" if order == "bodies" else
+                                    "the features first and then the bodies"))
                 if others:
                     timeline.extend(others)
                     ctx.split_patterns.add(name)
@@ -844,7 +899,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None):
         "source": {"app": "fusion", "app_version": str(app.version), "document": document},
         "units": "mm",
         "parameters": parameters,
-        "timeline": timeline,
+        "timeline": formulas.state(timeline, ctx.still_sketches),
         "bodies": bodies,
         "surface_bodies": extract_surface_bodies(design, ctx),
         "warnings": ctx.warnings,
@@ -935,16 +990,16 @@ _FEATURES["CombineFeature"] = features.extract_combine
 _FEATURES["OffsetFacesFeature"] = features.extract_offset_faces
 # Explicit readers supersede the fallback refusal handlers.
 _FEATURES.update(ThreadFeature=features.extract_thread, CoilFeature=features.extract_coil,
-                 EmbossFeature=features.extract_emboss, DraftFeature=features.extract_draft)
+                 EmbossFeature=features.extract_emboss, DraftFeature=draft_faces.extract_draft)
 
 
 _FEATURES["PressPullFeature"] = features.extract_press_pull
 _FEATURES["ScaleFeature"] = features.extract_scale
-_FEATURES["BoundaryFillFeature"] = features.extract_boundary_fill
+_FEATURES["BoundaryFillFeature"] = boundary_fill.extract_boundary_fill
 _FEATURES.update(PatchFeature=surfaces.extract_patch, StitchFeature=surfaces.extract_stitch,
                  TrimFeature=surfaces.extract_trim, ExtendFeature=surfaces.extract_extend)
 
-_FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=features.refuse_cut_paste_body)
+_FEATURES.update(CopyPasteBody=features.extract_copy_body, CutPasteBody=placed_copies.read_cut)
 
 _FEATURES["DeleteFaceFeature"] = features.extract_delete_faces
 

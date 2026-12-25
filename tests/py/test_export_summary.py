@@ -72,3 +72,11 @@ def test_summary_counts_a_part_that_the_comparison_replaced():
     assert corner in text and replaced in text
     text = export_summary({'warnings': [corner]})
     assert '0 items skipped, 0 kept as stored geometry, 1 Info notices' in text
+
+
+def test_summary_counts_a_part_that_goes_on_after_a_refused_step():
+    # The converter's note when a part begins behind the step that SolidCraft refused (versions.rs).
+    note = "Block: SolidCraft refused Offset1: the face can't be moved; that step is part of the stored geometry"
+    text = export_summary({'source': {'document': 'Block'}, 'warnings': [note]})
+    assert '0 items skipped, 1 kept as stored geometry, 0 Info notices' in text
+    assert note in text

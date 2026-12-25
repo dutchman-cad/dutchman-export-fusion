@@ -487,4 +487,4 @@ def test_a_wall_on_a_sketch_of_another_component_is_refused(kind):
     model, _ = beside.run(obj(kind.capitalize() + "Feature", profile=[beside.proxy(line)],
                               thickness=fakes.param(.1), isSymmetric=True, isDirectionFlipped=False,
                               isNormalDirection=True, isExtendProfile=True))
-    refused(model, "must contain exported curves from one sketch")
+    refused(model, "must contain only curves of exported sketches")

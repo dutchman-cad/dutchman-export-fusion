@@ -1,0 +1,531 @@
+"""Sweeps with a twist, a taper, a guide rail, or only a part of their path.
+
+SolidCraft's sweep turns the section about the path from its start, right-handed along the direction
+of travel, and scales it about the path's start, both evenly with the path's length. One guide rail
+sizes the section by the rail's distance from the path. It has no start or end along the path.
+
+Fusion's API doesn't say in which direction a taper goes, what a share of the path is measured from,
+or how a rail sizes the profile, and no export has shown it yet. So every reading that SolidCraft
+can build is worked out here with the marker just before the step (`plan`), and the end faces of the
+finished sweep, read just after it, have to show which one it is (`settle`). When they don't, the
+step is refused.
+"""
+
+import math
+from types import SimpleNamespace
+
+from . import formulas, geometry, object_end, region, units
+from .common import items, native, param_value, type_name
+from .features import Unsupported, _in_feature_space
+from .sweep_path import JOINT, Path, add, sub, turned, world
+
+MAX_TWIST = 1440.0  # degrees
+_SCALES = (0.01, 100.0)  # the end scales SolidCraft takes
+_NEAR = 0.01  # mm between a point worked out here and the same point in Fusion
+_AREA = 1e-4  # the part of an area by which an end face may differ
+_SQUARE = 1e-7  # between the path and the normal of the profile's plane
+
+
+def options(feature):
+    """What the step asks for besides a plain sweep. Refuses what SolidCraft has no form for."""
+    twist = units.rad_to_deg(param_value(getattr(feature, "twistAngle", None), 0.0))
+    if not math.isfinite(twist) or abs(twist) > MAX_TWIST:
+        raise Unsupported("sweep with a twist of more than 1440 degrees: SolidCraft stops there")
+    taper = units.rad_to_deg(param_value(getattr(feature, "taperAngle", None), 0.0))
+    if not math.isfinite(taper) or abs(taper) >= 90:
+        raise Unsupported("sweep with a taper angle of 90 degrees or more")
+    shares = param_value(getattr(feature, "distanceOne", None), 1.0), param_value(getattr(feature, "distanceTwo", None))
+    one, two = (None if share is None else float(share) for share in shares)
+    for share in (one, two or 0.0):
+        if not -1e-12 <= share <= 1 + 1e-12:
+            raise Unsupported(f"partial sweep: a share of {share:g} of its path isn't between 0 and 1")
+    twist, taper = (formulas.derived(0.0, angle) if abs(angle) <= 1e-9 else angle for angle in (twist, taper))
+    if any(items(getattr(feature, key, None)) for key in ("guideSurface", "guideSurfaces")):
+        raise Unsupported("sweep with a guide surface: SolidCraft's sweep has no guide surface, which "
+                          "would turn the profile to keep its angle to that surface")
+    rail = items(getattr(feature, "guideRail", None))
+    asked = SimpleNamespace(twist=twist, taper=taper, one=one, two=two, shares=shares, rail=rail,
+                            partial=abs(one - 1) > 1e-12 or abs(two or 0.0) > 1e-12)
+    if twist and taper:
+        raise Unsupported("sweep with a taper angle and a twist: it isn't known whether the sides lean "
+                          "before or after they turn")
+    if rail and (twist or taper or asked.partial):
+        raise Unsupported("sweep with a guide rail and a twist, a taper, or a part of the path: "
+                          "SolidCraft's guide rail takes none of them")
+    return asked
+
+
+def plan(feature, entry, asked, ctx, made, faces=None):
+    """Finish the entry of a sweep. `made` holds the sketches written for its path edges and for the
+    model faces it takes as its profile. `faces` are those faces, as they lie in the step's component.
+    A step whose result has to show something first gets a "_sweep" entry for `settle`."""
+    # The part of the path is cut at its length as it is now.
+    for key, share in zip(("distanceOne", "distanceTwo"), asked.shares):
+        formulas.leave_out(entry, key, share)
+    if not asked.taper:
+        formulas.leave_out(entry, "taperAngle", asked.taper)
+    # Those were always exported. When they can't be checked, they still are, with a note.
+    known = not (asked.taper or asked.rail or asked.partial)
+    if known and not asked.twist and asked.two is None:
+        return entry
+    if entry["suppressed"]:
+        if known:
+            return entry
+        raise Unsupported("a suppressed sweep with a taper, a guide rail, or a part of its path has no "
+                          "end faces that show how Fusion measured it")
+    try:
+        check = _check(feature, entry, asked, ctx, made, known, faces)
+    except (Unsupported, AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError, RuntimeError) as why:
+        if isinstance(why, _NoTwist):
+            raise
+        reason = str(why) if isinstance(why, Unsupported) else "its profile or path can't be measured"
+        if not known:
+            raise Unsupported(f"sweep: {reason}") from None
+        if asked.twist:
+            _unchecked(ctx, entry, asked.twist, reason)
+        return entry
+    if check is not None:
+        entry["_sweep"] = check
+    return entry
+
+
+class _NoTwist(Unsupported):
+    """A twist that would come out different, so not even a note makes it right."""
+
+
+def _unchecked(ctx, entry, twist, reason):
+    ctx.warn(f"{entry['name']}: whether its twist of {twist:g} degrees turns the way SolidCraft's does "
+             f"couldn't be checked: {reason}. Compare the direction of the twist with Fusion")
+
+
+def _check(feature, entry, asked, ctx, made, known, faces):
+    own = {row["id"]: row for row in made}
+    sketches = {**getattr(ctx, "sketch_entries", {}), **own}
+    path = Path(entry["path"], sketches)
+    plane = sketches[entry["sketch"]]["plane"]
+    if path.closed:
+        raise Unsupported("its path is closed, so it has no end face to compare")
+    normal = geometry.normalize(geometry.cross(plane["x_dir"], plane["y_dir"]))
+    at = _profile_station(path, plane["origin"], normal)
+    if at > path.length - JOINT:
+        path.reverse()
+        at = 0.0
+    inside = at > JOINT
+    if known and not asked.twist and not inside:
+        return None  # the plain sweep from one end of the path to the other
+    if inside and asked.twist and known:
+        raise _NoTwist("sweep with a twist whose profile stands part way along its path: SolidCraft's "
+                       "twist starts at the path's start, not at the profile")
+    if inside and (asked.twist or asked.taper or asked.rail):
+        raise Unsupported("its profile stands part way along its path, and SolidCraft's twist, scale, and "
+                          "guide rail start at the path's start, not at the profile")
+    try:
+        regions = [_region(profile, feature, ctx) for profile in faces or items(feature.profile)]
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        if not known:
+            raise Unsupported("its profile can't be measured") from None
+        regions = []
+    corners, sides, circles = _outline(feature, entry, sketches[entry["sketch"]])
+    check = SimpleNamespace(
+        asked=asked, path=path, at=at, known=known, own=own, regions=regions, corners=corners, sides=sides,
+        parallel=entry["orientation"] == "parallel", across=None,
+        straight=path.straight() and _square(path, normal), round=False)
+    start = path.point(0.0)
+    if asked.twist or asked.taper or asked.rail:
+        if len(path.pieces) == 1 and any(
+                math.dist(part.middle, start) >= math.dist(part.middle, path.point(path.length)) for part in regions):
+            raise Unsupported("the far end of its path is as near to its profile as the near one, so SolidCraft "
+                              "could start at the wrong end")
+        check.round = not sides and bool(circles) and all(
+            math.dist(center, start) <= JOINT for center, _radius in circles)
+    if asked.taper:
+        check.candidates = _tapers(check, entry, circles)
+    elif asked.rail:
+        check.candidates = _rails(check, entry, asked.rail, ctx, sketches, plane["origin"], normal)
+    else:
+        check.candidates = _parts(check)
+    if not check.candidates:
+        raise Unsupported("no part of its path has the stated share of its length")
+    return check
+
+
+def _square(path, normal):
+    way = path.direction(0.0)
+    return math.dist(way, [v * geometry.dot(way, normal) for v in normal]) <= _SQUARE
+
+
+def _profile_station(path, origin, normal):
+    """How far along the path the profile's plane crosses it."""
+    height = lambda point: geometry.dot(sub(point, origin), normal)
+    marks, before = [], None
+    for s, point in path.samples():
+        h = height(point)
+        if abs(h) <= JOINT:
+            if not marks or s - marks[-1] > 10 * JOINT:
+                marks.append(s)
+            before = None
+            continue
+        if before and before[1] * h < 0:
+            low, high = before[0], s
+            for _ in range(60):
+                middle = (low + high) / 2
+                if height(path.point(middle)) * before[1] > 0:
+                    low = middle
+                else:
+                    high = middle
+            marks.append((low + high) / 2)
+        before = (s, h)
+    if not marks:
+        raise Unsupported("its path doesn't meet the plane of its profile, so it isn't known where the sweep starts")
+    if len(marks) > 1:
+        raise Unsupported("its path meets the plane of its profile more than once, so it isn't known where "
+                          "the sweep starts")
+    return marks[0]
+
+
+def _region(profile, feature, ctx):
+    """A region's area in mm2 and its middle in the part, in mm."""
+    profile = _in_feature_space(profile, feature, ctx)
+    area, middle = object_end._area_and_middle(profile)
+    return SimpleNamespace(area=float(area) * units.CM2_TO_MM2, middle=[units.cm_to_mm(v) for v in middle])
+
+
+def _outline(feature, entry, sketch):
+    """The corners of the profile, its sides as (from, to) with None for one that isn't straight, and
+    its whole circles as (center, radius), all in the part."""
+    corners, sides, circles = [], [], []
+    for straight, ends, circle in _pieces(feature, entry, sketch):
+        if circle:
+            circles.append((world(sketch["plane"], circle["center"]), circle["radius_mm"]))
+            continue
+        ends = [world(sketch["plane"], point) for point in ends]
+        sides.append(ends if straight else None)
+        for point in ends:
+            if all(math.dist(point, other) > JOINT for other in corners):
+                corners.append(point)
+    return corners, sides, circles
+
+
+def _pieces(feature, entry, sketch):
+    """(whether it is straight, its ends in the sketch in mm, the row of a whole circle or None) for
+    every curve around the profile."""
+    rows = {row["id"]: (kind, row) for kind in ("lines", "arcs", "circles", "splines") for row in sketch.get(kind, [])}
+    drawn = [rows[eid] for ref in entry["profiles"] for loop in ref["loops"] for eid in loop["curves"]]
+    try:
+        # Where curves cross, Fusion's pieces are the parts of them that bound the profile.
+        shapes = [piece.geometry for profile in items(feature.profile) for loop in items(profile.profileLoops)
+                  for piece in items(loop.profileCurves)]
+        ends = [region._ends(shape) for shape in shapes]
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        shapes, ends = [], []
+    if len(shapes) == len(drawn) and None not in ends:
+        # A whole ellipse has no ends and no radius: a side that isn't straight.
+        return [(type_name(shape) == "Line3D", pair, row if type_name(shape) == "Circle3D" else None)
+                for shape, pair, (_kind, row) in zip(shapes, ends, drawn)]
+    return [(kind == "lines", () if kind == "circles" else
+             (row["points"][0], row["points"][-1]) if kind == "splines" else (row["start"], row["end"]),
+             row if kind == "circles" else None) for kind, row in drawn]
+
+
+def _candidate(low, high, twist=0.0, scale=1.0, fit=None, lean=0.0):
+    return SimpleNamespace(low=low, high=high, twist=twist, scale=scale, fit=fit, lean=lean)
+
+
+def _end_scale(chosen, asked):
+    """The size of the tapered end, with the formula that the taper angle gives it. The length of the
+    path and the size of the profile are numbers there, because the curves of a sketch don't change."""
+    if not formulas.follows(asked.taper) or not asked.taper.formula or formulas.follows(asked.shares[0]):
+        return formulas.derived(chosen.scale, asked.taper)
+    sign = "-" if chosen.lean < 0 else "+"
+    return formulas.Size(chosen.scale, f"1 {sign} tan({asked.taper.formula}) * {abs(chosen.lean):.17g}", 1.0, True)
+
+
+def _parts(check):
+    """The parts of the path, and the twists over them, that the step can mean."""
+    asked, path, at = check.asked, check.path, check.at
+    if at <= JOINT:
+        # With the profile at one end of the path there is only one side to go to.
+        high = path.length * asked.one
+        if not high > JOINT:
+            raise Unsupported("it covers no part of its path")
+        if not asked.twist:
+            return [_candidate(0.0, high)]
+        # The angle may be for the part that is swept, or for the whole path.
+        parts = asked.twist, formulas.derived(asked.twist * asked.one, asked.shares[0])
+        turns = dict.fromkeys(sign * twist for twist in parts for sign in (1, -1))
+        return [_candidate(0.0, high, twist) for twist in turns]
+    behind, ahead = at, path.length - at
+    one, two = asked.one, asked.two or 0.0
+    found = {}
+    for first, second in ((one, two), (two, one)):
+        for forward, back in ((first * ahead, second * behind), (first * path.length, second * path.length)):
+            if forward <= ahead + JOINT and back <= behind + JOINT and forward + back > JOINT:
+                low, high = max(at - back, 0.0), min(at + forward, path.length)
+                found.setdefault((round(low, 5), round(high, 5)), _candidate(low, high))
+    return list(found.values())
+
+
+def _tapers(check, entry, circles):
+    """A taper moves every side of the profile by the same distance. That is a scale only when all
+    sides are equally far from the path."""
+    if not check.straight:
+        raise Unsupported("a taper angle is only exported along a straight path square to its profile, where "
+                          "it is the angle between the sides and the path")
+    loops = [loop for ref in entry["profiles"] for loop in ref["loops"]]
+    path = check.path
+    start, way = path.point(0.0), path.direction(0.0)
+    refusal = Unsupported("a taper moves every side of the profile by the same distance, and SolidCraft scales the "
+                          "profile about the path. Both are the same only for one circle around the path, or for "
+                          "straight sides that are all equally far from it")
+    if len(loops) != 1:
+        raise refusal
+    if circles and not check.sides:
+        center, reach = circles[0]
+        if len(circles) != 1 or math.dist(center, start) > JOINT:
+            raise refusal
+    else:
+        reach = _inner_radius(check, start, way)
+        if reach is None:
+            raise refusal
+    high = path.length * check.asked.one
+    if not high > JOINT:
+        raise Unsupported("it covers no part of its path")
+    grown = high * math.tan(math.radians(check.asked.taper)) / reach
+    found = [_candidate(0.0, high, scale=1 + sign * grown, lean=sign * high / reach) for sign in (1, -1)
+             if _SCALES[0] <= 1 + sign * grown <= _SCALES[1]]
+    if not found:
+        raise Unsupported("its taper is too steep for the end scales SolidCraft takes, from 0.01 to 100")
+    return found
+
+
+def _inner_radius(check, start, way):
+    """How far all sides of a polygon are from the path, or None when they aren't equally far or a
+    side isn't straight. The corners then lie on no far side of any of them, so the path runs inside."""
+    sides, reach = check.sides, None
+    if len(sides) < 3 or None in sides:
+        return None
+    for a, b in sides:
+        along = geometry.normalize(sub(b, a))
+        out = sub(a, start)
+        out = sub(out, [v * geometry.dot(out, along) for v in along])
+        far = math.sqrt(geometry.dot(out, out))
+        if far <= JOINT or reach is not None and abs(far - reach) > JOINT:
+            return None
+        out = [v / far for v in out]
+        if any(geometry.dot(sub(corner, start), out) > far + JOINT for corner in check.corners):
+            return None
+        reach = far
+    return reach
+
+
+def _rails(check, entry, rail, ctx, sketches, origin, normal):
+    """One straight rail beside a straight path: the profile grows evenly on both, so its size at the
+    end shows how it grows all the way."""
+    only = "a guide rail is only exported when it and the path are straight sketch lines in one plane, and the path is " \
+           "square to the profile"
+    if not check.straight or len(rail) != 1:
+        raise Unsupported(only)
+    picked = getattr(rail[0], "entity", rail[0])
+    curve = native(picked)
+    parent = getattr(curve, "parentSketch", None)
+    sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
+    eid = ctx.resolve(ctx.entity_ids, curve)
+    if type_name(curve) != "SketchLine" or sid is None or eid is None:
+        raise Unsupported(only)
+    path = check.path
+    line = Path([{"sketch": sid, "curve": eid}], sketches)
+    start, way = path.point(0.0), path.direction(0.0)
+    if abs(geometry.dot(sub(line.point(0.0), origin), normal)) > JOINT:
+        line.reverse()
+    first, last = line.point(0.0), line.point(line.length)
+    if abs(geometry.dot(sub(first, origin), normal)) > JOINT:
+        raise Unsupported("its guide rail doesn't start in the plane of its profile")
+    ahead = geometry.dot(sub(last, first), way)
+    if ahead < path.length - JOINT:
+        raise Unsupported("its guide rail ends before its path does")
+    out = sub(first, start)
+    reach = math.sqrt(geometry.dot(out, out))
+    if reach <= JOINT:
+        raise Unsupported("its guide rail starts on its path, so it can't size the profile")
+    check.across = [v / reach for v in out]
+    end = sub(add(first, sub(last, first), path.length / ahead), path.point(path.length))
+    grown = geometry.dot(end, check.across)
+    if math.dist(end, [v * grown for v in check.across]) > JOINT or grown <= JOINT:
+        raise Unsupported(only)
+    entry["guide_rail"] = {"sketch": sid, "curves": [eid]}
+    fits = ("scale",) if abs(grown - reach) <= JOINT else ("scale", "stretch")
+    return [_candidate(0.0, path.length, scale=grown / reach, fit=fit) for fit in fits]
+
+
+def _image(check, candidate, point, station):
+    """Where the sweep puts a point of the profile when it is `station` along the path."""
+    path, base = check.path, check.path.point(check.at)
+    vector = sub(point, base)
+    if candidate.twist or candidate.scale != 1:
+        share = station / candidate.high
+        way = path.direction(0.0)
+        grown = 1 + (candidate.scale - 1) * share
+        if candidate.fit == "stretch":
+            vector = add(vector, check.across, (grown - 1) * geometry.dot(vector, check.across))
+        else:
+            along = [v * geometry.dot(vector, way) for v in way]
+            vector = add(along, sub(vector, along), grown)
+        vector = turned(vector, way, math.radians(candidate.twist) * share)
+    if not check.parallel:
+        for axis, angle in path.turning(check.at, station):
+            vector = turned(vector, axis, angle)
+    return add(path.point(station), vector)
+
+
+def _grown_area(candidate):
+    return candidate.scale if candidate.fit == "stretch" else candidate.scale ** 2
+
+
+def _faces(feature):
+    """(area, middle, corners) of the end faces in mm, or None when they can't be read."""
+    found = []
+    try:
+        for key in ("startFaces", "endFaces"):
+            for face in items(getattr(feature, key, None)):
+                face = native(face)
+                if not object_end._of_the_step(face, feature):
+                    return None
+                corners = [units.point3_mm(vertex.geometry) for edge in items(face.edges)
+                           for vertex in (edge.startVertex, edge.endVertex) if vertex is not None]
+                found.append((float(face.area) * units.CM2_TO_MM2, units.point3_mm(face.centroid), corners))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return None
+    return found or None
+
+
+def _side_points(feature):
+    """Points on the edges of the side faces, in mm, away from their middles where they can be read:
+    half way up, a square that turned to the left can look like one that turned to the right."""
+    found = []
+    try:
+        for face in items(getattr(feature, "sideFaces", None)):
+            for edge in items(native(face).edges):
+                try:
+                    evaluator = edge.evaluator
+                    ok, low, high = evaluator.getParameterExtents()
+                    for share in (.23, .37) if ok else ():
+                        good, point = evaluator.getPointAtParameter(low + (high - low) * share)
+                        if good:
+                            found.append(units.point3_mm(point))
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    found.append(units.point3_mm(edge.pointOnEdge))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return []
+    return found
+
+
+def _is_there(check, candidate, faces, station):
+    """Whether every region of the profile has its end face where the candidate puts it."""
+    grown = _grown_area(candidate) if station == candidate.high else 1.0
+    corners = [_image(check, candidate, corner, station) for corner in check.corners]
+    ends = []
+    for part in check.regions:
+        middle, area = _image(check, candidate, part.middle, station), part.area * grown
+        face = next((f for f in faces if abs(f[0] - area) <= _AREA * area and math.dist(f[1], middle) <= _NEAR), None)
+        if face is None:
+            return False
+        ends += face[2]
+    return all(any(math.dist(corner, end) <= _NEAR for end in ends) for corner in corners)
+
+
+def _shown(check, candidate, faces):
+    # A side with no length has the profile itself for its end, which another body can cover.
+    return ((candidate.high <= check.at + JOINT or _is_there(check, candidate, faces, candidate.high))
+            and (candidate.low >= check.at - JOINT or _is_there(check, candidate, faces, candidate.low)))
+
+
+def _by_sides(check, candidates, feature):
+    """The candidates that the edges between the ends agree with best."""
+    if not check.straight or not check.corners:
+        return candidates
+    points = _side_points(feature)
+    start, way = check.path.point(0.0), check.path.direction(0.0)
+    hits = []
+    for candidate in candidates:
+        count = 0
+        for point in points:
+            station = geometry.dot(sub(point, start), way)
+            if .02 * candidate.high < station < .98 * candidate.high:
+                count += any(math.dist(point, _image(check, candidate, corner, station)) <= _NEAR
+                             for corner in check.corners)
+        hits.append(count)
+    most = max(hits)
+    return [c for c, count in zip(candidates, hits) if count == most] if most else candidates
+
+
+def settle(feature, entry, check, ctx):
+    """Write into the entry what the end faces of the finished sweep show, or refuse it. Returns the
+    sketches for the parts of its path. `feature` is the step as it reads just after it."""
+    asked, name = check.asked, entry["name"]
+    faces = _faces(feature) if check.regions else None
+    fits = [c for c in check.candidates if _shown(check, c, faces)] if faces else []
+    if len(fits) > 1 and asked.twist and not check.round:
+        fits = _by_sides(check, fits, feature)
+    if len(fits) > 1 and check.round:
+        fits = fits[:1]  # a circle around the path looks the same however it turns
+    if len(fits) != 1:
+        chosen = _unproven(entry, check, ctx, faces, fits)
+    else:
+        chosen = fits[0]
+    entry["path"], sketches = check.path.cut(chosen.low, chosen.high, entry["id"], name, check.own)
+    if not check.known:
+        # The path was measured from the profile as both are now, so neither can move alone.
+        ctx.still_sketches.update([entry["sketch"], *(row["sketch"] for row in entry["path"])])
+    if asked.twist:
+        entry["twist_deg"] = chosen.twist
+        if abs(chosen.twist - asked.twist) > 1e-9:
+            ctx.warn(f"Info: {name}: Fusion states a twist of {asked.twist:g} degrees, and its faces show "
+                     f"{chosen.twist:g} degrees the way SolidCraft counts, so that is exported")
+    if asked.taper:
+        entry["end_scale"] = _end_scale(chosen, asked)
+        ctx.warn(f"Info: {name}: its taper of {asked.taper:g} degrees is exported as the size of its end, "
+                 f"{chosen.scale:.6g} times the profile, which is the same shape here")
+    if asked.rail:
+        entry["rail_fit"] = chosen.fit
+    if chosen.low > JOINT or chosen.high < check.path.length - JOINT:
+        ctx.warn(f"Info: {name}: SolidCraft's sweep always follows its whole path, so the swept part of the "
+                 f"path, {chosen.high - chosen.low:.6g} of {check.path.length:.6g} mm, is exported as a path of its own")
+    return sketches
+
+
+def _unproven(entry, check, ctx, faces, fits):
+    """What to export when the faces don't show one reading: a sweep that was always exported, as
+    Fusion states it, and nothing else."""
+    asked = check.asked
+    whole = _candidate(0.0, check.path.length, asked.twist)
+    if not faces:
+        reason = "its profile or its end faces can't be measured"
+    elif fits:
+        reason = "its end faces fit more than one reading of the step"
+    else:
+        reason = "no end face is where the stated values put it"
+    if not check.known:
+        raise Unsupported(f"sweep with {_kind(asked)}: {reason}, so it isn't known how Fusion measured it")
+    if not asked.twist:
+        ctx.warn(f"{entry['name']}: its profile stands part way along its path, and {reason}. It is exported "
+                 "along the whole path. Compare both ends with Fusion")
+        return whole
+    if faces and not fits and _elsewhere(check, faces):
+        raise Unsupported(f"sweep with a twist: its end face isn't where a twist of {asked.twist:g} degrees along the path "
+                          "puts it, whichever way it turns")
+    _unchecked(ctx, entry, asked.twist, reason)
+    return whole
+
+
+def _elsewhere(check, faces):
+    """Whether a whole end face that isn't the start of the sweep was found."""
+    return any(abs(area - part.area) <= _AREA * part.area and math.dist(middle, part.middle) > _NEAR
+               for area, middle, _corners in faces for part in check.regions)
+
+
+def _kind(asked):
+    if asked.taper:
+        return "a taper angle"
+    if asked.rail:
+        return "a guide rail"
+    return "a part of its path and a twist" if asked.twist else "a part of its path"

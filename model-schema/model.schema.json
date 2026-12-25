@@ -90,7 +90,11 @@
               },
               "color": {
                 "type": "array",
-                "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
                 "minItems": 3,
                 "maxItems": 3,
                 "description": "The color of a stored shape of a part without body rows."
@@ -197,129 +201,95 @@
   },
   "additionalProperties": true,
   "$defs": {
-    "version": {
+    "path_pattern": {
       "type": "object",
+      "description": "Copies along lines, arcs, and circles of one sketch, by the length along them.",
       "required": [
-        "timeline",
-        "warnings",
-        "without"
+        "sketch",
+        "path",
+        "parameters"
       ],
       "properties": {
-        "timeline": {
-          "type": "array",
-          "description": "Like the part's own timeline. A stored body can name a body with the same STEP text instead of having the text.",
-          "items": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/timelineItem"
-              },
-              {
-                "$ref": "#/$defs/sharedBaseStep"
-              }
-            ]
-          }
-        },
-        "warnings": {
-          "type": "array",
-          "description": "All warnings of the part when this version is used.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "without": {
-          "type": "array",
-          "description": "The names of the steps that were left out on purpose. Every step up to the last of them is part of the stored shape.",
-          "minItems": 1,
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "sharedBaseStep": {
-      "type": "object",
-      "required": [
-        "id",
-        "name",
-        "kind",
-        "suppressed",
-        "step_bodies"
-      ],
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
         "kind": {
-          "const": "base_step"
+          "const": "path_pattern"
         },
-        "suppressed": {
-          "type": "boolean"
+        "sketch": {
+          "type": "string"
         },
-        "step_bodies": {
+        "path": {
           "type": "array",
           "minItems": 1,
           "items": {
-            "type": "object",
-            "required": [
-              "name"
-            ],
-            "oneOf": [
-              {
-                "required": [
-                  "step_text"
-                ]
-              },
-              {
-                "required": [
-                  "same_as"
-                ]
+            "type": "string"
+          },
+          "description": "The ids of the curves, end to end. The first one runs toward the second. A path of one curve runs as SolidCraft draws it: an arc or circle counter-clockwise in the sketch, a circle from the sketch's x direction."
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "count",
+            "spacing",
+            "start",
+            "flip",
+            "orientation"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "features"
+              ]
+            },
+            {
+              "required": [
+                "bodies"
+              ]
+            }
+          ],
+          "properties": {
+            "features": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
               }
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1
-              },
-              "step_text": {
-                "type": "string",
-                "minLength": 1
-              },
-              "same_as": {
-                "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
-                "type": "object",
-                "required": [
-                  "row",
-                  "body"
-                ],
-                "properties": {
-                  "row": {
-                    "type": "string"
-                  },
-                  "body": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": false
-              },
-              "color": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 255
-                },
-                "minItems": 3,
-                "maxItems": 3
-              },
-              "opacity": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1
+            },
+            "bodies": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
               }
+            },
+            "body_names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 2,
+              "description": "The original included."
+            },
+            "spacing": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "The length along the path between neighbors, in mm."
+            },
+            "start": {
+              "type": "number",
+              "minimum": 0,
+              "description": "How far along the path the original stands, in mm, from the end that flip picks."
+            },
+            "flip": {
+              "type": "boolean",
+              "description": "Whether the path runs from its other end."
+            },
+            "orientation": {
+              "enum": [
+                "identical",
+                "path"
+              ]
             }
           }
         }
@@ -338,7 +308,41 @@
         "twist_deg": {
           "type": "number",
           "minimum": -1440,
-          "maximum": 1440
+          "maximum": 1440,
+          "description": "The turn of the profile about the path over its length, right-handed along the direction of travel, from none at the path's start."
+        },
+        "end_scale": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 100,
+          "description": "The profile's size at the end of the path, about the path. It changes evenly with the path's length, from 1 at its start."
+        },
+        "guide_rail": {
+          "type": "object",
+          "required": [
+            "sketch",
+            "curves"
+          ],
+          "properties": {
+            "sketch": {
+              "type": "string"
+            },
+            "curves": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "One rail beside the path. The profile's point where the rail starts stays on it. Goes with rail_fit, and without a twist or an end scale."
+        },
+        "rail_fit": {
+          "enum": [
+            "scale",
+            "stretch"
+          ],
+          "description": "Whether the guide rail sizes the profile both ways, or only across to the rail."
         },
         "kind": {
           "const": "sweep"
@@ -538,12 +542,19 @@
           "description": "The faces that look other than the body, one entry for each look. Left out when there are none.",
           "items": {
             "type": "object",
-            "required": ["color", "points_mm"],
+            "required": [
+              "color",
+              "points_mm"
+            ],
             "additionalProperties": false,
             "properties": {
               "color": {
                 "type": "array",
-                "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
                 "minItems": 3,
                 "maxItems": 3
               },
@@ -559,7 +570,9 @@
                 "description": "A point on each face, in the body's own space.",
                 "items": {
                   "type": "array",
-                  "items": {"type": "number"},
+                  "items": {
+                    "type": "number"
+                  },
                   "minItems": 3,
                   "maxItems": 3
                 }
@@ -624,28 +637,52 @@
         "tool": {
           "type": "object",
           "description": "A face of a body as the splitting tool, instead of a plane.",
-          "required": ["body", "point"],
+          "required": [
+            "body",
+            "point"
+          ],
           "additionalProperties": false,
           "properties": {
-            "body": {"type": "string", "minLength": 1},
-            "point": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+            "body": {
+              "type": "string",
+              "minLength": 1
+            },
+            "point": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
           }
         },
         "tool_sheet": {
           "description": "What of the tool's body cuts: the face extended, the face as it is, or every face of a surface body.",
-          "enum": ["extended", "faces", "body"]
+          "enum": [
+            "extended",
+            "faces",
+            "body"
+          ]
         },
         "keep_name_at": {
           "type": "array",
           "description": "A point of the piece that keeps the body's name, and of no other piece.",
-          "items": {"type": "number"},
+          "items": {
+            "type": "number"
+          },
           "minItems": 3,
           "maxItems": 3
         }
       },
       "dependencies": {
-        "tool": ["tool_sheet", "keep_name_at"],
-        "tool_sheet": ["tool"]
+        "tool": [
+          "tool_sheet",
+          "keep_name_at"
+        ],
+        "tool_sheet": [
+          "tool"
+        ]
       }
     },
     "timelineItem": {
@@ -688,6 +725,7 @@
             "shell",
             "rectangular_pattern",
             "circular_pattern",
+            "path_pattern",
             "coil",
             "sheet_flange",
             "sheet_hem",
@@ -719,6 +757,13 @@
         },
         "suppressed": {
           "type": "boolean"
+        },
+        "formulas": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The formulas of this step's sizes, beside the numbers: the path of a number within the step, such as \"extent.distance_mm\" or \"edge_sets.0.radius_mm\", and the text that gives it. The text states its units, and may use every name in the model's parameters. An empty text: the size follows a formula that can't be stated. Its key can then also be Fusion's name for a value that has no number in this step, such as \"distanceOne\". The number always counts; a reader may use a text only when it gives that number."
         }
       },
       "oneOf": [
@@ -774,7 +819,11 @@
                   },
                   "color": {
                     "type": "array",
-                    "items": {"type": "integer", "minimum": 0, "maximum": 255},
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
                     "minItems": 3,
                     "maxItems": 3,
                     "description": "The color of a stored shape of a part without body rows."
@@ -831,7 +880,6 @@
               "enum": [
                 "mirror",
                 "split_face",
-                "move",
                 "remove",
                 "empty_base",
                 "shell",
@@ -862,6 +910,9 @@
           }
         },
         {
+          "$ref": "#/$defs/path_pattern"
+        },
+        {
           "$ref": "#/$defs/coil"
         },
         {
@@ -869,6 +920,9 @@
         },
         {
           "$ref": "#/$defs/sheet_hem"
+        },
+        {
+          "$ref": "#/$defs/move"
         },
         {
           "$ref": "#/$defs/combine"
@@ -1992,12 +2046,37 @@
             "flip"
           ],
           "properties": {
-            "hem_type": { "type": "string", "enum": ["single", "double", "teardrop", "rolled"] },
-            "radius": { "type": "number", "description": "Source hem section radius in mm, when available." },
-            "angle": { "type": "number", "description": "Source hem section angle in degrees, when available." },
-            "bend_radius": { "type": "number", "description": "Source bend radius in mm, when available." },
-            "use_sheet_bend_radius": { "type": "boolean" },
-            "edge_side": { "type": "string", "enum": ["edge", "opposite"] },
+            "hem_type": {
+              "type": "string",
+              "enum": [
+                "single",
+                "double",
+                "teardrop",
+                "rolled"
+              ]
+            },
+            "radius": {
+              "type": "number",
+              "description": "Source hem section radius in mm, when available."
+            },
+            "angle": {
+              "type": "number",
+              "description": "Source hem section angle in degrees, when available."
+            },
+            "bend_radius": {
+              "type": "number",
+              "description": "Source bend radius in mm, when available."
+            },
+            "use_sheet_bend_radius": {
+              "type": "boolean"
+            },
+            "edge_side": {
+              "type": "string",
+              "enum": [
+                "edge",
+                "opposite"
+              ]
+            },
             "edges": {
               "type": "array",
               "minItems": 1,
@@ -2242,7 +2321,13 @@
             "faces",
             "designation",
             "modeled"
-          ]
+          ],
+          "properties": {
+            "standard": {
+              "type": "string",
+              "description": "The CAD program's name for the thread's standard. With it, a cosmetic thread is a label: its designation is the CAD program's, and it is left out with a note when SolidCraft doesn't take it."
+            }
+          }
         }
       }
     },
@@ -2319,13 +2404,64 @@
         },
         "parameters": {
           "type": "object",
-          "description": "Tool bodies by name, axis planes with offsets in mm, and a point inside each cell.",
+          "description": "Tool bodies by name, tool planes, and a point inside each cell.",
           "required": [
             "tools",
             "planes",
             "cells",
             "remove_tools"
-          ]
+          ],
+          "properties": {
+            "planes": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "description": "A plane square to an axis, with its offset in mm.",
+                    "required": [
+                      "base",
+                      "offset_mm"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "description": "Any other plane.",
+                    "required": [
+                      "origin",
+                      "normal"
+                    ],
+                    "properties": {
+                      "origin": {
+                        "$ref": "#/$defs/point3"
+                      },
+                      "normal": {
+                        "$ref": "#/$defs/point3"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "operation": {
+              "enum": [
+                "new",
+                "join",
+                "cut"
+              ],
+              "description": "Without one, the cells become a new body."
+            },
+            "participants": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The bodies a join or a cut changes. A join keeps the name of the first one, and the others become part of it."
+            }
+          }
         }
       }
     },
@@ -2551,7 +2687,7 @@
     },
     "surface_trim": {
       "type": "object",
-      "description": "A surface body cut by a plane or by sketch curves along the sketch's normal.",
+      "description": "A surface body cut by a plane, by sketch curves along the sketch's normal, or by another surface body.",
       "required": [
         "body",
         "keep"
@@ -2608,6 +2744,19 @@
               }
             }
           }
+        },
+        "tool": {
+          "type": "object",
+          "description": "Another surface body, which cuts as it is and never past its end.",
+          "required": [
+            "body"
+          ],
+          "properties": {
+            "body": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       },
       "oneOf": [
@@ -2619,6 +2768,11 @@
         {
           "required": [
             "curves"
+          ]
+        },
+        {
+          "required": [
+            "tool"
           ]
         }
       ]
@@ -2654,6 +2808,13 @@
         "neighbours": {
           "type": "boolean",
           "description": "Whether the edges beside an extended edge go on in their own direction."
+        },
+        "mode": {
+          "enum": [
+            "natural",
+            "tangent"
+          ],
+          "description": "natural, the default, continues the surface; tangent adds a strip of its own, square to the edge."
         }
       }
     },
@@ -2828,6 +2989,44 @@
         }
       }
     },
+    "move": {
+      "type": "object",
+      "required": [
+        "bodies",
+        "matrix"
+      ],
+      "properties": {
+        "kind": {
+          "const": "move"
+        },
+        "bodies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "matrix": {
+          "type": "array",
+          "description": "The rows of a rigid matrix, with the translation in mm in the last column."
+        },
+        "copy": {
+          "type": "boolean",
+          "description": "The bodies stay where they are, and one more of each is made where the matrix puts it."
+        },
+        "body_names": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "With copy: the name of each copy, in the order of bodies."
+        }
+      }
+    },
     "thicken": {
       "type": "object",
       "required": [
@@ -2896,6 +3095,18 @@
               },
               "point": {
                 "$ref": "#/$defs/point3"
+              },
+              "other_points": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/point3"
+                },
+                "description": "A point on each further face of the same body. They are copied as one sheet with the first."
+              },
+              "distance_mm": {
+                "type": "number",
+                "description": "How far along the faces' normals the copy stands. 0 when left out."
               }
             }
           }
@@ -3107,7 +3318,156 @@
           "type": "boolean"
         },
         "symmetric": {
+          "description": "The sheet runs half of distance_mm to each side of the sketch.",
           "type": "boolean"
+        },
+        "flip": {
+          "description": "The sheet is on the left of the curves' travel, seen against the sketch's normal, instead of on the right. The travel starts at the free end of the first curve; a single arc runs counterclockwise.",
+          "type": "boolean"
+        },
+        "orientation": {
+          "description": "Whether the curves lie on a face of the sheet or in the middle of its thickness. Default: side1, a face.",
+          "enum": [
+            "side1",
+            "center"
+          ]
+        },
+        "radius_mm": {
+          "description": "The inside bend radius of this step, when it isn't the rule's.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "body_name": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "version": {
+      "type": "object",
+      "required": [
+        "timeline",
+        "warnings",
+        "without"
+      ],
+      "properties": {
+        "timeline": {
+          "type": "array",
+          "description": "Like the part's own timeline. A stored body can name a body with the same STEP text instead of having the text.",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/timelineItem"
+              },
+              {
+                "$ref": "#/$defs/sharedBaseStep"
+              }
+            ]
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "All warnings of the part when this version is used.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "without": {
+          "type": "array",
+          "description": "The names of the steps that were left out on purpose. Every step up to the last of them is part of the stored shape.",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "sharedBaseStep": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "suppressed",
+        "step_bodies"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "base_step"
+        },
+        "suppressed": {
+          "type": "boolean"
+        },
+        "step_bodies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "step_text"
+                ]
+              },
+              {
+                "required": [
+                  "same_as"
+                ]
+              }
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "step_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "same_as": {
+                "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                "type": "object",
+                "required": [
+                  "row",
+                  "body"
+                ],
+                "properties": {
+                  "row": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "color": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          }
         }
       }
     }

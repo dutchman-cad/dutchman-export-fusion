@@ -4,6 +4,7 @@
 //! The command ids and parameters come from `solidcraft-cli commands --id <id>`
 //! and the `solidcraft-modeling` skill that ships with SolidCraft.
 
+mod formulas;
 mod step_file;
 
 use serde_json::{json, Map, Value};
@@ -540,7 +541,7 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
         "solid.split_body" => Makes::Copies(Some(1)),
         "solid.move" if sources > 0 && is_true("copy") => Makes::Copies(Some(sources)),
         "solid.mirror" if sources > 0 && !is_true("combine") => Makes::Copies(Some(sources)),
-        "solid.pattern.rectangular" | "solid.pattern.circular"
+        "solid.pattern.rectangular" | "solid.pattern.circular" | "solid.pattern.path"
             if sources > 0 && !is_true("join") =>
         {
             let placed = if params.get("count").is_some() {
@@ -552,7 +553,10 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
             };
             Makes::Copies(placed.and_then(|n| n.checked_sub(1)?.checked_mul(sources)))
         }
-        "solid.mirror" | "solid.pattern.rectangular" | "solid.pattern.circular"
+        "solid.mirror"
+        | "solid.pattern.rectangular"
+        | "solid.pattern.circular"
+        | "solid.pattern.path"
             if repeats_maker && !is_true("join") =>
         {
             Makes::Copies(None)
@@ -662,6 +666,10 @@ impl BodyNames {
             "surface.stitch" => arr_of(params, "bodies").get(1..).unwrap_or(&[]),
             "solid.combine" if params["keep_tools"] == false => arr_of(params, "tools"),
             "solid.boundary_fill" if params["remove_tools"] == true => arr_of(params, "tools"),
+            // The others become part of the first one.
+            "solid.boundary_fill" if params["operation"] == "join" => {
+                arr_of(params, "participants").get(1..).unwrap_or(&[])
+            }
             _ => &[],
         };
         for body in gone.iter().filter_map(Value::as_str) {
@@ -728,6 +736,33 @@ impl BodyNames {
     }
 }
 
+/// A move that copies leaves its bodies where they are and makes one more of each. Its copies need
+/// a name each, in the order of `bodies`.
+fn copy_names(
+    item: &Value,
+    name: &str,
+    count: usize,
+    params: &mut Map<String, Value>,
+) -> Result<(), String> {
+    match item.get("copy") {
+        None | Some(Value::Bool(false)) => return Ok(()),
+        Some(Value::Bool(true)) => {}
+        Some(_) => return Err(format!("{name}: copy must be true or false")),
+    }
+    let names = arr_of(item, "body_names");
+    let stated = names
+        .iter()
+        .all(|name| name.as_str().is_some_and(|name| !name.is_empty()));
+    if names.len() != count || !stated {
+        return Err(format!(
+            "{name}: a move that copies has to name each of its {count} copies"
+        ));
+    }
+    params.insert("copy".into(), json!(true));
+    params.insert("body_names".into(), json!(names));
+    Ok(())
+}
+
 fn cmd(id: &str, params: Value) -> Value {
     json!({"command": id, "params": params})
 }
@@ -768,11 +803,12 @@ fn is_simple_expression(expr: &str) -> bool {
 }
 
 // Names that SolidCraft reads as units, constants, or functions, so no parameter can have them.
-const RESERVED_NAMES: [&str; 46] = [
+const RESERVED_NAMES: [&str; 55] = [
     "mm", "cm", "m", "um", "nm", "mil", "in", "inch", "ft", "yd", "km", "deg", "rad", "g", "kg",
     "lb", "ml", "PI", "pi", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh",
     "tanh", "sqrt", "abs", "floor", "ceil", "round", "min", "max", "if", "pow", "ln", "log",
-    "log10", "exp", "sign", "mod", "hypot", "trunc",
+    "log10", "exp", "sign", "mod", "hypot", "trunc", "lt", "le", "gt", "ge", "eq", "ne", "asinh",
+    "acosh", "atanh",
 ];
 
 // The ones that surely mean the same in the source program. An expression with any other name, such
@@ -818,6 +854,12 @@ fn is_portable_expression(expr: &str, quantities: &HashMap<&str, Option<&str>>) 
 /// The units of a parameter that SolidCraft knows, apart from millimeters, which it assumes.
 const STATED_UNITS: [&str; 9] = ["um", "cm", "m", "mil", "in", "ft", "yd", "deg", "rad"];
 
+/// Whether a parameter can have this name: letters, digits, and "_", with no digit in front.
+fn is_parameter_name(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_numeric())
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// Whether SolidCraft reads a plain number in the parameter's expression as the source does.
 fn has_known_unit(p: &Value) -> bool {
     let unit = str_of(p, "unit").unwrap_or("");
@@ -855,6 +897,10 @@ fn emit_parameters(parameters: &[Value], out: &mut Vec<Value>, warnings: &mut Ve
                 if RESERVED_NAMES.contains(&name) {
                     warnings.push(format!(
                         "parameter {name}: SolidCraft reserves this name; left out"
+                    ));
+                } else if !is_parameter_name(name) {
+                    warnings.push(format!(
+                        "parameter {name}: SolidCraft doesn't take this name; left out"
                     ));
                 } else {
                     waiting.push((p, name));
@@ -985,11 +1031,7 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         }
         out.push(cmd("sketch.arc.center_point", Value::Object(p)));
     }
-    for spline in arr_of(item, "splines") {
-        let mut p = spline.as_object().ok_or("invalid spline")?.clone();
-        p.remove("construction");
-        out.push(cmd("sketch.spline.control_knots", Value::Object(p)));
-    }
+    // Before the splines: SolidCraft names their inner points itself, p1 and on, past the names in use.
     for pt in arr_of(item, "points") {
         out.push(cmd(
             "sketch.point",
@@ -998,6 +1040,11 @@ fn emit_sketch(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
                 "id": need_str(pt, "id", &what)?,
             }),
         ));
+    }
+    for spline in arr_of(item, "splines") {
+        let mut p = spline.as_object().ok_or("invalid spline")?.clone();
+        p.remove("construction");
+        out.push(cmd("sketch.spline.control_knots", Value::Object(p)));
     }
     out.push(cmd("sketch.finish", json!({})));
     Ok(())
@@ -1107,7 +1154,8 @@ fn operation_of(item: &Value) -> &str {
     }
 }
 
-// Standalone open-profile sheets. Attached contours use a different contract.
+// Sheets of their own that follow an open chain of curves. One built onto the edge of an
+// existing body has no row.
 fn emit_sheet_contour(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -1134,9 +1182,12 @@ fn emit_sheet_contour(
     if thickness <= 0.0 || radius < 0.0 || !(0.0..=1.0).contains(&k) {
         return Err("contour flange: invalid rule dimensions".into());
     }
-    match need_str(&rule, "bend_relief_shape", what)? {
-        "tear" => {}
-        "rectangular" | "obround" => {
+    // The sheet has no relief of its own. A rule that states no shape leaves later flanges to
+    // state theirs.
+    match str_of(&rule, "bend_relief_shape") {
+        None if rule.get("bend_relief_shape").is_none() => {}
+        Some("tear") => {}
+        Some("rectangular" | "obround") => {
             let w = need_num(&rule, "relief_width", what)?;
             let d = need_num(&rule, "relief_depth", what)?;
             if w <= 0.0
@@ -1156,15 +1207,39 @@ fn emit_sheet_contour(
         .get("symmetric")
         .and_then(Value::as_bool)
         .ok_or("contour flange: missing symmetry")?;
+    // The curves lie on one face of the sheet, or in the middle of it.
+    let orientation = match item.get("orientation") {
+        None => "side1",
+        Some(value) => match value.as_str() {
+            Some(place @ ("side1" | "center")) => place,
+            _ => return Err("contour flange: unknown place of the curves in the thickness".into()),
+        },
+    };
     let rule_name = format!("Dutchman {name}");
     rule["name"] = json!(rule_name);
+    // SolidCraft takes a symmetric distance as the width of each half.
+    let mut params = json!({"type":"contour", "name":name, "sketch":sketch,
+        "curves":curves, "distance":if symmetric { distance / 2.0 } else { distance }, "orientation":orientation, "reverse":reverse,
+        "symmetric":symmetric, "rule":rule_name});
+    // The sheet is on the right of the curves' travel, or on the left when flipped.
+    if let Some(flip) = item.get("flip") {
+        let left = flip
+            .as_bool()
+            .ok_or("contour flange: the side must be true or false")?;
+        params["flip"] = json!(left);
+    }
+    if item.get("radius_mm").is_some() {
+        let own = need_num(item, "radius_mm", what)?;
+        if own <= 0.0 {
+            return Err("contour flange: its own bend radius must be positive".into());
+        }
+        params["radius"] = json!(own);
+    }
+    if let Some(body) = str_of(item, "body_name") {
+        params["body_name"] = json!(body);
+    }
     out.push(cmd("sheet.manage_rules", rule));
-    out.push(cmd(
-        "sheet.flange",
-        json!({"type":"contour", "name":name, "sketch":sketch,
-        "curves":curves, "distance":if symmetric { distance / 2.0 } else { distance }, "orientation":"side1", "reverse":reverse,
-        "symmetric":symmetric, "rule":rule_name}),
-    ));
+    out.push(cmd("sheet.flange", params));
     Ok(())
 }
 
@@ -1350,7 +1425,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     }
     if !matches!(
         str_of(p, "position"),
-        Some("inside" | "outside" | "material_outside")
+        Some("inside" | "outside" | "material_outside" | "tangent")
     ) || !matches!(
         str_of(p, "height_from"),
         Some("outer" | "inner" | "tangent")
@@ -1364,7 +1439,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if p.get("corner_relief_shape").is_some() || p.get("corner_relief").is_some() {
         if !matches!(
             str_of(p, "corner_relief_shape"),
-            Some("round" | "tear" | "notch")
+            Some("round" | "tear" | "notch" | "rectangular")
         ) || need_num(p, "corner_relief", "flange corner")? <= 0.0
         {
             return Err("flange corner relief has no exact mapping".into());
@@ -1372,6 +1447,15 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         let rule = item
             .get("relief_rule")
             .ok_or("flange corner requires a miter gap rule")?;
+        // A square relief matches only for Inside bends, from the size of the bend zone up.
+        if str_of(p, "corner_relief_shape") == Some("rectangular")
+            && (str_of(p, "position") != Some("inside")
+                || str_of(p, "height_from") != Some("outer")
+                || need_num(p, "corner_relief", "flange corner")?
+                    < need_num(rule, "thickness", "flange corner")? + radius - 1e-9)
+        {
+            return Err("flange corner relief has no exact mapping".into());
+        }
         if need_num(rule, "gap", "flange miter")? < 0.0 {
             return Err("flange miter gap must be nonnegative".into());
         }
@@ -1391,6 +1475,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         "corner_relief",
         "start_setback",
         "end_setback",
+        "offset",
     ];
     if p.as_object()
         .ok_or("flange: parameters must be an object")?
@@ -1406,6 +1491,9 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
             .all(|v| v.and_then(Value::as_f64).is_some_and(|n| n >= 0.0))
     {
         return Err("flange: a partial width needs both setbacks, neither negative".into());
+    }
+    if p.get("offset").is_some() {
+        need_num(p, "offset", "flange")?;
     }
     let mut p = p.clone();
     if let Some(rule) = item.get("relief_rule") {
@@ -1842,8 +1930,8 @@ fn emit_surface_step(
         "surface_trim" => {
             let mut params = json!({"name": name, "body": need_str(item, "body", name)?,
                 "keep": surface_points(item, "keep", name)?});
-            match (item.get("plane"), item.get("curves")) {
-                (Some(plane), None) => {
+            match (item.get("plane"), item.get("curves"), item.get("tool")) {
+                (Some(plane), None, None) => {
                     if !["origin", "normal"]
                         .iter()
                         .all(|key| plane.get(*key).is_some_and(is_triple))
@@ -1852,13 +1940,21 @@ fn emit_surface_step(
                     }
                     params["plane"] = plane.clone();
                 }
-                (None, Some(tool)) => {
+                (None, Some(tool), None) => {
                     let (sketch, curves) = sketch_curves(tool)?;
                     params["curves"] = json!({"sketch": sketch, "curves": curves});
                 }
+                // Another surface body, which cuts as it is and never past its end.
+                (None, None, Some(tool)) => {
+                    let sheet = need_str(tool, "body", name)?;
+                    if Some(sheet) == body || !named_bodies.contains(sheet) {
+                        return Err(format!("{name}: no exported step names its tool {sheet}"));
+                    }
+                    params["tool"] = json!({"body": sheet});
+                }
                 _ => {
                     return Err(format!(
-                        "{name}: a trim needs either a plane or sketch curves"
+                        "{name}: a trim needs one tool: a plane, sketch curves, or a surface body"
                     ))
                 }
             }
@@ -1873,12 +1969,21 @@ fn emit_surface_step(
                 .get("neighbours")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| format!("{name}: missing neighbours"))?;
-            out.push(cmd(
-                "surface.extend",
-                json!({"name": name, "body": need_str(item, "body", name)?,
-                    "edges": surface_points(item, "edges", name)?, "distance": distance,
-                    "mode": "natural", "neighbours": neighbours}),
-            ));
+            let mut params = json!({"name": name, "body": need_str(item, "body", name)?,
+                "edges": surface_points(item, "edges", name)?, "distance": distance});
+            match str_of(item, "mode").unwrap_or("natural") {
+                "natural" => {
+                    params["mode"] = json!("natural");
+                    params["neighbours"] = json!(neighbours);
+                }
+                // A strip of its own that leaves the edge straight on, square to it.
+                "tangent" => {
+                    params["mode"] = json!("law");
+                    params["angle"] = json!(0);
+                }
+                other => return Err(format!("{name}: unknown extension {other}")),
+            }
+            out.push(cmd("surface.extend", params));
         }
     }
     Ok(())
@@ -1946,6 +2051,35 @@ fn emit_coil(
     Ok(())
 }
 
+/// A pattern along curves of one sketch. SolidCraft measures it from `start`, so its copies don't
+/// depend on where it finds the original on the path.
+fn path_pattern(
+    item: &Value,
+    name: &str,
+    sketches: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let id = need_str(item, "sketch", name)?;
+    let sketch = sketches
+        .get(id)
+        .ok_or_else(|| format!("{name}: unknown path sketch {id}"))?;
+    let path = arr_of(item, "path");
+    if path.is_empty() || !path.iter().all(Value::is_string) {
+        return Err(format!("{name}: the path needs the ids of its curves"));
+    }
+    let mut params = need_val(item, "parameters", name)?
+        .as_object()
+        .ok_or_else(|| format!("pattern {name}: parameters must be an object"))?
+        .clone();
+    for key in ["count", "spacing", "start", "flip", "orientation"] {
+        if !params.contains_key(key) {
+            return Err(format!("{name}: missing {key}"));
+        }
+    }
+    params.insert("path_sketch".into(), json!(sketch));
+    params.insert("path".into(), json!(path));
+    Ok(cmd("solid.pattern.path", Value::Object(params)))
+}
+
 fn emit_sweep(
     item: &Value,
     sketches: &HashMap<String, String>,
@@ -1980,6 +2114,38 @@ fn emit_sweep(
             .ok_or_else(|| {
                 format!("{name}: unsupported sweep twist_deg (expected +/-1440 degrees)")
             })?,
+    };
+    // The profile's size at the end of the path, from 1 at its start.
+    let end_scale = match item.get("end_scale") {
+        None => 1.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|v| (0.01..=100.0).contains(v))
+            .ok_or_else(|| format!("{name}: unsupported sweep end_scale (not 0.01 to 100)"))?,
+    };
+    let guide_rail = match item.get("guide_rail") {
+        None => None,
+        Some(rail) => {
+            // SolidCraft's rail sets the turn and the size of the profile itself.
+            if twist != 0.0 || end_scale != 1.0 || orientation != "perpendicular" {
+                return Err(format!(
+                    "{name}: a sweep's guide_rail takes no twist, end scale, or orientation"
+                ));
+            }
+            let sid = need_str(rail, "sketch", name)?;
+            let sketch = sketches
+                .get(sid)
+                .ok_or_else(|| format!("{name}: unknown guide_rail sketch"))?;
+            let curves = arr_of(rail, "curves");
+            if curves.is_empty() || !curves.iter().all(Value::is_string) {
+                return Err(format!("{name}: guide_rail lists no curves"));
+            }
+            let fit = need_str(item, "rail_fit", name)?;
+            if !matches!(fit, "scale" | "stretch") {
+                return Err(format!("{name}: unsupported sweep rail_fit"));
+            }
+            Some((json!([{"sketch": sketch, "curves": curves}]), fit))
+        }
     };
     let inventor_path = item.get("path_sketch").is_some();
     if inventor_path && (profiles_param(item).is_none() || uses_points(item)) {
@@ -2030,6 +2196,17 @@ fn emit_sweep(
     }
     if twist != 0.0 {
         params["twist"] = json!(twist);
+    }
+    if end_scale != 1.0 {
+        params["scale"] = json!(end_scale);
+    }
+    if let Some((rails, fit)) = guide_rail {
+        params["rails"] = rails;
+        params["rail_fit"] = json!(fit);
+        // With rails, SolidCraft refuses an orientation, even the default one.
+        if let Some(p) = params.as_object_mut() {
+            p.remove("orientation");
+        }
     }
     out.push(cmd("solid.sweep", params));
     Ok(())
@@ -2232,20 +2409,34 @@ const NUMBER_SIZES: [&str; 21] = [
     "6-40", "8-32", "8-36", "10-24", "10-32", "12-24", "12-28", "12-32", "10-28",
 ];
 
-/// The parameters for a hole's cosmetic thread, or None for a standard whose sizes SolidCraft may
-/// not know by Fusion's name for them. SolidCraft then only lists the thread; the hole keeps the
-/// diameter it is given.
-fn cosmetic_thread(thread: &Value) -> Option<Map<String, Value>> {
+/// SolidCraft's name for the size of a cosmetic thread, or None for a standard whose sizes it may
+/// not know by Fusion's name for them.
+fn thread_size(thread: &Value) -> Option<String> {
     let standard = str_of(thread, "standard")?;
     if !["ISO Metric profile", "ANSI Unified Screw Threads"].contains(&standard) {
         return None;
     }
-    let mut p = Map::new();
     let designation = str_of(thread, "designation")?;
     let numbered = standard == "ANSI Unified Screw Threads"
         && NUMBER_SIZES.contains(&designation.split(' ').next().unwrap_or(""));
     let sign = if numbered { "#" } else { "" };
-    p.insert("thread".into(), json!(format!("{sign}{designation}")));
+    Some(format!("{sign}{designation}"))
+}
+
+/// Whether a step only labels cylinders that already have their size: a cosmetic thread that states
+/// its standard. The shape doesn't depend on it, so it never costs a part its steps.
+fn is_thread_label(item: &Value) -> bool {
+    let params = &item["parameters"];
+    str_of(item, "kind") == Some("thread")
+        && params["modeled"].as_bool() == Some(false)
+        && params["standard"].is_string()
+}
+
+/// The parameters for a hole's cosmetic thread, or None when SolidCraft may not know its size.
+/// SolidCraft then only lists the thread; the hole keeps the diameter it is given.
+fn cosmetic_thread(thread: &Value) -> Option<Map<String, Value>> {
+    let mut p = Map::new();
+    p.insert("thread".into(), json!(thread_size(thread)?));
     if let Some(class) = str_of(thread, "class").filter(|class| !class.is_empty()) {
         p.insert("thread_class".into(), json!(class));
     }
@@ -2555,11 +2746,13 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
         }
     }
     for command in commands {
+        // The name of a skipped copy is empty, and stays empty.
         let listed = command["params"]["body_names"].as_array();
         for name in ["name", "body_name"]
             .iter()
             .filter_map(|key| command["params"][*key].as_str())
             .chain(listed.into_iter().flatten().filter_map(Value::as_str))
+            .filter(|name| !name.is_empty())
         {
             let qualified = parameters
                 .get(name)
@@ -2616,7 +2809,34 @@ fn qualify_commands(commands: &[Value], id: u64, component: &str) -> Vec<Value> 
             }
             Value::Object(values) => {
                 for (key, value) in values {
-                    if !["command", "operation", "type", "unit", "quantity", "path"]
+                    // A thread's size and the words that pick a way are no names either: a design can
+                    // have a parameter that is called M6, scale, or inside. A flange's position is such a
+                    // word too, and a hole's is a point.
+                    let word = key == "position" && value.is_string();
+                    if !word
+                        && ![
+                            "command",
+                            "operation",
+                            "type",
+                            "unit",
+                            "quantity",
+                            "path",
+                            "designation",
+                            "class",
+                            "thread",
+                            "thread_class",
+                            "hand",
+                            "extent",
+                            "mode",
+                            "orientation",
+                            "rail_fit",
+                            "alignment",
+                            "alignment2",
+                            "height_from",
+                            "bend_relief_shape",
+                            "corner_relief_shape",
+                            "unfold_method",
+                        ]
                         .contains(&key.as_str())
                     {
                         rewrite(value, names, parameters);
@@ -2780,6 +3000,8 @@ fn is_body_feature(command: &Value) -> bool {
         .iter()
         .any(|group| kind.starts_with(group))
         && kind != "sheet.manage_rules"
+        // A cosmetic thread is only a label, which can still be taken out of the script.
+        && !(kind == "solid.thread" && command["params"]["modeled"] == false)
 }
 
 /// The names of a part's features, which together hide all its bodies. A feature
@@ -4020,6 +4242,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     let mut infos = Vec::new();
 
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
+    let mut formulas = formulas::Formulas::new(arr_of(model, "parameters"), &commands);
 
     let mut sidecars = Vec::new();
     let mut stored_files = Vec::new();
@@ -4083,17 +4306,22 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         }
                     }
                     for source in arr_of(item, "source_faces") {
-                        let point = need_val(source, "point", "thicken source face")?;
-                        if point.as_array().map_or(true, |p| {
-                            p.len() != 3 || p.iter().any(|v| v.as_f64().is_none())
-                        }) {
+                        // The copy is one sheet of all these faces.
+                        let mut points = vec![need_val(source, "point", "thicken source face")?];
+                        points.extend(arr_of(source, "other_points"));
+                        if !points.iter().all(|point| is_triple(point)) {
                             return Err(format!("thicken {name}: source face point required"));
+                        }
+                        // Thickened to one side from here, it covers both sides of the faces.
+                        let distance = source.get("distance_mm").cloned().unwrap_or(json!(0));
+                        if !distance.is_number() {
+                            return Err(format!("thicken {name}: source face distance required"));
                         }
                         commands.push(cmd(
                             "surface.offset",
                             json!({
                                 "body": need_str(source, "body", "thicken source face")?,
-                                "faces": [point], "distance": 0, "chain": false,
+                                "faces": points, "distance": distance, "chain": false,
                                 "body_name": need_str(source, "body_name", "thicken source face")?
                             }),
                         ));
@@ -4222,6 +4450,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         cmd("solid.pattern.rectangular", params.clone())
                     });
                 }
+                "path_pattern" => commands.push(path_pattern(item, name, &sketches)?),
                 "mirror" => {
                     let selection = if item.get("bodies").is_some() {
                         "bodies"
@@ -4341,6 +4570,10 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                                 .get(id)
                                 .ok_or_else(|| format!("{name}: unknown sketch {id}"))?;
                             params.insert("sketch".into(), json!(sketch));
+                            if item.get("loops").and_then(Value::as_bool) == Some(true) {
+                                // Curves that meet cut as one run instead of each on its own.
+                                params.insert("loops".into(), json!(true));
+                            }
                         }
                         _ => {
                             return Err(
@@ -4381,15 +4614,52 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             "{name}: every tool body needs the name an exported step gave it"
                         ));
                     }
+                    let operation = str_of(p, "operation").unwrap_or("new");
+                    let participants = arr_of(p, "participants");
+                    let fits = match operation {
+                        "new" => participants.is_empty(),
+                        "join" | "cut" => !participants.is_empty(),
+                        _ => false,
+                    };
+                    if !fits {
+                        let why = "a fill makes a new body, or names the bodies it joins or cuts";
+                        return Err(format!("{name}: {why}"));
+                    }
+                    if participants
+                        .iter()
+                        .any(|b| b.as_str().map_or(true, |n| !named_bodies.contains(n)))
+                    {
+                        return Err(format!(
+                            "{name}: every body it changes needs the name an exported step gave it"
+                        ));
+                    }
                     let mut planes = Vec::new();
                     for (number, plane) in arr_of(p, "planes").iter().enumerate() {
+                        let made = format!("{name} plane {}", number + 1);
+                        if plane.get("base").is_none() {
+                            // A plane that isn't square to an axis is stated by a point and its normal.
+                            if !["origin", "normal"]
+                                .iter()
+                                .all(|key| plane.get(*key).is_some_and(is_triple))
+                            {
+                                return Err(format!(
+                                    "{name}: a plane needs an origin and a normal"
+                                ));
+                            }
+                            commands.push(cmd(
+                                "construct.plane.offset",
+                                json!({"base": {"origin": plane["origin"], "normal": plane["normal"]},
+                                    "offset": 0, "name": made}),
+                            ));
+                            planes.push(made);
+                            continue;
+                        }
                         let base = need_str(plane, "base", "boundary_fill plane")?;
                         let offset = need_num(plane, "offset_mm", "boundary_fill plane")?;
                         if offset == 0.0 {
                             planes.push(base.to_string());
                             continue;
                         }
-                        let made = format!("{name} plane {}", number + 1);
                         commands.push(cmd(
                             "construct.plane.offset",
                             json!({"base": base, "offset": offset, "name": made}),
@@ -4397,8 +4667,11 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         planes.push(made);
                     }
                     let mut params = json!({"name": name, "tools": tools, "planes": planes,
-                        "cells": need_val(p, "cells", "boundary_fill")?, "operation": "new",
+                        "cells": need_val(p, "cells", "boundary_fill")?, "operation": operation,
                         "remove_tools": p.get("remove_tools").and_then(Value::as_bool).unwrap_or(false)});
+                    if !participants.is_empty() {
+                        params["participants"] = json!(participants);
+                    }
                     if let Some(body) = str_of(item, "body_name") {
                         params["body_name"] = json!(body);
                     }
@@ -4457,6 +4730,14 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             }
                         }
                     }
+                    if is_thread_label(item) {
+                        let size = thread_size(&item["parameters"]).ok_or_else(|| {
+                            "SolidCraft may not know a size of this standard".to_string()
+                        })?;
+                        p.insert("name".into(), json!(name));
+                        p.insert("designation".into(), json!(size));
+                        p.remove("standard");
+                    }
                     let command = if kind == "coil_native" { "coil" } else { kind };
                     commands.push(cmd(&format!("solid.{command}"), Value::Object(p)));
                 }
@@ -4492,6 +4773,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if kind == "move" {
                         params.insert("matrix".into(), need_val(item, "matrix", name)?.clone());
                         params.insert("name".into(), json!(name));
+                        copy_names(item, name, bodies.len(), &mut params)?;
                     }
                     commands.push(cmd(
                         if kind == "move" {
@@ -4596,6 +4878,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             sidecars.truncate(sidecar_checkpoint);
             stored_files.retain(|files: &std::ops::Range<usize>| files.end <= sidecar_checkpoint);
             infos.truncate(info_checkpoint);
+            if is_thread_label(item) {
+                warnings.push(format!(
+                    "Info: {name}: the label of its cosmetic thread {} isn't carried over; the cylinder has the diameter Fusion gave it: {reason}",
+                    str_of(&item["parameters"], "designation").unwrap_or("")
+                ));
+                continue;
+            }
             let skip = format!("{kind} {name}: {reason}");
             warnings.push(format!("{skip}; skipped"));
             // These make no solid; a feature that needed one of them is refused itself.
@@ -4604,9 +4893,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "sketch" | "construction_plane" | "base_wire" | "base_mesh"
             );
             first_skip.get_or_insert(skip);
+        } else {
+            formulas.write(item, &mut commands[checkpoint..]);
         }
         named_bodies.clone_from(&names.known);
     }
+
+    infos.extend(formulas.note());
 
     // Hidden solids are written like visible ones and then hidden, so geometry and
     // mass match. SolidCraft finds a body by name, and only bodies that a command
@@ -6278,6 +6571,31 @@ mod body_name_tests {
     }
 
     #[test]
+    fn a_path_pattern_names_its_sketch_and_its_copies() {
+        let row = json!({"id": "t9", "name": "Along", "kind": "path_pattern", "suppressed": false,
+            "sketch": "s", "path": ["a"], "parameters": {
+            "name": "Along", "bodies": ["Block"], "count": 3, "spacing": 12.5, "start": 2.0,
+            "flip": true, "orientation": "path", "body_names": ["Block (1)", "Block (2)"]}});
+        let steps = [
+            block("e", Some("Block")),
+            row,
+            cut_with("Block (2)", "Block"),
+        ];
+        let [alone, inside] = both_ways(&steps, "solid.pattern.path");
+        assert_eq!(alone[0]["path"], json!(["a"]));
+        assert_eq!(inside[0]["path"], json!(["a"]));
+        assert_eq!(alone[0]["count"], 3);
+        assert_eq!(alone[0]["start"], 2.0);
+        assert_eq!(alone[0]["flip"], true);
+        assert_eq!(alone[0]["orientation"], "path");
+        assert!(alone[0]["path_sketch"].is_string());
+        assert_eq!(
+            inside[0]["body_names"],
+            json!(["Block (1) (Part)", "Block (2) (Part)"])
+        );
+    }
+
+    #[test]
     fn copies_with_too_few_names_are_not_told_apart() {
         let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
             "name": "Row", "bodies": ["Block"], "dir1": [1, 0, 0], "count1": 3,
@@ -6503,6 +6821,66 @@ mod body_name_tests {
     }
 
     #[test]
+    fn a_move_that_copies_states_the_names_of_its_copies() {
+        let mut copying = move_of("Block");
+        copying["copy"] = json!(true);
+        // Without a name for each copy, a later step could work on another body.
+        refused_both_ways(
+            &[block("e", Some("Block")), copying.clone()],
+            "has to name each of its 1 copies",
+        );
+        copying["body_names"] = json!(["Lid"]);
+        let steps = [
+            block("e", Some("Block")),
+            copying,
+            cut_with("Lid", "Block"),
+            move_of("Lid"),
+        ];
+        let [alone, inside] = both_ways(&steps, "solid.move");
+        assert_eq!(alone[0]["copy"], json!(true));
+        assert_eq!(alone[0]["body_names"], json!(["Lid"]));
+        assert_eq!(inside[0]["bodies"], json!(["Block (Part)"]));
+        assert_eq!(inside[0]["body_names"], json!(["Lid (Part)"]));
+        assert!(alone[1].get("copy").is_none());
+        assert_eq!(inside[1]["bodies"], json!(["Lid (Part)"]));
+    }
+
+    #[test]
+    fn a_skipped_copy_keeps_its_empty_name_in_a_component() {
+        let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
+            "name": "Row", "bodies": ["Block"], "dir1": [1, 0, 0], "count1": 4,
+            "distance1": "count_spacing", "spacing1": 100, "join": false, "skip": [3],
+            "body_names": ["Near", "", "Far"]}});
+        let steps = [block("e", Some("Block")), row, move_of("Far")];
+        let [alone, inside] = both_ways(&steps, "solid.pattern.rectangular");
+        assert_eq!(alone[0]["skip"], json!([3]));
+        assert_eq!(alone[0]["body_names"], json!(["Near", "", "Far"]));
+        assert_eq!(
+            inside[0]["body_names"],
+            json!(["Near (Part)", "", "Far (Part)"])
+        );
+    }
+
+    #[test]
+    fn a_thicken_to_two_sides_starts_from_a_copy_below_its_faces() {
+        let thicken = json!({"name": "Thicken", "kind": "thicken", "surface_bodies": ["sheet"],
+            "source_faces": [{"body": "Block", "point": [5.0, 5.0, 10.0],
+                "other_points": [[25.0, 5.0, 10.0]], "distance_mm": -1.0, "body_name": "sheet"}],
+            "remove_source_faces": true, "thickness_mm": 4.0, "symmetric": false,
+            "operation": "new", "targets": [], "body_name": "Plate"});
+        let steps = [block("e", Some("Block")), thicken, move_of("Plate")];
+        let [alone, _] = both_ways(&steps, "surface.offset");
+        assert_eq!(
+            alone[0]["faces"],
+            json!([[5.0, 5.0, 10.0], [25.0, 5.0, 10.0]])
+        );
+        assert_eq!(alone[0]["distance"], json!(-1.0));
+        assert_eq!(alone[0]["chain"], json!(false));
+        let [alone, _] = both_ways(&steps, "surface.thicken");
+        assert_eq!(alone[0]["thickness"], json!(4.0));
+    }
+
+    #[test]
     fn a_renamed_body_is_known_by_its_new_name_only() {
         let mut model = split_then_remove("Body1");
         let timeline = model["timeline"].as_array_mut().expect("timeline");
@@ -6539,6 +6917,21 @@ mod wire_tests {
         .unwrap();
         assert_eq!(out[1]["command"], "sketch.spline.control_knots");
         assert_eq!(out[1]["params"]["weights"], json!([1, 0.5, 1]));
+    }
+
+    // SolidCraft names a spline's inner points p1, p2 and so on, so a free point p2 has to be there first.
+    #[test]
+    fn free_points_come_before_splines() {
+        let mut out = Vec::new();
+        emit_sketch(
+            &json!({"name":"Ellipse", "plane":{"standard":"XY"},
+            "points":[{"id":"p2","position":[0,0]}],
+            "splines":[{"id":"s1","degree":2,"points":[[0,0],[1,1],[2,0]],"knots":[0,0,0,1,1,1]}]}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out[1]["command"], "sketch.point");
+        assert_eq!(out[2]["command"], "sketch.spline.control_knots");
     }
 }
 

@@ -3,6 +3,8 @@
 import json
 import math
 import os
+import sys
+import types
 
 import pytest
 
@@ -229,6 +231,13 @@ def test_a_surface_revolve_up_to_an_object_is_refused():
 SQUARE = ((0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0))
 
 
+def bulged(name):
+    """A patch on the same loop whose one face isn't flat."""
+    body = sheet(name, *SQUARE)
+    body.faces[0].geometry = obj("NurbsSurface")
+    return body
+
+
 def sketch_patch(points=((0, 0), (4, 0), (4, 3), (0, 3), (0, 0)), made=None, extra=None, **change):
     sketch, lines = line_sketch(*points)
     if extra:
@@ -250,12 +259,24 @@ def test_a_patch_of_a_sketch_loop():
     validate(model)
 
 
+def test_a_patch_whose_boundary_fusion_lists_as_a_profile():
+    sketch, lines = line_sketch((0, 0), (4, 0), (4, 3), (0, 3), (0, 0))
+    made = sheet("Patch", *SQUARE)
+    part = Part([], [], [made])
+    feature = step("PatchFeature", part, 1, [made], boundaryCurve=[fakes.profile_for(sketch)],
+                   interiorRailsAndPoints=None)
+    feature.operation = 3
+    entry = run(part, sketch, feature)["timeline"][-1]
+    assert entry["kind"] == "surface_patch", entry.get("reason")
+    assert entry["curves"] == ["l1", "l2", "l3", "l4"]
+
+
 @pytest.mark.parametrize("change, reason", [
     ({"made": sheet("Patch", *SQUARE, area=11.0)}, "area of its boundary"),
     ({"made": sheet("Patch", *((x, y, 1) for x, y, _ in SQUARE))}, "plane of its boundary"),
     ({"points": ((0, 0), (4, 0), (4, 3))}, "not one closed loop"),
     ({"extra": ((1, 1), (2, 1))}, "other curves inside"),
-    ({"interiorRailsAndPoints": [obj("SketchPoint")]}, "interior curves or points"),
+    ({"interiorRailsAndPoints": [obj("SketchPoint")], "made": bulged("Patch")}, "interior curves or points"),
 ])
 def test_a_patch_that_is_not_proven_is_refused(change, reason):
     _, entry = sketch_patch(**change)
@@ -263,7 +284,12 @@ def test_a_patch_that_is_not_proven_is_refused(change, reason):
     assert reason in entry["reason"]
 
 
-def edge_patch(grouped=True, continuity=0, lift=0.0):
+def test_a_patch_through_inner_points_that_stays_flat():
+    _, entry = sketch_patch(interiorRailsAndPoints=[obj("SketchPoint")])
+    assert entry["kind"] == "surface_patch", entry.get("reason")
+
+
+def edge_patch(grouped=True, continuity=0, lift=0.0, flat=True):
     """A lid on the loop around the wall that an earlier step extruded."""
     sketch, lines = line_sketch((0, 0), (4, 0))
     under = sheet("Wall", (0, 0, 0), (4, 0, 0), (4, 0, 1), (0, 0, lift + 1))
@@ -271,6 +297,8 @@ def edge_patch(grouped=True, continuity=0, lift=0.0):
     if lift:
         under.edges[0].geometry.startPoint = under.edges[3].geometry.endPoint = pt(0, lift, 0)
     lid = sheet("Lid", (0, 0, 0), (4, 0, 0), (4, 0, 1), (0, 0, 1))
+    if not flat:
+        lid.faces[0].geometry = obj("NurbsSurface")
     part = Part([], [], [under], [under, lid])
     extrude = step("ExtrudeFeature", part, 1, [base], profile=path(*lines), operation=3, isSolid=False,
                    hasTwoExtents=False, extentDefinition=obj("DistanceExtentDefinition", distance=param(1.0)),
@@ -291,7 +319,9 @@ def test_a_patch_of_body_edges(grouped):
     assert (entry["body"], entry["body_name"], len(entry["edges"])) == ("Wall", "Lid", 4)
     assert entry["edges"][0] == [20, 0, 0]
     validate(model)
-    assert "tangent" in edge_patch(grouped, continuity=1)[1]["reason"]
+    # Tangent to a wall in its own plane, the lid is as flat as without it.
+    assert edge_patch(grouped, continuity=1)[1]["kind"] == "surface_patch"
+    assert "tangent" in edge_patch(grouped, continuity=1, flat=False)[1]["reason"]
 
 
 def test_a_patch_that_is_not_flat_is_refused():
@@ -300,8 +330,9 @@ def test_a_patch_that_is_not_flat_is_refused():
 
 # ---- steps on earlier surfaces
 
-def after_walls(kind, walls, after, made, **attrs):
-    """A step on walls that earlier surface extrudes along their first edge made."""
+def after_walls(kind, walls, after, made, before=(), **attrs):
+    """A step on walls that earlier surface extrudes along their first edge made, and on the sketches
+    in `before`."""
     features, stages = [], [[]]
     rows = [part_wall for part_wall in walls]
     standing = []
@@ -317,6 +348,9 @@ def after_walls(kind, walls, after, made, **attrs):
         features += [sketch, extrude]
         stages += [list(standing), standing + [body]]
         standing.append(body)
+    for sketch in before:
+        features.append(sketch)
+        stages.append(list(standing))
     part.stages = stages + [after]
     settings = {key: attrs.pop(key) for key in ("operation", "tolerance") if key in attrs}
     feature = step(kind, part, len(features), made, **attrs)
@@ -402,6 +436,119 @@ def test_a_piece_beside_a_removed_one_on_the_same_side_is_picked_alone():
     assert entry["keep"] == [[20, 0, 5], [20, 0, 5]]
 
 
+@pytest.fixture
+def points(monkeypatch):
+    """The part of Fusion's API that makes a point."""
+    adsk = types.ModuleType("adsk")
+    adsk.core = NS(Point3D=NS(create=pt), Point2D=NS(create=lambda x, y: NS(x=x, y=y)))
+    monkeypatch.setitem(sys.modules, "adsk", adsk)
+    monkeypatch.setitem(sys.modules, "adsk.core", adsk.core)
+
+
+def measured(body):
+    """A sheet whose one rectangular face tells which points are on it."""
+    first, second, _third, last = ([v.geometry.x, v.geometry.y, v.geometry.z] for v in body.vertices)
+    sides = [[q - p for p, q in zip(first, end)] for end in (second, last)]
+
+    def at(point):
+        out = [v - f for v, f in zip((point.x, point.y, point.z), first)]
+        return True, [sum(o * w for o, w in zip(out, way)) / sum(w * w for w in way) for way in sides]
+
+    body.faces[0].evaluator = NS(
+        getParameterAtPoint=at,
+        isParameterOnFace=lambda place: all(-1e-9 <= share <= 1 + 1e-9 for share in place),
+        getPointAtParameter=lambda place: (True, pt(*(f + place[0] * u + place[1] * v
+                                                      for f, u, v in zip(first, *sides)))))
+    return body
+
+
+def upright(x0, x1, name="", y=0):
+    return measured(sheet(name, (x0, y, 0), (x1, y, 0), (x1, y, 1), (x0, y, 1)))
+
+
+def trimmed_wall(tool, *walls, before=(), kept=(0, 3)):
+    """A wall 4 cm long along x that is cut at x = 3 cm; its short end is removed."""
+    cells = [NS(cellBody=upright(0, 3), isSelected=kept != (0, 3)),
+             NS(cellBody=upright(3, 4), isSelected=kept == (0, 3))]
+    made = upright(*kept, name="Wall")
+    return after_walls("TrimFeature", [upright(0, 4, "Wall"), *walls], [made, *walls], [made], before=before,
+                       bRepCells=cells, trimTool=tool)
+
+
+def bent(y0, y1):
+    """A surface body of two faces, one of them upright at x = 3 cm."""
+    body = measured(sheet("Tool", (3, y0, 0), (3, y1, 0), (3, y1, 1), (3, y0, 1)))
+    body.faces.append(measured(sheet("", (3, y1, 0), (5, y1, 0), (5, y1, 1), (3, y1, 1))).faces[0])
+    return body
+
+
+def test_a_trim_by_a_surface_body(points):
+    tool = bent(-1, 1)
+    model, entry = trimmed_wall(tool, tool)
+    assert entry["kind"] == "surface_trim", entry.get("reason")
+    assert entry["tool"] == {"body": "Tool"}
+    # Two points keep pieces, where a single one would keep a side.
+    assert entry["keep"] == [[15, 0, 5], [15, 0, 5]]
+    assert "plane" not in entry and "_surface" not in entry
+    validate(model)
+
+
+def test_a_trim_past_the_end_of_a_surface_body_is_refused(points):
+    tool = bent(.5, 1)
+    _, entry = trimmed_wall(tool, tool)
+    assert entry["kind"] == "unsupported" and "past the end of its tool" in entry["reason"]
+
+
+def test_a_trim_by_a_solid_body_is_refused(points):
+    tool = bent(-1, 1)
+    tool.isSolid = True
+    _, entry = trimmed_wall(tool)
+    assert entry["kind"] == "unsupported" and "takes a surface body only" in entry["reason"]
+
+
+def test_a_trim_that_kept_the_other_piece_is_refused(points):
+    tool = bent(-1, 1)
+    cells = [NS(cellBody=upright(0, 2), isSelected=False), NS(cellBody=upright(2, 4), isSelected=True)]
+    tool.faces[0] = measured(sheet("", (2, -1, 0), (2, 1, 0), (2, 1, 1), (2, -1, 1))).faces[0]
+    # Both halves have the same area, so only a point in the kept one tells them apart.
+    made = upright(2, 4, "Wall")
+    _, entry = after_walls("TrimFeature", [upright(0, 4, "Wall"), tool], [made, tool], [made], bRepCells=cells,
+                           trimTool=tool)
+    assert entry["kind"] == "unsupported" and "which of them it keeps" in entry["reason"]
+
+
+def drawn_circle(x, radius):
+    """A sketch with one circle around (x, 0), which cuts the wall from above."""
+    ring = [pt(x + radius * math.cos(math.radians(n)), radius * math.sin(math.radians(n))) for n in range(361)]
+    ring[-1] = ring[0]
+    circle = obj("SketchCircle", token="ring", isConstruction=False, radius=radius,
+                 centerSketchPoint=fakes.sketch_point(x, 0, "ringc"),
+                 geometry=fakes.curve3d("Circle3D", center=pt(x, 0), radius=radius, evaluator=NS(
+                     getParameterExtents=lambda: (True, 0, 1), getStrokes=lambda low, high, near: (True, ring))),
+                 worldGeometry=fakes.curve3d("Circle3D", center=pt(x, 0, 0), radius=radius))
+    circle.parentSketch = fakes.fake_sketch("skring", circles=[circle])
+    return circle
+
+
+def test_a_trim_by_a_curve_along_the_normal_of_its_sketch(points):
+    # It crosses the plane of the wall at x = 3 and 5 cm, and the wall ends at 4 cm.
+    circle = drawn_circle(4, 1)
+    model, entry = trimmed_wall(circle, before=[circle.parentSketch])
+    assert entry["kind"] == "surface_trim", entry.get("reason")
+    assert entry["curves"]["curves"] == ["c1"]
+    assert entry["keep"] == [[15, 0, 5], [15, 0, 5]]
+    validate(model)
+
+
+@pytest.mark.parametrize("circle, reason", [
+    (drawn_circle(3, 1), "isn't where its curves cut"),
+    (drawn_circle(2, 1), "would also cut where Fusion didn't"),
+])
+def test_a_trim_by_a_curve_that_cuts_elsewhere_too_is_refused(points, circle, reason):
+    _, entry = trimmed_wall(circle, before=[circle.parentSketch])
+    assert entry["kind"] == "unsupported" and reason in entry["reason"]
+
+
 def punched(radius=1.0, removed=0, made_area=None):
     """A flat 4 x 3 cm patch with a circle around (2, 1.5) that trims it."""
     sketch, lines = line_sketch((0, 0), (4, 0), (4, 3), (0, 3), (0, 0))
@@ -485,7 +632,7 @@ def test_the_length_and_the_turned_area_of_an_arc_are_exact():
     assert _along(entry, "a1", None, lambda x, y: y + 10)[1] == pytest.approx(5 * math.pi * (10 + 10 / math.pi))
 
 
-def longer(edge=1, area=None, align=1, how=0, slant=0.0, distance=.5):
+def longer(edge=1, area=None, align=1, how=0, slant=0.0, distance=.5, strips=0):
     """A wall extended at one of its edges: 1 is the upright one at x = 4 cm."""
     base = sheet("Wall", (0, 0, 0), (4, 0, 0), (4, 0, 1), (0, 0, 1))
     if slant:
@@ -494,6 +641,7 @@ def longer(edge=1, area=None, align=1, how=0, slant=0.0, distance=.5):
         for each in base.edges:
             each.body = base
     made = sheet("Wall", (0, 0, 0), (4, 0, 0), (4, 0, 1), (0, 0, 1), area=area or 4.0 + distance)
+    made.faces = made.faces * (1 + strips)
     return after_walls("ExtendFeature", [base], [made], [made], edges=[base.edges[edge]], distance=param(distance),
                        extendType=how, extendAlignment=align)
 
@@ -517,7 +665,8 @@ def test_an_aligned_extension_follows_slanted_edges_and_a_free_one_is_refused():
 
 @pytest.mark.parametrize("options, reason", [
     ({"area": 4.4}, "area it leaves"),
-    ({"how": 1}, "tangent extension"),
+    ({"how": 1, "strips": 2}, "changes the number of faces by 2"),
+    ({"how": 1, "slant": .4, "area": 4.5}, "tangent extension beside slanted edges"),
     ({"how": 2}, "perpendicular"),
     ({"distance": -.5, "area": 4.5}, "must be positive"),
 ])
@@ -525,6 +674,31 @@ def test_an_extension_that_is_not_proven_is_refused(options, reason):
     _, entry = longer(**options)
     assert entry["kind"] == "unsupported"
     assert reason in entry["reason"]
+
+
+@pytest.mark.parametrize("strips", [0, 1])
+def test_a_tangent_extension_is_a_strip_or_a_longer_face(strips):
+    model, entry = longer(how=1, strips=strips)
+    assert entry["kind"] == "surface_extend", entry.get("reason")
+    assert entry.get("mode") == ("tangent" if strips else None)
+    validate(model)
+
+
+def longer_corner(top=1.5, align=1):
+    """The right and the top edge of a wall, which meet, each moved out by 0.5 cm."""
+    base = sheet("Wall", (0, 0, 0), (4, 0, 0), (4, 0, 1), (0, 0, 1))
+    made = sheet("Wall", (0, 0, 0), (4.5, 0, 0), (4.5, 0, top), (0, 0, 1.5), area=6.75)
+    return after_walls("ExtendFeature", [base], [made], [made], edges=base.edges[1:3], distance=param(.5),
+                       extendType=0, extendAlignment=align)
+
+
+def test_extended_edges_that_meet_keep_their_corner():
+    model, entry = longer_corner()
+    assert entry["kind"] == "surface_extend", entry.get("reason")
+    assert entry["edges"] == [[40, 0, 5], [20, 0, 10]] and entry["neighbours"] is True
+    validate(model)
+    assert "where its moved edges cross" in longer_corner(top=1.4)[1]["reason"]
+    assert "how the corner is filled" in longer_corner(align=0)[1]["reason"]
 
 
 def test_a_step_on_a_body_nobody_named_is_refused():

@@ -872,8 +872,9 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands):
     return model
 
 
-# How a note says that a part or a step came over as finished shape: the add-in's words, and the comparison's.
-_AS_STORED = ("kept as stored geometry", "kept as stored shape")
+# How a note says that a part or a step came over as finished shape: the add-in's words, the comparison's, and
+# those for a step that SolidCraft refused, where the part goes on from its shape just after that step.
+_AS_STORED = ("kept as stored geometry", "kept as stored shape", "is part of the stored geometry")
 # Notes about a step that is exported, with a small difference. Nothing is skipped there.
 _EXPORTED_ANYWAY = ("SolidCraft a pointed corner",)
 

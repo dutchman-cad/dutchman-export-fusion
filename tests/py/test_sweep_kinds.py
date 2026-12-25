@@ -1,0 +1,384 @@
+"""Sweeps with a twist, a taper, a guide rail, or a part of their path.
+
+The profile is a square of 20 x 20 mm around the path, on XY, and the path runs 40 mm up Z, unless a
+test says otherwise. The end faces are the ones worked out by hand for the shape the test names.
+"""
+
+import math
+
+import pytest
+
+from extract import extract_design
+from extract.features import Unsupported
+from extract.sweep_path import Path
+
+import fakes
+from fakes import NS, obj, pt
+from test_extract import validate
+
+HOME = NS(entityToken="home", name="home", bRepBodies=[])
+XY = {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}
+SQUARE = [(10, 10), (-10, 10), (-10, -10), (10, -10)]
+
+
+def _edge(a, b):
+    """An edge by its two ends in mm."""
+    at = lambda p: pt(*(v / 10 for v in p))
+    return NS(startVertex=NS(geometry=at(a)), endVertex=NS(geometry=at(b)))
+
+
+def _face(z, corners=SQUARE, area=400.0, middle=(0, 0)):
+    ring = [(*c, z) for c in corners]
+    return obj("BRepFace", area=area / 100, centroid=pt(middle[0] / 10, middle[1] / 10, z / 10),
+               body=NS(parentComponent=HOME),
+               edges=[_edge(a, b) for a, b in zip(ring, ring[1:] + ring[:1])])
+
+
+def _turned(corners, degrees, size=1.0):
+    cos, sin = math.cos(math.radians(degrees)) * size, math.sin(math.radians(degrees)) * size
+    return [(x * cos - y * sin, x * sin + y * cos) for x, y in corners]
+
+
+def _twisted_side(degrees, high):
+    """The four edges of a square prism that turns by `degrees` over `high` mm."""
+    def edge(corner):
+        def at(t):
+            (x, y), = _turned([corner], degrees * t)
+            return True, pt(x / 10, y / 10, high * t / 10)
+        return NS(evaluator=NS(getParameterExtents=lambda: (True, 0.0, 1.0), getPointAtParameter=at))
+    return obj("BRepFace", edges=[edge(corner) for corner in SQUARE])
+
+
+def _design(ends=(), sides=(), corners=SQUARE, path=(((0, 0), (0, 40)),), rail=None, middle=(0, 0), area=400.0,
+            suppressed=False, **asked):
+    points = [(x / 10, y / 10) for x, y in corners]
+    profile = fakes.fake_sketch("outline", lines=[
+        fakes.sketch_line(a, b, f"side{i}") for i, (a, b) in enumerate(zip(points, points[1:] + points[:1]))])
+    # The XZ sketch's y axis runs down Z.
+    draw = lambda a, b, token: fakes.sketch_line((a[0] / 10, -a[1] / 10), (b[0] / 10, -b[1] / 10), token)
+    lines = [draw(a, b, f"path{i}") for i, (a, b) in enumerate(path)]
+    guide = draw(*rail, "rail") if rail else None
+    way = fakes.fake_sketch("way", lines=lines + ([guide] if guide else []), plane="XZ")
+    for line in way.sketchCurves.sketchLines:
+        line.parentSketch = way
+    picked = fakes.profile_for(profile)
+    picked.areaProperties = lambda *args: NS(area=area / 100, centroid=pt(middle[0] / 10, middle[1] / 10))
+    feature = obj("SweepFeature", profile=picked, path=[NS(entity=line) for line in lines], orientation=1,
+                  operation=3, parentComponent=HOME, startFaces=[_face(0)], endFaces=list(ends),
+                  sideFaces=list(sides), **{key: fakes.param(value) for key, value in asked.items()})
+    if guide:
+        feature.guideRail = [NS(entity=guide)]
+    return fakes.fake_design([fakes.timeline_object(profile, "Outline"), fakes.timeline_object(way, "Way"),
+                              fakes.timeline_object(feature, "Sweep1", suppressed)])
+
+
+def _export(*args, **kwargs):
+    model = extract_design(fakes.fake_app(), _design(*args, **kwargs))
+    validate(model)
+    return model
+
+
+def _refusal(*args, **kwargs):
+    model = _export(*args, **kwargs)
+    refused = [w for w in model["warnings"] if "SweepFeature skipped" in w]
+    assert len(refused) == 1, model["warnings"]
+    assert not any(row["kind"] == "sweep" for row in model["timeline"])
+    return refused[0]
+
+
+# A twist
+
+
+@pytest.mark.parametrize("stated,shown", [(30, 30), (-30, -30), (30, -30)])
+def test_the_end_face_shows_which_way_a_twist_turns(stated, shown):
+    """Right-handed going up, a corner at (10, 10) goes to 10 (cos 30 - sin 30, sin 30 + cos 30) = (3.66,
+    13.66). The volume stays 400 x 40 = 16000 mm3."""
+    if shown == 30:
+        assert _turned(SQUARE, 30)[0] == pytest.approx((3.6602540, 13.6602540))
+    model = _export([_face(40, _turned(SQUARE, shown))], twistAngle=math.radians(stated))
+    assert model["timeline"][-1]["twist_deg"] == pytest.approx(shown)
+    assert any("its faces show" in w for w in model["warnings"]) == (stated != shown)
+
+
+@pytest.mark.parametrize("stated", [90, 180, -90])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_the_side_edges_show_a_twist_that_ends_on_its_own_corners(stated, sign):
+    """After a quarter turn either way, the end of a square is the same square."""
+    model = _export([_face(40)], [_twisted_side(sign * stated, 40)], twistAngle=math.radians(stated))
+    assert model["timeline"][-1]["twist_deg"] == pytest.approx(sign * stated)
+
+
+def test_a_twist_whose_direction_does_not_show_is_exported_with_a_warning():
+    model = _export([_face(40)], twistAngle=math.radians(90))
+    assert model["timeline"][-1]["twist_deg"] == pytest.approx(90)
+    assert any("couldn't be checked: its end faces fit more than one reading" in w for w in model["warnings"])
+
+
+def test_a_twist_that_ends_elsewhere_is_refused():
+    assert "isn't where a twist of 30 degrees" in _refusal([_face(40, _turned(SQUARE, 20))], twistAngle=math.radians(30))
+
+
+def test_a_twist_runs_from_the_curve_at_the_profile():
+    """Fusion can list the path from its far end. SolidCraft's twist starts at the first curve."""
+    model = _export([_face(40, _turned(SQUARE, 30))], path=[((0, 15), (0, 40)), ((0, 0), (0, 15))],
+                    twistAngle=math.radians(30))
+    assert [row["curve"] for row in model["timeline"][-1]["path"]] == ["l2", "l1"]
+
+
+def test_a_twist_with_the_profile_part_way_along_is_refused():
+    assert "stands part way along its path" in _refusal(path=[((0, -20), (0, 40))], twistAngle=math.radians(30))
+
+
+# A part of the path
+
+
+def test_a_part_of_a_path_works_for_a_model_face_as_the_profile():
+    """The square is a flat face at z = 0. A quarter of 40 mm ends at z = 10."""
+    design = _design([_face(10)], distanceOne=.25, distanceTwo=0.0)
+    ring = [(x / 10, y / 10, 0) for x, y in SQUARE]
+    edges = [obj("BRepEdge", geometry=obj("Line3D", startPoint=pt(*a), endPoint=pt(*b)))
+             for a, b in zip(ring, ring[1:] + ring[:1])]
+    feature = design.timeline.item(design.timeline.count - 1).entity
+    feature.profile = obj("BRepFace", area=4, centroid=pt(0, 0, 0), body=NS(parentComponent=HOME),
+                          geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1)),
+                          loops=[obj("BRepLoop", isOuter=True, edges=edges)])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    outline, cut, sweep = model["timeline"][-3:]
+    assert sweep["kind"] == "sweep", sweep
+    assert sweep["sketch"] == outline["id"] and len(outline["lines"]) == 4
+    assert [row["sketch"] for row in sweep["path"]] == [cut["id"]]
+
+
+def test_a_quarter_of_the_path_becomes_a_path_of_its_own():
+    """A quarter of 40 mm: the volume is 400 x 10 = 4000 mm3."""
+    model = _export([_face(10)], distanceOne=.25, distanceTwo=0.0)
+    way, cut, sweep = model["timeline"][-3:]
+    assert way["lines"][0]["end"] == pytest.approx([0, -40])
+    assert (cut["kind"], cut["plane"]) == ("sketch", way["plane"])
+    assert cut["lines"][0]["start"] == pytest.approx([0, 0])
+    assert cut["lines"][0]["end"] == pytest.approx([0, -10])
+    assert sweep["path"] == [{"sketch": cut["id"], "curve": "l1"}]
+
+
+def test_a_part_of_several_curves_cuts_the_one_it_ends_in():
+    """Three quarters of 15 + 25 mm is all of the first curve and 15 mm of the second: 12000 mm3."""
+    model = _export([_face(30)], path=[((0, 0), (0, 15)), ((0, 15), (0, 40))], distanceOne=.75)
+    way, cut, sweep = model["timeline"][-3:]
+    assert sweep["path"] == [{"sketch": way["id"], "curve": "l1"}, {"sketch": cut["id"], "curve": "l2"}]
+    assert cut["lines"][0]["start"] == pytest.approx([0, -15])
+    assert cut["lines"][0]["end"] == pytest.approx([0, -30])
+
+
+def test_a_part_that_ends_elsewhere_is_refused():
+    assert "no end face is where the stated values put it" in _refusal([_face(15)], distanceOne=.25)
+
+
+def test_a_part_whose_faces_cannot_be_read_is_refused():
+    design = _design(distanceOne=.25)
+    del design.timeline.item(2).entity.endFaces
+    design.timeline.item(2).entity.startFaces = []
+    model = extract_design(fakes.fake_app(), design)
+    assert any("can't be measured" in w and "skipped" in w for w in model["warnings"])
+
+
+@pytest.mark.parametrize("ends,low,high", [
+    ((20, -5), -5, 20),    # each share is of its own side, side one ahead: 25 mm, 10000 mm3
+    ((10, -10), -10, 10),  # each share is of its own side, side one behind: 20 mm, 8000 mm3
+    ((30, -15), -15, 30),  # each share is of the whole path, side one ahead: 45 mm, 18000 mm3
+])
+def test_both_sides_of_the_profile_are_one_path_through_it(ends, low, high):
+    """The path runs from -20 to 40, and the shares are a half and a quarter."""
+    model = _export([_face(z) for z in ends], path=[((0, -20), (0, 40))], distanceOne=.5, distanceTwo=.25)
+    cut = model["timeline"][-2]
+    assert sorted(-row[1] for row in (cut["lines"][0]["start"], cut["lines"][0]["end"])) == pytest.approx([low, high])
+
+
+def test_both_whole_sides_keep_the_path():
+    """60 mm in all: 24000 mm3."""
+    model = _export([_face(40), _face(-20)], path=[((0, -20), (0, 40))], distanceOne=1.0, distanceTwo=1.0)
+    assert [row["kind"] for row in model["timeline"]] == ["sketch", "sketch", "sweep"]
+    assert model["timeline"][-1]["path"][0]["sketch"] == model["timeline"][1]["id"]
+
+
+def test_one_whole_side_is_not_exported_along_the_whole_path():
+    """Fusion stops at the profile: 400 x 40 = 16000 mm3, and not 24000."""
+    model = _export([_face(40)], path=[((0, -20), (0, 40))], distanceOne=1.0, distanceTwo=0.0)
+    cut = model["timeline"][-2]["lines"][0]
+    assert sorted(-row[1] for row in (cut["start"], cut["end"])) == pytest.approx([0, 40])
+
+
+@pytest.mark.parametrize("shown", [90, 45, -90, -45])
+def test_a_twist_over_a_part_of_the_path_takes_the_angle_its_faces_show(shown):
+    """Half of the path with a twist of 90 degrees: over that half, or 45 because it is for the whole."""
+    model = _export([_face(20, _turned(SQUARE, shown))], [_twisted_side(shown, 20)], distanceOne=.5,
+                    twistAngle=math.radians(90))
+    assert model["timeline"][-1]["twist_deg"] == pytest.approx(shown)
+
+
+# A taper
+
+
+@pytest.mark.parametrize("sign,size,volume", [(1, 1.5, 40 * (400 + 600 + 900) / 3), (-1, .5, 40 * (400 + 200 + 100) / 3)])
+def test_a_taper_with_equally_far_sides_is_an_end_scale(sign, size, volume):
+    """A lean of 1 in 8 moves each side by 5 mm over 40 mm: 25333.33 mm3 outward, 9333.33 inward."""
+    taper = math.atan(1 / 8)
+    model = _export([_face(40, _turned(SQUARE, 0, size), 400 * size ** 2)], taperAngle=sign * taper)
+    sweep = model["timeline"][-1]
+    assert sweep["end_scale"] == pytest.approx(size)
+    assert 40 * 400 * (1 + size + size ** 2) / 3 == pytest.approx(volume)
+    # The end face decides, also when it shows the other direction.
+    other = _export([_face(40, _turned(SQUARE, 0, size), 400 * size ** 2)], taperAngle=-sign * taper)
+    assert other["timeline"][-1]["end_scale"] == pytest.approx(size)
+
+
+def test_a_taper_over_half_the_path_grows_half_as_much():
+    """2.5 mm on each side over 20 mm: 20 (400 + 500 + 625) / 3 = 10166.67 mm3."""
+    model = _export([_face(20, _turned(SQUARE, 0, 1.25), 625)], taperAngle=math.atan(1 / 8), distanceOne=.5)
+    assert model["timeline"][-1]["end_scale"] == pytest.approx(1.25)
+    assert model["timeline"][-1]["path"][0]["sketch"] == model["timeline"][-2]["id"]
+
+
+@pytest.mark.parametrize("sign,size", [(1, 1.5), (-1, .5)])
+def test_an_end_scale_follows_the_taper_angle(sign, size):
+    design = _design([_face(40, _turned(SQUARE, 0, size), 400 * size ** 2)])
+    design.timeline.item(2).entity.taperAngle = NS(value=math.atan(1 / 8), expression="lean")
+    sweep = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    text = sweep["formulas"]["end_scale"]
+    # The path is 40 mm long and the sides are 10 mm away from it.
+    assert text.startswith("1 + tan(lean) * " if sign > 0 else "1 - tan(lean) * ")
+    assert float(text.rsplit(" ", 1)[1]) == pytest.approx(4)
+    assert sweep["end_scale"] == pytest.approx(size)
+
+
+def test_a_share_of_the_path_that_follows_a_formula_is_said():
+    design = _design([_face(20, _turned(SQUARE, 0, 1.25), 625)], taperAngle=math.atan(1 / 8))
+    design.timeline.item(2).entity.distanceOne = NS(value=.5, expression="share")
+    sweep = extract_design(fakes.fake_app(), design)["timeline"][-1]
+    assert sweep["formulas"] == {"distanceOne": ""}
+
+
+def test_a_taper_of_unequal_sides_is_refused():
+    """40 x 20 moved out by 5 mm is 50 x 30, and no scale makes both."""
+    oblong = [(20, 10), (-20, 10), (-20, -10), (20, -10)]
+    assert "all equally far from it" in _refusal(corners=oblong, area=800, taperAngle=math.atan(1 / 8))
+
+
+def test_a_taper_along_a_bent_path_is_refused():
+    assert "straight path" in _refusal(path=[((0, 0), (0, 20)), ((0, 20), (20, 20))], taperAngle=.1)
+
+
+def test_a_taper_and_a_twist_together_are_refused():
+    assert "taper angle and a twist" in _refusal(taperAngle=.1, twistAngle=.1)
+
+
+# A guide rail
+
+
+@pytest.mark.parametrize("fit,corners,area", [
+    ("scale", [(15, 15), (-15, 15), (-15, -15), (15, -15)], 900),    # 40 (400 + 600 + 900) / 3 = 25333.33 mm3
+    ("stretch", [(15, 10), (-15, 10), (-15, -10), (15, -10)], 600),  # 20 x 40 x 25 = 20000 mm3
+])
+def test_the_end_face_shows_how_a_guide_rail_sizes_the_profile(fit, corners, area):
+    model = _export([_face(40, corners, area)], rail=((10, 0), (15, 40)))
+    sweep = model["timeline"][-1]
+    assert sweep["rail_fit"] == fit
+    assert sweep["guide_rail"] == {"sketch": model["timeline"][1]["id"], "curves": ["l2"]}
+
+
+@pytest.mark.parametrize("rail,why", [
+    (((10, 0), (15, 40)), "no end face is where"),  # the end is still 20 x 20: the profile keeps its size
+    (((10, 0), (15, 30)), "ends before its path"),
+    (((10, 5), (15, 40)), "doesn't start in the plane"),
+    (((0, 0), (15, 40)), "starts on its path"),
+])
+def test_other_guide_rails_are_refused(rail, why):
+    assert why in _refusal([_face(40)], rail=rail)
+
+
+def test_a_suppressed_step_shows_nothing_and_is_refused():
+    model = _export(suppressed=True, distanceOne=.25)
+    assert not any(row["kind"] == "sweep" for row in model["timeline"])
+
+
+# The path itself
+
+
+def _sketch(kind, row, sid="s"):
+    return {sid: {"id": sid, "plane": XY, kind: [{"id": "e", **row}]}}
+
+
+REF = [{"sketch": "s", "curve": "e"}]
+
+
+def test_an_arc_is_cut_at_its_share_of_the_angle():
+    arc = {"center": [0, 0], "start": [20, 0], "end": [0, 20], "radius_mm": 20, "sweep_deg": 90}
+    path = Path(REF, _sketch("arcs", arc))
+    assert path.length == pytest.approx(10 * math.pi)
+    _refs, (cut,) = path.cut(0, path.length / 3, "t", "Sweep1", {})
+    assert cut["arcs"][0]["sweep_deg"] == pytest.approx(30)
+    assert cut["arcs"][0]["end"] == pytest.approx([20 * math.cos(math.pi / 6), 10])
+    path.reverse()
+    _refs, (cut,) = path.cut(0, path.length / 3, "t", "Sweep1", {})
+    assert cut["arcs"][0]["start"] == pytest.approx([10, 20 * math.cos(math.pi / 6)])
+    assert cut["arcs"][0]["end"] == pytest.approx([0, 20])
+
+
+def test_a_section_turns_with_a_quarter_circle_and_back():
+    from extract.sweep_path import turned
+    arc = {"center": [0, 0], "start": [20, 0], "end": [0, 20], "radius_mm": 20, "sweep_deg": 90}
+    path = Path(REF, _sketch("arcs", arc))
+    vector = [1.0, 0.0, 0.0]
+    for axis, angle in path.turning(0, path.length):
+        vector = turned(vector, axis, angle)
+    assert vector == pytest.approx([0, 1, 0], abs=1e-9)
+    for axis, angle in path.turning(path.length, 0):
+        vector = turned(vector, axis, angle)
+    assert vector == pytest.approx([1, 0, 0], abs=1e-9)
+
+
+def test_a_spline_is_cut_at_its_true_length_and_keeps_its_shape():
+    """y = x2 from 0 to 1 is sqrt(5) / 2 + asinh(2) / 4 long, which isn't half done at x = 0.5."""
+    parabola = {"degree": 2, "knots": [0, 0, 0, 1, 1, 1], "points": [[0, 0], [.5, 0], [1, 1]]}
+    length = lambda x: x * math.sqrt(1 + 4 * x * x) / 2 + math.asinh(2 * x) / 4
+    path = Path(REF, _sketch("splines", parabola))
+    assert path.length == pytest.approx(length(1), abs=1e-9)
+    _refs, (cut,) = path.cut(path.length / 4, path.length / 2, "t", "Sweep1", {})
+    row = cut["splines"][0]
+    assert len(row["knots"]) == len(row["points"]) + 3
+    for (x, y), share in ((row["points"][0], .25), (row["points"][-1], .5)):
+        assert y == pytest.approx(x * x, abs=1e-9)
+        assert length(x) == pytest.approx(path.length * share, abs=1e-8)
+    part = Path(REF, _sketch("splines", row))
+    assert part.length == pytest.approx(path.length / 4, abs=1e-8)
+    x, y, _z = part.point(part.length / 2)
+    assert y == pytest.approx(x * x, abs=1e-9)
+
+
+def test_a_rational_spline_is_cut_on_its_circle():
+    circle = {"degree": 2, "knots": [0, 0, 0, 1, 1, 1], "points": [[20, 0], [20, 20], [0, 20]],
+              "weights": [1, math.sqrt(.5), 1]}
+    path = Path(REF, _sketch("splines", circle))
+    assert path.length == pytest.approx(10 * math.pi, abs=1e-7)
+    _refs, (cut,) = path.cut(0, path.length / 3, "t", "Sweep1", {})
+    row = cut["splines"][0]
+    assert row["points"][-1] == pytest.approx([20 * math.cos(math.pi / 6), 10], abs=1e-6)
+    assert len(row["weights"]) == len(row["points"])
+
+
+def test_a_path_edge_of_the_step_is_redrawn_in_its_own_sketch():
+    made = _sketch("lines", {"start": [0, 0], "end": [40, 0]})
+    refs, sketches = Path(REF, made).cut(0, 10, "t", "Sweep1", made)
+    assert (refs, sketches) == (REF, [])
+    assert made["s"]["lines"][0]["end"] == pytest.approx([10, 0])
+
+
+def test_paths_without_two_ends_are_named():
+    ring = _sketch("circles", {"center": [0, 0], "radius_mm": 5})
+    with pytest.raises(Unsupported, match="whole circle"):
+        Path(REF, ring)
+    corners = [[0, 0], [30, 0], [0, 40]]
+    triangle = {"s": {"id": "s", "plane": XY, "lines": [
+        {"id": f"l{i}", "start": corners[i], "end": corners[(i + 1) % 3]} for i in range(3)]}}
+    path = Path([{"sketch": "s", "curve": f"l{i}"} for i in range(3)], triangle)
+    assert path.closed and path.length == pytest.approx(120)

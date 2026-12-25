@@ -74,6 +74,17 @@ Shared files to mirror into the Inventor exporter:
 SolidCraft 0.70.0 keeps the last 500 files it read. A design made of more files than that reads all of them
 again in every build, so the number of files matters as much as their size.
 
+## Labels of cosmetic threads
+
+Shared files changed:
+
+- `crates/solidcraft-emit/src/lib.rs`: a cosmetic `thread` step whose parameters have `standard` is a
+  label. Its size is written as SolidCraft names it, and a label that can't be written is left out with a
+  note instead of costing the part its steps. A `thread` step without `standard` is written as before.
+  The words of a thread are no longer taken for parameter names in an assembly.
+- `model-schema/model.schema.json`: `thread.parameters.standard`.
+- `crates/solidcraft-emit/tests/golden.rs`: a test for the label. No golden or model file changed.
+
 ## Ends of an extrude
 
 Shared files to mirror into the Inventor exporter:

@@ -307,6 +307,7 @@ fn run_complete(
                     let problem = last_problem(&report.json);
                     validate::drop_face_color(&mut emitted.script, step, problem)
                         .or_else(|| validate::drop_hole_thread(&mut emitted.script, step, problem))
+                        .or_else(|| validate::drop_thread_label(&mut emitted.script, step, problem))
                 });
             let Some(note) = note else {
                 let untried = report.json["compared"] == json!(false)

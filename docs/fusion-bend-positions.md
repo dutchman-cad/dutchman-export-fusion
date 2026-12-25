@@ -1,7 +1,6 @@
 # Edge flange bend positions
 
-A Fusion edge flange exports with the bend position **Inside**, **Start Edge**, or **Outside**.
-**Tangent to Side** and **Legacy** are not supported yet and are reported with the feature's name.
+A Fusion edge flange exports with each of Fusion's five bend positions.
 
 ## What is mapped
 
@@ -10,9 +9,13 @@ A Fusion edge flange exports with the bend position **Inside**, **Start Edge**, 
 | Inside | `inside` | the outer virtual sharp is on the picked edge |
 | Start Edge | `outside` | at the picked edge |
 | Outside | `material_outside` | the inner virtual sharp is on the picked edge |
+| Tangent to Side | `tangent`, with an `offset` below 90 degrees | `R + T` inside the picked edge |
+| Legacy | `material_outside` with an `offset` | `R tan(a/2) + T / sin(a)` inside the picked edge |
 
-All three were checked against bodies Fusion built. An Outside flange with a corner relief is
-not supported yet: corner reliefs were measured with Inside and Start Edge bends only.
+The first three were checked against bodies Fusion built. The last two follow from bodies Fusion
+built, as shown below, and each flange is checked again when it's exported. A flange with one of
+the last three and a corner relief is not supported yet: corner reliefs were measured with Inside
+and Start Edge bends only.
 
 ## What SolidCraft can build
 
@@ -32,7 +35,9 @@ picked edge:
 | `material_outside` | `R tan(a/2)` |
 | `tangent` | `(R + T) sin(a)`, or `R + T` from 90 degrees up |
 
-## Why the other Fusion positions are refused
+`offset` moves the bend out from there, and a negative one moves it in.
+
+## Tangent to Side and Legacy
 
 On the test sheet below, Fusion bodies matched SolidCraft as follows (volume in mm³, the
 bounding box's largest y in mm):
@@ -43,8 +48,36 @@ bounding box's largest y in mm):
 | Tangent to Side | 15472.4689, 68.7321 | not built | 15198.5276, 60 | `tangent` at 120 degrees only |
 | Legacy | 15495.1186, 68.8453 | not built | 14990.2372, 58.9585 | no SolidCraft position |
 
-Tangent to Side places the bend differently from `tangent` below 90 degrees, and Legacy matches
-no position, so both stay refused.
+The flange there has T = 2, R = 1, and a width of 100. Moving the bend in by 1 mm takes 200 mm³, so
+the volumes say how far inside the edge each bend starts. `outside` starts at the edge. Its volumes are
+16072.4689 and 15798.5276:
+
+| Fusion | 60 degrees | 120 degrees | Formula |
+| --- | --- | --- | --- |
+| Tangent to Side | 600.0000 / 200 = 3 | 600.0000 / 200 = 3 | `R + T` = 3 |
+| Legacy | 577.3503 / 200 = 2.88675 | 808.2904 / 200 = 4.04145 | `R tan(a/2) + T / sin(a)` = 5/√3 and 7/√3 |
+
+The y values in the first table agree with these distances. So Tangent to Side keeps the bend's outer
+cylinder touching the plane of the side of the sheet at every angle. SolidCraft's `tangent` does
+that from 90 degrees up. Below, it puts the end of the bend's outer face on that plane, which is
+`(R + T)(1 - sin(a))` further out.
+
+Two angles on one sheet don't prove a formula for every thickness and radius. The add-in therefore
+measures each such flange just after the step: the axis of its bend stands straight above the line
+where the bend starts. When that isn't within 0.001 mm of the formula, the flange is refused, and
+the reason gives both distances.
+
+With T = 1, R = 2, K = 0.44, a sheet 30 mm deep, and a height of 12 from the outer faces:
+
+| Position | Angle | Bend starts inside | Flat length | Folded box, depth x height |
+| --- | --- | --- | --- | --- |
+| Tangent to Side | 90 | 3 | 39.8327 | 30 x 12 |
+| Tangent to Side | 60 | 3 | 39.8231 | 34.7321 x 10.8923 |
+| Legacy | 90 | 3 | 39.8327 | 30 x 12 |
+| Legacy | 60 | 2.3094 | 40.5137 | 35.4226 x 10.8923 |
+
+The flat length is `30 - start + a (R + K T) + 12 - (R + T) tan(a/2)`. SolidCraft hasn't built these
+yet; `scripts/measure-flange-positions.py` checks them.
 
 ## How to confirm one
 
@@ -60,6 +93,6 @@ compare the body's volume (mm³) with these:
 | `material_outside` | 15957.00 | 15828.32 | 15452.12 |
 | `tangent` | 15552.85 | 15428.32 | 15198.53 |
 
-`tangent` and `inside` build the same body at 90 degrees, so Tangent to Side needs a body at
+`tangent` and `inside` build the same body at 90 degrees, so a new position needs a body at
 60 or 120 degrees. A position is mapped only when its volume and bounding box agree at more
 than one angle.

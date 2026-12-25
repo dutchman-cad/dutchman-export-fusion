@@ -932,13 +932,12 @@ def test_sweep_extracts_named_sketch_path():
     entry = extract_sweep(feature, "sweep", "Sweep", False, ctx)
     assert entry["path"] == [{"sketch": "profile", "curve": "path_line"}]
     assert entry["orientation"] == "perpendicular"
-    for field in ("taperAngle",):
-        setattr(feature, field, fakes.param(0.1))
-        with pytest.raises(Unsupported, match="sweep with a taper angle"):
-            extract_sweep(feature, "sweep", "Sweep", False, ctx)
-        setattr(feature, field, fakes.param(0))
-    feature.guideRail = NS()
-    with pytest.raises(Unsupported, match="guide"):
+    feature.taperAngle = fakes.param(0.1)
+    with pytest.raises(Unsupported, match="a curve of its path isn't among the exported sketches"):
+        extract_sweep(feature, "sweep", "Sweep", False, ctx)
+    feature.taperAngle = fakes.param(0)
+    feature.guideSurfaces = [NS()]
+    with pytest.raises(Unsupported, match="guide surface"):
         extract_sweep(feature, "sweep", "Sweep", False, ctx)
 
 
@@ -1099,13 +1098,276 @@ def test_emboss_on_one_flat_face(depth, volume, mode):
     ({'centroid': (2.5, 1.5)}, 'straight over'),
     ({'volume': 14.0}, 'volume'),
     ({'faces': []}, 'area of its profiles'),
-    ({'inputFaces': [NS(), NS()]}, 'wraps onto 2 faces'),
-    ({'rotationAngle': fakes.param(.5)}, 'rotationAngle'),
+    ({'inputFaces': [NS(), NS()]}, 'curved face (of unknown type)'),
+    ({'rotationAngle': fakes.param(.5)}, "couldn't give the curves of its outline"),
 ])
 def test_emboss_that_is_not_proven_is_refused(change, reason):
     _, entry = _emboss(**change)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _outlined(corners, plane='XY'):
+    """A sketch of one closed outline, and its profile with the pieces of curves that Fusion states."""
+    ends = list(zip(corners, corners[1:] + corners[:1]))
+    lines = [fakes.sketch_line(a, b, f'laid{n}') for n, (a, b) in enumerate(ends)]
+    sketch = fakes.fake_sketch('laid', lines=lines, plane=plane)
+    pieces = [NS(sketchEntity=line, geometry=fakes.straight(a, b)) for line, (a, b) in zip(lines, ends)]
+    return sketch, obj('Profile', parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=pieces)])
+
+
+def _placed_emboss(corners, place, area, center, volume, face, plane='XY', out=None, geometry=None, depth=.1, **change):
+    """An emboss whose raised face has its corners and edges where `place` puts the outline's (cm)."""
+    sketch, profile = _outlined(corners, plane)
+    middles = [tuple((p + q) / 2 for p, q in zip(a, b)) for a, b in zip(corners, corners[1:] + corners[:1])]
+    face.body = NS(name='Body1', volume=12.0)
+    first = pt(*place(*corners[0]))
+    made = obj('BRepFace', geometry=geometry or obj('Plane'), pointOnFace=first, area=area, centroid=pt(*center),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, out(point) if out else pt(0, 0, 1))),
+               vertices=[NS(geometry=pt(*place(*c))) for c in corners],
+               edges=[NS(pointOnEdge=pt(*place(*m))) for m in middles])
+    values = dict(horizontalDistance=fakes.param(0), verticalDistance=fakes.param(0), rotationAngle=fakes.param(0))
+    feature = obj('EmbossFeature', profiles=[profile], inputFaces=[face], depth=fakes.param(depth), faces=[made],
+                  bodies=[NS(name='Body1', volume=volume)], **{**values, **change})
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'Emboss1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model, model['timeline'][-1]
+
+
+SQUARE = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+
+def _wrapped(shift=0.0, place=None, **change):
+    # A wall of radius 2 cm around z. The sketch lies in the plane y = 0, through the axis, and sees
+    # the wall from +y, so a point (u, v) of it lands at the angle u / 2 from y towards x, at z = -v.
+    def away(point):
+        return pt(point.x / math.hypot(point.x, point.y), point.y / math.hypot(point.x, point.y), 0)
+
+    def cylinder(radius):
+        return obj('Cylinder', origin=pt(0, 0, 0), axis=pt(0, 0, 1), radius=radius)
+
+    wall = obj('BRepFace', geometry=cylinder(2), pointOnFace=pt(0, 2, 0),
+               evaluator=NS(getNormalAtPoint=lambda point: (True, away(point))))
+    low, high = shift / 2, (1 + shift) / 2
+    center = (4.2 * (math.cos(low) - math.cos(high)), 4.2 * (math.sin(high) - math.sin(low)), -.5)
+    return _placed_emboss(SQUARE, place or (lambda u, v: (2.1 * math.sin((u + shift) / 2), 2.1 * math.cos((u + shift) / 2), -v)),
+                          1.05, center, 12.1025, wall, 'XZ', away, cylinder(2.1), **change)
+
+
+@pytest.mark.parametrize('shift, change', [(0.0, {}), (.5, {'horizontalDistance': fakes.param(.5)})])
+def test_emboss_on_a_cylinder_gets_a_sketch_that_touches_the_wall(shift, change):
+    model, entry = _wrapped(shift, **change)
+    assert entry['kind'] == 'emboss', entry.get('reason')
+    copy, source = model['timeline'][-2], model['timeline'][-3]
+    assert entry['parameters']['sketch'] == copy['id'] and copy['lines'] == source['lines']
+    assert entry['parameters']['face'] == [0, 20, 0] and entry['parameters']['depth'] == 1
+    turn = (shift + .5) / 2
+    plane = copy['plane']
+    assert plane['x_dir'] == pytest.approx([math.cos(turn), -math.sin(turn), 0], abs=1e-9)
+    assert plane['y_dir'] == pytest.approx([0, 0, -1], abs=1e-9)
+    # The middle of the profile is on the wall, where its plane touches it.
+    assert [o + 5 * x for o, x in zip(plane['origin'], plane['x_dir'])] == pytest.approx(
+        [20 * math.sin(turn), 20 * math.cos(turn), 0], abs=1e-6)
+
+
+def test_emboss_that_is_projected_onto_the_cylinder_is_refused():
+    def straight_down(u, v):
+        return u, math.sqrt(2.1 ** 2 - u ** 2), -v
+    _, entry = _wrapped(place=straight_down)
+    assert entry['kind'] == 'unsupported'
+    assert 'leaves the outline of its profiles' in entry['reason']
+
+
+@pytest.mark.parametrize('sign', [1, -1])
+def test_emboss_that_is_moved_and_turned_gets_a_moved_sketch(sign):
+    # The L (area 4 cm2) is turned by a quarter about its own origin, then moved by (3, 1) cm.
+    ell = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 3), (0, 3)]
+    top = obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt(2, 1.5, 1),
+              evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))))
+    def place(u, v):
+        return 3 - sign * v, 1 + sign * u, 1.1
+    model, entry = _placed_emboss(ell, place, 4.0, place(.75, 1.25), 12.4, top, horizontalDistance=fakes.param(3),
+                                  verticalDistance=fakes.param(1), rotationAngle=fakes.param(math.pi / 2))
+    assert entry['kind'] == 'emboss', entry.get('reason')
+    plane = model['timeline'][-2]['plane']
+    assert plane['origin'] == pytest.approx([30, 10, 0], abs=1e-6)
+    assert plane['x_dir'] == pytest.approx([0, sign, 0], abs=1e-9)
+    assert plane['y_dir'] == pytest.approx([-sign, 0, 0], abs=1e-9)
+
+
+def _two_tops(monkeypatch, spans=((0, 1.5), (2, 4)), volume=12.2):
+    # Two squares, each over its own flat face in the plane z = 1 cm.
+    adsk = types.ModuleType('adsk')
+    adsk.core = NS(Point3D=NS(create=pt))
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', adsk.core)
+
+    def top(low, high):
+        face = obj('BRepFace', geometry=obj('Plane'), pointOnFace=pt((low + high) / 2, 1.5, 1),
+                   evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1)),
+                                getParameterAtPoint=lambda point: (True, point),
+                                isParameterOnFace=lambda at: low < at.x < high))
+        face.body = NS(name='Body1', volume=12.0)
+        return face
+
+    squares = [[(x, 0), (x + 1, 0), (x + 1, 1), (x, 1)] for x in (.25, 2.5)]
+    drawn = [[(fakes.sketch_line(a, b, f'two{n}{i}'), a, b) for i, (a, b) in enumerate(zip(c, c[1:] + c[:1]))]
+             for n, c in enumerate(squares)]
+    sketch = fakes.fake_sketch('two', lines=[line for square in drawn for line, _a, _b in square])
+    profiles, raised = [], []
+    for corners, square in zip(squares, drawn):
+        pieces = [NS(sketchEntity=line, geometry=fakes.straight(a, b)) for line, a, b in square]
+        profiles.append(obj('Profile', parentSketch=sketch, profileLoops=[NS(isOuter=True, profileCurves=pieces)]))
+        raised.append(_text_face(1.1, 1.0, (corners[0][0] + .5, .5), corners))
+    feature = obj('EmbossFeature', profiles=profiles, inputFaces=[top(*span) for span in spans], depth=fakes.param(.1),
+                  horizontalDistance=fakes.param(0), verticalDistance=fakes.param(0), rotationAngle=fakes.param(0),
+                  bodies=[NS(name='Body1', volume=volume)], faces=raised)
+    design, _ = box_design([fakes.timeline_object(sketch, 'Sketch2'), fakes.timeline_object(feature, 'Emboss1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model
+
+
+def test_emboss_on_two_flat_faces_becomes_one_step_for_each(monkeypatch):
+    steps = _two_tops(monkeypatch)['timeline'][-2:]
+    assert [step['name'] for step in steps] == ['Emboss1_f1', 'Emboss1_f2']
+    assert [step['parameters']['face'] for step in steps] == [[7.5, 15, 10], [30, 15, 10]]
+    assert [len(step['parameters']['profiles']) for step in steps] == [1, 1]
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'spans': ((0, 4), (0, 4))}, 'is over 2 of its 2 faces'), ({'volume': 12.3}, 'volume')])
+def test_emboss_on_two_flat_faces_that_is_not_proven_is_refused(monkeypatch, change, reason):
+    entry = _two_tops(monkeypatch, **change)['timeline'][-1]
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+def _wall_faces(low, high, drop=()):
+    """The faces of a box between two corners (mm), without those named in `drop`, such as '-z'."""
+    faces = {}
+    for axis, sign in ((a, s) for a in range(3) for s in (-1, 1)):
+        name = '-+'[sign > 0] + 'xyz'[axis]
+        if name in drop:
+            continue
+        ends = [[low[i], high[i]] if i != axis else [high[i] if sign > 0 else low[i]] for i in range(3)]
+        corners = [(x, y, z) for x in ends[0] for y in ends[1] for z in ends[2]]
+        spans = [high[i] - low[i] for i in range(3) if i != axis]
+        faces[name] = obj('BRepFace', geometry=obj('Plane'), area=spans[0] * spans[1] / 100, edges=[],
+                          pointOnFace=pt(*(v / 10 for v in corners[0])), vertices=[NS(geometry=pt(*(v / 10 for v in c))) for c in corners],
+                          evaluator=NS(getNormalAtPoint=lambda point, a=axis, s=sign: (True, pt(*(s if i == a else 0 for i in range(3))))))
+    return faces
+
+
+def _ribs(monkeypatch, lines, faces, grown, upright=False, kind='rib', extend=False):
+    """A rib on one line of each sketch, over a floor below z = 0. `lines` holds (plane, start, end)."""
+    from extract import walls
+    core = NS(Point3D=NS(create=pt))
+    adsk = types.ModuleType('adsk')
+    adsk.core = core
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', core)
+    ctx, profile = Context(), []
+    for n, (plane, start, end) in enumerate(lines):
+        sketch, curve = obj('Sketch'), obj('SketchLine')
+        curve.parentSketch = sketch
+        ctx.sketch_ids[sketch.entityToken], ctx.entity_ids[curve.entityToken] = f't{n}', 'l1'
+        ctx.sketch_entries[f't{n}'] = dict(id=f't{n}', name=f'Sketch{n + 1}', kind='sketch', plane=plane, lines=[
+            dict(id='l1', start=start, end=end, construction=False)], constraints=['kept'], dimensions=[])
+        profile.append(curve)
+    floor = NS(name='Body1', volume=100.0, boundingBox=NS(minPoint=pt(-3, -3, -1), maxPoint=pt(3, 3, 1)),
+               pointContainment=lambda spot: 0 if spot.z < 0 else 2)
+    feature = obj(kind.title() + 'Feature', profile=profile, thickness=fakes.param(.2), isSymmetric=True,
+                  isDirectionFlipped=False, isNormalDirection=upright, isExtendProfile=extend, faces=faces,
+                  parentComponent=NS(bRepBodies=[floor]))
+    entry = getattr(features, 'extract_' + kind)(feature, 't9', 'Rib1', False, ctx)
+    floor.volume += grown
+    return walls.settle(lambda: feature, entry, ctx), entry
+
+
+def _standing(y):
+    return dict(origin=[0, y, 0], x_dir=[1, 0, 0], y_dir=[0, 0, 1])
+
+
+TOP = dict(origin=[0, 0, 10], x_dir=[1, 0, 0], y_dir=[0, 1, 0])
+
+
+def _apart(ends=('-z',), high=10):
+    return [face for y in (0, 20) for face in _wall_faces((0, y - 1, 0), (20, y + 1, high), ends).values()]
+
+
+def test_ribs_from_two_sketches_become_one_step_for_each(monkeypatch):
+    lines = [(_standing(0), [0, 10], [20, 10]), (_standing(20), [0, 10], [20, 10])]
+    sketches, entry = _ribs(monkeypatch, lines, _apart(), .8)
+    steps = [entry, *entry['_more_steps']]
+    assert sketches == []
+    assert [(s['name'], s['sketch'], s['curves']) for s in steps] == [('Rib1_s1', 't0', ['l1']), ('Rib1_s2', 't1', ['l1'])]
+    assert all(s['symmetric'] is False and s['flip'] is False and 'depth_mm' not in s for s in steps)
+
+
+def test_a_free_end_gives_the_depth_of_a_rib(monkeypatch):
+    lines = [(_standing(0), [0, 10], [20, 10]), (_standing(20), [0, 10], [20, 10])]
+    faces = [face for y in (0, 20) for face in _wall_faces((0, y - 1, 6), (20, y + 1, 10)).values()]
+    _, entry = _ribs(monkeypatch, lines, faces, .32)
+    assert entry['depth_mm'] == pytest.approx(4)
+
+
+def test_a_thickness_to_one_side_moves_the_sketch(monkeypatch):
+    lines = [(_standing(-1), [0, 10], [20, 10]), (_standing(19), [0, 10], [20, 10])]
+    sketches, entry = _ribs(monkeypatch, lines, _apart(), .8)
+    assert [row['plane']['origin'] for row in sketches] == [pytest.approx([0, 0, 0]), pytest.approx([0, 20, 0])]
+    assert entry['sketch'] == sketches[0]['id']
+
+
+def test_the_end_of_an_upright_web_that_stretches_makes_its_line_longer(monkeypatch):
+    lines = [(TOP, [2, 0], [20, 0]), (TOP, [0, 20], [20, 20])]
+    sketches, entry = _ribs(monkeypatch, lines, _apart(('-z', '-x')), .8, upright=True, kind='web', extend=True)
+    [row] = sketches
+    assert row['lines'][0]['start'] == pytest.approx([0, 0]) and row['lines'][0]['end'] == pytest.approx([20, 0])
+    assert row['constraints'] == [] and entry['sketch'] == row['id']
+
+
+def _crossing():
+    """Two walls of 20 x 2 x 10 mm that cross in the middle: each side is in two pieces."""
+    pieces = {(axis, half): _wall_faces(*(((-10, -1, 0), (-1, 1, 10)) if (axis, half) == (0, 0) else
+                                          ((1, -1, 0), (10, 1, 10)) if (axis, half) == (0, 1) else
+                                          ((-1, -10, 0), (1, -1, 10)) if half == 0 else ((-1, 1, 0), (1, 10, 10))),
+                                        ('-z', '+x' if (axis, half) == (0, 0) else '-x' if (axis, half) == (0, 1) else
+                                         '+y' if half == 0 else '-y')) for axis in (0, 1) for half in (0, 1)}
+    for i in (0, 1):
+        for j in (0, 1):
+            one, two = pieces[0, i]['-+'[j] + 'y'], pieces[1, j]['-+'[i] + 'x']
+            x, y = (-.1, .1)[i], (-.1, .1)[j]
+            edge = NS(faces=[one, two], geometry=obj('Line3D'), startVertex=NS(geometry=pt(x, y, 0)),
+                      endVertex=NS(geometry=pt(x, y, 1)))
+            one.edges.append(edge)
+            two.edges.append(edge)
+    return [face for piece in pieces.values() for face in piece.values()]
+
+
+def test_webs_that_cross_count_their_common_piece_once(monkeypatch):
+    lines = [(TOP, [-10, 0], [10, 0]), (TOP, [0, -10], [0, 10])]
+    _, entry = _ribs(monkeypatch, lines, _crossing(), .76, upright=True, kind='web')
+    assert [s['sketch'] for s in (entry, *entry['_more_steps'])] == ['t0', 't1']
+    with pytest.raises(features.Unsupported, match='the bodies grew by 800 mm3'):
+        _ribs(monkeypatch, lines, _crossing(), .8, upright=True, kind='web')
+
+
+@pytest.mark.parametrize('faces, grown, reason', [
+    (_apart(), .9, 'the bodies grew by 900 mm3'),
+    (_apart(('-z', '+y')), .8, "can't be told from its faces"),
+    (_apart(('-z', '+z')), .8, 'which way it grows'),
+])
+def test_ribs_from_two_sketches_that_are_not_proven_are_refused(monkeypatch, faces, grown, reason):
+    lines = [(_standing(0), [0, 10], [20, 10]), (_standing(20), [0, 10], [20, 10])]
+    with pytest.raises(features.Unsupported, match='its profile is from 2 sketches') as refusal:
+        _ribs(monkeypatch, lines, faces, grown)
+    assert reason in str(refusal.value)
+
+
+def test_a_rib_on_one_sketch_that_cannot_be_checked_stays_as_fusion_states_it(monkeypatch):
+    sketches, entry = _ribs(monkeypatch, [(_standing(0), [0, 10], [20, 10])], [], .4)
+    assert sketches == [] and entry['symmetric'] is True and '_walls' not in entry
 
 
 def _fill(monkeypatch, volume=6.0, inside=0, center=(1, 1.5, .5), **change):
@@ -1167,13 +1429,101 @@ def test_boundary_fill_of_two_cells_names_a_point_only_one_of_them_holds(monkeyp
 @pytest.mark.parametrize('change, reason', [
     ({'volume': 5.0}, 'not its selected cells'),
     ({'inside': 2}, 'no point is proven inside a selected cell (in cm: center of mass [1.0, 1.5, 0.5] has containment 2'),
-    ({'operation': 0}, 'new body'),
+    ({'operation': 2}, 'new body, joins, or cuts'),
     ({'tools': [obj('BRepBody', name='Elsewhere')]}, 'no exported step names'),
+    ({'tools': [obj('BRepBody', name='Body1', isSolid=False)]}, 'surface body'),
 ])
 def test_boundary_fill_that_is_not_proven_is_refused(monkeypatch, change, reason):
     _, entry = _fill(monkeypatch, **change)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _solid(name, *boxes, lumps=1):
+    # A body made of boxes, each two corners in cm, that touch but don't overlap.
+    def containment(point):
+        at = point.x, point.y, point.z
+        return 0 if any(all(a < v < b for a, v, b in zip(low, at, high)) for low, high in boxes) else 2
+    return obj('BRepBody', name=name, isSolid=True, lumps=NS(count=lumps), pointContainment=containment,
+               volume=sum(math.prod(b - a for a, b in zip(low, high)) for low, high in boxes),
+               boundingBox=NS(minPoint=pt(*(min(low[i] for low, _ in boxes) for i in range(3))),
+                              maxPoint=pt(*(max(high[i] for _, high in boxes) for i in range(3)))))
+
+
+def _changing_fill(monkeypatch, operation, cell, before, after, tools=('Body1',), remove=False, slope=(1, 0, 0)):
+    adsk = types.ModuleType('adsk')
+    adsk.core = NS(Point3D=NS(create=pt))
+    monkeypatch.setitem(sys.modules, 'adsk', adsk)
+    monkeypatch.setitem(sys.modules, 'adsk.core', adsk.core)
+
+    class Owner:
+        name = 'Part'
+
+        @property
+        def bRepBodies(self):
+            return after if design.timeline.markerPosition > 2 else before
+    body = _solid('', cell)
+    body.physicalProperties = NS(centerOfMass=pt(*((a + b) / 2 for a, b in zip(*cell))))
+    plane = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(1, 0, 0), normal=pt(*slope)))
+    feature = obj('BoundaryFillFeature', operation=operation, isRemoveTools=remove, parentComponent=Owner(),
+                  tools=[*(obj('BRepBody', name=name, isSolid=True) for name in tools), plane],
+                  bRepCells=[NS(isSelected=True, cellBody=body)], bodies=after[:1])
+    design, _ = box_design([fakes.timeline_object(feature, 'Fill1')])
+    design.timeline.item(1).entity.bodies = [fakes.fake_body('Body1', 12.0, 38.0, (2.0, 1.5, 0.5))]
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+_BLOCK = (0, 0, 0), (4, 3, 1)
+_ON_TOP = (0, 0, 1), (1, 1, 2)
+
+
+def test_boundary_fill_that_joins_a_body(monkeypatch):
+    model, entry = _changing_fill(monkeypatch, 0, _ON_TOP, [_solid('Body1', _BLOCK)],
+                                  [_solid('Body1', _BLOCK, _ON_TOP)], slope=(.6, 0, .8))
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['parameters'] == {
+        'tools': ['Body1'], 'planes': [{'origin': [10, 0, 0], 'normal': [.6, 0, .8]}], 'cells': [[5, 5, 15]],
+        'remove_tools': False, 'operation': 'join', 'participants': ['Body1']}
+    assert 'body_name' not in entry and '_fill' not in entry
+    validate(model)
+
+
+def test_boundary_fill_that_cuts_its_tool(monkeypatch):
+    model, entry = _changing_fill(monkeypatch, 1, ((0, 0, 0), (1, 3, 1)), [_solid('Body1', _BLOCK)],
+                                  [_solid('Body1', ((1, 0, 0), (4, 3, 1)))])
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert (entry['parameters']['operation'], entry['parameters']['participants']) == ('cut', ['Body1'])
+    assert entry['parameters']['cells'] == [[5, 15, 5]]
+    validate(model)
+
+
+def test_boundary_fill_that_joins_nothing_makes_a_body(monkeypatch):
+    _, entry = _changing_fill(monkeypatch, 0, _ON_TOP, [_solid('Body1', _BLOCK)],
+                              [_solid('Body1', _BLOCK), _solid('Body2', _ON_TOP)])
+    assert entry['kind'] == 'boundary_fill', entry.get('reason')
+    assert entry['body_name'] == 'Body2' and 'operation' not in entry['parameters']
+
+
+@pytest.mark.parametrize('operation, cell, after, reason', [
+    (0, _ON_TOP, [_solid('Body1', _BLOCK, ((0, 0, 1), (1, 2, 2)))], 'is not that body with its selected cells'),
+    (0, _ON_TOP, [_solid('Body1', _BLOCK, _ON_TOP, lumps=2)], "isn't one connected piece"),
+    (0, _ON_TOP, [_solid('Body1', _BLOCK)], '0 bodies changed'),
+    (1, ((0, 0, 0), (1, 3, 1)), [_solid('Body1', ((2, 0, 0), (4, 3, 1)))], 'without its selected cells'),
+    (1, ((0, 0, 0), (1, 3, 1)), [], 'no body that is left changed'),
+])
+def test_boundary_fill_that_changes_a_body_in_another_way_is_refused(monkeypatch, operation, cell, after, reason):
+    _, entry = _changing_fill(monkeypatch, operation, cell, [_solid('Body1', _BLOCK)], after)
+    assert entry['kind'] == 'unsupported'
+    assert reason in entry['reason']
+
+
+def test_boundary_fill_names_the_body_that_a_join_takes_in():
+    fill = {'kind': 'boundary_fill', 'suppressed': False, 'parameters': {
+        'tools': ['A'], 'planes': [], 'cells': [[0, 0, 0]], 'remove_tools': False, 'operation': 'join',
+        'participants': ['A', 'B']}}
+    made = [{'kind': 'extrude', 'body_name': name} for name in ('A', 'B', 'C')]
+    assert features.named_bodies([*made, fill]) == {'A', 'C'}
 
 
 def _two_sided_shell(inside, outside, after):
@@ -1589,8 +1939,11 @@ def test_iso_thread_reader_refuses_unverified_geometry(modeled):
 
 
 def _wall(at, normal):
-    """A flat face through `at` (cm) with that outward normal."""
-    return NS(pointOnFace=pt(*at), geometry=obj('Plane'),
+    """A flat face through `at` (cm) with that outward normal, 3 cm along y and from z = 0 to 1 cm."""
+    corners = [pt(at[0] - ((y - at[1]) * normal[1] + (z - at[2]) * normal[2]) / normal[0], y, z)
+               for y, z in ((0, 0), (3, 0), (3, 1), (0, 1))]
+    return NS(pointOnFace=pt(*at), geometry=obj('Plane'), vertices=[NS(geometry=corner) for corner in corners],
+              edges=[NS(geometry=obj('Line3D'), faces=[]) for _ in corners],
               evaluator=NS(getNormalAtPoint=lambda point: (True, pt(*normal))))
 
 
@@ -1633,13 +1986,14 @@ def test_draft_with_two_sides_and_faces_on_one_side():
 
 
 @pytest.mark.parametrize('made, change, reason', [
-    # Two sides split a face at the neutral plane.
-    ([_leaning(5, .75, .5), _leaning(-10, .25, .5)], {}, '1 faces became 2'),
+    # Turned about a line at half height, and not about the one on the neutral plane.
+    ([_leaning(5, .75, .5), _leaning(-10, .25, .5)], {}, 'turn about its line'),
     ([_leaning(4)], {}, 'not the angle of the feature'),
     ([_leaning(5, hinge=.5)], {}, 'turn about its line'),
-    ([_leaning(5)], {'draftType': 1}, 'parting-line'),
-    ([_leaning(5)], {'inputFaces': [NS(geometry=obj('Cylinder'))]}, 'only flat faces'),
-    ([_leaning(5)], {'inputFaces': [_wall((4, 1.5, .5), (.8, 0, .6))]}, 'not square'),
+    ([_leaning(5)], {'draftType': 2}, 'unknown type'),
+    ([_leaning(5)], {'draftType': 1, 'plane': None}, 'pull direction of this parting-line draft'),
+    ([_leaning(5)], {'inputFaces': [NS(geometry=obj('Torus'))]}, 'only flat faces'),
+    ([_leaning(5)], {'inputFaces': [_wall((4, 1.5, .5), (.8, 0, .6))]}, 'turn about its line'),
 ])
 def test_draft_that_is_not_proven_is_refused(made, change, reason):
     _, entry = _draft(made, **change)
@@ -1693,6 +2047,105 @@ def test_split_face_that_is_not_proven_is_refused(pieces, reason):
     _, entry = _split_face(tool, pieces)
     assert entry['kind'] == 'unsupported'
     assert reason in entry['reason']
+
+
+def _round_band(low, high, body=None):
+    # A cylinder of radius 1 cm around the z axis.
+    def ring(z):
+        points = [pt(math.cos(math.radians(n)), math.sin(math.radians(n)), z) for n in range(361)]
+        return NS(geometry=obj('Circle3D', evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                                        getStrokes=lambda a, b, near: (True, points))))
+    face = obj('BRepFace', geometry=obj('Cylinder', origin=pt(0, 0, 0), axis=pt(0, 0, 1), radius=1.0),
+               area=2 * math.pi * (high - low), pointOnFace=pt(-1, 0, (low + high) / 2), edges=[ring(low), ring(high)])
+    face.body = body
+    return face
+
+
+@pytest.mark.parametrize('pieces, reason', [
+    ([(0, 1), (1, 3)], None),
+    ([(0, 3)], 'not the pieces'),
+    ([(0, 2), (2, 3)], 'not cut along the whole plane'),
+])
+def test_split_face_of_a_cylinder(pieces, reason):
+    body = NS(name='Body1')
+    body.faces = [_round_band(0, 3, body)]
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(0, 0, 1), normal=pt(0, 0, 1)))
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=body.faces,
+                  bodies=[NS(name='Body1', faces=[_round_band(*span) for span in pieces])])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    if reason:
+        assert entry['kind'] == 'unsupported' and reason in entry['reason']
+        return
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['faces'] == [[-10, 0, 15]]
+    validate(model)
+
+
+def test_split_face_on_two_bodies_is_a_step_for_each():
+    bodies = [NS(name='Body1'), NS(name='Body2')]
+    for body in bodies:
+        body.faces = [_rectangle(0, 4, body)]
+    tool = obj('ConstructionPlane', geometry=obj('Plane', origin=pt(2, 0, 0), normal=pt(1, 0, 0)))
+    feature = obj('SplitFaceFeature', splittingTool=[tool], facesToSplit=[body.faces[0] for body in bodies],
+                  bodies=[NS(name=body.name, faces=[_rectangle(0, 2), _rectangle(2, 4)]) for body in bodies])
+    design, _ = box_design([fakes.timeline_object(feature, 'Division')])
+    rows = extract_design(fakes.fake_app(), design)['timeline'][-2:]
+    assert [(row['kind'], row['name'], row['body']) for row in rows] == [
+        ('split_face', 'Division_b1', 'Body1'), ('split_face', 'Division_b2', 'Body2')]
+    assert not any('_split_face' in row for row in rows)
+
+
+def _ring_split(cut=1.0, others=0):
+    # A circle of radius 1 cm in the middle of the 4 x 3 cm top, drawn on the floor below it.
+    def ring(radius, z):
+        points = [pt(2 + radius * math.cos(math.radians(n)), 1.5 + radius * math.sin(math.radians(n)), z)
+                  for n in range(361)]
+        points[-1] = points[0]
+        return obj('Circle3D', evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                                            getStrokes=lambda a, b, near: (True, points)))
+
+    def flat(area, *edges):
+        return obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 1), normal=pt(0, 0, 1)), area=area,
+                   pointOnFace=pt(.2, .2, 1), evaluator=NS(getNormalAtPoint=lambda point: (True, pt(0, 0, 1))),
+                   edges=[NS(geometry=edge) for edge in edges])
+    corners = [(0, 0, 1), (4, 0, 1), (4, 3, 1), (0, 3, 1)]
+    rim = [fakes.straight(a, b) for a, b in zip(corners, corners[1:] + corners[:1])]
+    circles = [obj('SketchCircle', isConstruction=False, radius=1.0, geometry=ring(1.0, 0.0),
+                   centerSketchPoint=fakes.sketch_point(2, 1.5, 'middle'))]
+    circles += [obj('SketchCircle', isConstruction=False, radius=.1, centerSketchPoint=fakes.sketch_point(n, 9, f'o{n}'))
+                for n in range(others)]
+    sketch = fakes.fake_sketch('rings', circles=circles)
+    for circle in circles:
+        circle.parentSketch = sketch
+    body = NS(name='Body1')
+    body.faces = [flat(12.0, *rim)]
+    body.faces[0].body = body
+    inner = math.pi * cut ** 2
+    pieces = [flat(12.0 - inner, *rim, ring(cut, 1.0)), flat(inner, ring(cut, 1.0))]
+    feature = obj('SplitFaceFeature', splittingTool=circles[:1], facesToSplit=body.faces,
+                  bodies=[NS(name='Body1', faces=pieces)])
+    design, _ = box_design([fakes.timeline_object(sketch, 'Rings'), fakes.timeline_object(feature, 'Division')])
+    model = extract_design(fakes.fake_app(), design)
+    return model, model['timeline'][-1]
+
+
+def test_split_face_along_a_circle():
+    model, entry = _ring_split()
+    assert entry['kind'] == 'split_face', entry.get('reason')
+    assert entry['sketch'] == model['timeline'][2]['id'] and entry['loops'] is True
+    assert 'plane' not in entry
+    validate(model)
+
+
+@pytest.mark.parametrize('change, reason', [
+    ({'cut': .8}, "isn't where its curves cut"),
+    ({'others': 1}, '1 of the 2 curves of sketch Rings'),
+])
+def test_split_face_along_a_circle_that_is_not_proven_is_refused(change, reason):
+    _, entry = _ring_split(**change)
+    assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
 def _boxed(name, high, volume):
@@ -2706,6 +3159,7 @@ def test_flange_bend_position_outside_maps_to_material_outside():
     ({'edge_definitions': []}, 'no resolved flange edges'),
     ({'distance': fakes.param(0)}, 'invalid height or angle'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 1)]}, 'symmetric width'),
+    ({'edge_definitions': [_edge_definition(_plate_edge(), 7)]}, 'flange width type 7'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 2)]}, 'two-sided width'),
     ({'edge_definitions': [_edge_definition(_plate_edge(), 3)]}, 'bend faces do not give one stretch'),
     ({'threeBendCornerOverride': _override(True)}, 'three-bend corner override'),
@@ -2855,15 +3309,6 @@ def test_base_flange_carries_the_rule_gap(gap, expected):
     assert entry['kind'] == 'sheet_face'
     assert entry.get('gap_mm') == (None if expected is None else pytest.approx(expected))
     validate(model)
-
-
-@pytest.mark.parametrize('gap, expected', [(fakes.param(.07), .7), (None, None)])
-def test_contour_flange_rule_carries_the_rule_gap(gap, expected):
-    from extract.features import fill_sheet_contour_rule
-    _, feature = _base_flange(parentComponent=NS(activeSheetMetalRule=_rule(gap=gap)))
-    entry = {'name': 'Contour1'}
-    fill_sheet_contour_rule(feature, entry)
-    assert entry['rule'].get('gap') == (None if expected is None else pytest.approx(expected))
 
 
 def test_base_flange_keeps_its_body_name():
@@ -3385,55 +3830,6 @@ def test_base_flange_rule_parameter_and_nonfinite_values(value, supported):
         assert 'K-factor' in entry['reason']
 
 
-@pytest.mark.parametrize('direction', [0, 1, 2])
-def test_standalone_contour_distance(direction):
-    lines = [fakes.sketch_line((0, 0), (4, 0), 'cl1'),
-             fakes.sketch_line((4, 0), (4, 3), 'cl2')]
-    sketch = fakes.fake_sketch('contour', lines=lines)
-    for line in lines:
-        line.parentSketch = sketch
-    definition = NS(isEdgeAttached=False, extentType=0, extentDirection=direction,
-                    orientation=0, path=[NS(entity=line) for line in lines], distance=fakes.param(3.7))
-    feature = obj('ContourFlangeFeature', definition=definition, bodies=[NS(name='Plate')],
-                  parentComponent=NS(activeSheetMetalRule=_rule(reliefShape=1)))
-    design, _ = box_design([fakes.timeline_object(sketch, 'Section'),
-                           fakes.timeline_object(feature, 'Contour')])
-    model = extract_design(fakes.fake_app(), design)
-    entry = model['timeline'][-1]
-    assert entry['kind'] == 'sheet_contour', entry
-    assert entry['distance_mm'] == 37
-    assert entry['reverse'] == (direction == 1)
-    assert entry['symmetric'] == (direction == 2)
-    assert len(entry['curves']) == 2
-    assert entry['rule']['thickness'] == 2
-    validate(model)
-
-
-def test_edge_attached_contour_refused():
-    feature = obj('ContourFlangeFeature', definition=NS(isEdgeAttached=True))
-    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'unsupported'
-    assert 'edge-attached contour flange' in entry['reason']
-
-
-@pytest.mark.parametrize('change, reason', [
-    ({'isEdgeAttached': None}, 'attachment state unavailable'),
-    ({'extentType': 1}, 'distance extent'),
-    ({'extentDirection': None}, 'width direction unavailable'),
-    ({'orientation': 1}, 'thickness orientation'),
-    ({'path': []}, 'empty or repeated'),
-])
-def test_contour_missing_or_unsupported_options(change, reason):
-    attrs = dict(isEdgeAttached=False, extentType=0, extentDirection=0, orientation=0)
-    attrs.update(change)
-    feature = obj('ContourFlangeFeature', definition=NS(**attrs))
-    design, _ = box_design([fakes.timeline_object(feature, 'Contour')])
-    entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
-    assert entry['kind'] == 'unsupported'
-    assert reason in entry['reason']
-
-
 @pytest.mark.parametrize('kind,attrs,key,expected', [
     ('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'distance2_mm', 2),
     ('DistanceAndAngleChamferEdgeSet', {'angle': math.pi/4}, 'angle_deg', 45),
@@ -3661,13 +4057,16 @@ def test_two_offsets_width_off_the_base_plate_refused():
     assert entry['kind'] == 'unsupported' and 'unequal offsets' in entry['reason']
 
 
-def test_two_offsets_width_differing_between_edges_refused():
+def test_two_offsets_widths_differing_between_edges_become_steps():
     other = _edge_of((0, 3, 0.2), (4, 3, 0.2), normal=(0, 1, 0))
     for vertex in (other.startVertex, other.endVertex):
         vertex.edges = [other, other, other]
     faces = _bends() + [_bend(1.0, 2.0, 0.1, y=2.7), _bend(1.0, 2.0, 0.3, y=2.7)]
     entry = _width_entry([_width_edge(), other], faces)
-    assert entry['kind'] == 'unsupported' and 'differs between the edges' in entry['reason'], entry['reason']
+    assert (entry['kind'], entry['name']) == ('sheet_flange', 'Flange1_e2'), entry
+    p = entry['parameters']
+    # SolidCraft walks the far edge from x = 40 to x = 0.
+    assert (p['name'], p['edges'], p['start_setback'], p['end_setback']) == ('Flange1_e2', [[20, 30, 2]], 20, 10)
 
 
 def test_two_offsets_width_at_a_meeting_corner_refused():
@@ -3999,6 +4398,235 @@ def test_model_face_profile_reversed_tilted_arc():
     assert sketch['arcs'][0]['sweep_deg'] == -90
     assert sketch['arcs'][0]['radius_mm'] == 10
     assert refs[0]['loops'][0]['curves'] == ['e1', 'e2']
+
+
+def edge_of(curve, start=None, end=None, middle=None, extents=None, **more):
+    """An edge at z = 2 cm with its ends, a point on it, and its range on the curve."""
+    at = lambda p: pt(p[0], p[1], 2)
+    if start is not None:
+        more.update(startVertex=NS(geometry=at(start)), endVertex=NS(geometry=at(end or start)))
+    if middle is not None:
+        more['pointOnEdge'] = at(middle)
+    if extents:
+        more['evaluator'] = NS(getParameterExtents=lambda: (True, *extents))
+    return obj('BRepEdge', geometry=curve, **more)
+
+
+def straight_edge(a, b):
+    return edge_of(obj('Line3D', startPoint=pt(*a, 2), endPoint=pt(*b, 2)), a, b)
+
+
+def spline_curve(points, degree=2, knots=(0, 0, 0, 1, 1, 1), **more):
+    return fakes.nurbs(**{**dict(isPeriodic=False, isRational=False, degree=degree, knots=list(knots),
+                                 controlPoints=[pt(*p, 2) for p in points]), **more})
+
+
+def face_within(area, outer, *holes):
+    """A flat face at z = 2 cm that looks up."""
+    loops = [obj('BRepLoop', isOuter=n == 0, edges=edges) for n, edges in enumerate([outer, *holes])]
+    return obj('BRepFace', geometry=obj('Plane', origin=pt(0, 0, 2), normal=pt(0, 0, 1)), area=area,
+               centroid=pt(1, 1, 2), loops=loops)
+
+
+def in_face(sketch, x, y):
+    """A point of the model, in mm, in the axes of the outline's sketch."""
+    plane = sketch['plane']
+    away = [a - b for a, b in zip((x, y, 20), plane['origin'])]
+    return [sum(a * b for a, b in zip(away, plane[axis])) for axis in ('x_dir', 'y_dir')]
+
+
+def arch_face(area=16 / 3):
+    """A side of 4 cm under a parabola that is 2 cm high: 16/3 cm2. The parabola runs against its loop."""
+    curve = spline_curve([(0, 0), (2, 4), (4, 0)])
+    return face_within(area, [straight_edge((0, 0), (4, 0)), edge_of(curve, (0, 0), (4, 0), (2, 2))])
+
+
+def ellipse_curve(kind='Ellipse3D', **more):
+    """2 cm by 1 cm about the origin."""
+    return obj(kind, center=pt(0, 0, 2), normal=pt(0, 0, 1), majorAxis=pt(1, 0, 0), majorRadius=2, minorRadius=1, **more)
+
+
+def half_ellipse(side=1, area=math.pi):
+    arc = edge_of(ellipse_curve('EllipticalArc3D'), (2, 0), (-2, 0), (0, side))
+    return face_within(area, [arc, straight_edge((-2, 0), (2, 0))])
+
+
+def outline_of(face):
+    sketch, refs = features._face_profile(face, 'f')
+    return sketch, refs[0]['loops']
+
+
+def test_a_face_outline_keeps_the_spline_of_an_edge():
+    sketch, loops = outline_of(arch_face())
+    row, = sketch['splines']
+    assert loops == [{'outer': True, 'curves': ['e1', 's1']}]
+    assert (row['id'], row['degree'], row['knots']) == ('s1', 2, [0, 0, 0, 1, 1, 1]) and 'weights' not in row
+    for point, place in zip(row['points'], ((0, 0), (20, 40), (40, 0))):
+        assert point == pytest.approx(in_face(sketch, *place))
+
+
+@pytest.mark.parametrize('extents', [(0.25, 1), (0.25, 0.75)])
+def test_a_face_outline_cuts_a_spline_to_its_edge(extents):
+    # The parabola is at x = 4t and y = 8t(1 - t), and the edge is a part of it.
+    ends = [(4 * t, 8 * t * (1 - t)) for t in extents]
+    t = sum(extents) / 2
+    a, b = extents
+    under = 16 * ((b * b - a * a) - 2 * (b ** 3 - a ** 3) / 3)
+    corners = [ends[1], (ends[1][0], -1), (ends[0][0], -1), ends[0]]
+    face = face_within(under + 4 * (b - a), [
+        edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), *ends, (4 * t, 8 * t * (1 - t)), extents),
+        *(straight_edge(p, q) for p, q in zip(corners, corners[1:]))])
+    sketch, _loops = outline_of(face)
+    row, = sketch['splines']
+    assert row['knots'] == [a] * 3 + [b] * 3
+    for point, place in zip((row['points'][0], row['points'][-1]), ends):
+        assert point == pytest.approx(in_face(sketch, *(10 * v for v in place)))
+
+
+@pytest.mark.parametrize('extents, start, middle', [
+    (None, (-1, 0), None), ((0, 4), (-1, 0), (1, 0)), ((1, 5), (0, -1), (0, 1))])
+def test_a_closed_spline_is_a_loop_of_its_own(extents, start, middle):
+    # A square with corners 1 cm from the origin as a closed spline of degree 1, whose seam is at a corner.
+    square = spline_curve([(-1, 0), (0, -1), (1, 0), (0, 1), (-1, 0)], 1, [0, 0, 1, 2, 3, 4, 4])
+    sketch, loops = outline_of(face_within(2, [edge_of(square, start, None, middle, extents)]))
+    row, = sketch['splines']
+    assert loops == [{'outer': True, 'curves': ['s1']}] and row['points'][0] == pytest.approx(row['points'][-1])
+    assert len(row['points']) == 5 and row['points'][0] == pytest.approx(in_face(sketch, *(10 * v for v in start)))
+
+
+def test_a_periodic_spline_is_written_clamped():
+    # A closed uniform spline of degree 2 on a square of side 2 cm touches the middle of its sides:
+    # 4 cm2 less a third of the half square that each corner's parabola leaves out.
+    corners = [(1, 1), (-1, 1), (-1, -1), (1, -1)]
+    curve = spline_curve(corners + corners[:2], 2, range(9), isPeriodic=True)
+    sketch, _loops = outline_of(face_within(4 - 4 / 6, [edge_of(curve, (0, 1), middle=(0, -1))]))
+    row, = sketch['splines']
+    assert row['knots'] == [2, 2, 2, 3, 4, 5, 6, 6, 6]
+    for point in (row['points'][0], row['points'][-1]):
+        assert point == pytest.approx(in_face(sketch, 0, 10))
+
+
+def test_a_whole_ellipse_and_a_part_of_one_are_exact():
+    sketch, loops = outline_of(face_within(2 * math.pi, [edge_of(ellipse_curve())]))
+    row, = sketch['splines']
+    assert loops[0]['curves'] == ['s1'] and row['degree'] == 2 and len(row['points']) == 9
+    assert row['points'][0] == row['points'][-1]
+    for side in (1, -1):
+        sketch, loops = outline_of(half_ellipse(side))
+        row, = sketch['splines']
+        assert row['knots'] == [0, 0, 0, 1, 1, 2, 2, 2]
+        assert row['weights'] == pytest.approx([1, math.sqrt(.5), 1, math.sqrt(.5), 1])
+        assert row['points'][2] == pytest.approx(in_face(sketch, 0, 10 * side))
+
+
+@pytest.mark.parametrize('degree', [3, 4])
+def test_a_conic_that_is_stated_at_a_higher_degree_is_written_at_degree_2(degree):
+    # A quarter of a circle of radius 1 cm: x * w, y * w, and w of its control points, raised in degree.
+    w = math.sqrt(.5)
+    raised = [(1, 0, 1), (w, w, w), (0, 1, 1)]
+    while len(raised) <= degree:
+        n = len(raised)
+        raised = [raised[0], *([(i * a + (n - i) * b) / n for a, b in zip(raised[i - 1], raised[i])]
+                               for i in range(1, n)), raised[-1]]
+    curve = spline_curve([(x / v, y / v) for x, y, v in raised], degree, [0] * (degree + 1) + [1] * (degree + 1),
+                         isRational=True, weights=[v for _x, _y, v in raised])
+    sketch, _loops = outline_of(face_within(math.pi / 4, [
+        edge_of(curve, (1, 0), (0, 1), (w, w)), straight_edge((0, 1), (0, 0)), straight_edge((0, 0), (1, 0))]))
+    row, = sketch['splines']
+    assert (row['degree'], row['knots']) == (2, [0, 0, 0, 1, 1, 1])
+    assert row['weights'] == pytest.approx([1, w, 1])
+    assert row['points'][1] == pytest.approx(in_face(sketch, 10, 10))
+
+
+def test_a_circle_that_is_split_into_edges_is_written_as_arcs():
+    circle = obj('Circle3D', center=pt(0, 0, 2), normal=pt(0, 0, 1), radius=1)
+    halves = [edge_of(circle, (1, 0), (-1, 0), (0, side)) for side in (1, -1)]
+    sketch, loops = outline_of(face_within(math.pi, halves))
+    assert sketch['circles'] == [] and loops[0]['curves'] == ['e1', 'e2']
+    assert sorted(row['sweep_deg'] for row in sketch['arcs']) == pytest.approx([-180, 180])
+
+
+def test_a_hole_with_a_spline_counts_against_the_area():
+    square = [straight_edge(a, b) for a, b in (((-3, -3), (3, -3)), ((3, 3), (3, -3)), ((3, 3), (-3, 3)), ((-3, 3), (-3, -3)))]
+    face = face_within(36 - 2 * math.pi, square, [edge_of(ellipse_curve())])
+    assert outline_of(face)[1][1] == {'outer': False, 'curves': ['s1']}
+    face.area = 36
+    with pytest.raises(features.Unsupported, match='encloses 2971.68.* states 3600 mm2 .*difference of 628 mm2'):
+        outline_of(face)
+
+
+@pytest.mark.parametrize('face, reason', [
+    (lambda: arch_face(5), 'encloses 533.333.* states 500 mm2'),
+    (lambda: half_ellipse(area=3), 'difference of'),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), (0, 0), (4, 0), (2, 2)),
+                           straight_edge((0, 0), (3, 0))]), "edges of a loop don't meet: there is a gap of 10 mm"),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), (0, 0), (3, 1.5)),
+                           straight_edge((0, 0), (3, 1.5))]), "doesn't state which one"),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]), (0, 0), (3, 1.5), None, (0, .5)),
+                           straight_edge((0, 0), (3, 1.5))]), 'mm from the ends of the edge'),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)]))]), "doesn't give the ends"),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (1, 4), (3, 4), (4, 0)], 3, [0] * 4 + [1] * 4, isRational=True,
+                                                weights=[1, 2, 2, 1]), (0, 0), (4, 0))]), 'only at degree 2'),
+    (lambda: face_within(1, [edge_of(spline_curve([(0, 0), (2, 4), (4, 0)], isPeriodic=True, knots=[0, 1, 2, 3]),
+                                   (0, 0))]), '4 knots for 3 control points'),
+    (lambda: face_within(1, [edge_of(ellipse_curve('EllipticalArc3D'), (2, 0), (0, 1))]), 'no point on the edge'),
+    (lambda: face_within(1, [edge_of(ellipse_curve('EllipticalArc3D'), (2, 0), (0, 1.5), (0, 1))]), 'mm off the ellipse'),
+    (lambda: face_within(1, [edge_of(obj('Helix3D'))]), 'Helix3D'),
+])
+def test_a_face_outline_that_is_not_proven_is_refused(face, reason):
+    with pytest.raises(features.Unsupported, match=reason):
+        outline_of(face())
+
+
+def test_a_face_outline_with_a_spline_needs_the_area_of_the_face():
+    face = arch_face()
+    del face.area
+    with pytest.raises(features.Unsupported, match="doesn't state the area"):
+        outline_of(face)
+
+
+def test_faces_that_share_a_spline_share_its_sketch_curve():
+    curve = spline_curve([(0, 0), (2, 4), (4, 0)])
+    above = face_within(4 * 5 - 16 / 3, [edge_of(curve, (0, 0), (4, 0), (2, 2)), straight_edge((4, 0), (4, 5)),
+                                      straight_edge((4, 5), (0, 5)), straight_edge((0, 5), (0, 0))])
+    feature = obj('ExtrudeFeature', profile=[arch_face(), above], operation=0,
+                  extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(.5)))
+    design, _ = box_design([fakes.timeline_object(feature, 'Two faces')])
+    sketch, entry = extract_design(fakes.fake_app(), design)['timeline'][-2:]
+    assert entry['kind'] == 'extrude', entry
+    assert [row['id'] for row in sketch['splines']] == ['s1']
+    assert all('s1' in region['loops'][0]['curves'] for region in entry['profiles'])
+
+
+@pytest.mark.parametrize('face', [arch_face, half_ellipse])
+@pytest.mark.parametrize('step', ['extrude', 'revolve', 'sweep', 'loft'])
+def test_every_step_with_a_profile_takes_a_free_outline(step, face):
+    free = obj('LoftFreeEndCondition')
+    made = {
+        'extrude': lambda: obj('ExtrudeFeature', profile=face(), operation=0,
+                               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(.5))),
+        'revolve': lambda: obj('RevolveFeature', profile=face(), operation=0, axis=obj(
+            'BRepEdge', geometry=obj('Line3D', startPoint=pt(-2, 0, 2), endPoint=pt(4, 0, 2))),
+            extentDefinition=obj('AngleExtentDefinition', angle=fakes.param(math.pi / 2))),
+        'sweep': lambda: obj('SweepFeature', profile=face(), operation=0, orientation=1, path=[NS(entity=obj(
+            'BRepEdge', geometry=obj('Line3D', startPoint=pt(0, 0, 2), endPoint=pt(0, 0, 5))))]),
+        'loft': lambda: obj('LoftFeature', loftSections=[
+            NS(entity=face(), endCondition=free), NS(entity=face(), endCondition=free)],
+            centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=0),
+    }[step]()
+    design, _ = box_design([fakes.timeline_object(made, 'Free outline')])
+    model = extract_design(fakes.fake_app(), design)
+    entry = model['timeline'][-1]
+    assert entry['kind'] == step, entry
+    assert '_path_sketches' not in entry
+    rows = {row['id']: row for row in model['timeline'][2:-1]}
+    used = entry['sections'] if step == 'loft' else [entry]
+    assert len({part['sketch'] for part in used}) == len(used)
+    for part in used:
+        assert len(rows[part['sketch']]['splines']) == 1
+        assert 's1' in part['profiles'][0]['loops'][0]['curves']
+    assert any('captured from a model face' in w for w in model['warnings'])
+    validate(model)
 
 
 def test_multi_body_storage_isolates_and_cleans_each_body(tmp_path, monkeypatch):
@@ -4633,11 +5261,11 @@ def test_copy_of_a_body_no_step_names_is_refused():
     assert any("no exported step names its source body Body1" in w for w in model["warnings"])
 
 
-def test_cut_paste_body_is_refused_by_name():
+def test_cut_paste_body_without_readable_faces_is_refused_by_name():
     design, _ = box_design([fakes.timeline_object(obj("CutPasteBody"), "CutPasteBody1")])
     entry = extract_design(fakes.fake_app(), design)["timeline"][-1]
     assert entry["kind"] == "unsupported"
-    assert entry["reason"] == "CutPasteBody CutPasteBody1: a cut and pasted body is not supported yet"
+    assert entry["reason"] == "CutPasteBody CutPasteBody1: the faces of Body1 can't be read"
 
 
 def test_copied_body_history_does_not_also_store_the_finished_shape(monkeypatch):
@@ -4758,6 +5386,86 @@ def test_circular_pattern_of_a_holes_faces_repeats_the_hole():
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'circular_pattern', entry
     assert entry['parameters']['features'] == ['Hole1'] and entry['parameters']['reversed'] is False
+
+
+@pytest.mark.parametrize('gained, reason', [
+    ([_hole_wall(3)], None),
+    ([], "didn't gain the image of every picked face"),
+    ([_hole_wall(2.5)], "didn't gain the image of every picked face"),
+    ([_hole_wall(3), _hole_wall(3.5)], "didn't gain the image of every picked face"),
+])
+def test_mirror_of_a_holes_faces_mirrors_the_hole(gained, reason):
+    wall = _hole_wall(1)
+
+    class Component:
+        entityToken = 'here'
+
+        @property
+        def bRepBodies(self):
+            past = design.timeline.markerPosition == design.timeline.count
+            return [NS(name='Body1', faces=[wall] + (gained if past else []))]
+    mirror = obj('MirrorFeature', inputEntities=[wall], parentComponent=Component(),
+                 mirrorPlane=obj('ConstructionPlane', geometry=NS(origin=pt(2, 0, 0), normal=pt(1, 0, 0))))
+    design, _ = box_design([fakes.timeline_object(_made_hole([wall]), 'Hole1'), fakes.timeline_object(mirror, 'Mirror1')])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    entry = model['timeline'][-1]
+    if reason:
+        assert entry['kind'] == 'unsupported' and reason in entry['reason'], entry
+    else:
+        assert (entry['kind'], entry['features']) == ('mirror', ['Hole1']), entry
+        assert '_mirrored_faces' not in entry
+
+
+def _plate_body(name, xs, volume=1.0, center=(1, 0, 0)):
+    """A body with a round wall at each of `xs`."""
+    return NS(name=name, faces=[_hole_wall(x) for x in xs],
+              physicalProperties=NS(volume=volume, centerOfMass=pt(*center)))
+
+
+def _order(before, after, operations=(1,), combine=False, cut=('Plate',)):
+    from extract import mirror_proof
+    part = NS(bRepBodies=before)
+    feature = NS(parentComponent=part)
+    sources = [obj('ExtrudeFeature', name=f'Step{i}', operation=op) for i, op in enumerate(operations)]
+    state = mirror_proof.note_bodies(feature, sources, combine, list(cut))
+    part.bRepBodies = after
+    entry = {'bodies': ['Plate'], 'plane': {'origin': [20, 0, 0], 'normal': [1, 0, 0]}}
+    return mirror_proof.settle_bodies(feature, entry, state), entry.get('body_names')
+
+
+def test_the_copies_show_whether_bodies_or_features_are_mirrored_first():
+    # The hole at x = 1 cm of a plate across the plane x = 2 cm has its image at 3 cm.
+    before, both = [_plate_body('Plate', [1])], _plate_body('Plate', [1, 3])
+    assert _order(before, [both, _plate_body('Copy', [1, 3])]) == ('features', ['Copy'])
+    assert _order(before, [both, _plate_body('Copy', [3])]) == ('bodies', ['Copy'])
+
+
+@pytest.mark.parametrize('copy, operations, reason', [
+    ([2.5], (1,), 'neither the images'),
+    ([3], (0,), 'a mirrored join would touch both'),
+    ([3], (2,), 'neither joins nor cuts'),
+])
+def test_an_order_that_the_copies_do_not_show_is_refused(copy, operations, reason):
+    with pytest.raises(features.Unsupported, match=reason):
+        _order([_plate_body('Plate', [1])], [_plate_body('Plate', [1, 3]), _plate_body('Copy', copy)], operations)
+
+
+@pytest.mark.parametrize('volume, center, operations, cut, reason', [
+    (2.0, (2, 0, 0), (1,), (), None),
+    (2.0, (2, 0, 0), (0, 0), (), None),
+    (1.9, (2, 0, 0), (1,), (), 'not just itself and its image'),
+    (2.0, (2.1, 0, 0), (1,), (), 'not just itself and its image'),
+    (2.0, (2, 0, 0), (0, 1), (), "don't all join or all cut"),
+    (2.0, (2, 0, 0), (1,), ('Plate',), 'lies in its original'),
+])
+def test_joined_copies_need_a_body_of_just_two_halves(volume, center, operations, cut, reason):
+    before, after = [_plate_body('Plate', [1])], [_plate_body('Plate', [1, 3], volume, center)]
+    if reason:
+        with pytest.raises(features.Unsupported, match=reason):
+            _order(before, after, operations, True, cut)
+    else:
+        assert _order(before, after, operations, True, cut) == ('joined', None)
 
 
 def test_pattern_of_part_of_a_features_faces_is_refused():
@@ -4997,7 +5705,7 @@ def test_symmetric_pattern_is_two_patterns_that_share_the_seed(mode, distance, s
 
 @pytest.mark.parametrize('changes, reason', [
     ({'quantityOne': fakes.param(4)}, 'symmetric direction One: an even count'),
-    ({'quantityTwo': fakes.param(2)}, 'symmetric direction One: with a second direction'),
+    ({'quantityTwo': fakes.param(2)}, 'missing distance Two'),
     ({'patternElements': None}, "doesn't give the positions"),
     ({}, "aren't where"),  # the instances are all on one side
 ])
@@ -5937,10 +6645,9 @@ def test_emboss_of_a_text_that_is_not_proven_is_refused(change, reason):
     assert not any('is exported as its outline' in note for note in model['warnings'])
 
 
-def test_emboss_of_a_text_on_a_curved_face_is_refused():
-    round_face = obj('BRepFace', geometry=obj('Cylinder'))
-    _, entry = _text_emboss(inputFaces=[round_face])
-    assert entry['reason'].startswith('EmbossFeature Emboss1: curved surface wrapping alignment unverified')
+def test_emboss_of_a_text_on_a_cone_is_refused():
+    _, entry = _text_emboss(inputFaces=[obj('BRepFace', geometry=obj('Cone'))])
+    assert entry['reason'].startswith('EmbossFeature Emboss1: it goes onto a cone')
 
 
 def test_outline_areas_and_centroids_are_exact():

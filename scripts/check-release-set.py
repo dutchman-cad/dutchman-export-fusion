@@ -50,6 +50,7 @@ STEP = {
     # holes, fillets, and chamfers
     "hole_type", "positions", "diameter_mm", "tip_angle_deg", "counterbore_diameter_mm", "counterbore_depth_mm",
     "countersink_diameter_mm", "countersink_angle_deg", "thread", "modeled", "designation", "class", "right_handed",
+    "body", "hand", "length", "offset", "from",
     "edge_sets", "fillet_type", "radius2_mm", "tangent_chain",
     "reference_flip",
     # combine, delete face, move, and patterns
