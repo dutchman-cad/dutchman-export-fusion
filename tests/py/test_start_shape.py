@@ -1227,11 +1227,35 @@ def moved_there(after, **placed):
                  lambda body: ('Move1', move(body), 'Plate', {('Arm', 'Body1'): after}), first=first)
 
 
+@pytest.mark.parametrize('arm_goes, kept', [(5, True), (6, False)])
+def test_a_move_of_bodies_of_two_components_is_divided_between_them(arm_goes, kept):
+    sketch, extrude = own_box()
+    matrix = [[1, 0, 0, 5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    move = lambda body: Late('MoveFeature', inputEntities=lambda: [body('Body1')(), body('Body1', 'Arm')()],
+                             transform=NS(getCell=lambda row, column: matrix[row][column]))
+    design = plate(lambda body: sketch, lambda body: extrude,
+                   lambda body: ('Move1', move(body), 'Plate', {('Plate', 'Body1'): At(1, 5), ('Arm', 'Body1'): At(2, arm_goes)}),
+                   first=('Extrude1', elsewhere(), 'Arm', {('Arm', 'Body1'): At(2, 0)}))
+    for part, goes in (('Plate', 5), ('Arm', arm_goes)):
+        design.shapes[part, 'Body1'] = lambda marker, goes=goes: ([], [
+            fakes.face('Plane', area, (x + (goes if marker > 3 else 0), y, 0)) for area, x, y in ((3, 0, 1), (4, 2, 0))])
+    arm, own = exported(design, 'Arm'), exported(design)
+    assert kinds(own) == ['sketch', 'extrude', 'move']
+    assert (own['timeline'][-1]['bodies'], own['timeline'][-1]['matrix'][0]) == (['Body1'], [1, 0, 0, 50])
+    if kept:
+        assert kinds(arm) == ['base_step', 'move']
+        assert (arm['timeline'][-1]['bodies'], arm['timeline'][-1]['matrix'][0]) == (['Body1'], [1, 0, 0, 50])
+        assert any('it also moves bodies of another component (Body1)' in note for note in arm['warnings'])
+    else:
+        assert volumes(arm['timeline'][-1]) == [('Body1', '2 at 6')]
+        assert any("the faces of Body1 aren't where its matrix puts them" in note for note in arm['warnings'])
+
+
 def test_a_body_that_a_step_of_another_component_moves_is_stored_where_it_moved_to():
     design = moved_there(At(1, 5))
     arm = exported(design, 'Arm')
     assert volumes(arm['timeline'][-1]) == [('Body1', '1 at 5')]
-    assert any("Move1: it stands in component Plate and also changes Body1 of this part" in note
+    assert any("Move1: Move/Copy: it stands in another component, and the faces of its bodies can't be read" in note
                for note in arm['warnings']), arm['warnings']
     part = exported(design)
     assert kinds(part) == ['sketch', 'extrude']

@@ -4227,11 +4227,24 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if copies and any(type_name(e) != "BRepBody" for e in entities):
         raise Unsupported("Move/Copy with Create Copy on: only bodies can be copied, and it copies "
                           + ", ".join(sorted({type_name(e) or "something unknown" for e in entities})))
+    part = getattr(ctx, "own_part", None)
+    home = None
+    if part is not None and all(type_name(e) == "BRepBody" for e in entities):
+        # The step moves bodies of several parts, and this one takes its own. Without any, the step is
+        # left out of this part later on, as one that only changes other components.
+        own = [e for e in entities if component_key(_owner_component(e)) == part]
+        if own and len(own) < len(entities) and copies:
+            raise Unsupported("Move/Copy with Create Copy on: it copies bodies of several parts")
+        entities, home = own or entities, _owner_component(own[0]) if own else None
     if entities and all(type_name(e) == "BRepFace" for e in entities):
         return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("Move/Copy: only bodies with a name, or faces, can be moved")
     definition = lost = None
+    spaces = []
+    if home is not None and component_key(home) != component_key(feature.parentComponent):
+        lost = "Move/Copy: it stands in another component"
+        spaces = _move_spaces(None, feature, ctx, home)
     try:
         definition = getattr(feature, "definition", None)
     except RuntimeError as exc:
@@ -4241,7 +4254,6 @@ def extract_move(feature, tid, name, suppressed, ctx):
         if getattr(ctx, "read_only", False):
             raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
                             "put its bodies can't be checked") from exc
-    spaces = []
     for key in _MOVE_REFERENCES if lost is None else ():
         try:
             picked = getattr(definition, key, None)
@@ -4297,22 +4309,26 @@ def extract_move(feature, tid, name, suppressed, ctx):
         return {**entry, "copy": True} if suppressed else placed_copies.note_copy(feature, entry, ctx)
     if lost:
         from .unread import body_faces
-        entry["_lost_move"] = lost, body_faces(entities, lost), spaces
+        entry["_lost_move"] = lost, body_faces(entities, lost), spaces, home or feature.parentComponent
     return entry
 
 
-def _move_spaces(picked, feature, ctx):
+def _move_spaces(picked, feature, ctx, home=None):
     """The spaces besides the part's own that a move can be stated in when it names something in another
-    component: each as the placement, in mm, that carries it into the part's. Read just before the step."""
-    from .assembly import reflected
+    component, or when `home`, the component of its bodies, isn't its own: each as the placement, in mm,
+    that carries it into the part's. Read just before the step."""
+    from .assembly import compose, reflected
     from .joints import inverse
     found = [_reference(picked, feature, ctx, "move")]
     try:
         root = feature.parentComponent.parentDesign.rootComponent
-        homes = places.placed(root, getattr(ctx, "home", None) or feature.parentComponent)
+        homes = places.placed(root, home or getattr(ctx, "home", None) or feature.parentComponent)
         # The space of the top component. With several occurrences it isn't known which one is meant.
         if len(homes) == 1 and not reflected(homes[0][1]):
             found.append(inverse(homes[0][1]))
+            stands = places.placed(root, feature.parentComponent) if home is not None else []
+            if len(stands) == 1 and not reflected(stands[0][1]):
+                found.append(compose(found[-1], stands[0][1]))
     except (AttributeError, RuntimeError, TypeError, ValueError):
         pass
     return [space for space in found if space is not None]

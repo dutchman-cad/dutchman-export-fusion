@@ -207,8 +207,8 @@ def settle_move(feature, entry, state):
     the part's own, or one of `spaces`. The entry then gets it in the part's own space."""
     from .assembly import compose
     from .joints import inverse
-    lead, before, spaces = state
-    after = body_faces([body for body in items(feature.parentComponent.bRepBodies) if str(body.name) in before], lead)
+    lead, before, spaces, home = state
+    after = body_faces([body for body in items(home.bRepBodies) if str(body.name) in before], lead)
     stated = [v for row in entry["matrix"][:3] for v in row]
     wrong = None
     for space in [None, *spaces]:
