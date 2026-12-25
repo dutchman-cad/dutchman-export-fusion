@@ -2,6 +2,7 @@
 //! model's mass properties.
 
 use crate::runs::{self, Folder, Ran};
+use crate::surfaces::LEFT_OUT;
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, parts, SINGLE_PART};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -708,7 +709,7 @@ fn in_model_order(
             .collect();
         let mut left: Vec<usize> = (0..actual.len()).collect();
         for (slot, e) in order.iter_mut().zip(expected) {
-            if slot.is_some() {
+            if slot.is_some() || e.get(LEFT_OUT).is_some() {
                 continue;
             }
             let part = e.get("part").and_then(Value::as_str);
@@ -887,6 +888,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let named = format!("surface body {name}");
         let mut entry = json!({"index": bodies.len(), "name": name, "part": part, "surface": true});
         let mut body_ok = false;
+        let mut imprecise = None;
         if let Some(a) = a {
             let ea = e.get("area_mm2").and_then(Value::as_f64);
             let aa = a.get("area_mm2").and_then(Value::as_f64);
@@ -894,6 +896,11 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 let err = rel_error(aa, ea);
                 body_ok = err <= TOLERANCE;
                 entry["area_mm2"] = json!({"expected": ea, "actual": aa, "rel_error": err});
+                // As for the solids: Fusion's area of a stored shape can be that imprecise.
+                if !body_ok && err <= STORED_AREA_TOLERANCE && only_stored(model, part) {
+                    body_ok = true;
+                    imprecise = Some(err);
+                }
                 if !body_ok {
                     problems.push(format!("{named}: area differs from Fusion (tolerance {TOLERANCE}); see body comparison"));
                 }
@@ -901,6 +908,13 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 problems.push(format!("{named}: area missing"));
             }
             body_ok &= check_box(&named, e, a, &mut entry, &mut problems);
+            if let (true, Some(off)) = (body_ok, imprecise) {
+                entry["area_mm2"]["imprecise"] = json!(true);
+                let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+                if noted.insert((part, own)) {
+                    notes.push(sheet_note(model, part, own, off));
+                }
+            }
         } else {
             problems.push(format!("{named}: SolidCraft did not build it"));
             entry["built"] = json!(false);
@@ -977,6 +991,15 @@ fn place_of(model: &Value, part: Option<&str>, body: &str) -> String {
 fn area_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> String {
     format!(
         "Info: {}: this body is Fusion's own finished shape and counts as right, although the area that SolidCraft measures is {:.4}% off the one that Fusion states; its volume, center of mass, and box agree",
+        place_of(model, part, body),
+        off * 100.0
+    )
+}
+
+/// The same for a surface body, which has no volume.
+fn sheet_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> String {
+    format!(
+        "Info: {}: this surface body is Fusion's own finished shape and counts as right, although the area that SolidCraft measures is {:.4}% off the one that Fusion states; its box agrees",
         place_of(model, part, body),
         off * 100.0
     )
@@ -1980,6 +2003,38 @@ echo 'MEASURED'
             differences(&report.json).parts[SINGLE_PART],
             "SolidCraft did not build surface body Body1"
         );
+    }
+
+    #[test]
+    fn a_surface_that_is_left_out_takes_no_other_ones_place() {
+        let mut model = surface_model();
+        let mut gone = model["surface_bodies"][0].clone();
+        gone["name"] = json!("Gone");
+        gone["area_mm2"] = json!(80.0);
+        gone[LEFT_OUT] = json!(true);
+        model["surface_bodies"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, gone);
+        // 0.05 % off: not an exact match, so it is only paired in the last pass.
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        let found = differences(&report.json).parts[SINGLE_PART].clone();
+        assert!(
+            found.starts_with("SolidCraft did not build surface body Gone"),
+            "{found}"
+        );
+        assert!(!found.contains("80"), "{found}");
+    }
+
+    #[test]
+    fn a_surface_of_a_finished_shape_may_have_a_slightly_different_area() {
+        let mut model = surface_model();
+        model["timeline"] = json!([{"id": "t1", "name": "Body", "kind": "base_step"}]);
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        assert!(report.ok, "{}", report.json);
+        assert!(notes(&report.json)[0].contains("0.0500% off"));
+        assert!(!compared(&model, vec![surface(1000.5, 25.0)]).ok);
+        assert!(!compared(&model, vec![surface(1002.0, 20.0)]).ok);
     }
 
     #[test]

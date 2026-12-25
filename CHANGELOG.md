@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Try steps that Fusion says too little about to be certain of them. The part is read once more with the most likely step, SolidCraft builds it, and the step is only kept when every body matches Fusion's. That covers moved faces, offsets of faces that end at a chamfer, fillets with changing radii, rounds that overlap, rounds in several parts, and surface offsets across a sharp edge. It also covers a pattern or mirror of single faces of a step, and a mirror of faces that an offset moved.
+- Compare a surface body only with its own shape when SolidCraft can't read another one of the part. The report named a wrong surface before.
 - Keep a sweep that is set to more than its whole path, when its end faces show where it stops.
 - Give a part its steps back when Fusion lists the same bodies in another order the second time.
 - Keep a move editable that takes bodies of several components along. Each part gets the move of its own bodies, and only when they stand where that move puts them.

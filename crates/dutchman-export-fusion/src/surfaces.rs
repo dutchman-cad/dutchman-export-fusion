@@ -23,6 +23,9 @@ fn is_surface(text: &str) -> bool {
         && !text.contains("BREP_WITH_VOIDS(")
 }
 
+/// Marks the row of a surface body that is left out.
+pub const LEFT_OUT: &str = "left_out";
+
 /// Leave out every surface body for which `refused` gives a reason, and say so in the warnings. `shared`
 /// gives the reason why a file of several, for these bodies of a step, can't be used.
 fn drop_refused(
@@ -38,6 +41,7 @@ fn drop_refused(
             .as_str()
             .unwrap_or("the design")
             .to_string();
+        let mut gone: Vec<String> = Vec::new();
         let mut check_step = |step: &mut Value| {
             let Some(bodies) = step.get_mut("step_bodies").and_then(Value::as_array_mut) else {
                 return;
@@ -85,6 +89,7 @@ fn drop_refused(
                 if !notes.contains(&note) {
                     notes.push(note);
                 }
+                gone.push(name.to_string());
                 false
             });
             if bodies.is_empty() && before > 0 {
@@ -117,6 +122,20 @@ fn drop_refused(
         }
         if let Some(stored) = document.get_mut("stored") {
             check_step(stored);
+        }
+        // The comparison must not take another surface for one that is left out.
+        for row in document
+            .get_mut("surface_bodies")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if row["name"]
+                .as_str()
+                .is_some_and(|name| gone.iter().any(|each| each == name))
+            {
+                row[LEFT_OUT] = json!(true);
+            }
         }
         let empty = document["stored"]["kind"] == "empty_base";
         if let (true, Some(document)) = (empty, document.as_object_mut()) {
@@ -396,7 +415,7 @@ mod tests {
         let bad = "#1=SHELL_BASED_SURFACE_MODEL('Bad',(#2));";
         let solid = "#1=MANIFOLD_SOLID_BREP('Solid',#2);";
         let mut model = json!({"assembly": {"documents": {
-            "mixed": {"source": {"document": "Clip"}, "timeline": [{"kind": "base_step",
+            "mixed": {"source": {"document": "Clip"}, "surface_bodies": [{"name": "Bad"}, {"name": "Good"}], "timeline": [{"kind": "base_step",
                 "step_bodies": [body("Good", good), body("Bad", bad), body("Solid", solid)]}]},
             "alone": {"source": {"document": "Pin"}, "timeline": [{"kind": "base_step",
                 "step_bodies": [body("Bad", bad)]}],
@@ -420,6 +439,9 @@ mod tests {
         assert_eq!(names, ["Good", "Solid"]);
         assert_eq!(documents["alone"]["timeline"][0]["kind"], "empty_base");
         assert!(documents["alone"].get("stored").is_none());
+        let rows = documents["mixed"]["surface_bodies"].as_array().unwrap();
+        assert_eq!(rows[0], json!({"name": "Bad", "left_out": true}));
+        assert_eq!(rows[1], json!({"name": "Good"}));
         let mut notes: Vec<&str> = model["warnings"]
             .as_array()
             .unwrap()
