@@ -19,8 +19,8 @@ Every step also has these limits:
   aren't compared with Fusion one by one. A part that only comes out different keeps its sketches,
   because it isn't known at which step. A mirrored copy of a part keeps neither.
 - A suppressed step doesn't change the shape in SolidCraft.
-- An extrude, revolve, sweep, or loft that lost one of its profiles in Fusion is refused. Repair it in
-  Fusion and export again.
+- An extrude, revolve, sweep, or loft that lost one of its profiles in Fusion is refused where the
+  exporter can tell ([when it can't](#lost-profiles)). Repair it in Fusion and export again.
 - "Open linked designs" in the last column is the question the add-in asks when a design has
   linked parts. Answer Yes to read those steps.
 
@@ -28,10 +28,10 @@ The exporter needs SolidCraft 0.62 or newer.
 
 | Fusion step | Comes over editable when | Stays finished shape when | Needs |
 | --- | --- | --- | --- |
-| Extrude (`ExtrudeFeature`) | The profile is from one sketch, is sketch text, or is flat faces in one plane. It goes one side, two sides, symmetric, through all, or to an object. Open curves make a surface. If Fusion has lost the profile, a new body, join, or cut by one distance takes it from the end face. A join that Fusion left as a body of its own becomes a new body. A join or cut that Fusion couldn't make is skipped. | The profile is lost, and the end face doesn't prove what it was. A thin extrude has its wall to one side. A through-all ends on a slanted or curved face, or has a taper. A surface extrude has a taper or ends at an object. Fusion doesn't give the object it ends at, and no flat end over the whole profile, on a body of its own component, proves the distance. | Open linked designs (for a linked part that starts or ends at another component). |
-| Revolve (`RevolveFeature`) | The profile is from one sketch, or is flat faces in one plane. The axis is a sketch line, or a straight edge or axis in the profile's plane. It turns by angles, a full turn, or up to a vertex, face, or construction plane. | It has an offset from its object. It meets a construction plane at more than one angle, or with a curved profile. A surface revolve crosses its axis or goes up to an object. | |
-| Sweep (`SweepFeature`) | The path is sketch curves or model edges that a sketch can hold exactly. Orientation is Perpendicular or Parallel. Twist is up to 1440 degrees. | It has a taper angle, a guide rail, a guide surface, or covers only part of its path. The path is a 3D sketch or a curve that can't be held. | |
-| Loft (`LoftFeature`) | It joins two or more sketch profiles with free ends. It may have two or more guide rails, or one center line. | An end is tangent or has a direction. It has one guide rail. It is closed, or makes a surface. | |
+| Extrude (`ExtrudeFeature`) | The profile is from one sketch, is sketch text, or is flat faces in one plane. It goes one side, two sides, symmetric, through all, or to an object: a flat, cylinder, cone, sphere, or torus face, a body, a plane, or a vertex. It starts at its sketch, at an offset, or at a flat object parallel to the sketch. Curves instead of a region make a surface. If Fusion has lost the profile, a new body, join, or cut by one distance takes it from the end face. A join that Fusion left as a body of its own becomes a new body. A join or cut that Fusion couldn't make is skipped. | The profile is lost, and the end face doesn't prove what it was. A thin extrude has its wall to one side, or two different walls. A through-all has a taper. A through-all that adds material ends on a slanted or curved face. One of two sides ends at an object that isn't a flat face parallel to the sketch. Two sides have a taper, and one distance is negative. It ends at a spline face. A surface extrude has a taper, ends at an object, or doesn't make a new body. Fusion doesn't give the object it ends at, and no flat end over the whole profile, on a body of its own component, proves the distance. | Open linked designs (for a linked part that starts or ends at another component). |
+| Revolve (`RevolveFeature`) | The profile is from one sketch, or is flat faces in one plane. The axis is a sketch line, or a straight edge or axis in the profile's plane. It turns by angles, a full turn, or up to a vertex, face, or construction plane. | It has an offset from its object. It meets a construction plane at more than one angle, or with a curved profile. A surface revolve crosses its axis, turns about a line of another sketch, goes up to an object, or doesn't make a new body. | |
+| Sweep (`SweepFeature`) | The path is sketch curves or model edges that a sketch can hold exactly. Orientation is Perpendicular or Parallel. Twist is up to 1440 degrees. | It has a taper angle, a guide rail, a guide surface, covers only part of its path, or goes to both sides of the profile. The path is a 3D sketch or a curve that can't be held. | |
+| Loft (`LoftFeature`) | It joins two or more sketch profiles with free ends. It may have two or more guide rails, or one center line. | A section is a face or a point. An end is tangent or has a direction. It has one guide rail. It is closed, makes a surface, or makes a new component. | |
 | Rib (`RibFeature`) | Its profile is curves from one sketch. | The profile is from several sketches or from something else. | |
 | Web (`WebFeature`) | Its profile is curves from one sketch. | The profile is from several sketches or from something else. | |
 | Emboss (`EmbossFeature`) | It goes onto one flat face that is parallel to the sketch. Both profiles and sketch text work. | The face is curved. There are several faces. The emboss is moved or turned on the face. | |
@@ -43,7 +43,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | Torus (`TorusFeature`) | It is a ring torus with its face complete. | The face is cut, or the ring closes its own hole. | Open linked designs (for a linked part). |
 | Coil (`CoilFeature`) | Not today. Fusion doesn't give add-ins the settings of a coil. | Always. | |
 | Press Pull (`PressPullFeature`) | Fusion says it made an offset, an extrude, or a fillet, and that step comes over. | Anything else. | |
-| Fillet (`FilletFeature`) | A constant radius, or a radius that changes along one open edge. Picked faces and features work with a plain constant radius. Corners with equal setbacks work. A rule fillet with one radius works. Where the rounds of a convex and a concave edge overlap on a flat wall, the step comes over as several steps in the order of the picks. | It is a G2, full round, chord length, or two-radius fillet. The tangency weight isn't 1. A variable radius has points in the middle. Two rounds overlap on a flat wall, and one of their edges meets another picked edge in a corner, or the first round uses up the whole wall. | Open linked designs (for picked faces). |
+| Fillet (`FilletFeature`) | A constant radius, or a radius that changes along one open edge. Picked faces and features work with a plain constant radius. Corners with equal setbacks work when the step has one radius. A rule fillet with one radius works. Where the rounds of a convex and a concave edge overlap on a flat wall, the step comes over as several steps in the order of the picks. | It is a G2, full round, chord length, or two-radius fillet. A rule fillet has two offsets, or rounds only the edges that stick out or only those that go in. The tangency weight isn't 1. A variable radius has points in the middle. Two rounds overlap on a flat wall, and one of their edges meets another picked edge in a corner, or the first round uses up the whole wall. | Open linked designs (for picked faces). |
 | Rule fillet (`RuleFilletFeature`) | Fusion lists the edges that the step rounds, and they pass the fillet rules above. | Fusion lists no edges. | |
 | Chamfer (`ChamferFeature`) | Equal distance, two distances, or distance and angle. Several equal-distance sets work when they are well apart. A face can be picked with equal distance. | Sets touch or are very close. A mitered or blended corner joins two chamfered edges. The first distance can't be told which face it is on, such as between two faces that face up equally. | |
 | Shell (`ShellFeature`) | You removed at least one face. The wall goes inside, outside, or both with equal thickness. | No face is removed. The corners are rounded. The two thicknesses differ. | |
@@ -53,7 +53,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | Offset Face (`OffsetFacesFeature`) | Picked faces move by one distance. Faces tangent to them that moved too come along, and so does a rounding that slides along a flat neighbor that stays. A chamfer that moved with a flat face takes an offset of its own. A picked face may merge with one on the same surface. Faces of several bodies take one step for each body. When Fusion doesn't give the picked faces, they're the ones that moved by the step's distance, as the bodies on either side of it in the timeline show. | It can't be told which faces moved. Without Fusion's list of picked faces: a face appears or vanishes, the change isn't one offset by the step's distance, or a linked design that wasn't opened. One step changes faces in several components. Another body touches the picked face, and no exported step names the face's body. In a linked design that wasn't opened, a freeform face, or a face whose place before the step can't be worked out. | Open linked designs, when tangent faces move too. |
 | Move Face and other direct edits (`Feature`) | The faces show one offset, one straight move, or one turned flat face. A straight move of flat faces and cones along their axis can take one offset for each distance, when faces of different distances stand apart. | The move is anything else, or faces that touch move by different distances, such as the top of a post and its chamfer. | Open linked designs (for a linked part). |
 | Delete (of faces) (`DeleteFaceFeature`) | The deleted faces can be read, and the gap heals. | Fusion doesn't give the deleted faces. | |
-| Thicken (`ThickenFeature`) | One face or whole surface bodies get one thickness (one side or symmetric) with sharp corners. | Several faces are picked one by one. Chain Selection is on. A solid body is thickened. The corners are rounded. | |
+| Thicken (`ThickenFeature`) | One face or whole surface bodies get one thickness (one side or symmetric) with sharp corners. | Several faces are picked one by one. Chain Selection is on. Each side has a thickness of its own. A solid body is thickened. The corners are rounded. | |
 | Split Face (`SplitFaceFeature`) | One plane, flat face, or straight sketch line cuts right across flat faces of one body. | Any other tool, curved faces, several bodies, or a cut that doesn't cross a face. | Open linked designs (for a linked part). |
 | Split Body (`SplitBodyFeature`) | A body is cut by a plane or flat face. A solid body is cut into two pieces by a round face, a surface body, an extended straight sketch line, or a sketch arc. Two or more solid bodies cut at once become one split each. [More](#split-body). | A solid body is the tool. A surface body of several faces, or a sphere, torus, or spline face, is extended. A sketch line isn't extended. A cut leaves more than two pieces of a body. Another sketch curve is the tool. | Open linked designs (for a tool other than a plane, and for several bodies). |
 | Boundary Fill (`BoundaryFillFeature`) | It makes a new body from bodies and planes square to an axis. | It joins or cuts. A tool is slanted. No body is among the tools. | |
@@ -61,14 +61,14 @@ The exporter needs SolidCraft 0.62 or newer.
 | Remove (`RemoveFeature`) | It removes bodies that an exported step names. | A body has no name that an earlier step gave it. | |
 | Copy and Paste of a body (`CopyPasteBody`) | A solid body is pasted in place. From another component it arrives as a stored body. [More](fusion-copied-bodies.md). | It can't be told which body was copied. | Open linked designs (for a linked part). |
 | Cut and Paste of a body (`CutPasteBody`) | Not yet. | Always. | |
-| Rectangular Pattern (`RectangularPatternFeature`) | It repeats features or bodies, or all the faces of earlier features. It runs along a line, straight edge, or axis, symmetric in one direction. [More](fusion-patterns.md). | Copies are suppressed. Both directions would be symmetric. Components are patterned. Only some faces of a feature are picked. | Open linked designs (for a pattern of faces). |
-| Circular Pattern (`CircularPatternFeature`) | It repeats features, bodies, or all the faces of earlier features, full, partial, or symmetric. Copies can be suppressed. | Fusion doesn't show where the copies are. Components are patterned. | Open linked designs (for a pattern of faces). |
+| Rectangular Pattern (`RectangularPatternFeature`) | It repeats features or bodies, or all the faces of earlier features. It runs along a line, straight edge, or axis, symmetric in one direction. [More](fusion-patterns.md). | Copies are suppressed. It's symmetric and also has a second direction. Bodies and features are picked together. Components are patterned ([they come over as parts](#components)). Only some faces of a feature are picked. | Open linked designs (for a pattern of faces). |
+| Circular Pattern (`CircularPatternFeature`) | It repeats features, bodies, or all the faces of earlier features, full, partial, or symmetric. Copies can be suppressed. | Fusion doesn't show where the copies are. Bodies and features are picked together. Components are patterned ([they come over as parts](#components)). | Open linked designs (for a pattern of faces). |
 | Pattern on Path (`PathPatternFeature`) | The path is one straight line, and the copies stay on it. | The path is curved or has several pieces. The pattern is symmetric. | |
 | Mirror (`MirrorFeature`) | It mirrors bodies, features, or both across a flat face or plane. | It mirrors faces. With both bodies and features, the bodies are joined, the plane cuts a body, or a feature makes a body. | Open linked designs (for bodies with features). |
-| Patch (`PatchFeature`) | One flat closed loop of sketch curves or of edges of one body. | The loop isn't flat, the patch is tangent to faces, or it passes through inner curves or points. | |
-| Stitch (`StitchFeature`) | Two or more surface bodies that all meet. A closed result becomes a solid. | The surfaces don't all meet. | |
+| Patch (`PatchFeature`) | One flat closed loop of sketch curves or of edges of one body. | The loop isn't flat, the patch is tangent to faces, or it passes through inner curves or points. Its sketch has other curves inside the loop. | |
+| Stitch (`StitchFeature`) | Two or more surface bodies that all meet. A closed result becomes a solid. | The surfaces don't all meet. A closed result is joined to another body. | |
 | Trim (`TrimFeature`) | A plane, flat face, or straight sketch line cuts one surface body. A sketch circle cuts a flat one. | Another tool, or a tool that ends on a curved surface. | |
-| Extend (`ExtendFeature`) | A natural extension of straight edges of flat faces, or of the round end of a cylinder. | Tangent or perpendicular extension, or two edges that meet. | |
+| Extend (`ExtendFeature`) | A natural extension of straight edges of flat faces, or of the round end of a cylinder. | Tangent or perpendicular extension, or two edges that meet. The edge beside it isn't one straight edge. It's slanted, and the extension doesn't follow it. | |
 | Base feature, imported body (`BaseFeature`) | Never: it has no steps. Its bodies come over as they are, and later steps stay editable. A base feature of loose curves comes over as sketch curves. | Always. | |
 | Construction plane (`ConstructionPlane`) | Sketches on it keep their place. SolidCraft gets no plane object. | | |
 | Flange (`FlangeFeature`) | A base flange with its thickness to one side. An edge flange on straight full edges, or with two offsets, with a distance for its height. [More](fusion-two-offsets-flange.md). | The thickness is centered. The height goes to an object. The width is symmetric or two-sided. A [bend position](fusion-bend-positions.md), bend relief, or [corner relief](fusion-corner-reliefs.md) that isn't supported. | |
@@ -83,6 +83,8 @@ The exporter needs SolidCraft 0.62 or newer.
 | Joint (`Joint`) | See [Joints](#joints). | | |
 | As-built Joint (`AsBuiltJoint`) | See [Joints](#joints). | | |
 | Constraints between components (`AssemblyConstraintSet`) | Never. SolidCraft has nothing exact for them. The parts stay where they stand. | Always. | |
+
+## Lost profiles
 
 When a step has lost one of its sketch profiles, Fusion still shows the shape it made and marks the
 step with a warning. The step is refused with Fusion's message, and the part is kept as finished
@@ -135,7 +137,8 @@ your own changes first. [Details](fusion-assemblies.md#opening-a-linked-design).
 
 Each body gets the color and see-through setting that Fusion shows. A face with an appearance of its
 own keeps its color too, up to 2,000 such faces for each body. A note names the faces whose color
-can't be placed. Placements of one part with different colors get the most common one. Decals and
+can't be placed. Placements of one part with different colors get the most common one of the first eight, and a note
+names the bodies. When those placements differ in how see-through they are, the part keeps its own setting. Decals and
 canvases don't come over.
 
 An imported STEP file can give a design many appearances with the same internal ID, and so can
@@ -160,7 +163,7 @@ one, it stays visible, and a note names it.
   parameter doesn't change the shape.
 - **Splines, ellipses, and conics:** they come over as exact splines. One that SolidCraft can't
   hold, such as a closed (periodic) spline, is left out of the sketch, and a step that uses it stays
-  finished shape.
+  finished shape. One that is construction geometry is left out too. A note names each.
 - **Picking regions:** a region is named by the curves around it. When another region has the same
   curves, or a line runs along one of them, it's picked by a point inside it.
 - **Text:** an extrude or emboss of text gets the outlines of the letters. You can't edit it as
