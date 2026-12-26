@@ -725,15 +725,20 @@ def set_axes(row, motion, turn, sides, geometry, top, shift):
             return  # its offset is along the slide already
         spread_offset(row, shift)
         return
-    if axis != 2 and (abs(angle) > 1e-9 or (kind != 'planar' and abs(offset) > 1e-9)):
-        raise ValueError(f"{_said(kind)} joint about another axis than Z with an offset or an angle: Fusion "
-                         "doesn't say through which of its two points that axis runs")
+    if axis != 2 and abs(angle) > 1e-9:
+        raise ValueError(f"{_said(kind)} joint about another axis than Z with an angle: "
+                         "the direction of that angle has not been measured")
+    if axis == CUSTOM and abs(offset) > 1e-9:
+        raise ValueError('custom rotation axis with an offset: the position of that axis has not been measured')
     if kind == 'planar':
         if axis != 2 or math.dist(shift, [offset*v for v in fixed['z']]) > 1e-9:
             spread_offset(row, shift)
         return
     if kind in ('revolute', 'cylindrical'):
         settle_turn(row, readings)
+    if axis != 2:
+        # The plain offset follows the geometry's primary axis, even when the motion doesn't.
+        spread_offset(row, shift)
 
 
 def hold_as_it_stands(row, joint, notes):
