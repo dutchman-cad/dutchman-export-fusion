@@ -208,13 +208,18 @@ fn rewritten(timeline: &Value, ways: &[Way]) -> Value {
         let (Some(at), false) = (at, steps.is_empty()) else {
             continue;
         };
-        for step in &mut steps {
+        // A way can bring its own sketch, which belongs to no body and is never repeated.
+        for step in steps.iter_mut().filter(|step| is_step(step)) {
             // The export may have named the body only after it wrote the ways.
             if let Some(body) = found[at].get("body") {
                 step["body"] = body.clone();
             }
         }
-        let names: Vec<Value> = steps.iter().map(|step| step["name"].clone()).collect();
+        let names: Vec<Value> = steps
+            .iter()
+            .filter(|step| is_step(step))
+            .map(|step| step["name"].clone())
+            .collect();
         drop(found.splice(at..=at, steps));
         for row in found.iter_mut() {
             for pointer in ["/features", "/parameters/features"] {
@@ -1118,6 +1123,25 @@ mod tests {
         mirror["features"] = json!(["Round1", "Chamfer1"]);
         json!({"source": {"document": "Block"}, "warnings": [],
             "timeline": [row("extrude", "Raise"), round, chamfer, mirror]})
+    }
+
+    #[test]
+    fn a_sketch_in_another_way_gets_no_body_and_is_not_repeated() {
+        let mut part = two_ways();
+        part["timeline"][1]["other_ways"] =
+            json!([{"steps": [row("sketch", "Round1_place"), row("extrude", "Round1")]}]);
+        let mut versions = Versions::default();
+        assert_eq!(
+            versions.next(&part, "part", Some("Round1 (Block)"), "no solid", "x"),
+            Turn::Version
+        );
+        let used = versions.applied(&part);
+        assert!(used["timeline"][1].get("body").is_none());
+        assert_eq!(used["timeline"][2]["body"], "Body1");
+        assert_eq!(
+            used["timeline"][4]["features"],
+            json!(["Round1", "Chamfer1"])
+        );
     }
 
     #[test]

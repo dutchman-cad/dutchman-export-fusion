@@ -4,6 +4,7 @@ Each function returns a neutral timeline item, or raises Unsupported with a
 sentence the caller turns into an "unsupported" entry plus a warning.
 """
 
+import copy
 import itertools
 import math
 from types import SimpleNamespace
@@ -249,7 +250,7 @@ def _owner_component(entity):
     return None
 
 
-def _from_other_component(raw, profile, rolled, lead, strict=False):
+def _from_other_component(raw, profile, rolled, lead, strict=False, direction=False, choose=None):
     """(the placement that carries a selection into the profile's component, the selection's
     component), or None when both are in one component or stand in the same place.
 
@@ -278,22 +279,34 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
         root = here.parentDesign.rootComponent
         picked = getattr(raw, "assemblyContext", None)
 
-        def placement(component, context):
+        def placement(component, context, alternatives=False):
             if component_key(component) == component_key(root):
                 return _IDENTITY
             found = places.placed(root, component)
             if context is not None:
                 found = [row for row in found if row[0] == occurrence_path(context)]
-            if len(found) != 1:
-                refuse(f"component {getattr(component, 'name', 'unnamed')} has {len(found)} matching "
-                       "occurrences, so no single placement is proven")
-            matrix = found[0][1]
-            if reflected(matrix):
-                refuse(f"component {getattr(component, 'name', 'unnamed')} is placed as a mirror image")
-            return matrix
+            why = (f"component {getattr(component, 'name', 'unnamed')} has {len(found)} matching "
+                   "occurrences, so no single placement is proven")
+            if not found:
+                refuse(why)
+            matrices = [row[1] for row in found]
+            for matrix in matrices:
+                if reflected(matrix):
+                    refuse(f"component {getattr(component, 'name', 'unnamed')} is placed as a mirror image")
+            indices = [i for i in range(12) if not direction or i % 4 != 3]
+            unique = []
+            for matrix in matrices:
+                if not any(all(abs(matrix[i] - other[i]) <= 1e-9 for i in indices)
+                           for other in unique):
+                    unique.append(matrix)
+            if len(unique) == 1:
+                return unique[0]
+            if not alternatives or choose is None or len(found) > 6:
+                refuse(why)
+            return choose(unique, lead + " and " + why)
         # A step of another component that this part gets says through which occurrence.
         home_at = getattr(profile, "home_at", None)
-        relative = compose(inverse(placement(here, home_at)), placement(there, picked))
+        relative = compose(inverse(placement(here, home_at)), placement(there, picked, True))
         if stray.apart(root, component_key(here), component_key(there),
                        *(None if each is None else occurrence_path(each) for each in (home_at, picked))):
             # The top component itself can't be moved.
@@ -305,6 +318,25 @@ def _from_other_component(raw, profile, rolled, lead, strict=False):
     if all(abs(a - b) <= 1e-9 for a, b in zip(relative, _IDENTITY)):
         return None
     return relative, str(getattr(there, "name", "unnamed"))
+
+
+def placement_ways(entry, ctx):
+    """Other sketch placements, only on a trial's consuming step."""
+    saved = getattr(ctx, "placement_ways", None)
+    ctx.placement_ways = None
+    if not saved:
+        return
+    sid, sketches = saved
+    def replaced(value, target):
+        if isinstance(value, dict):
+            return {key: replaced(item, target) for key, item in value.items()}
+        if isinstance(value, list):
+            return [replaced(item, target) for item in value]
+        return target if value == sid else value
+    base = {key: value for key, value in entry.items() if key != "other_ways"}
+    entry.setdefault("other_ways", []).extend(
+        {"steps": [sketch, replaced(base, sketch["id"])], "if_shape_differs": True}
+        for sketch in sketches)
 
 
 def _raw(collection):
@@ -319,7 +351,7 @@ def _raw(collection):
         return [collection]
 
 
-def _reference(raw, feature, ctx, what, suppressed=False):
+def _reference(raw, feature, ctx, what, suppressed=False, direction=False):
     """How to carry what a step names into the frame of the part the step is written in: a placement
     in mm to apply to the entity's own coordinates, or None when they are that part's already.
     Raises Unsupported when the entity is elsewhere and the places at the step don't prove how.
@@ -335,7 +367,7 @@ def _reference(raw, feature, ctx, what, suppressed=False):
     if proxy and _owner_component(native(raw)) is None and _owner_component(feature) is not None:
         raise Unsupported(f"{what}: it is picked in an occurrence, and Fusion doesn't say which component it is in")
     carried = _from_other_component(raw, getattr(ctx, "home", None) or feature,
-                                    not getattr(ctx, "read_only", False), what)
+                                    not getattr(ctx, "read_only", False), what, direction=direction)
     if carried is None:
         return None
     if suppressed:
@@ -442,7 +474,16 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
     if found is not None and found not in ctx.copied_sketches:
         return None
     ctx.checked_sketches.add(found or sid)
-    carried = _from_other_component(raw, getattr(ctx, "home", None) or feature, not read_only, what)
+    candidates = []
+    def choose(matrices, why):
+        if (suppressed or found is not None or getattr(ctx, "placement_ways", None)
+                or not _tries(ctx, step, why)):
+            raise Unsupported(why)
+        candidates.extend(matrices)
+        return matrices[0]
+    carried = _from_other_component(raw, getattr(ctx, "home", None) or feature, not read_only, what,
+                                    choose=choose)
+
     relative, component = carried if carried else (None, None)
     if relative and suppressed:
         raise Unsupported(f"{what}: it is in another component ({component}) and the step is suppressed, "
@@ -456,6 +497,21 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
                               "did for the earlier step that uses it")
         return None
     row = _copy_sketch(sketch, sid, ctx, relative)
+    if candidates:
+        from .assembly import compose
+        from .joints import inverse
+        # Convert source placements to relative placements with the same destination frame.
+        destination = compose(relative or _IDENTITY, inverse(candidates[0]))
+        own_plane = _move_plane(row["plane"], inverse(relative or _IDENTITY))
+        alternatives = []
+        for index, matrix in enumerate(candidates[1:], 1):
+            other = copy.deepcopy(row)
+            other["id"] = sid + "_place" + str(index)
+            other["name"] = row["name"] + "_place" + str(index)
+            formulas.fix_plane(other, _move_plane(own_plane, compose(destination, matrix)))
+            alternatives.append(other)
+        ctx.placement_ways = (sid, alternatives)
+
     if _owner_component(native(raw)) is not None:
         source = _copy_source(raw)
         if component_key(source.parentComponent) != component_key(getattr(feature, "parentComponent", None)):
@@ -6387,7 +6443,7 @@ def _read_pattern_axis(feature, key, ctx, suppressed, circular=False):
         return None, str(why)
     except RuntimeError as exc:
         return None, f"Fusion couldn't read the pattern's {key}: {exc}"
-    relative = _reference(picked, feature, ctx, f"pattern {key}", suppressed)
+    relative = _reference(picked, feature, ctx, f"pattern {key}", suppressed, direction=not circular)
     if relative:
         from .joints import turned
         direction = turned(relative, direction)
