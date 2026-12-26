@@ -455,3 +455,5 @@ Offset Faces trials can include up to four selections, with fewer explicitly mov
 Surviving offset surfaces and tangent edge neighbors suggest these selections; they do not
 prove a split, a merge, or a consumed face. The first reading keeps its refusal, and a trial
 is accepted only after every rebuilt body matches the finished shape.
+
+A closed selection with a flat floor, straight planar or cylindrical walls, and one flat mouth can be tried as a separate cut for a face pattern or mirror, including faces from a stored base shape. The first reading keeps its refusal. The extrusion seed cuts the original pocket again before its copies; this reading is kept only if SolidCraft builds every body to match. Threads and other changed faces retain their existing checks.

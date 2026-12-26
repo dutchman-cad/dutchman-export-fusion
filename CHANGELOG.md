@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try a closed straight pocket or blind hole selected from a stored shape or a larger step as a separate extrusion seed for a face pattern or mirror. Keep it only when the rebuilt part matches.
+
 - Try an uncertain face offset beside chamfers or rounds in more than one way, including when a nearby hole prevents proving the intermediate shape. Keep a reading only when the part it builds matches the finished shape.
 - Try a lost extrude profile from a closed section of its straight planar walls. This also works for a cut through everything or an end at an object; keep it only when the trial part matches the finished shape.
 - Pick sketch profiles away from their borders and holes when their existing point is too close or outside, and report regions too narrow for a safe point.
