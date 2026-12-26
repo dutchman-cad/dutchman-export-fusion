@@ -443,6 +443,103 @@ pub fn drop_face_color(script: &mut Value, step: usize, problem: &str) -> Option
     ))
 }
 
+/// What is hidden, the color of a whole body, a joint, or whether a part is grounded can stop the
+/// script too, and says nothing about a shape. Without this no design at all would be saved, not even
+/// one of finished shapes. Of several hidden things only the one that `problem` names is taken out.
+/// Gives what to say about it, or nothing when the step is another one.
+pub fn drop_extra(script: &mut Value, step: usize, problem: &str) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let at = step.checked_sub(1)?;
+    let command = commands.get_mut(at)?;
+    let named = |key: &str| command["params"][key].as_str().unwrap_or("").to_string();
+    let note = match command["command"].as_str()? {
+        "browser.visibility" => {
+            for key in ["items", "features"] {
+                let Some(items) = command["params"][key].as_array_mut() else {
+                    continue;
+                };
+                let is_named = |item: &Value| {
+                    item.as_str()
+                        .is_some_and(|name| problem.contains(&format!("`{name}`")))
+                };
+                let count = items.len();
+                if let Some(item) = items.iter().find(|item| is_named(item)).cloned() {
+                    if count > 1 {
+                        items.retain(|other| *other != item);
+                        return Some(format!(
+                            "{}: it is hidden in Fusion and shown in SolidCraft: {problem}",
+                            item.as_str().unwrap_or("")
+                        ));
+                    }
+                }
+            }
+            "What is hidden in Fusion is partly shown in SolidCraft".to_string()
+        }
+        "appearance.assign" if !command["params"]["faces"].is_array() => {
+            "The color of a body couldn't be set".to_string()
+        }
+        "joint.create" | "joint.as_built" | "joint.motion_link" => format!(
+            "{}: this joint is left out, and its parts stand where they are in Fusion",
+            named("name")
+        ),
+        "occurrence.ground" => "A part that is grounded in Fusion can be moved".to_string(),
+        _ => return None,
+    };
+    commands.remove(at);
+    Some(format!("{note}: {problem}"))
+}
+
+/// Keep the places of commands that `occurrence_visibility` states, after some of the commands `before`
+/// were taken out of `script`. The add-in leaves out the commands between two of them.
+pub fn renumber(script: &mut Value, before: &[Value]) {
+    let Some(commands) = script["commands"].as_array() else {
+        return;
+    };
+    if commands.len() == before.len() || script.get("occurrence_visibility").is_none() {
+        return;
+    }
+    // For each old place, how many commands before it are left.
+    // One that stayed can have lost a thread, but not its name.
+    let same = |a: &Value, b: &Value| {
+        a["command"] == b["command"] && a["params"]["name"] == b["params"]["name"]
+    };
+    let mut left = Vec::with_capacity(before.len() + 1);
+    let mut kept = 0;
+    for command in before {
+        left.push(kept);
+        if commands.get(kept).is_some_and(|now| same(now, command)) {
+            kept += 1;
+        }
+    }
+    left.push(kept);
+    let moved = |place: &mut Value| {
+        let at = place.as_u64().and_then(|at| usize::try_from(at).ok());
+        if let Some(new) = at.and_then(|at| left.get(at)) {
+            *place = json!(new);
+        }
+    };
+    let visibility = &mut script["occurrence_visibility"];
+    for key in ["fallback_start", "fallback_end"] {
+        moved(&mut visibility[key]);
+    }
+    for place in visibility["placements"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        moved(place);
+    }
+    for hide in visibility["body_hides"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(place) = hide.get_mut("placement") {
+            moved(place);
+        }
+    }
+}
+
 fn remove_thread(command: &mut Value) {
     if let Some(params) = command["params"].as_object_mut() {
         for name in ["thread", "thread_class", "hand"] {
@@ -1616,6 +1713,78 @@ mod tests {
         let note = drop_face_color(&mut script, 2, "no face there").unwrap();
         assert!(note.starts_with("Body1: ") && note.ends_with("no face there"));
         assert_eq!(script, json!({"commands": [color]}));
+    }
+
+    #[test]
+    fn what_changes_no_shape_never_stops_the_design_from_being_saved() {
+        let command = |id: &str, params: Value| json!({"command": id, "params": params});
+        let block = command("solid.box", json!({"name": "Box1"}));
+        let hide = |items: Value| {
+            command(
+                "browser.visibility",
+                json!({"items": items, "visible": false}),
+            )
+        };
+        let after = |second: Value, problem: &str| {
+            let mut script = json!({"commands": [block.clone(), second]});
+            let note = drop_extra(&mut script, 2, problem);
+            (script["commands"].as_array().unwrap()[1..].to_vec(), note)
+        };
+        let (left, note) = after(hide(json!(["Lid", "pan "])), "no body `pan `");
+        assert_eq!(left, [hide(json!(["Lid"]))]);
+        assert!(note.unwrap().starts_with("pan : it is hidden in Fusion"));
+        // The only one, and one that the problem doesn't name.
+        assert!(after(hide(json!(["pan "])), "no body `pan `").0.is_empty());
+        assert!(after(hide(json!(["Lid", "Pin"])), "no").0.is_empty());
+        let color = command(
+            "appearance.assign",
+            json!({"bodies": ["Lid"], "color": [1, 2, 3]}),
+        );
+        assert!(after(color, "no").0.is_empty());
+        for id in ["joint.create", "joint.as_built", "joint.motion_link"] {
+            let (left, note) = after(command(id, json!({"name": "Hinge"})), "no such face");
+            assert!(left.is_empty());
+            assert!(note.unwrap().starts_with("Hinge: this joint is left out"));
+        }
+        assert!(after(command("occurrence.ground", json!({})), "no")
+            .0
+            .is_empty());
+        // A step that makes a shape stays, and so does the color of single faces, which has its own note.
+        let faces = command(
+            "appearance.assign",
+            json!({"body": "Lid", "faces": [[1, 2, 3]]}),
+        );
+        for other in [block.clone(), faces] {
+            assert_eq!(after(other.clone(), "no"), (vec![other], None));
+        }
+        assert_eq!(drop_extra(&mut json!({"commands": []}), 1, "no"), None);
+    }
+
+    #[test]
+    fn the_places_of_hidden_parts_follow_when_a_command_is_taken_out() {
+        let command = |id: &str, name: &str| json!({"command": id, "params": {"name": name}});
+        let mut hole = command("solid.hole", "Hole1");
+        hole["params"]["thread"] = json!("M3");
+        let mut script = json!({
+            "commands": [command("component.create", "Lid"), command("solid.thread", "Thread1"), hole,
+                command("solid.thread", "Thread2"), command("occurrence.copy", "Pin"),
+                command("browser.visibility", "a"), command("browser.visibility", "b"),
+                command("joint.create", "Hinge")],
+            "occurrence_visibility": {"placements": [4], "body_hides": [{"placement": 0}, {"placement": 4}, {}],
+                "fallback_start": 5, "fallback_end": 7}});
+        let whole = script.clone();
+        let before = script["commands"].as_array().unwrap().clone();
+        renumber(&mut script, &before);
+        assert_eq!(script, whole);
+        assert!(drop_untried_threads(&mut script).is_some());
+        renumber(&mut script, &before);
+        assert_eq!(
+            script["occurrence_visibility"],
+            json!({"placements": [2], "body_hides": [{"placement": 0}, {"placement": 2}, {}],
+                "fallback_start": 3, "fallback_end": 5})
+        );
+        assert_eq!(script["commands"][3]["params"]["name"], "a");
+        assert_eq!(script["commands"][5]["params"]["name"], "Hinge");
     }
 
     #[test]
