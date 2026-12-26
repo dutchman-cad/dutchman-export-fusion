@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
+- Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
 - Write sketch points without the last digits of calculation noise. Two lines on top of each other could differ by less than a millionth of a millimeter, and SolidCraft then found no profile between them.
 - Let hinge, slider, cylindrical, and pin-slot joints about X or Y move when they have an offset. They came over held in place.
 - Finish the full record of a part with many linked sketches. Sketches that aren't there yet at a step are read once and flat.
