@@ -273,7 +273,7 @@ def test_wall_input_has_target_body(facts, name, monkeypatch):
     getattr(part.features, name).createInput.return_value = Input()
     body, line = object(), object()
     facts.make_wall(part, name, line, True, body)
-    getattr(part.features, name).createInput.assert_called_once_with((line,), 0.5, body)
+    getattr(part.features, name).createInput.assert_called_once_with([line], 0.5, body)
 
 
 @pytest.mark.parametrize('case', ['mirror_body_feature', 'mirror_body_combined'])
@@ -303,10 +303,11 @@ def test_thicken_uses_surface(facts, case, monkeypatch):
 
 def test_rule_search_records_failures_and_library_candidates(facts):
     from types import SimpleNamespace as NS
-    rule = NS(thickness=0.1, name='sample')
+    rule, plastic = NS(thickness=0.1, name='sample'), NS(thickness=0.2, name='plastic')
     class Design:
         designSheetMetalRules = []
-        libraries = [NS(rules=[rule])]
+        libraryPlasticRules = [plastic]
+        librarySheetMetalRules = [rule]
         @property
         def badRules(self):
             raise ValueError('unavailable')

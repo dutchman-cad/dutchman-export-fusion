@@ -1434,7 +1434,7 @@ def make_wall(part, name, line, symmetric, body):
         put(made, "isSymmetric", symmetric)
         return part.add(steps, made)
 
-    feature = finished(steps.createInput(group(line), value(0.5), body))
+    feature = finished(steps.createInput([line], value(0.5), body))  # a list; a collection is refused
     part.tell("step", stated(feature, "thickness", "isSymmetric", "isFlipped", "depth", "extentType"))
     part.tell("wall_faces", [face_row(face) for face in feature.faces])
     part.snap("after")
@@ -1708,6 +1708,7 @@ def activate_rule(part):
     look(part.component, "component")
     look(adsk.core.Application.get(), "application")
     part.tell("rule_places", places)
+    candidates = [one for one in candidates if "sheetmetal" in one[0].lower()]  # plastic has rules of its own
     attempts = []
     part.tell("rule_activation", attempts)
 
@@ -1722,7 +1723,7 @@ def activate_rule(part):
             active = part.component.activeSheetMetalRule
             attempts.append({"place": path, "active": stated(active, "name")})
             part.tell("rule_activation", attempts)
-            if active is not None:
+            if active is not None and "thickness" in members(active):
                 return active
         except Exception as exc:
             attempts.append({"place": path, "error": str(exc)})

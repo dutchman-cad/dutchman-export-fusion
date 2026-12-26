@@ -86,6 +86,13 @@ def each(collection):
     return [collection.item(i) for i in range(collection.count)]
 
 
+def put(owner, name, value):
+    """Set a member that exists. A wrong name would only make a new Python attribute, without an error."""
+    if not hasattr(type(owner), name):
+        raise AttributeError(type(owner).__name__ + " has no " + name)
+    setattr(owner, name, value)
+
+
 def point(x=0, y=0, z=0):
     return adsk.core.Point3D.create(x, y, z)
 
@@ -191,13 +198,12 @@ class Case:
                 trial["original"] = plain(original)
                 trial["before"] = [read(lambda o=o: o.transform2.asArray()) for o in occurrences]
                 try:
+                    # No computeAll before the reading: it takes the parts back to where the joint put them.
                     setattr(motion, name, original + (0.1 if "slide" in name.lower() else math.pi / 6))
-                    self.design.computeAll()
                     trial["value"] = read(lambda: getattr(motion, name))
                     trial["after"] = [read(lambda o=o: o.transform2.asArray()) for o in occurrences]
                 finally:
                     setattr(motion, name, original)
-                    self.design.computeAll()
                     trial["restored"] = [read(lambda o=o: o.transform2.asArray()) for o in occurrences]
             except Exception as exc:
                 trial.update(error(exc))
@@ -224,9 +230,9 @@ def joint_case(c, name):
                 b.component.originConstructionPoint.createForAssemblyContext(b))
             made = owner.jointOrigins.createInput(geometry)
             if name == "hinge-flipped-origin":
-                made.isFlipped = True
+                put(made, "isFlipped", True)
             else:
-                made.angleX = val(math.pi / 6)
+                put(made, "angle", val(math.pi / 6))
             return owner.jointOrigins.add(made)
         second = c.attempt("origin", origin)
         if second is None:
@@ -234,7 +240,7 @@ def joint_case(c, name):
     joint = c.joint(owner, a, b, kind, axis, second)
     if name == "planar-primary-y":
         c.attempt("primary-y", lambda: setattr(
-            joint.jointMotion, "primarySlideDirection", adsk.fusion.JointDirections.YAxisJointDirection))
+            joint.jointMotion, "primarySlideDirection", adsk.fusion.JointDirections.YAxisJointDirection))  # may be read-only
     if name == "hinge-x-offset":
         c.attempt("offset", lambda: setattr(joint.offset, "expression", "1 cm"))
     if name == "slider-x-angle":
@@ -260,7 +266,7 @@ def joint_case(c, name):
             made = owner.motionLinks.createInput(joint, other)
             made.valueOne = val(math.pi / 2)
             made.valueTwo = val(math.pi / 6)
-            made.isReversed = name.endswith("reversed")
+            put(made, "isReversed", name.endswith("reversed"))
             return owner.motionLinks.add(made)
         linked = c.attempt("link", link)
         if linked is not None:
