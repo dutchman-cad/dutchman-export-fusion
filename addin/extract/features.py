@@ -2911,6 +2911,73 @@ class _RoundedEdge:
         return not gaps or max(gaps) < math.radians(3)
 
 
+
+class _SampledRoundedEdge(_RoundedEdge):
+    """A trial only: chord lengths locate samples without claiming an exact curve law."""
+
+    def __init__(self, row):
+        self.__dict__.update(row.__dict__)
+        self.line, _ = _edge_line(self.edge)
+        if math.dist(self.line[-1], self.start) < math.dist(self.line[0], self.start):
+            self.line.reverse()
+        self.lengths = [0.0]
+        for a, b in zip(self.line, self.line[1:]):
+            self.lengths.append(self.lengths[-1] + math.dist(a, b))
+        self.length = self.lengths[-1]
+        if not math.isfinite(self.length) or self.length <= 0:
+            raise Unsupported("an edge can't be evaluated")
+
+    def at(self, share):
+        distance = share * self.length
+        i = next((i for i in range(len(self.line) - 1)
+                  if self.lengths[i + 1] > distance), len(self.line) - 2)
+        a, b = self.line[i:i + 2]
+        run = _sub(b, a)
+        size = math.dist(a, b)
+        fraction = (distance - self.lengths[i]) / size
+        return [p + fraction * v for p, v in zip(a, run)], geometry.normalize(run)
+
+    def sides(self, share):
+        point, _ = self.at(share)
+        import adsk.core
+        point = adsk.core.Point3D.create(*[v / units.CM_TO_MM for v in point])
+        faces = items(self.edge.faces)
+        if len(faces) != 2:
+            raise Unsupported("an edge can't be evaluated")
+        return [_outward(face, point) for face in faces]
+
+    def parameter_share(self, share):
+        evaluator = self.edge.evaluator
+        ok, low, high = evaluator.getParameterExtents()
+        if not ok:
+            raise Unsupported("an edge can't be evaluated")
+        ok, point = evaluator.getPointAtParameter(low + share * (high - low))
+        if not ok:
+            raise Unsupported("an edge can't be evaluated")
+        point = units.point3_mm(point)
+        choices = []
+        for i, (a, b) in enumerate(zip(self.line, self.line[1:])):
+            run = _sub(b, a)
+            size = geometry.dot(run, run)
+            if not size:
+                continue
+            t = max(0.0, min(1.0, geometry.dot(_sub(point, a), run) / size))
+            near = [p + t * v for p, v in zip(a, run)]
+            choices.append((math.dist(point, near), (self.lengths[i] + t * math.sqrt(size)) / self.length))
+        return min(choices)[1]
+
+
+def _curve_trial(chain, radii, ctx):
+    """Keep the existing chain checks; sampling never replaces the first-pass refusal."""
+    try:
+        sampled = [(_SampledRoundedEdge(edge) if edge.kind not in ("Line3D", "Arc3D") else edge)
+                   for edge in chain]
+        _chain_proof(sampled, radii, False, False, ctx, trial=True)
+        return sampled
+    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+        raise Unsupported(_VARIABLE + "where its radii are can only be proven along straight edges and arcs") from None
+
+
 def _open_chains(edges):
     """The chains that these edges make, in the order of their first edges, each as its edges from one
     end to the other. Every chain has two ends."""
@@ -2995,6 +3062,8 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
         except Unsupported as why:
             if suppressed or getattr(ctx, "read_only", False) or not _tries(ctx, str(getattr(feature, "name", "")), str(why)):
                 raise
+            if any(edge.kind not in ("", "Line3D", "Arc3D") for edge in chain):
+                chain = _curve_trial(chain, radii, ctx)
             proof, guess = None, (radii, chain)
         found.append((units.point3_mm(picked.pointOnEdge), radius, {
             "fillet_type": "variable", "tangent_chain": len(chain) > 1, **law,
@@ -3002,7 +3071,7 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
     return found
 
 
-def _chain_proof(chain, radii, several, suppressed, ctx):
+def _chain_proof(chain, radii, several, suppressed, ctx, trial=False):
     """What `settle_variable_fillets` needs for this chain: (radii, chain, whether the step can't go
     without the proof). None for an edge whose round can't show anything and doesn't have to."""
     hidden = suppressed or getattr(ctx, "read_only", False)
@@ -3014,7 +3083,7 @@ def _chain_proof(chain, radii, several, suppressed, ctx):
             except (AttributeError, RuntimeError, TypeError, Unsupported):
                 pass  # its round can't show the start
         return None
-    if any(edge.kind not in ("Line3D", "Arc3D") for edge in chain):
+    if not trial and any(edge.kind not in ("Line3D", "Arc3D") for edge in chain):
         raise Unsupported(_VARIABLE + "where its radii are can only be proven along straight edges and arcs")
     if any(math.dist(one.at(1)[1], other.at(0)[1]) > _SMOOTH for one, other in zip(chain, chain[1:])):
         raise Unsupported(_VARIABLE + "its edges meet at a corner, and SolidCraft runs the radii only along edges "
@@ -3034,7 +3103,8 @@ def _chain_proof(chain, radii, several, suppressed, ctx):
         raise Unsupported(_VARIABLE + "only the finished round shows where its radii are, and "
                           + ("the step is suppressed" if suppressed else "in a linked design the edges can't be read "
                              "together with it"))
-    _read_chain_sides(chain)
+    if not trial:
+        _read_chain_sides(chain)
     return radii, chain, True
 
 
@@ -3204,12 +3274,53 @@ def _law_ways(step, radii, chain):
     return ways[1:]
 
 
+
+def _curve_law_ways(step, radii, chain, borders=()):
+    laws = [radii]
+    # For a chain only the established whole-chain length reading is offered.
+    if len(chain) == 1:
+        try:
+            converted = [(chain[0].parameter_share(t), r) for t, r in radii]
+        except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+            converted = radii
+        if any(abs(a - b) > 1e-9 for (a, _), (b, _) in zip(radii, converted)):
+            if all(b[0] - a[0] > 1e-9 for a, b in zip(converted, converted[1:])):
+                laws.append(converted)
+    ranked = []
+    for law in laws:
+        for backward in (False, True):
+            own = {k: v for k, v in step.items()
+                   if k not in ("_guess", "other_ways", "mid", "start", "radius2_mm")}
+            ends = (chain[0].start, chain[-1].end)
+            radius, fields = _law_fields(law, *(ends[::-1] if backward else ends))
+            own.update(fields)
+            own["edge_sets"] = [{**step["edge_sets"][0], "radius_mm": radius}]
+            score = math.inf
+            try:
+                places = _proof_places(chain, law)
+                for direction in (1, -1):
+                    shown = [_measured_radius(chain[i], share, direction, borders) for i, share in places]
+                    if shown and None not in shown:
+                        score = min(score, _worst_place(chain, law, places, shown, False, backward)[1][0])
+            except (Unsupported, ImportError, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+                pass
+            ranked.append((score, {"steps": [own], "if_shape_differs": True,
+                                  "note": f"Info: {step['name']}: its radii run another way than read first"}))
+    return [way for _, way in sorted(ranked, key=lambda row: row[0])]
+
+
 def guess_variable_fillets(entry):
     """Give each variable fillet that nothing proves the other ways its radii can run."""
     for step in (entry, *entry.get("_more_steps", [])):
         guess = step.pop("_guess", None)
         if guess:
-            step["other_ways"] = _law_ways(step, *guess)
+            radii, chain = guess
+            if any(isinstance(edge, _SampledRoundedEdge) for edge in chain):
+                ways = _curve_law_ways(step, radii, chain)
+                step.update(ways[0]["steps"][0])
+                step["other_ways"] = ways[1:]
+            else:
+                step["other_ways"] = _law_ways(step, *guess)
 
 
 def settle_variable_fillets(feature, entry, ctx=None):
@@ -3227,6 +3338,13 @@ def settle_variable_fillets(feature, entry, ctx=None):
     except (AttributeError, RuntimeError, TypeError, Unsupported) as exc:
         if any(needed for _, (*_, needed) in steps):
             raise Unsupported(f"{_VARIABLE}the borders of the finished round can't be read: {exc}") from exc
+    for step in (entry, *entry.get("_more_steps", [])):
+        guess = step.get("_guess")
+        if guess and any(isinstance(edge, _SampledRoundedEdge) for edge in guess[1]):
+            ways = _curve_law_ways(step, *guess, borders)
+            step.pop("_guess")
+            step.update(ways[0]["steps"][0])
+            step["other_ways"] = ways[1:]
     for step, (radii, chain, needed) in steps:
         try:
             backward, smooth = _prove_radii(chain, radii, borders)
