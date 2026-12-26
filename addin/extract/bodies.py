@@ -7,9 +7,11 @@ from array import array
 from types import SimpleNamespace
 
 from . import progress, units
-from .appearance import MAX_FACE_COLORS, body_look, colored_faces, face_looks
+from .appearance import MAX_FACE_COLORS, body_look, body_texture_note, colored_faces, face_looks
 from .common import component_key, items, type_name
 from .screen_colors import ScreenColors
+
+BLACK = (0, 0, 0)
 
 # For some solids with spline faces Fusion's volume is off by up to about 7e-4 at every accuracy, and
 # fine meshes of them settle on another one. These are the limits for measuring that.
@@ -191,13 +193,22 @@ def _look(body, component, opacities, colors, placements, screen):
     """(opacity, color, whether placements differ, face colors, notes, whether the colors come from
     the screen) of a body. `screen` has the colors that Fusion's API can't tell."""
     opacity, color, differs = body_look(body, component, opacities, colors, placements)
-    if not screen.unsure(body, component, placements):
+    read = screen.unsure(body, component, placements)
+    if not read:
         faces, notes = _face_colors(body, component, color, opacity, opacities, colors, placements)
-        return opacity, color, differs, faces, notes, False
-    color, found, notes, differs = screen.look(body, component, placements, colors)
-    faces = [{"color": list(shown), "points_mm": points, **({"opacity": opacity} if opacity < 1 else {})}
-             for shown, points in found]
-    return opacity, color, differs, faces, notes, True
+    else:
+        color, found, notes, differs = screen.look(body, component, placements, colors)
+        if ((color == BLACK or any(shown == BLACK for shown, _ in found))
+                and body_texture_note(body, component, placements)):
+            # The file has black for everything that a picture colors.
+            color = None if color == BLACK else color
+            found = [(shown, points) for shown, points in found if shown != BLACK]
+        faces = [{"color": list(shown), "points_mm": points, **({"opacity": opacity} if opacity < 1 else {})}
+                 for shown, points in found]
+    note = body_texture_note(body, component, placements) if color is None else None
+    if note:
+        notes.append(note)
+    return opacity, color, differs, faces, notes, read
 
 
 def placed_looks(component, placements, screen):

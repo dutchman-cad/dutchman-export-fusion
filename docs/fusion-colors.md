@@ -29,6 +29,7 @@ lamp a component of its own in Fusion: copy it, then use **Paste New**.
 ## What doesn't come over
 
 - **Pictures:** decals, canvases, and textures such as wood grain. A texture becomes one plain color.
+  Where Fusion gives no color for a picture, the body gets the color of its material. If there is none either, a note says so.
 - **Shine:** a body is only colored and more or less see-through. Clear glass and plastic get the same
   see-through setting, because Fusion states how they tint light, not how much passes.
 - **A different color on the ninth copy or a later one:** only the first eight are read, and no note says so.
