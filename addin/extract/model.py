@@ -440,6 +440,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     ctx.cut_bodies = starts.changed_bodies() or None
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
+                ctx.placement_ways = None
                 options = {}
                 ctx.face_volume_rows = []
                 if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
@@ -456,6 +457,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              unpicked_mirror.read(entity, tid, name, ctx, done, _FEATURES[ftype])
                              if ftype == "MirrorFeature" and not suppressed and unpicked_mirror.missing(entity) else
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
+                    features.placement_ways(entry, ctx)
                     if ctx.trying and entry.get("kind") == "offset_faces":
                         ctx.offset_makers[tid] = features.makers_of(
                             [native(face) for face in features._picked_faces(entity) or ()], done, offsets=True)
