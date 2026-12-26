@@ -92,8 +92,12 @@ pub fn has_any(document: &Value) -> bool {
 
 /// Whether a row is a fillet or chamfer of just the edges that it picks, without their tangent chains.
 fn picks_edges_alone(row: &Value) -> bool {
-    matches!(row["kind"].as_str(), Some("fillet" | "chamfer"))
-        && row["tangent_chain"] == json!(false)
+    match row["kind"].as_str() {
+        // Without the field, a fillet takes its chains and a chamfer doesn't.
+        Some("fillet") => row["tangent_chain"] == json!(false),
+        Some("chamfer") => row["tangent_chain"] != json!(true),
+        _ => false,
+    }
 }
 
 /// The other ways to write a step.
@@ -1194,6 +1198,14 @@ mod tests {
             let used = versions.applied(&part).to_string();
             assert!(!used.contains("whole tangent chain"), "{problem}");
         }
+
+        // The chamfer is written without the field, as the add-in does.
+        let mut versions = Versions::default();
+        assert!(part["timeline"][2].get("tangent_chain").is_none());
+        let turn = versions.next(&part, "part", Some("Chamfer1 (Block)"), goes_on, "x");
+        assert_eq!(turn, Turn::Point);
+        let used = versions.applied(&part);
+        assert_eq!(used["timeline"][2]["tangent_chain"], json!(true));
 
         // Without a comparison nothing shows that the chain is right.
         part["timeline"][1]["tangent_chain"] = json!(false);
