@@ -12,6 +12,7 @@ All notable changes to this project are listed here.
 - Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
 - Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
 - Leave out the first direction of a rectangular pattern when it has one instance and no length. SolidCraft refused it.
+- Keep more steps of a part that starts from an imported or stored shape. When SolidCraft refuses one of them, the part is tried again with a finer accuracy stated in the shape's file, because Fusion states the same coarse one for every shape. It stays only when SolidCraft gets further with it and builds Fusion's body.
 - Export a pattern of a Move as a pattern of the bodies that it moved, when Fusion makes new bodies with it. Later steps on the copies find them now. When Fusion makes none, the part is kept as a finished shape.
 - Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
 - Try a fillet on both edges of a step that is lower than the radius. Fusion makes an S of two rounds there, SolidCraft another one. The S is built from a sketch with the two rounds of the finished part, and kept only when the rebuilt part matches Fusion's.
