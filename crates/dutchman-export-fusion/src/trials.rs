@@ -178,6 +178,15 @@ fn build(model: &Value, names: &ParameterNames, key: &str, name: &OsStr, cli: &P
     })
 }
 
+/// `model` with the part `key` placed once, where its own origin is. Its finished shapes are stated
+/// there, and a part that stands in several places would be built as often.
+fn at_home(mut model: Value, key: &str) -> Value {
+    model["assembly"]["occurrences"] = json!([{"name": "Part:1", "document": key, "visible": true,
+        "suppressed": false, "grounded": false,
+        "matrix_mm": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]}]);
+    model
+}
+
 /// None when nothing says why the trial doesn't fit.
 fn build_alone(
     model: &Value,
@@ -190,7 +199,7 @@ fn build_alone(
     let mut model = if single {
         model.clone()
     } else {
-        alone::model_of(model, names, key)
+        at_home(alone::model_of(model, names, key), key)
     };
     let document = crate::document_mut(&mut model, key)?;
     let whole = document.clone();
@@ -329,6 +338,59 @@ mod tests {
             1
         )
         .is_none());
+    }
+
+    /// Needs SolidCraft: set SOLIDCRAFT_CLI to a solidcraft-cli binary.
+    #[test]
+    fn a_right_trial_is_kept_for_a_part_that_stands_elsewhere_in_an_assembly() {
+        let Ok(cli) = std::env::var("SOLIDCRAFT_CLI") else {
+            eprintln!("SOLIDCRAFT_CLI is not set; skipping");
+            return;
+        };
+        let folder = Folder::new("placed").unwrap();
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models");
+        let text = std::fs::read_to_string(models.join("box_hole.json")).unwrap();
+        let steps: Value = serde_json::from_str(&text).unwrap();
+        let script = solidcraft_emit::emit(&steps).unwrap().script;
+        std::fs::write(folder.path().join("box.json"), script.to_string()).unwrap();
+        let made = std::process::Command::new(&cli)
+            .args(["run", "box.json", "--out", "box.step"])
+            .current_dir(folder.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let finished = std::fs::read_to_string(folder.path().join("box.step")).unwrap();
+        let shape = |id: &str| {
+            json!({"id": id, "name": id, "kind": "base_step", "suppressed": false,
+                "step_bodies": [{"name": steps["bodies"][0]["name"], "step_text": finished}]})
+        };
+        let mut document = steps.clone();
+        document["timeline"] = json!([shape("start")]);
+        document["stored"] = shape("end");
+        document[TRIAL] =
+            json!({"tries": ["Hole1"], "warnings": [], "timeline": steps["timeline"]});
+        // Beside the origin, and a second time turned by a quarter.
+        let mut model = json!({"schema": steps["schema"], "assembly": {"documents": {"c1": document},
+            "refusals": [], "occurrences": [
+                {"name": "Box:1", "document": "c1", "visible": true, "suppressed": false,
+                    "grounded": false, "matrix_mm": [1, 0, 0, 100, 0, 1, 0, 50, 0, 0, 1, 25]},
+                {"name": "Box:2", "document": "c1", "visible": true, "suppressed": false,
+                    "grounded": false, "matrix_mm": [0, -1, 0, -80, 1, 0, 0, 0, 0, 0, 1, 0]}]}});
+        let lost = settle(
+            &mut model,
+            Path::new("design.solidcraft.json"),
+            Some(Path::new(&cli)),
+            &BTreeMap::new(),
+            1,
+        );
+        assert_eq!(lost, Some(Vec::new()));
+        let part = &model["assembly"]["documents"]["c1"];
+        assert_eq!(part["timeline"], steps["timeline"]);
+        assert!(part.get(TRIAL).is_none());
+        assert_eq!(
+            model["assembly"]["occurrences"].as_array().unwrap().len(),
+            2
+        );
     }
 
     #[test]
