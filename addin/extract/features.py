@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from . import combine_across, formulas, geometry, places, scratch, step_groups, stray, threads, units
 from . import region as outline_check
+from . import profile_point
 from .bodies import _properties
 from .common import component_key, is_direct, items, native, param_value, token, type_name
 
@@ -990,6 +991,16 @@ def _pick_shared_outlines(profiles, refs, sketch, ctx):
 
 
 def _interior_point(profile):
+    """Keep a safe existing fallback, otherwise search all trimmed loops."""
+    try:
+        preferred = _legacy_interior_point(profile)
+    except Exception:
+        preferred = None
+    point, narrow = profile_point.choose(profile, preferred)
+    return preferred if narrow else point
+
+
+def _legacy_interior_point(profile):
     """A point well inside the material of a region, in sketch centimeters, or None.
 
     Horizontal lines cross the sampled outer and inner loops, and the middle of the stretch of
@@ -1132,6 +1143,16 @@ def _profile_refs(profile_or_collection, ctx):
                 # loop references above already identify the region, including
                 # while Fusion cannot evaluate a rolled-back profile.
                 pass
+        # Keep a safe centroid byte for byte; otherwise search all trimmed loops.
+        # Regions with holes keep their existing loop selection unless a point is required.
+        preferred = ref.get("point")
+        preferred = [value / 10 for value in preferred] if preferred else None
+        inside, narrow = profile_point.choose(prof, preferred)
+        if narrow:
+            ctx.warn(f"sketch {sketch_name}: no point at least 0.001 mm from the region's border was found, "
+                     "so its existing profile selection is kept")
+        elif inside is not None and inside is not preferred and len(loops) == 1 and not cleared:
+            ref["point"] = [units.cm_to_mm(value) for value in inside]
         refs.append(ref)
     _pick_shared_outlines(profiles, refs, getattr(profiles[0], "parentSketch", None), ctx)
     return sketch_id, refs
