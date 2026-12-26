@@ -4462,14 +4462,14 @@ def test_a_sketch_that_fusion_hides_says_so(bulb, folder, hidden):
     assert sketch.get('visible') is (False if hidden else None)
 
 
-def flange_beside_its_sketch(moved=(0, 0), occurrences=1):
+def flange_beside_its_sketch(moved=(0, 0), occurrences=1, apart=0):
     """What Fusion makes of a base flange made in the component Sheet through the API: the sketch
     stays there, and the flange and its body stand in the root component."""
     sketch, flange = _base_flange(bodies=[NS(name='Body1')])
     design = fakes.fake_design([fakes.timeline_object(sketch, 'Sketch1'),
                                 fakes.timeline_object(flange, 'BaseFlange1')])
     sheet = NS(name='Sheet', entityToken='sheet', bRepBodies=[], occurrences=[], parentDesign=design)
-    placed = [occurrence(f'Sheet:{n}', sheet, moved[0]) for n in range(1, occurrences + 1)]
+    placed = [occurrence(f'Sheet:{n}', sheet, moved[0] + apart * (n - 1)) for n in range(1, occurrences + 1)]
     for one in placed:
         values = one.transform2.asArray()
         values[11] = moved[1]
@@ -4506,8 +4506,16 @@ def test_a_flange_whose_sketch_stands_in_another_component_is_exported(moved, or
     assert not any("isn't exported" in warning for warning in model['warnings'])
 
 
+def test_a_flange_sketch_whose_occurrences_stand_in_one_place_has_one_placement():
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(moved=(4, 0), occurrences=2))
+    sketch, face = part_named(model, 'Root')['timeline']
+    assert (sketch['kind'], face['kind']) == ('sketch', 'sheet_face')
+    assert sketch['plane']['origin'] == pytest.approx([40, 0, 0])
+
+
 def test_a_flange_sketch_without_a_proven_placement_is_refused_by_name():
-    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(occurrences=2))
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(occurrences=2, apart=3))
+    assert not any(step['kind'] == 'sheet_face' for step in part_named(model, 'Root')['timeline'])
     assert any('BaseFlange1: base flange profile: it is in another component (Sheet) and component Sheet '
                'has 2 matching occurrences' in warning for warning in part_named(model, 'Root')['warnings'])
 
