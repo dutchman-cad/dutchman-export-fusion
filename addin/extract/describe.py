@@ -136,6 +136,7 @@ def _still_lost(document, linked, model):
 
 def wanted(design, model, linked=None):
     """[(place, step)] of the steps that didn't stay editable, and the number of those that can't be found."""
+    from .tidy_names import same
     alone = not model.get("assembly")
     noted, refused, rows = _still_lost(_document(items(design.allComponents)[0]), linked, model)
     found, left = {}, dict(refused)
@@ -149,7 +150,7 @@ def wanted(design, model, linked=None):
             if getattr(item, "isGroup", False) or getattr(item, "isSuppressed", False):
                 continue
             name = str(item.name)
-            asked = [key for key in left if key[1] == name]
+            asked = [key for key in left if same(name, key[1])]
             given_up = noted.get(place, {}).get("name") == name
             if not given_up and not asked:
                 continue
@@ -161,10 +162,11 @@ def wanted(design, model, linked=None):
         said = next((left.pop(key) for key in asked if alone or home in (None, key[0])), None)
         if said is not None:
             found[place] = {"name": name, "type": kind, "by": "SolidCraft", "said": said}
-        elif given_up and name not in rows.get(None if alone else home, ()):
+        elif given_up and not any(same(name, kept) for kept in rows.get(None if alone else home, ())):
             found[place] = noted[place]
     every = set().union(*rows.values()) if rows else set()
-    missing = len(left) + sum(place not in seen and step["name"] not in every for place, step in noted.items())
+    missing = len(left) + sum(place not in seen and not any(same(step["name"], kept) for kept in every)
+                              for place, step in noted.items())
     return sorted(found.items()), missing
 
 

@@ -4727,6 +4727,8 @@ def note_pattern_bodies(feature, entry, check):
     params = entry.get('parameters', {})
     if params.get('bodies') and not params.get('join'):
         check['before'] = _part_body_names(feature, params['bodies'])
+        # What the pattern takes can only be read here, before it.
+        check['moves'] = _moved_bodies(items(getattr(feature, 'inputEntities', None))) is not None
 
 
 def settle_mirror(feature, entry, before, read_only):
@@ -6386,8 +6388,41 @@ def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allo
     # Fusion's property is suppressedElementsIds.
     if not allow_suppressed and _suppressed_count(feature):
         raise Unsupported('pattern suppressed elements')
+    moved = _moved_bodies(entities) if key == 'features' else None
+    if moved:
+        return {'bodies': moved, 'join': False}
     names = _seed_names(entities, ctx) if key == 'features' else [str(e.name) for e in entities]
     return {key: names, 'join': key == 'features'}
+
+
+def _moved_bodies(entities):
+    """The names of the bodies that the steps `entities` move, or None when one isn't a move of bodies.
+    Fusion repeats such a step by copying the bodies it moved, so the pattern is one of these bodies."""
+    names = []
+    for entity in entities:
+        if type_name(entity) != 'MoveFeature' or getattr(entity, 'isCopy', False):
+            return None
+        try:
+            bodies = items(getattr(entity, 'inputEntities', None))
+        except RuntimeError:
+            bodies = []
+        try:
+            bodies = bodies or items(getattr(entity, 'bodies', None))
+        except RuntimeError:
+            return None
+        if not bodies or any(type_name(body) != 'BRepBody' or not getattr(body, 'name', None) for body in bodies):
+            return None
+        names += [name for name in (str(body.name) for body in bodies) if name not in names]
+    return names
+
+
+def _check_moves(feature, check):
+    """A pattern of moves was read as one of the bodies they move. It has to have made bodies then."""
+    if check.get('before') is None or not check.get('moves'):
+        return
+    after = _part_body_names(feature, ())
+    if after is not None and len(after) <= len(check['before']):
+        raise Unsupported("it repeats a move, and Fusion made no new body for it")
 
 
 def _suppressed_count(feature):
@@ -6734,6 +6769,7 @@ def _placement_numbers(candidates, placed):
 def settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
+    _check_moves(feature, check)
     # Never read patternElements with the marker before the pattern: that ends Fusion 2707.
     if check.get('settle'):
         return check['settle'](feature, entry, check)
@@ -6822,6 +6858,8 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
             raise Unsupported('rectangular pattern missing distance ' + suffix)
         if not math.isfinite(distance):
             raise Unsupported('rectangular pattern non-finite distance ' + suffix)
+        if count == 1 and other > 1 and abs(distance) < 1e-9:
+            continue  # the same, and SolidCraft refuses a direction without a length
         if axis is None and suffix == 'Two' and distance == 0 and _adds_nothing_twice(feature, seeds):
             # Its instances lie on those of direction One, and a second join or cut in one place
             # changes nothing.

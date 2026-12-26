@@ -89,12 +89,13 @@ class Without:
 
     def takes(self, tid, name):
         """Whether the item called `name`, which gets the id `tid`, is one of the steps."""
+        from .tidy_names import same
         hit = False
         for at, step in enumerate(self._steps):
             lead, _, rest = step["step"].partition("_")
             # A name that only one item has is certain. An id can shift when an earlier step was left out.
-            if (step["name"] == name if self._names.count(step["name"]) == 1
-                    else lead == tid and (bool(rest) or step["name"].startswith(name))):
+            if (same(name, step["name"]) if sum(same(each, step["name"]) for each in self._names) == 1
+                    else lead == tid and (bool(rest) or step["name"].startswith(name.strip()))):
                 self._found.add(at)
                 hit = True
         return hit
