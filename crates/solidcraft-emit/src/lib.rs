@@ -134,14 +134,35 @@ fn relabel(text: &str, old: &[String], names: &[String]) -> Option<String> {
 /// into every file, whatever the shape needs, and SolidCraft then reads a face of that size as
 /// having no area: the body came over as an open surface, without that face.
 pub fn fine_accuracy(text: String) -> String {
-    let stated = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),";
-    if text.contains(stated) && text.contains("SI_UNIT(.MILLI.,.METRE.)") {
-        text.replace(
-            stated,
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.001),",
-        )
-    } else {
-        text
+    stating(text, &["0.01"], "0.001")
+}
+
+/// The key of a stored row whose shapes state ten times that accuracy. SolidCraft takes the stated one
+/// for the size of the gaps in a body, and refuses rounds and chamfers that pass a corner by less.
+pub const FINER: &str = "finer";
+
+/// Whether a stored row has a shape that can state a finer accuracy.
+pub fn can_be_finer(item: &Value) -> bool {
+    let known = |text: &str| stated(text, "0.01") || stated(text, "0.001");
+    str_of(item, "kind") == Some("base_step")
+        && arr_of(item, "step_bodies")
+            .iter()
+            .any(|body| str_of(body, "step_text").is_some_and(known))
+}
+
+fn accuracy(mm: &str) -> String {
+    format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({mm}),")
+}
+
+fn stated(text: &str, mm: &str) -> bool {
+    text.contains(&accuracy(mm)) && text.contains("SI_UNIT(.MILLI.,.METRE.)")
+}
+
+/// The text with the accuracy `to` where it states one of `from`.
+fn stating(text: String, from: &[&str], to: &str) -> String {
+    match from.iter().find(|mm| stated(&text, mm)) {
+        Some(mm) => text.replace(&accuracy(mm), &accuracy(to)),
+        None => text,
     }
 }
 
@@ -218,7 +239,10 @@ fn base_steps(
         let text = Some(name)
             .filter(|name| !name.is_empty())
             .and_then(|_| relabel(text, &had, &pieces))
-            .map(fine_accuracy)
+            .map(|text| match item[FINER] == json!(true) {
+                true => stating(text, &["0.01", "0.001"], "0.0001"),
+                false => fine_accuracy(text),
+            })
             .ok_or_else(|| format!("base STEP body {name:?}: requires shapes with the Fusion body name; root body identity cannot be certified"))?;
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");

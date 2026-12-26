@@ -921,6 +921,36 @@ def _curve_under(piece, sketch, eid, ctx):
     return next((other for other, row in rows.items() if _holds_points(row, points)), eid)
 
 
+def _lines_along(piece, sketch, ctx):
+    """The ids of the exported lines that hold a straight piece together, one after another. Fusion can
+    give two lines that continue each other as one piece of an outline. None when one is missing, or
+    when two run along each other, so that either could bound the region."""
+    points = outline_check.piece_points(piece)
+    if type_name(getattr(piece, "geometry", None)) != "Line3D" or len(points) < 2:
+        return None
+    (ax, ay), (bx, by) = points[0][:2], points[1][:2]
+    length, near = math.dist((ax, ay), (bx, by)), outline_check.JOIN_MM
+    if length <= near:
+        return None
+    dx, dy = (bx - ax) / length, (by - ay) / length
+    found = []
+    for eid, (kind, row) in _rows(sketch, ctx)[0].items():
+        if kind != "lines":
+            continue
+        ends = [(x - ax, y - ay) for x, y in (row["start"], row["end"])]
+        if any(abs(x * dy - y * dx) > near for x, y in ends):
+            continue
+        low, high = sorted(x * dx + y * dy for x, y in ends)
+        if min(high, length) - max(low, 0) > near:
+            found.append((low, high, eid))
+    found.sort()
+    if len(found) < 2 or found[0][0] > near or found[-1][1] < length - near:
+        return None
+    if any(abs(other[0] - one[1]) > near for one, other in zip(found, found[1:])):
+        return None
+    return [eid for _low, _high, eid in found]
+
+
 def _missing_curve(piece, sketch, eid, ctx):
     """What to say when the curve written for a piece can't bound the region there, else None."""
     rows, built = _rows(sketch, ctx)
@@ -1163,9 +1193,10 @@ def _profile_refs(profile_or_collection, ctx):
                         f"profile curve {label} ({kind}): no exact SolidCraft sketch translation is available"
                         + (f"; {why}" if why else ""))
                 missing = _missing_curve(pc, parent, eid, ctx)
-                if missing:
+                several = _lines_along(pc, parent, ctx) if missing else None
+                if missing and not several:
                     raise Unsupported(missing)
-                curves.append(eid)
+                curves += several or [eid]
             open_loop, chain, note = outline_check.check_loop(pieces, sketch_name)
             if open_loop:
                 raise Unsupported(open_loop)
