@@ -14,6 +14,10 @@ The record is a dict:
   cost                    seconds and counts by kind of work
   seconds                 what Fusion took for each property, slowest first
 
+`packed` makes a small one of it to write to a file (format 3): each key is there once.
+  keys                    [n, text]: the key number n, a dot, and the text; n is null for a key without a dot
+  states                  "objects": [[number of the key, hash]], "gone": [number of the key]
+
 A value is a plain JSON value, or a list with a word in front:
   ["ref", key]            another object of the same state
   ["list", [values], own] a collection; `own` holds the hash of the collection's own properties
@@ -347,6 +351,26 @@ class Recorder:
         return {"format": FORMAT, "fusion": self.version, "pool": self.pool, "states": self.states, "steps": self.steps,
                 "cost": self.cost, "kinds": self.kinds, "refused": self.refused,
                 "seconds": dict(sorted(self.seconds.items(), key=lambda each: -each[1]))}
+
+
+def packed(record):
+    """The record with each key written once. A key has its owner's in front, and Fusion's tokens are long."""
+    numbers, keys = {}, []
+
+    def number(key):
+        open_ = []
+        while key is not None and key not in numbers:
+            owner, dot, last = key.rpartition(".")
+            open_.append((key, owner if dot else None, last))
+            key = owner if dot else None
+        for each, owner, last in reversed(open_):
+            numbers[each] = len(keys)
+            keys.append([numbers.get(owner), last])
+        return numbers[open_[0][0] if open_ else key]
+
+    states = [{**state, "objects": [[number(key), facts] for key, facts in state["objects"].items()],
+               "gone": [number(key) for key in state["gone"]]} for state in record["states"]]
+    return {**record, "format": 3, "keys": keys, "states": states}
 
 
 def record_design(design, version="", write=None, check=lambda: None, spool=None):

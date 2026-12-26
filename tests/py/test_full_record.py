@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 
 from extract import full_record, progress  # noqa: E402
 from extract.model import extract_design  # noqa: E402
-from play_record import Player, _on_spline, finished_shapes  # noqa: E402
+from play_record import Player, _on_spline, finished_shapes, model_of, unpacked  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -284,3 +284,11 @@ def test_a_pool_in_a_file_plays_back_like_one_in_the_record():
     design = box()
     record, whole = (full_record.record_design(design, "2.0.0", spool=each) for each in (spool, None))
     assert record["pool"] == {} and with_pool(record, spool.getvalue().splitlines())["pool"] == whole["pool"]
+
+
+def test_a_packed_record_plays_back_like_the_whole_one_and_has_each_key_once():
+    record = full_record.record_design(box(), "2.0.0")
+    small = json.loads(json.dumps(full_record.packed(record)))
+    assert unpacked(small) == {**json.loads(json.dumps(record)), "format": 2}
+    assert len({json.dumps(each) for each in small["keys"]}) == len(small["keys"])
+    assert model_of(small)[0] == model_of(record)[0]
