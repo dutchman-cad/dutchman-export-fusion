@@ -5508,8 +5508,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     }
 
     for (actual, wanted) in &names.pending {
-        warnings.push(format!(
-            "Info: body {wanted} keeps the name {actual}, because its final name is still in use"
+        // Told like the other notes: the design adds which part it is about.
+        infos.push(format!(
+            "body {wanted} keeps the name {actual}, because its final name is still in use"
         ));
     }
     infos.extend(formulas.note());
@@ -7423,15 +7424,22 @@ mod body_name_tests {
     #[test]
     fn a_new_body_keeps_a_free_numbered_name() {
         let alone = part(&[block("e", Some("Block")), block("f", Some("Block"))]);
-        for model in [assembly(&[("Part", alone.clone())]), alone] {
+        let note = "body Block keeps the name Block (2), because its final name is still in use";
+        for (model, whose) in [(assembly(&[("Part", alone.clone())]), "Part"), (alone, "")] {
             let (commands, warnings) = followed(&model);
             let made = commands
                 .iter()
                 .filter(|command| command["command"] == "solid.extrude")
                 .count();
             assert_eq!(made, 2);
-            assert_eq!(warnings.len(), 1, "{warnings:?}");
-            assert!(warnings[0].contains("keeps the name"), "{warnings:?}");
+            assert!(warnings.is_empty(), "{warnings:?}");
+            let infos = emit(&model).expect("emit").infos;
+            let told = infos.iter().filter(|info| info.ends_with(note));
+            assert_eq!(told.clone().count(), 1, "{infos:?}");
+            assert!(
+                told.clone().all(|info| info.starts_with(whose)),
+                "{infos:?}"
+            );
         }
     }
 
@@ -7484,20 +7492,14 @@ mod body_name_tests {
 
     #[test]
     fn a_later_step_cannot_choose_between_namesakes() {
-        let alone = part(&[
-            block("e", Some("Block")),
-            block("f", Some("Block")),
-            move_of("Block"),
-        ]);
-        for model in [assembly(&[("Part", alone.clone())]), alone] {
-            let (_, warnings) = followed(&model);
-            assert_eq!(warnings.len(), 2, "{warnings:?}");
-            assert!(
-                warnings[0].contains("another body already has the name Block"),
-                "{warnings:?}"
-            );
-            assert!(warnings[1].contains("keeps the name"), "{warnings:?}");
-        }
+        refused_both_ways(
+            &[
+                block("e", Some("Block")),
+                block("f", Some("Block")),
+                move_of("Block"),
+            ],
+            "another body already has the name Block",
+        );
     }
 
     #[test]
