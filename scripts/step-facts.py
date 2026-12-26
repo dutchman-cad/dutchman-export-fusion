@@ -40,7 +40,7 @@ path-patterns
 | path-turned | How do copies turn with the path, and what does `transform` say then? | Open path, 3 copies, spacing 4, orientation along the path | centers of the bodies, `transform` of each instance | each body turns with the tangent about the path's point | the centers are elsewhere |
 | path-suppressed | Does the quantity count a suppressed copy, and do the others stay? | Open path, 5 copies, spacing 2, the third one suppressed | quantity, suppressedElementsIds, faces, centers | quantity 5, one id, one place empty | the others move, or the quantity drops |
 | mirror-faces | What does a mirror of a hole's wall leave? | A plate of 10 x 6 x 1 with a hole at (2, 3), mirrored across x = 5 | volume, round faces | the volume of one more hole, and its wall at (8, 3) | anything else |
-| mirror-body-feature | Is the body or the feature mirrored first when the plane cuts the body? | A block from x = -4 to 6 with a hole at x = 3, two separate mirrors: body, then hole across x = 0 (mixed seeds are refused) | volumes of both bodies | the copy has 1 hole (body first) or 2 (feature first) | another volume, or more bodies |
+| mirror-body-feature | What do a mirror of a body that the plane cuts and then one of its hole leave? | A block from x = -4 to 6 with a hole at x = 3, two separate mirrors: body, then hole across x = 0 (mixed seeds are refused) | volumes of both bodies | the copy has 1 hole (body first) or 2 (feature first) | another volume, or more bodies |
 | mirror-body-combined | Are copies joined to their own originals with isCombine? | A block that touches x = 0, with a hole, two separate mirrors: body, then hole (mixed seeds are refused) | volume, number of bodies | one body of twice the volume | anything else |
 
 copy-thicken
@@ -233,7 +233,7 @@ ASSUMED = (
     "PathPatternFeature.startPoint", "PathPatternFeature.isOrientationAlongPath", "PathPatternFeature.isFlipDirection",
     "PathEntity.isOpposedToEntity", "PatternElement.id",
     "MirrorFeatureInput.isCombine",
-    "ThickenFeatures.createInput", "ThickenFeatures.add",
+    "DesignSheetMetalRules.addByCopy", "ThickenFeatures.createInput", "ThickenFeatures.add",
     "MoveFeatures.createInput2", "MoveFeatures.add", "MoveFeatureInput.defineAsFreeMove",
     "CutPasteBodies.add", "CutPasteBody.sourceBody",
     "ExtendFeatures.createInput", "ExtendFeatures.add", "ExtendFeatureInput.extendAlignment",
@@ -973,7 +973,6 @@ def mirror(part, seeds, x, combine=False):
     part.tell("step", {**stated(feature, "isCombine"), "inputs": inputs})
 
 
-
 HOLE = math.pi / 4  # the volume of a hole of radius 0.5 through a height of 1
 
 
@@ -1711,9 +1710,15 @@ def activate_rule(part):
     part.tell("rule_places", places)
     attempts = []
     part.tell("rule_activation", attempts)
-    for path, rule in candidates:
+
+    def as_it_is(rule):
+        return rule
+
+    def copied(rule):  # ASSUMED: a library's rule may have to be copied into the design first
+        return part.design.designSheetMetalRules.addByCopy(rule, "step-facts")
+    for path, rule, ready in [(*one, ready) for ready in (as_it_is, copied) for one in candidates[:6]]:
         try:
-            put(part.component, "activeSheetMetalRule", rule)
+            put(part.component, "activeSheetMetalRule", ready(rule))
             active = part.component.activeSheetMetalRule
             attempts.append({"place": path, "active": stated(active, "name")})
             part.tell("rule_activation", attempts)
@@ -1728,12 +1733,9 @@ def activate_rule(part):
 def set_rule(part, thickness, radius):
     """Give the sheet metal rule of the new design its sizes. A rule of the library stays as it is."""
     rule = activate_rule(part)
-    own = each(part.design.designSheetMetalRules)
-    if rule not in own:
-        # Activating a library rule may install a design-owned copy.
-        rule = part.component.activeSheetMetalRule
-        if rule not in each(part.design.designSheetMetalRules):
-            raise NotMade("the active rule is not design-owned; library rules are left unchanged")
+    # By name: Fusion may give a new object with every read. Activating a library rule may have made a copy.
+    if rule.name not in [one.name for one in each(part.design.designSheetMetalRules)]:
+        raise NotMade("the active rule is not design-owned; library rules are left unchanged")
     for name, size in (("thickness", thickness), ("bendRadius", radius)):
         def by_value():
             getattr(rule, name).value = size
