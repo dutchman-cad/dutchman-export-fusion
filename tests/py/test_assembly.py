@@ -2689,11 +2689,75 @@ def test_a_motion_along_axes_that_are_not_known_is_refused(motion, reason):
     assert joints == [] and len(notes) == 1 and reason in notes[0]
 
 
-def test_a_hinge_about_x_with_an_offset_is_refused():
-    design = top_joint(NS(jointType=1, rotationAxis=0, rotationLimits=bounds(), rotationValue=0), moved=(0, 0, .2))
-    design.rootComponent.joints[0].offset.value = .2
+@pytest.mark.parametrize('kind', [1, 2, 3, 4])
+@pytest.mark.parametrize('axis', [0, 1])
+@pytest.mark.parametrize('offset', [1.0, -1.0])
+@pytest.mark.parametrize('tilted', [False, True])
+@pytest.mark.parametrize('mismatch', [False, True])
+def test_non_z_joint_keeps_primary_axis_offset(kind, axis, offset, tilted, mismatch):
+    motion = NS(jointType=kind, rotationAxis=axis, slideDirection=(axis + 1) % 3 if kind == 4 else axis,
+                rotationLimits=bounds(degrees(-30), degrees(45)), rotationValue=0,
+                slideLimits=bounds(-2, 3), slideValue=0)
+    primary = (0, .6, .8) if tilted else (0, 0, 1)
+    moved = tuple(offset * v for v in primary)
+    if mismatch:
+        moved = (moved[0] + .2, moved[1], moved[2])
+    design = top_joint(motion, moved=moved)
+    joint = design.rootComponent.joints[0]
+    joint.offset.value = offset
+    for geometry in (joint.geometryOrOriginOne, joint.geometryOrOriginTwo):
+        geometry.primaryAxisVector = fakes.pt(*primary)
     joints, notes = exported(design)
-    assert joints == [] and 'through which of its two points that axis runs' in notes[0]
+    if mismatch:
+        assert joints == [] and 'joint position does not match where the parts stand' in notes[0]
+        assert 'Travel' in notes[0]
+        return
+    assert notes == []
+    row, = joints
+    assert row['type'] == {1: 'revolute', 2: 'slider', 3: 'cylindrical', 4: 'pin_slot'}[kind]
+    z, x = row['a']['z'], row['a']['x']
+    y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2], z[0]*x[1]-z[1]*x[0]]
+    shift = [row.get('offset_x', 0)*x[i] + row.get('offset_y', 0)*y[i] + row['offset']*z[i]
+             for i in range(3)]
+    if kind == 2:
+        assert shift == pytest.approx([10*offset*v for v in primary])
+    else:
+        # The part turns about the fixed origin, and the offset turns with it.
+        assert shift == [0, 0, 0]
+        assert row['b']['point'] == pytest.approx(row['a']['point'])
+    expected = [[-30, 45]] if kind == 1 else [[-20, 30]] if kind == 2 else [[-30, 45], [-20, 30]]
+    for actual, bounds_ in zip(row['limits'], expected):
+        assert actual == pytest.approx(bounds_)
+    assert row['values'] == [0]*len(expected)
+
+
+@pytest.mark.parametrize('turned', [0, 30, 90])
+def test_a_hinge_swings_its_part_around_the_fixed_origin(turned):
+    # Measured in Fusion: a part 10 mm above a hinge about X goes to (0, -5, 8.660) at 30 degrees.
+    turn = math.radians(turned)
+    stands = (0, -math.sin(turn), math.cos(turn))
+    motion = NS(jointType=1, rotationAxis=0, rotationLimits=bounds(), rotationValue=turn)
+    design = top_joint(motion, moved=stands)
+    joint = design.rootComponent.joints[0]
+    joint.offset.value = 1.0
+    joints, notes = exported(design)
+    assert notes == []
+    row, = joints
+    assert row['offset'] == 0 and 'offset_x' not in row and 'offset_y' not in row
+    assert row['values'] == pytest.approx([turned])
+    # Both sides name the point on the axis, as the parts stand.
+    assert row['a']['point'] == pytest.approx([0, 0, 0]) and row['b']['point'] == pytest.approx([0, 0, 0])
+
+
+@pytest.mark.parametrize('kind', [1, 3, 4])
+@pytest.mark.parametrize('axis', [0, 1])
+def test_non_z_joint_angle_stays_refused(kind, axis):
+    motion = NS(jointType=kind, rotationAxis=axis, slideDirection=(axis + 1) % 3 if kind == 4 else axis,
+                rotationLimits=bounds(), rotationValue=0, slideLimits=bounds(), slideValue=0)
+    design = top_joint(motion)
+    design.rootComponent.joints[0].angle.value = degrees(15)
+    joints, notes = exported(design)
+    assert joints == [] and 'the direction of that angle has not been measured' in notes[0]
 
 
 @pytest.mark.parametrize('stated,z', [((0, 0, 1), [0, 0, 1]), ((0, 1, 0), [0, 1, 0]), ((1, 0, 0), None), (None, None)])
@@ -3763,11 +3827,13 @@ def test_the_mesh_volume_of_a_linked_body_that_changed_is_dropped(volume, kept):
     fakes.component_document([leaf], 'linked')
     on_screen.take(NS(rootComponent=root, allComponents=[root]))
     try:
-        part = dict(warnings=[], bodies=[dict(name='Body1', volume_mm3=volume, mesh_volume_mm3=1000.5, area_mm2=600.0,
+        part = dict(warnings=[], bodies=[dict(name='Body1', volume_mm3=volume, mesh_volume_mm3=1000.5, mesh_area_mm2=600.1,
+                                              mesh_center_mm=[10.0, 10.0, 10.0], area_mm2=600.0,
                                               center_of_mass_mm=[10.0, 10.0, 10.0])])
         on_screen.settle(part, (('file', 'linked'), 'block'), 'Block')
         assert part['bodies'][0]['volume_mm3'] == 1000
-        assert ('mesh_volume_mm3' in part['bodies'][0]) == kept
+        for key in ('mesh_volume_mm3', 'mesh_area_mm2', 'mesh_center_mm'):
+            assert (key in part['bodies'][0]) == kept
     finally:
         on_screen.forget()
 
@@ -4460,14 +4526,14 @@ def test_a_sketch_that_fusion_hides_says_so(bulb, folder, hidden):
     assert sketch.get('visible') is (False if hidden else None)
 
 
-def flange_beside_its_sketch(moved=(0, 0), occurrences=1):
+def flange_beside_its_sketch(moved=(0, 0), occurrences=1, apart=0):
     """What Fusion makes of a base flange made in the component Sheet through the API: the sketch
     stays there, and the flange and its body stand in the root component."""
     sketch, flange = _base_flange(bodies=[NS(name='Body1')])
     design = fakes.fake_design([fakes.timeline_object(sketch, 'Sketch1'),
                                 fakes.timeline_object(flange, 'BaseFlange1')])
     sheet = NS(name='Sheet', entityToken='sheet', bRepBodies=[], occurrences=[], parentDesign=design)
-    placed = [occurrence(f'Sheet:{n}', sheet, moved[0]) for n in range(1, occurrences + 1)]
+    placed = [occurrence(f'Sheet:{n}', sheet, moved[0] + apart * (n - 1)) for n in range(1, occurrences + 1)]
     for one in placed:
         values = one.transform2.asArray()
         values[11] = moved[1]
@@ -4504,8 +4570,16 @@ def test_a_flange_whose_sketch_stands_in_another_component_is_exported(moved, or
     assert not any("isn't exported" in warning for warning in model['warnings'])
 
 
+def test_a_flange_sketch_whose_occurrences_stand_in_one_place_has_one_placement():
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(moved=(4, 0), occurrences=2))
+    sketch, face = part_named(model, 'Root')['timeline']
+    assert (sketch['kind'], face['kind']) == ('sketch', 'sheet_face')
+    assert sketch['plane']['origin'] == pytest.approx([40, 0, 0])
+
+
 def test_a_flange_sketch_without_a_proven_placement_is_refused_by_name():
-    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(occurrences=2))
+    model = extract_design(fakes.fake_app(), flange_beside_its_sketch(occurrences=2, apart=3))
+    assert not any(step['kind'] == 'sheet_face' for step in part_named(model, 'Root')['timeline'])
     assert any('BaseFlange1: base flange profile: it is in another component (Sheet) and component Sheet '
                'has 2 matching occurrences' in warning for warning in part_named(model, 'Root')['warnings'])
 

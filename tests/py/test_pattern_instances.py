@@ -1076,3 +1076,50 @@ def test_suppressed_copies_hold_for_one_number_of_copies():
     row, = skipped_rows(made, **dict(GRID, quantityOne=sized(3, 'n'), distanceOne=sized(3, 'gap'),
                                      suppressedElementsIds=['a', 'b']))
     assert formulas.state([row])[0]['formulas'] == {'parameters.spacing1': 'gap'}
+
+
+@pytest.mark.parametrize('mode', [0, 1])
+def test_a_readable_direction_with_one_instance_and_no_length_is_left_out(mode):
+    # SolidCraft refuses a direction without a length, also when it has only one instance.
+    row, = export(row_of(shifts((0, 0), (0, 2), (0, 4)), quantityOne=fakes.param(1), quantityTwo=fakes.param(3),
+                         distanceOne=fakes.param(0), distanceTwo=fakes.param(2 if mode else 4), patternDistanceType=mode,
+                         directionOneEntity=X_EDGE, directionTwoEntity=edge((0, 0, 0), (0, 5, 0))))
+    params = row['parameters']
+    assert (params['dir1'], params['count1'], params['spacing1' if mode else 'extent1']) == ([0, 1, 0], 3, 20 if mode else 40)
+    assert 'dir2' not in params
+
+
+def moves_row(made, move=None):
+    """The row for a pattern of a step that moved the body `Pan`."""
+    source = body('Pan', (0, 0, 0))
+    component = Grows([source], made)
+    move = move or obj('MoveFeature', name='Move1', isCopy=False, inputEntities=[source])
+    feature = row_of(shifts((0, 0), (2, 0), (4, 0)), inputEntities=[move], directionOneEntity=X_EDGE,
+                     parentComponent=component, suppressedElementsIds=[])
+    step = Step(feature, 'Copies')
+    design = fakes.fake_design([step])
+    step.timeline = component.timeline = design.timeline
+    row, = extract_timeline(design, Context())
+    return row
+
+
+def test_a_pattern_of_a_move_copies_the_body_it_moved():
+    params = moves_row([body('Right pan', (2, 0, 0)), body('Third', (4, 0, 0))])['parameters']
+    assert (params['bodies'], params['join'], params['body_names']) == (['Pan'], False, ['Right pan', 'Third'])
+    assert 'features' not in params
+
+
+def test_the_moved_body_is_also_found_when_fusion_does_not_give_what_the_move_takes():
+    move = obj('MoveFeature', name='Move1', isCopy=False, inputEntities=[], bodies=[body('Pan', (0, 0, 0))])
+    assert moves_row([body('A', (2, 0, 0)), body('B', (4, 0, 0))], move)['parameters']['bodies'] == ['Pan']
+
+
+def test_a_pattern_of_a_move_that_made_no_body_is_refused():
+    row = moves_row([])
+    assert row['kind'] == 'unsupported' and 'Fusion made no new body for it' in row['reason']
+
+
+def test_a_pattern_of_a_move_of_faces_stays_one_of_the_step():
+    move = obj('MoveFeature', name='Move1', isCopy=False, inputEntities=[obj('BRepFace')])
+    row, = export(row_of(shifts((0, 0), (2, 0), (4, 0)), inputEntities=[move], directionOneEntity=X_EDGE))
+    assert row['parameters']['features'] == ['Move1']

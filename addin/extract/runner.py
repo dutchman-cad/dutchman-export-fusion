@@ -362,6 +362,8 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     progress.current().stage(progress.WRITING)
     script_path = os.path.abspath(script_path)
     model_path = model_path_for(script_path)
+    from . import tidy_names
+    given = tidy_names.tidy(model)
     save_model(model, model_path)
     result = {
         "model_path": model_path, "script_path": script_path,
@@ -405,7 +407,8 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
                     # SolidCraft names a design after its file, so it has the same name there.
                     tried = _complete(program, cli, changed, path, checked_design(path, design), runner)
                     return None if isinstance(tried, str) else tried
-                look_again(result, model, source, again, complete, took)
+                look_again(result, model, source, lambda asks: tidy_names.tidy_versions(again(asks), given),
+                           complete, took)
             write_steps(result, model, describing)
             if result["validated"] is False:
                 result["messages"].append("The script built in SolidCraft does not match the Fusion bodies.")

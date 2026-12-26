@@ -61,6 +61,14 @@ def test_box_sketch_and_extrude():
     validate(model)
 
 
+def test_lines_on_top_of_each_other_get_the_same_points():
+    from extract import units
+    drawn, projected = NS(x=2.293913666783449, y=1.2), NS(x=2.2939136667834372, y=1.2)
+    assert drawn.x != projected.x
+    assert units.point2_mm(drawn) == units.point2_mm(projected) == [22.939136668, 12.0]
+    assert str(units.point2_mm(NS(x=-1e-14, y=0.0))[0]) == "0.0"  # and not -0.0
+
+
 def test_parameters_and_bodies_are_in_millimeters():
     design, _ = box_design()
     model = extract_design(fakes.fake_app(), design)
@@ -2246,6 +2254,24 @@ def test_loft_sections_and_named_guide_refusal():
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
+def test_a_plain_loft_past_its_region_stays_a_step(monkeypatch):
+    from extract import loft_ends
+    from extract.common import Context
+    from extract.features import extract_loft, Unsupported
+
+    def past(*_):
+        raise Unsupported(loft_ends._PAST_REGION)
+    monkeypatch.setattr(loft_ends, '_outline', past)
+    free = obj('LoftFreeEndCondition')
+    feature = obj('LoftFeature', loftSections=[NS(endCondition=c, entity=NS()) for c in (free, free)],
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    monkeypatch.setattr('extract.features._profile_refs', lambda *_, **__: ('section', []))
+    ctx = Context()
+    ctx.sketch_entries['section'] = {'id': 'section', 'plane': {}}
+    entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
+    assert len(entry['sections']) == 2 and '_loft' not in entry and not ctx.tried
+
+
 def test_loft_reads_rails_from_their_entities():
     from extract.common import Context
     from extract.features import extract_loft
@@ -3405,13 +3431,14 @@ def test_rule_fillet_resolved_edges_disable_tangent_expansion():
 def test_thicken_whole_surface(thickness, symmetric):
     surface = obj('BRepBody', name='Surface1', isSolid=False)
     feature = obj('ThickenFeature', inputFaces=[surface], thickness=fakes.param(thickness),
-                  isSymmetric=symmetric, operation=3)
+                  isSymmetric=symmetric, operation=0 if symmetric else 3)
     design, _ = box_design([fakes.timeline_object(feature, 'Thicken1')])
     model = extract_design(fakes.fake_app(), design)
     entry = model['timeline'][-1]
     assert entry['kind'] == 'thicken'
     assert entry['surface_bodies'] == ['Surface1']
-    assert entry['thickness_mm'] == thickness * 10
+    # No body of its own shows how thick it is. Fusion's one value is that of each side, not the whole.
+    assert entry['thickness_mm'] == thickness * (20 if symmetric else 10)
     assert entry['symmetric'] == symmetric
     validate(model)
 
@@ -5695,8 +5722,6 @@ def test_a_point_is_enough_once_only_one_body_is_left():
 
 
 @pytest.mark.parametrize("source_attrs, copy_attrs, reason", [
-    ({}, {"faces": [NS()] * 5}, "faces and volume"),
-    ({}, {"physicalProperties": NS(volume=11.9, area=38.0, centerOfMass=pt(2, 1.5, 0.5))}, "faces and volume"),
     ({}, {"physicalProperties": NS(volume=12.0, area=38.0, centerOfMass=pt(3, 1.5, 0.5))}, "in the place"),
     ({}, {"isSolid": False}, "only solid bodies"),
     ({}, {"name": "Body1"}, "exactly one body"),
@@ -6582,6 +6607,47 @@ def test_chamfer_sets_that_may_change_each_other_stay_out(second, reason):
         [fakes.timeline_object(_two_set_chamfer(second), 'Chamfer1')]))
     [entry] = model['timeline']
     assert entry['kind'] == 'unsupported' and reason in entry['reason']
+
+
+
+@pytest.mark.parametrize('case', ['curved', 'vertex', 'far', 'unreadable'])
+def test_chamfer_set_separation_trial(case):
+    from extract.features import extract_chamfer, Unsupported
+    second = _chamfer_box_edge((0, .4, 1), (4, .4, 1))
+    if case == 'vertex':
+        second = _chamfer_box_edge((4, 0, 1), (4, 3, 1))
+    elif case == 'far':
+        second = _chamfer_box_edge((0, 3, 1), (4, 3, 1))
+    feature = _two_set_chamfer(second)
+    if case == 'curved':
+        for edge_set in feature.edgeSets:
+            edge_set.edges[0].geometry = obj('Arc3D')
+    elif case == 'unreadable':
+        del second.startVertex
+    calls = []
+    ctx = NS(split_steps={}, warn=lambda text: None,
+             tries=lambda name, why: calls.append((name, why)) or False)
+    if case == 'far':
+        first = extract_chamfer(feature, 'c', 'Step1', False, ctx)
+        assert not calls
+    else:
+        with pytest.raises(Unsupported):
+            extract_chamfer(feature, 'c', 'Step1', False, ctx)
+        assert bool(calls) == (case != 'unreadable')
+    ctx.tries = lambda name, why: calls.append((name, why)) or True
+    if case == 'unreadable':
+        with pytest.raises(Unsupported, match="its edges can't be read"):
+            extract_chamfer(feature, 'c', 'Step1', False, ctx)
+        assert not calls
+        return
+    result = extract_chamfer(feature, 'c', 'Step1', False, ctx)
+    rows = [result, *result['_more_steps']]
+    assert [row['name'] for row in rows] == ['Step1_s1', 'Step1_s2']
+    assert [row['distance_mm'] for row in rows] == [2, 3]
+    if case == 'far':
+        assert result == first and not calls
+    else:
+        assert calls and all(name == 'Step1' for name, _ in calls)
 
 
 def _two_body_paste(second_copy_x=8.0, second_source_x=8.0, second_copy_volume=6.0):
@@ -7676,15 +7742,24 @@ def test_the_interior_point_of_a_c_shape_lies_in_its_material():
 
 
 @pytest.mark.parametrize("shape", [
-    # A wall thinner than the sampling can be trusted on.
+    # A wall so thin (0.0015 mm) that no point in it is 0.001 mm away from its sides.
     _region([(0, 0), (1, 0), (1, 1), (0, 1)],
-            [(0.0005, 0.0005), (0.9995, 0.0005), (0.9995, 0.9995), (0.0005, 0.9995)]),
+            [(0.00015, 0.00015), (0.99985, 0.00015), (0.99985, 0.99985), (0.00015, 0.99985)]),
     # An outline that doesn't close.
     NS(profileLoops=[NS(isOuter=True, profileCurves=[_stroked(None, [(0, 0), (1, 0)]),
                                                      _stroked(None, [(1, 0), (1, 1)])])]),
 ])
 def test_no_interior_point_is_given_where_it_would_be_doubtful(shape):
     assert features._interior_point(shape) is None
+
+
+def test_a_point_in_a_thin_wall_is_in_its_material():
+    """SolidCraft 0.72.0 and 0.73.0 pick such a wall by a point 0.0012 mm away from its sides."""
+    x, y = features._interior_point(_region([(0, 0), (1, 0), (1, 1), (0, 1)],
+                                            [(0.0005, 0.0005), (0.9995, 0.0005), (0.9995, 0.9995), (0.0005, 0.9995)]))
+    outer = min(x, 1 - x, y, 1 - y)
+    assert outer > 0.0002
+    assert outer < 0.0005 - 0.0001  # outside the inner square
 
 
 def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=True, shape=None, written=None):
@@ -8191,3 +8266,68 @@ def test_a_direct_design_names_the_left_out_bodies_and_stops_without_any(monkeyp
     part = model_module._extract_part(fakes.fake_app(), design)
     assert [e['name'] for row in part['timeline'] for e in row['step_bodies']] == ['Body1']
     assert any('Plate: Body2 is left out' in note for note in part['warnings'])
+
+
+def test_mirror_offset_history_keeps_consecutive_and_split_steps():
+    face = _hole_wall(1)
+    seed = (None, _made_hole([face]), {"id": "h", "name": "Hole", "kind": "hole"})
+    def offset(key):
+        return (None, obj("OffsetFacesFeature", faces=[face]), {
+            "id": key, "name": key, "kind": "offset_faces", "distance_mm": 1,
+            "faces": [[10, 0, 0]], "suppressed": False})
+    first, last = offset("a"), offset("b")
+    last[2]["_more_steps"] = [{**last[2], "id": "b2", "name": "b2", "body": "Other"}]
+    for picked in ([face],):
+        behind, rest = features.before_offsets([seed, first, last], picked, {"a": [seed], "b": [first]})
+        assert not rest
+        assert [row["id"] for row, _ in behind] == ["a", "b"]
+        assert all(makers == [seed] for _, makers in behind)
+        entry = {"id": "m", "name": "Mirror", "plane": {"origin": [20, 0, 0], "normal": [1, 0, 0]}}
+        features.mirror_offsets(entry, [row for row, _ in behind])
+        assert len(entry["_more_steps"]) == 3
+        assert entry["_more_steps"][-1]["body"] == "Other"
+    # Missing provenance stays refused by the normal face-maker reader.
+    behind, rest = features.before_offsets([last], [face], {})
+    assert not behind and rest == [face]
+
+
+@pytest.mark.parametrize("attrs", [
+    {"faces": [NS()] * 5},
+    {"physicalProperties": NS(volume=11.9, area=38.0, centerOfMass=pt(2, 1.5, 0.5))},
+])
+def test_different_pasted_body_stores_its_own_shape(monkeypatch, attrs):
+    design = copied_body_design(copy_attrs=attrs)
+    copied = design.allComponents[0].bRepBodies[1]
+    seen = []
+
+    def stored(feature, tid, name, suppressed, ctx):
+        seen.append((feature.bodies, design.timeline.markerPosition))
+        return dict(id=tid, name=name, suppressed=suppressed, kind="base_step",
+                    step_bodies=[dict(name="Body2", step_text="MANIFOLD_SOLID_BREP(")])
+
+    monkeypatch.setattr(features, "extract_base", stored)
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][-1]["kind"] == "base_step"
+    assert seen == [([copied], 3)]
+    assert any("no longer follows its source" in w for w in model["warnings"])
+
+
+def test_paste_reads_source_before_its_later_change():
+    design = copied_body_design([obj("RemoveFeature", bodies=[])])
+    source = design.allComponents[0].bRepBodies[0]
+    original = source.physicalProperties
+
+    class Changing:
+        def __getattr__(self, key):
+            return getattr(source, key)
+
+        @property
+        def physicalProperties(self):
+            if design.timeline.markerPosition > 3:
+                return NS(volume=8.0, area=30.0, centerOfMass=pt(2, 1.5, 0.5))
+            return original
+
+    design.timeline.item(2).entity.sourceBody = [Changing()]
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][2]["kind"] == "rectangular_pattern"
+    assert not any("faces and volume" in w for w in model["warnings"])

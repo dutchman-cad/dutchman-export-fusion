@@ -103,8 +103,9 @@ SolidCraft, a joint turns about the Z axis of side `a` and slides along it.
 
 - **Offset along the axis, and the angle about it:** exported as they are.
 - **Offset across the axis:** exported for a slider and a planar joint, whose motion stays the
-  same. A joint that turns is skipped: Fusion doesn't say which of the two points it turns about.
-  The same is true of a ball joint with any offset.
+  same. A joint about X or Y with a plain offset turns about the origin of side `a`, and the offset
+  turns with the part. Any other joint that turns is skipped: Fusion doesn't say which of the two
+  points it turns about. The same is true of a ball joint with any offset.
 - **Flip:** the axis of side `a` gives the positive direction. The axis of side `b` only shows
   whether the two point the same way.
 - **Joint origin with a flip or an angle:** on side `b` it changes nothing. On side `a`, a flip

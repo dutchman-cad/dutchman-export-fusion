@@ -1,6 +1,7 @@
 """Leaves out a step that failed in Fusion and changed no body of the part.
 
-Fusion keeps a step that it couldn't make in the timeline and marks it with an error. Such a step often
+Fusion keeps a step that it couldn't make in the timeline and marks it with an error, and it never computes
+some others, which then stay "rolled back" even just after their place. Such a step often
 refuses to be read, and a step that can't be exported costs the part the steps before it (see
 start_shape.py). When the bodies just before and just after the step are the same, there is nothing to
 export: the steps on both sides go on as if it weren't there. Whatever isn't proven keeps the step.
@@ -19,6 +20,9 @@ _KEPT = {*_NO_SHAPE, *NOT_CARRIED_OVER, "BaseFeature", "AssemblyConstraintSet", 
 # What a pattern or mirror of such a step is refused with (see features._seed_names).
 NOT_REPEATED = "which failed in Fusion and was left out"
 
+# ErrorFeatureHealthState and RolledBackFeatureHealthState.
+FAILED, NOT_COMPUTED = 2, 4
+
 # What reading a property that Fusion doesn't give can raise.
 _UNREAD = (AttributeError, RuntimeError, TypeError, ValueError)
 
@@ -27,10 +31,10 @@ class _NotProven(Exception):
     """Why it isn't known that the step changed nothing."""
 
 
-def failed(tobj):
-    """Whether Fusion shows the feature as failed (ErrorFeatureHealthState)."""
+def failed(tobj, health=FAILED):
+    """Whether Fusion shows the feature as failed, or with another `health`."""
     try:
-        return int(tobj.healthState) == 2
+        return int(tobj.healthState) == health
     except Exception:
         return False
 
@@ -94,14 +98,15 @@ def _difference(before, after):
     return None
 
 
-def why_kept(starts, tobj, share):
-    """Why a step that Fusion marks with an error can't be left out, or None when it changes no body of
+def why_kept(starts, tobj, share, health=FAILED):
+    """Why a step with this `health` in Fusion can't be left out, or None when it changes no body of
     the part. The marker can be anywhere afterward, and objects read before are stale."""
     if starts.read_only:
         return "a linked design's timeline isn't rolled, so the bodies around it can't be compared"
     if starts.component is None:
         return "the design has more than one component"
-    if share is not None:
+    # A step can stand in this part and change only another one's bodies. That part gets it on its own.
+    if share is not None and starts.key in share.changed:
         return "it changes bodies of several components, or of another one"
     try:
         # Forward, as Fusion then computes nothing again that the step doesn't touch.
@@ -111,8 +116,9 @@ def why_kept(starts, tobj, share):
         if not starts.roll(tobj, False):
             return "Fusion couldn't roll its timeline to just after it"
         # Fusion states a step's health where it is computed, not before it.
-        if not failed(tobj):
-            return "Fusion no longer shows it as failed once it is computed again"
+        if not failed(tobj, health):
+            return ("Fusion no longer shows it as failed once it is computed again" if health == FAILED
+                    else "Fusion computes it once the timeline stands just after it")
         return _difference(before, _bodies(starts._present(), "after"))
     except _NotProven as why:
         return str(why)

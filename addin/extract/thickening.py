@@ -38,13 +38,17 @@ def read(feature, tid, name, suppressed, ctx, thickness):
     second = param_value(getattr(feature, "thicknessTwo", None), 0.0) or 0.0
     chain = bool(getattr(feature, "isChainSelection", False))
     faces = [entity for entity in inputs if type_name(entity) == "BRepFace"]
-    if not second:
+    # Symmetric: the new body shows whether the one value is the whole thickness or that of each side.
+    shown = (symmetric and len(inputs) == 1 and int(feature.operation) == 3 and not suppressed
+             and not getattr(ctx, "read_only", False))
+    if not second and not shown:
         if not faces:
             return None  # whole surface bodies have no other faces to follow a chain to
         if len(faces) == 1 and len(inputs) == 1 and not (chain and _smooth(faces, _NEAR)):
             return None
     what = ("Thicken with a different thickness on each side" if second else
-            "Thicken with Chain Selection on" if chain else "Thicken of several picked faces")
+            "Thicken with Chain Selection on" if chain else
+            "Thicken to both sides" if shown else "Thicken of several picked faces")
     if not math.isfinite(second):
         raise Unsupported(f"{what}: its second thickness isn't a number")
     if suppressed:

@@ -59,30 +59,56 @@ names the difference for each such step.
 - Anything else, such as two different sides: the profile is copied to a sketch where the sheet
   begins, and the width is one distance from there. A note says so.
 
+## On an existing plate
+
+A profile that starts at a corner of a plain plate can go on from that plate. SolidCraft's contour
+flange always makes a sheet of its own, so the step is exported as one edge flange for each line of
+the profile. The add-in reads the plate just before the step. The finished body then has to be
+exactly the sheet along the plate and the profile together, on the side of the plate's thickness.
+
+| Corner | Position | Height from | Direction |
+| --- | --- | --- | --- |
+| Turns toward the thickness: the profile is outside the bend | `inside` | `outer` | `flip` |
+| Turns away from it: the profile is inside the bend | `material_outside` | `inner` | |
+
+The height is the length of the line. The sizes are right, but the edge flanges don't follow the
+sketch. A note says so. By hand, for a plate of 50 x 40 and the same rule as above:
+
+| Profile from the plate's edge | Box in mm | Flat length in mm |
+| --- | --- | --- |
+| 25 toward the thickness | 50 x 25 x 40 | 71.749115 |
+| 25 away from the thickness | 51.5 x 26.5 x 40 | 74.749115 |
+| 25 toward the thickness, then 30 outward | 80 x 26.5 x 40 | 101.498229 |
+
+The plate has to come from a base flange with the same rule and be exactly as wide as the flange. It
+can't have a cut or another flange yet. The profile has to have only lines, with a bend at the plate's edge.
+
 ## Rule
 
 Thickness, bend radius, K-factor, and gap come from the active sheet metal rule, as for a base
 flange. A bend radius override becomes the step's own radius. Tear and Straight bend reliefs are
-stated in the rule for flanges that are added later. This sheet itself has none.
+stated in the rule for flanges that are added later. This sheet itself has none. SolidCraft takes no
+rule with a bend radius of zero or a gap under 0.01 mm, so a step with such a rule is refused.
 
 ## Refusals
 
-- A flange built onto a body that an earlier step made. How Fusion joins it to the edge isn't proven.
+- A flange built onto a body that an earlier step made, except on a plain plate as above.
 - A finished sheet whose faces fit none of the three sheets. The reason names how many faces fit.
 - An arc that isn't tangent to the curve beside it: SolidCraft only bends between two lines.
 - A profile with another kind of curve, with construction geometry, in several parts, or closed.
-- A bend radius of zero at a corner.
+- A rule with a bend radius of zero or a gap under 0.01 mm.
 - A suppressed step, which has no finished faces.
 
 ## What still needs a check in Fusion
 
-The mapping is worked out from geometry and SolidCraft's own code. It hasn't been compared with a
-body that Fusion built. These facts are assumed. When one is wrong, the step is refused, except for
+SolidCraft 0.73 builds every sheet in the tables above with the same box, volume, and flat length as
+worked out by hand. No sheet has been compared with a body that Fusion built. These facts are assumed. When one is wrong, the step is refused, except for
 the K-factor, which no folded face shows:
 
 - The definition lists its curves as `profiles`, whose `profileLoops` hold `profileCurves`.
 - `feature.bodies` holds one body just after the step, with the four-cornered faces described above.
 - A corner has round faces of radius `R` and `R + T` around one axis.
+- A flange on a plate leaves one body with the plate's name, without an edge where the two meet.
 - The component's `activeSheetMetalRule` is the rule of this sheet, and its K-factor also holds for a
   drawn arc.
 

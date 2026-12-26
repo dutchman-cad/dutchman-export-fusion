@@ -111,6 +111,8 @@ fn judged(compared: &Value) -> Option<String> {
 
 const NOT_COMPARED: &str = "SolidCraft couldn't lay it over Fusion's finished shape";
 
+const NOTHING_TO_COMPARE: &str = "its finished shape isn't stored, so nothing was compared";
+
 fn run(cli: &Path, folder: &Path, cache: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new(cli);
     command.args(args).current_dir(folder);
@@ -127,7 +129,10 @@ pub fn differs(script: &Path, document: &Value, cli: &Path) -> Option<String> {
 }
 
 fn compared(script: &Path, document: &Value, cli: &Path) -> Option<Option<String>> {
-    let shapes = finished(document)?;
+    // Said apart, so that a count shows how often a right try is lost only for this.
+    let Some(shapes) = finished(document) else {
+        return Some(Some(NOTHING_TO_COMPARE.to_string()));
+    };
     let folder = script.parent()?;
     let cache = Folder::new("cache").ok()?;
     let write = |name: &str, commands: &[Value]| {
@@ -266,6 +271,12 @@ mod tests {
         assert_eq!(finished(&part), lid("all"));
         part["bodies"] = json!([{"name": "Lid"}, {"name": "Pin"}]);
         assert_eq!(finished(&part), None);
+        // That is a reason of its own.
+        let missing = Path::new("/no/such/solidcraft-cli");
+        assert_eq!(
+            differs(Path::new("/no/such/part.json"), &part, missing).as_deref(),
+            Some(NOTHING_TO_COMPARE)
+        );
     }
 
     /// Needs SolidCraft: set SOLIDCRAFT_CLI to a solidcraft-cli binary.

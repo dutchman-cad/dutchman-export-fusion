@@ -165,6 +165,10 @@ steps, and five minutes at most. Each part has a time of its own. A part whose
 versions would take longer has all its steps, but no version. An Info note of
 the design counts these parts.
 
+Trying the steps that Fusion doesn't prove means reading all steps of the part
+once more. That may take three times as long as the first reading, and 30 minutes
+at most, but at least the time that the versions have.
+
 An Info note of each part that was read again gives the timeline moves, the STEP
 files, and the time. A shape that an earlier reading stored at the same place in
 the timeline isn't written again, and a version names a body with the same STEP

@@ -75,17 +75,23 @@ def read(feature):
     return {"thickness_mm": thickness, "side": side}
 
 
+def _picked(feature):
+    """Flatten Paths using the same collection reader as bare PathEntity selections."""
+    return [entity for piece in items(feature.profile)
+            for entity in (items(piece) if type_name(piece) == "Path" else [piece])]
+
+
 def is_open(feature):
     """Whether the wall runs along picked curves instead of the outline of a region."""
-    return any(type_name(piece) == "PathEntity" for piece in items(feature.profile))
+    return any(type_name(piece) == "PathEntity" for piece in _picked(feature))
 
 
 def open_profile(feature, ctx):
     """(sketch id, curve ids, the curves, a stand-in with the frame of a profile) of such a wall."""
     from . import surfaces
-    if any(type_name(piece) != "PathEntity" for piece in items(feature.profile)):
+    if any(type_name(piece) != "PathEntity" for piece in _picked(feature)):
         raise Unsupported("a thin extrude of regions and single curves together")
-    curves = [native(piece.entity) for piece in items(feature.profile)]
+    curves = [native(piece.entity) for piece in _picked(feature)]
     sketch, ids = surfaces._sketch_curves(curves, ctx, "the profile")
     stand_in = SimpleNamespace(objectType="adsk::fusion::Profile", parentSketch=curves[0].parentSketch)
     _check_ends(feature, stand_in)
@@ -97,7 +103,7 @@ def _check_ends(feature, stand_in):
     from .features import _profile_frame
     normal = geometry.normalize(units.vector3(_profile_frame(stand_in)[3]))
     ends = ([feature.extentOne, feature.extentTwo] if bool(getattr(feature, "hasTwoExtents", False))
-            else [getattr(feature, "extentOne", None) or feature.extentDefinition])
+            else [getattr(feature, "extentOne", None) or getattr(feature, "extentDefinition", None)])
     for end in ends:
         if type_name(end) != "ToEntityExtentDefinition":
             continue
@@ -422,6 +428,10 @@ def settle(feature, entry, proof):
     """Take the side that all side faces of the finished step lie on."""
     if any(getattr(body, "isSolid", True) is False for body in items(getattr(feature, "bodies", None))):
         raise Unsupported("thin extrude: Fusion left a surface instead of a wall")
+    if proof.get("infer"):
+        _infer_finished(feature, entry, proof)
+    if proof.get("trial"):
+        return
     chains, faces = proof["chains"], _side_faces(feature, proof["frame"])
     whole, right, told = entry["operation"] == "new", [], []
     for side, (inside, outside) in proof["walls"].items():
@@ -442,3 +452,60 @@ def settle(feature, entry, proof):
                              else "don't show where its wall is: " + "; ".join(told)))
     _check_corners(chains, *proof["walls"][right[0]])
     entry["thin"] = {**entry["thin"], "side": right[0]}
+
+
+def _infer_finished(feature, entry, proof):
+    """Read a centered straight wall only when both parallel sides show its width."""
+    faces = _side_faces(feature, proof["frame"])
+    widths = []
+    for chain in proof["chains"]:
+        for piece in chain.pieces:
+            if piece.center is not None or piece.free:
+                raise Unsupported("thin extrude: missing wall values need two flat parallel side faces per line")
+            way = _unit(_minus(piece.points[-1], piece.points[0]))
+            offsets = []
+            for face in faces:
+                if face.kind != "Plane":
+                    continue
+                values = [_cross(way, _minus(spot, piece.points[0])) for spot in face.spots]
+                offset = values[0]
+                if abs(offset) > SAME and all(abs(value - offset) <= SAME for value in values):
+                    if _beside(face, piece, offset, abs(offset) * 2):
+                        offsets.append(offset)
+            pairs = [a - b for a in offsets for b in offsets
+                     if a > SAME and b < -SAME and abs(a + b) <= SAME]
+            if not pairs or max(pairs) - min(pairs) > SAME:
+                raise Unsupported("thin extrude: missing wall values need two flat parallel side faces per line")
+            widths.append(pairs[0])
+    if not widths or max(widths) - min(widths) > SAME:
+        raise Unsupported("thin extrude: its side faces disagree about wall thickness")
+    size = widths[0]
+    proof.update(size=size, walls={"center": (size / 2, size / 2)})
+    entry["thin"] = {"thickness_mm": size, "side": "center"}
+    if proof.get("distance"):
+        from .extrude_ends import _step_faces
+        origin, x, y, normal = proof["frame"]
+        levels = []
+        try:
+            for face in _step_faces(feature, "startFaces", "endFaces"):
+                shape = face.geometry
+                if type_name(shape) != "Plane" or abs(abs(geometry.dot(
+                        geometry.normalize(units.vector3(shape.normal)), normal)) - 1) > 1e-8:
+                    raise ValueError()
+                levels.append(geometry.dot([a - b for a, b in zip(units.point3_mm(shape.origin), origin)], normal))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            raise Unsupported("thin extrude: its end faces don't show the missing distance") from None
+        low, high = min(levels, default=0), max(levels, default=0)
+        if high - low <= SAME or any(min(abs(h - low), abs(h - high)) > SAME for h in levels):
+            raise Unsupported("thin extrude: its end faces don't show the missing distance")
+        entry["extent"] = geometry.extrude_extent("one_side", high - low)
+        entry["start_offset_mm"] = low
+    # The side check still applies in full; only its failed proof can be tried.
+    candidate = dict(entry)
+    check = {k: v for k, v in proof.items() if k != "infer"}
+    try:
+        settle(feature, candidate, check)
+    except Unsupported as exc:
+        if not proof["ctx"].tries(entry["name"], str(exc)):
+            raise
+        proof["trial"] = True

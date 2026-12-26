@@ -113,9 +113,63 @@ def _exact_spline(curve, eid):
         elif any(w != weights[0] for w in weights):
             # Equal weights say the same curve as none.
             return no(f"its weights differ at degree {degree}, and {takes} unequal weights only at degree 2")
+    if not _keep_apart(result):
+        return no("two control points in a row are in one place, which sketch.spline.control_knots doesn't take")
     if bool(curve.isConstruction):
         result["construction"] = True
     return result, None
+
+
+_APART = 1e-6  # mm: SolidCraft refuses two control points in a row that are nearer than a billionth
+
+
+def _together(points):
+    """How many control points are in the place of the one before."""
+    return sum(math.dist(a, b) < _APART for a, b in zip(points, points[1:]))
+
+
+def _keep_apart(row):
+    """Write the spline `row` so that no two control points in a row are in one place, without changing the
+    curve. Gives whether that was possible: at an end of the curve it isn't, unless the curve is straight."""
+    # At degree 2, the only one with weights, no further knot helps: such a curve stands still at that point.
+    while (count := _together(row["points"])) and row["degree"] > 2 and len(row["points"]) < 500:
+        ends = sorted(set(row["knots"]))
+        ways = [_with_knot(row, (a + b) / 2) for a, b in zip(ends, ends[1:])]
+        best = min(ways, key=lambda way: _together(way["points"]))
+        if _together(best["points"]) >= count:
+            break
+        row.update(best)
+    if not count:
+        return True
+    first, last = row["points"][0], row["points"][-1]
+    length = math.dist(first, last)
+    if length < _APART:
+        return False
+    way = [(b - a) / length for a, b in zip(first, last)]
+    along = [sum((v - a) * w for v, a, w in zip(point, first, way)) for point in row["points"]]
+    if along != sorted(along) or any(math.dist(point, [a + at * w for a, w in zip(first, way)]) > _APART
+                                     for point, at in zip(row["points"], along)):
+        return False
+    row.update(points=[first, last], degree=1, knots=[0.0, 0.0, 1.0, 1.0])
+    row.pop("weights", None)
+    return True
+
+
+def _with_knot(row, at):
+    """The same curve with one more knot, `at`, and so with one more control point."""
+    degree, knots = row["degree"], row["knots"]
+    held = row["points"]
+    span = max(i for i, knot in enumerate(knots) if knot <= at)
+    made = []
+    for i in range(len(held) + 1):
+        if i <= span - degree:
+            made.append(held[i])
+        elif i > span:
+            made.append(held[i - 1])
+        else:
+            part = (at - knots[i]) / (knots[i + degree] - knots[i])
+            made.append([(1 - part) * a + part * b for a, b in zip(held[i - 1], held[i])])
+    return {"points": made, "knots": [*knots[:span + 1], at, *knots[span + 1:]]}
 
 
 def _ends_match(curve, points):

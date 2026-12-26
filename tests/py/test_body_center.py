@@ -194,6 +194,9 @@ def mesh_volume(body):
     (row,), notes = rows_of(body)
     assert notes == []
     assert row["volume_mm3"] == pytest.approx(1000 * body.physicalProperties.volume)
+    if "mesh_volume_mm3" in row:  # the block of 2 x 3 x 4 cm
+        assert row["mesh_center_mm"] == pytest.approx([20.0, 35.0, 50.0])
+        assert row["mesh_area_mm2"] == pytest.approx(5200.0)
     return row.get("mesh_volume_mm3")
 
 
@@ -235,7 +238,7 @@ def test_one_shape_is_measured_once():
     first, copy, part = meshed(), meshed(), NS(name="Part", entityToken="Part")
     volumes = bodies.MeshVolumes()
     found = [volumes.of(body, part, body.physicalProperties) for body in (first, copy)]
-    assert found == pytest.approx([24.0, 24.0])
+    assert [volume for volume, _, _ in found] == pytest.approx([24.0, 24.0])
     assert (first.asked, copy.asked) == ([1e-5, 1e-6], [])
     failed = [meshed(volume=23.98, mesh=False) for _ in range(2)]
     assert [volumes.of(body, part, body.physicalProperties) for body in failed] == [None, None]
@@ -248,7 +251,8 @@ def test_measuring_stops_after_its_time():
 
     def measure(volume, seconds):
         body = meshed(volume=volume, clock=clock, seconds=seconds)
-        return volumes.of(body, part, body.physicalProperties), body.asked
+        found = volumes.of(body, part, body.physicalProperties)
+        return found and found[0], body.asked
     assert measure(23.99, 1.0) == (pytest.approx(24.0), [1e-5, 1e-6])
     assert measure(23.98, 30.0) == (None, [1e-5])  # a mesh ten times as fine would take too long
     assert measure(23.97, 30.0) == (None, [1e-5])  # the time ran out within it

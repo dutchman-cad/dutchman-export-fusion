@@ -171,7 +171,8 @@ def placed(body, place):
     center = body.get("center_of_mass_mm")
     return {"where": place["where"], "name": body.get("name", "?"), "part": place["key"], "at": at,
             "shown": place["shown"], "raw": body, "volume": body.get("volume_mm3"),
-            "mesh": body.get("mesh_volume_mm3"),
+            "mesh": body.get("mesh_volume_mm3"), "mesh_area": body.get("mesh_area_mm2"),
+            "mesh_center": body.get("mesh_center_mm") and put(at, body["mesh_center_mm"]),
             "area": body.get("area_mm2"), "center": center and put(at, center), "box": box}
 
 
@@ -232,6 +233,24 @@ def imprecise(wanted, built):
                 and off(built["volume"], mesh) <= MESH_SIZE and off(mesh, wanted["volume"]) <= MESH_STATED)
 
 
+def by_mesh(wanted, built, scale):
+    """Which of area and center only the fine mesh confirms. The mesh speaks for them when it has the built volume,
+    and is as close to Fusion's own numbers as for the volume."""
+    if not wanted.get("mesh") or off(built["volume"], wanted["mesh"]) > MESH_SIZE:
+        return set()
+    found, area, center = set(), wanted.get("mesh_area"), wanted.get("mesh_center")
+    if (area and off(built["area"], wanted["area"]) > SIZE and off(built["area"], area) <= MESH_SIZE
+            and off(area, wanted["area"]) <= MESH_STATED):
+        found.add("area")
+    if center and wanted["center"] and built["center"]:
+        def far(a, b):
+            return max(abs(p - q) for p, q in zip(a, b)) / max(scale, 1e-9)
+        if (far(built["center"], wanted["center"]) > SIZE and far(built["center"], center) <= MESH_SIZE
+                and far(center, wanted["center"]) <= MESH_STATED):
+            found.add("center")
+    return found
+
+
 def volume_off(wanted, built):
     """The difference in volume of a body whose area, center, and box are right."""
     return off(built["volume"], wanted["mesh"] if imprecise(wanted, built) else wanted["volume"])
@@ -243,6 +262,11 @@ def apart(wanted, built):
     a, b = middle(wanted), middle(built)
     place = math.dist(a, b) if a and b else 0.0
     diagonal = math.dist(*built["box"]) if built["box"] else 0.0
+    meshed = by_mesh(wanted, built, diagonal) if wanted["box"] and built["box"] else set()
+    if "area" in meshed:
+        area = off(built["area"], wanted["mesh_area"])
+    if "center" in meshed:
+        place = math.dist(wanted["mesh_center"], b)
     # Two different shapes can share volume, area, and center. Fusion's box of a turned part is
     # larger than the body, so the body only has to stay inside.
     out = 0.0

@@ -700,9 +700,64 @@ def _turned(chord, before, after, into, angle):
     return [mean * n + near * o + rest * b for n, o, b in zip(into, before, beside)]
 
 
+def section_outline(sketch, section, picked, what, ctx, name):
+    """Keep the whole-curve reading when possible; trimmed boundaries are trial readings."""
+    try:
+        return _outline(sketch, section, what)
+    except Unsupported as refused:
+        # Several regions, holes, and unsupported curve kinds keep their own refusal.
+        if str(refused) != what + _PAST_REGION:
+            raise
+        outline = _profile_outline(picked, section, what)
+        from .features import _tries
+        if not _tries(ctx, name, str(refused)):
+            raise refused
+        return outline
+
+
+_PAST_REGION = "a curve of a section goes on past its region, so its corners can't be compared"
+
+
+def _profile_outline(picked, section, what):
+    """Read the used pieces in sketch coordinates, with the existing sampling and join tolerance."""
+    from . import region
+    try:
+        profiles = items(picked)
+        if len(profiles) != 1:
+            raise ValueError()
+        loops = items(profiles[0].profileLoops)
+        if len(loops) != 1:
+            raise ValueError()
+        pieces = items(loops[0].profileCurves)
+        names = section["profiles"][0]["loops"][0]["curves"]
+        if not pieces or len(pieces) != len(names):
+            raise ValueError()
+        rows = []
+        for piece, name in zip(pieces, names):
+            curve = piece.geometry
+            kind = type_name(curve)
+            if kind == "Line3D":
+                ends = region._ends(curve)
+                points = [_between(*ends, share) for share in _ALONG]
+                kind = "lines"
+            elif kind in ("Arc3D", "Circle3D"):
+                points = [list(region._xy(point)) for point in _edge_points(curve, _ALONG, what)]
+                kind = "circles" if kind == "Circle3D" else "arcs"
+            else:
+                raise ValueError()
+            if not all(math.isfinite(v) for point in points for v in point):
+                raise ValueError()
+            rows.append((kind, points, name, False))
+        return _outline_chain(rows, what)
+    except Exception:
+        raise Unsupported(what + _PAST_REGION) from None
+
+
 def _outline(sketch, section, what):
     """The curves around a section, end to end, in the coordinates of its sketch: each as its kind, points along
     it in mm, its id, and whether the points run from its end to its start."""
+    if "_outline" in section:
+        return section["_outline"]
     regions = section["profiles"]
     if len(regions) != 1 or len(regions[0]["loops"]) != 1:
         raise Unsupported(what + "a section has several regions or a hole, and only one outline can be compared")
@@ -722,6 +777,12 @@ def _outline(sketch, section, what):
             points = [[center[0] + x * math.cos(sweep * share) - y * math.sin(sweep * share),
                        center[1] + x * math.sin(sweep * share) + y * math.cos(sweep * share)] for share in _ALONG]
         pieces.append((kind, points, name, False))
+    return _outline_chain(pieces, what)
+
+
+def _outline_chain(pieces, what):
+    if not pieces:
+        raise Unsupported(what + _PAST_REGION)
     chain, left = pieces[:1], pieces[1:]
     while left:
         end = chain[-1][1][-1]
@@ -733,7 +794,7 @@ def _outline(sketch, section, what):
             break
         chain.append((kind, points, name, turned))
     if len(chain) != len(pieces) or math.dist(chain[-1][1][-1], chain[0][1][0]) > _SAME_MM:
-        raise Unsupported(what + "a curve of a section goes on past its region, so its corners can't be compared")
+        raise Unsupported(what + _PAST_REGION)
     return chain
 
 

@@ -7,6 +7,7 @@ after the step, and the step is refused when they don't agree.
 """
 
 import math
+from types import SimpleNamespace
 
 from . import geometry, units
 from .bodies import _properties
@@ -67,19 +68,28 @@ def _start_extrude(feature, tid, name, ctx, shared):
     if bool(getattr(feature, "hasTwoExtents", False)) or bool(getattr(feature, "isSymmetric", False)):
         raise Unsupported("its faces show its profile only when it goes to one side")
     extent = getattr(feature, "extentOne", None) or feature.extentDefinition
-    if type_name(extent) != "DistanceExtentDefinition":
-        raise Unsupported(f"its {type_name(extent) or 'extent'} doesn't state a distance to compare its faces with")
-    distance = abs(_dist_mm(extent))
-    if not distance > 0:
+    kind = type_name(extent)
+    trial = kind in ("ToEntityExtentDefinition", "ThroughAllExtentDefinition")
+    reason = f"its {kind or 'extent'} doesn't state a distance to compare its faces with"
+    if kind != "DistanceExtentDefinition" and (not trial or not _try(ctx, name, reason)):
+        raise Unsupported(reason)
+    distance = None if trial else abs(_dist_mm(extent))
+    if distance is not None and not distance > 0:
         raise Unsupported("its distance is zero")
+    taper = 0.0
     for key in ("taperAngleOne", "taperAngle"):
-        if abs(param_value(getattr(feature, key, None), 0.0)) > 1e-12:
-            raise Unsupported("with a taper its end face isn't its profile")
+        taper = param_value(getattr(feature, key, None), 0.0) or taper
+        if abs(taper) > 1e-12 and not trial:
+            reason = "with a taper its end face isn't its profile"
+            if not _try(ctx, name, reason):
+                raise Unsupported(reason)
+            trial = True
     return {"id": tid, "name": name, "kind": "extrude", "suppressed": False, "sketch": tid + "_profile",
             "profiles": [], "operation": operation, "taper_deg": 0.0, "start_offset_mm": 0.0,
-            "extent": geometry.extrude_extent("one_side", distance), "body_name": None, "targets": [],
+            "extent": geometry.extrude_extent("one_side", distance or 1.0), "body_name": None, "targets": [],
             "_lost_profile": {"before": _measured(feature.parentComponent), "distance": distance,
-                              "levels": _levels(feature.parentComponent)}}
+                              "levels": _levels(feature.parentComponent), "ctx": ctx, "trial": trial,
+                              "taper": taper, "reason": reason}}
 
 
 def start_extrude(feature, tid, name, lost, ctx, shared):
@@ -118,8 +128,29 @@ def _settle_extrude(feature, entry, state):
         entry["operation"] = "new"
     name = _changed_body(entry["operation"], before, after)
     faces = items(getattr(feature, "endFaces", None))
-    if not faces:
-        raise Unsupported("it left no end face")
+    if state.get("trial") and faces:
+        try:
+            measured = _parallel_distance(feature, state)
+        except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+            measured = None
+        if measured is not None:
+            state = dict(state, distance=measured, trial=False)
+            entry["_profile_try"] = True
+    if state.get("trial") or not faces:
+        reason = state["reason"] if state.get("trial") else "it left no end face"
+        try:
+            _side_profile(feature, entry, state)
+        except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+            # A failed guess never replaces the original refusal.
+            raise Unsupported(reason) from None
+        if not state.get("trial") and not _try(state.get("ctx"), entry["name"], reason):
+            raise Unsupported(reason)
+        entry["_profile_try"] = True
+        if entry["operation"] == "new":
+            entry["body_name"] = name
+            return None
+        entry["targets"] = [name]
+        return [name]
     frames = [_profile_frame(face) for face in faces]
     origin, normal = units.point3_mm(frames[0][0]), units.vector3(frames[0][3])
     for other in frames[1:]:
@@ -163,6 +194,152 @@ def _settle_extrude(feature, entry, state):
         return None
     entry["targets"] = [name]
     return [name]
+
+
+def _try(ctx, name, why):
+    return ctx is not None and hasattr(ctx, "tries") and ctx.tries(name, why)
+
+
+def _side_section(faces, plane, taper):
+    """Sections of bounded flat walls, in mm. No extension of a trimmed wall is assumed."""
+    from . import extrude_taper, region
+    from .features import _FUSION_POINT_MM
+    from .wire import cross
+    origin, x, y = (plane[key] for key in ("origin", "x_dir", "y_dir"))
+    normal = geometry.normalize(cross(x, y))
+    pieces = []
+    for face in faces:
+        surface = face.geometry
+        if type_name(surface) != "Plane":
+            raise Unsupported("its side faces don't show a closed start outline")
+        wall = geometry.normalize(units.vector3(surface.normal))
+        if abs(abs(geometry.dot(wall, normal)) - abs(math.sin(taper))) > 1e-8:
+            raise Unsupported("its side faces don't show a closed start outline")
+        points = []
+        for loop in items(face.loops):
+            for edge in items(loop.edges):
+                curve = edge.geometry
+                if type_name(curve) != "Line3D":
+                    raise Unsupported("its side faces don't show a closed start outline")
+                a, b = units.point3_mm(curve.startPoint), units.point3_mm(curve.endPoint)
+                heights = [geometry.dot([v-o for v, o in zip(at, origin)], normal) for at in (a, b)]
+                for at, height in zip((a, b), heights):
+                    if abs(height) <= _FUSION_POINT_MM:
+                        points.append(at)
+                if heights[0] * heights[1] < 0:
+                    fraction = heights[0] / (heights[0] - heights[1])
+                    points.append([v + fraction * (w-v) for v, w in zip(a, b)])
+        local = []
+        for point in points:
+            delta = [v-o for v, o in zip(point, origin)]
+            at = [geometry.dot(delta, axis) for axis in (x, y)]
+            if not any(math.dist(at, old) <= region.DRAW_MM for old in local):
+                local.append(at)
+        if len(local) != 2 or math.dist(*local) <= region.JOIN_MM:
+            raise Unsupported("its side faces don't show a closed start outline")
+        pieces.append({"a": local[0], "b": local[1]})
+    if not pieces:
+        raise Unsupported("its side faces don't show a closed start outline")
+    # The same closure and corner tolerance used for existing extrude outlines.
+    loop = extrude_taper._loop(pieces, True)
+    if not abs(extrude_taper._area(loop)) > 0:
+        raise Unsupported("its side faces don't show a closed start outline")
+    extrude_taper._check_simple([(True, loop)])
+    return [(True, loop)]
+
+
+def _start_planes(feature, ctx):
+    """Earlier sketch planes with the stated start offset. A lost profile identifies none of them."""
+    from .wire import cross
+    start = getattr(feature, "startExtent", None)
+    if start is not None and type_name(start) not in ("ProfilePlaneStartDefinition", "OffsetStartDefinition"):
+        raise Unsupported("its side faces don't show a closed start outline")
+    offset = units.cm_to_mm(param_value(start.offset)) if type_name(start) == "OffsetStartDefinition" else 0.0
+    for row in getattr(ctx, "sketch_entries", {}).values():
+        plane = dict(row["plane"])
+        normal = geometry.normalize(cross(plane["x_dir"], plane["y_dir"]))
+        plane["origin"] = [v + offset*n for v, n in zip(plane["origin"], normal)]
+        yield plane, normal
+
+
+def _plane_profile(feature, plane, normal, middle):
+    """Plain frame and ray sample for the existing target reader, all in the component's space."""
+    vector = lambda values: SimpleNamespace(x=values[0], y=values[1], z=values[2])
+    return SimpleNamespace(objectType="BRepFace", body=SimpleNamespace(parentComponent=feature.parentComponent),
+                           geometry=SimpleNamespace(objectType="Plane", origin=vector([v/10 for v in plane["origin"]]),
+                                                    normal=vector(normal)),
+                           centroid=vector([v/10 for v in middle]))
+
+
+def _parallel_distance(feature, state):
+    """A parallel target can give the distance used by the existing end-face proof, in a trial."""
+    from .common import native
+    from .features import _extrude_to_entity
+    if state.get("taper"):
+        return None
+    definition = getattr(feature, "extentOne", None) or feature.extentDefinition
+    if type_name(definition) != "ToEntityExtentDefinition":
+        return None
+    distances = set()
+    for plane, normal in _start_planes(feature, state.get("ctx")):
+        # Leave curved and slanted targets to the wall reader and its ray test.
+        target = native(getattr(definition, "entity", None) or getattr(definition, "toEntity", None))
+        surface = getattr(target, "geometry", None)
+        if type_name(surface) != "Plane" or abs(abs(geometry.dot(
+                normal, geometry.normalize(units.vector3(surface.normal)))) - 1) > 1e-8:
+            continue
+        extent = _extrude_to_entity(definition, _plane_profile(feature, plane, normal, plane["origin"]), 0.0)
+        if extent["type"] == "distance":
+            distances.add(extent["distance_mm"])
+    return distances.pop() if len(distances) == 1 else None
+
+
+def _side_profile(feature, entry, state):
+    """Try a closed wall section on an earlier sketch plane. Only a trial may use this guess:
+    without the profile Fusion doesn't identify its sketch. Several different usable planes refuse.
+    All API reads stay inside the caller's guarded recovery boundary."""
+    from . import extrude_taper
+    from .features import _extrude_to_entity
+    faces = items(getattr(feature, "sideFaces", None))
+    found = []
+    for plane, normal in _start_planes(feature, state.get("ctx")):
+        try:
+            outline = _side_section(faces, plane, state.get("taper", 0.0))
+        except Unsupported:
+            continue
+        if any(abs(abs(geometry.dot(normal, n)) - 1) < 1e-8
+               and abs(geometry.dot([v-o for v, o in zip(plane["origin"], p["origin"])], n)) <= 1e-6
+               for p, n, _ in found):
+            continue
+        found.append((plane, normal, outline))
+    if len(found) != 1:
+        raise Unsupported("its side faces don't show a closed start outline")
+    plane, normal, outline = found[0]
+    sketch, profiles = extrude_taper._section(entry["id"], entry["name"], outline, plane)
+    sketch["id"] = entry["sketch"]
+    middle = [sum(piece["a"][i] for piece in outline[0][1]) / len(outline[0][1]) for i in range(2)]
+    centroid = [o + middle[0]*x + middle[1]*y
+                for o, x, y in zip(plane["origin"], plane["x_dir"], plane["y_dir"])]
+    profile = _plane_profile(feature, plane, normal, centroid)
+    definition = getattr(feature, "extentOne", None) or feature.extentDefinition
+    kind = type_name(definition)
+    if kind == "ToEntityExtentDefinition":
+        extent = _extrude_to_entity(definition, profile, 0.0)
+    elif kind == "ThroughAllExtentDefinition" and entry["operation"] == "cut":
+        direction = int(getattr(definition, "direction", 0))
+        if direction == 2:
+            raise Unsupported("its side faces don't show a closed start outline")
+        extent = {"type": "through_all", "direction": "negative" if direction == 1 or
+                  bool(getattr(definition, "isFlipDirection", False)) else "positive"}
+    elif kind == "DistanceExtentDefinition":
+        distance = _dist_mm(definition)
+        if int(getattr(feature, "extentDirection", 0)) == 1:
+            distance = -abs(distance)
+        extent = geometry.extrude_extent("one_side", distance)
+    else:
+        raise Unsupported("its side faces don't show a closed start outline")
+    entry.update(extent=extent, taper_deg=units.rad_to_deg(state.get("taper", 0.0)),
+                 profiles=profiles, _path_sketches=[sketch])
 
 
 def _fits(faces, normal, back, name, before, after, cuts):

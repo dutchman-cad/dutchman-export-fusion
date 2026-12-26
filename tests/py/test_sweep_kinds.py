@@ -382,3 +382,87 @@ def test_paths_without_two_ends_are_named():
         {"id": f"l{i}", "start": corners[i], "end": corners[(i + 1) % 3]} for i in range(3)]}}
     path = Path([{"sketch": "s", "curve": f"l{i}"} for i in range(3)], triangle)
     assert path.closed and path.length == pytest.approx(120)
+
+
+@pytest.mark.parametrize("trying", [False, True])
+@pytest.mark.parametrize("chain", [False, True])
+def test_carried_path_needs_a_second_reading(monkeypatch, trying, chain):
+    from extract import sweep_kinds as reader
+    sketch = {"id": "way", "kind": "sketch", "plane": {
+        "origin": [0, 0, 10], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]},
+        "lines": [{"id": "line", "start": [0, 0], "end": [0, 40]}]}
+    if chain:
+        sketch["lines"] = [{"id": "line", "start": [0, 0], "end": [0, 20]},
+                           {"id": "next", "start": [0, 20], "end": [0, 40]}]
+    path = Path([{"sketch": "way", "curve": row["id"]} for row in sketch["lines"]], {"way": sketch})
+    caps = [obj("BRepFace", centroid=pt(0, 0, z), geometry=obj(
+        "Plane", normal=pt(0, 0, 1))) for z in (0, 4)]
+    feature = NS(startFaces=caps[:1], endFaces=caps[1:], profile=[NS()])
+    monkeypatch.setattr(reader.object_end, "_of_the_step", lambda *args: True)
+    monkeypatch.setattr(reader, "_region", lambda *args: NS(area=400, middle=[0, 0, 0]))
+    check = NS(path=path, asked=NS(twist=0, taper=0, rail=[], two=None, one=1),
+               plane=XY, sketches={"way": sketch}, reason="its path doesn't meet")
+    entry = {"id": "s", "name": "Sweep", "path": path.refs()}
+    ctx = NS(tries=lambda *args: trying)
+    if not trying:
+        with pytest.raises(Unsupported, match="doesn't meet"):
+            reader._carried_path(feature, entry, check, ctx)
+    else:
+        rows = reader._carried_path(feature, entry, check, ctx)
+        assert rows[0]["plane"]["origin"] == [0, 0, 0]
+        assert entry["path"][0] == {"sketch": "s_carried1", "curve": "line"}
+        assert len(rows) == (2 if chain else 1)
+    for bad in ([], [caps[1]], [NS()]):
+        feature.startFaces = bad
+        with pytest.raises(Unsupported, match="end faces don't show"):
+            reader._carried_path(feature, entry, check, ctx)
+
+    feature.startFaces = caps[:1]
+    for field, value in (("twist", 10), ("taper", 5), ("rail", [NS()]), ("two", 0.5)):
+        before = getattr(check.asked, field)
+        setattr(check.asked, field, value)
+        with pytest.raises(Unsupported, match="end faces don't show"):
+            reader._carried_path(feature, entry, check, ctx)
+        setattr(check.asked, field, before)
+    caps[1].centroid = pt(0, 0, 5)
+    with pytest.raises(Unsupported, match="end faces don't show"):
+        reader._carried_path(feature, entry, check, ctx)
+
+
+@pytest.mark.parametrize("caps", [0, 1])
+@pytest.mark.parametrize("flipped", [False, True])
+def test_carried_tangent_sides_are_only_a_trial(monkeypatch, caps, flipped):
+    from extract import sweep_kinds as reader
+    sketch = {"id": "way", "plane": XY, "lines": [
+        {"id": "a", "start": [0, 0], "end": [10, 0]},
+        {"id": "b", "start": [20, 10], "end": [20, 20]}], "arcs": [
+        {"id": "c", "start": [10, 0], "end": [20, 10], "center": [10, 10],
+         "radius_mm": 10, "sweep_deg": 90}]}
+    refs = [{"sketch": "way", "curve": c} for c in ("a", "c", "b")]
+    path = Path(refs, {"way": sketch})
+    middle = [20, 20, 5] if flipped else [0, 0, 5]
+    surfaces = [obj("Plane", origin=pt(0, .2, 0), normal=pt(0, 1, 0)),
+                obj("Cylinder", origin=pt(1, 1, 0), axis=pt(0, 0, 1), radius=.8),
+                obj("Plane", origin=pt(1.8, 0, 0), normal=pt(1, 0, 0))]
+    feature = NS(startFaces=[], endFaces=[NS()] if caps else [], profile=[NS()],
+                 isDirectionFlipped=flipped, sideFaces=[NS(geometry=s) for s in surfaces])
+    monkeypatch.setattr(reader.object_end, "_of_the_step", lambda *args: True)
+    monkeypatch.setattr(reader, "_region", lambda *args: NS(area=4, middle=middle))
+    monkeypatch.setattr(reader, "_outline", lambda *args: ([], [], [(middle, 2)]))
+    check = NS(path=path, sketches={"way": sketch, "profile": {}},
+               plane={"x_dir": [0, 0, 1], "y_dir": [1, 0, 0] if flipped else [0, 1, 0]},
+               asked=NS(one=1, shares=(1.03, None), two=None, twist=0, taper=0, rail=[]),
+               reason="its path does not meet its profile")
+    entry = {"id": "s", "name": "Sweep", "operation": "cut", "sketch": "profile", "path": refs}
+    for trying in (False, True):
+        ctx = NS(tries=lambda *args: trying)
+        if not trying:
+            with pytest.raises(Unsupported, match="end faces don't show"):
+                reader._carried_path(feature, entry, check, ctx)
+        else:
+            rows = reader._carried_path(feature, entry, check, ctx)
+            assert len(rows) == 4
+            assert rows[-1]["lines"][0]["end"][0] == pytest.approx(path.length * .03)
+    surfaces[1].radius = .4
+    with pytest.raises(Unsupported, match="end faces don't show"):
+        reader._carried_path(feature, entry, check, ctx)

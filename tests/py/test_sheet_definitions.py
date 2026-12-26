@@ -266,6 +266,32 @@ def test_the_rule_of_a_contour_flange(change, stated):
         {k: v for k, v in stated.items() if not isinstance(v, str)})
 
 
+def test_a_rule_that_solidcraft_refuses_is_refused():
+    """SolidCraft makes no rule with a bend radius of zero or a gap under 0.01 mm, whatever the sheet needs."""
+    straight = [(0, 0), (30, 0)]
+    both = (straight, [(0, 1.5), (30, 1.5)])
+    assert "bend radius of its sheet metal rule is zero" in refusal(
+        straight, *both, rule=sheet_rule(bendRadius=fakes.param(0)))
+    path, one, other, _, _ = SHEETS["L", "left"]
+    own = NS(isOverridden=True, bendRadius=fakes.param(0.3))
+    assert "bend radius of its sheet metal rule is zero" in refusal(
+        path, one, other, rule=sheet_rule(bendRadius=fakes.param(0)), bendRadiusOverride=own)
+    assert "gap of its sheet metal rule is 0 mm" in refusal(path, one, other, rule=sheet_rule(gap=fakes.param(0)))
+
+
+def test_a_refused_contour_flange_tells_what_fusion_says():
+    """The curves of a broken step are empty, and Fusion says why."""
+    path, one, other, _, _ = SHEETS["L", "left"]
+    sketch, curves = profile_sketch(path)
+    step = contour(curves, folded(one, other, 0, 40))
+    step.definition.profiles = []
+    objects = [fakes.timeline_object(sketch, "Section"), fakes.timeline_object(step, "Flange1")]
+    objects[1].healthState, objects[1].errorOrWarningMessage = 2, "Lost profile"
+    reason = extract_design(fakes.fake_app(), box_design(objects)[0])["timeline"][-1]["reason"]
+    assert reason.startswith("FlangeFeature Flange1: contour flange: Fusion doesn't list the curves")
+    assert "Lost profile" in reason
+
+
 def refusal(path, one, other, change=lambda body: None, **attrs):
     sketch, curves = profile_sketch(path)
     body = folded(one, other, 0, 40)
@@ -503,3 +529,119 @@ def test_unequal_setbacks_at_the_far_edge_of_another_flange(inner, reverse):
     sheet.body = side.body = NS(name="Other")
     _, [entry] = flanges([_edge_definition(far, 3)], faces)
     assert entry["kind"] == "unsupported" and "where smooth faces join the sheet to one" in entry["reason"]
+
+
+# A plate of 50 x 40, and a profile that starts at a corner of its far end: for each one the sheet
+# along both on the side of the plate, as its two faces, worked out by hand like the ones above.
+ON_PLATE = {
+    # The profile is outside the bend: the flats end 4.5 before the corner.
+    "toward": ([(50, 0), (50, 25)], "left",
+               [(0, 0), (45.5, 0), ((45.5, 4.5), (50, 4.5)), (50, 25)],
+               [(0, 1.5), (45.5, 1.5), ((45.5, 4.5), (48.5, 4.5)), (48.5, 25)],
+               [(25, "inside", "outer", True, (50, 0))]),
+    # The profile is inside the bend: the flats end 3 before the corner.
+    "away": ([(50, 0), (50, 25)], "right",
+             [(0, 0), (47, 0), ((47, 3), (50, 3)), (50, 25)],
+             [(0, -1.5), (47, -1.5), ((47, 3), (51.5, 3)), (51.5, 25)],
+             [(25, "material_outside", "inner", False, (50, 0))]),
+    "step": ([(50, 0), (50, 25), (80, 25)], "left",
+             [(0, 0), (45.5, 0), ((45.5, 4.5), (50, 4.5)), (50, 22), ((53, 22), (53, 25)), (80, 25)],
+             [(0, 1.5), (45.5, 1.5), ((45.5, 4.5), (48.5, 4.5)), (48.5, 22), ((53, 22), (53, 26.5)), (80, 26.5)],
+             [(25, "inside", "outer", True, (50, 0)), (30, "material_outside", "inner", False, (50, 25))]),
+}
+
+
+def plate_faces(side, width=(0, 40), plane="XY"):
+    across = 1.5 if side == "left" else -1.5
+    return folded([(0, 0), (50, 0)], [(0, across), (50, across)], *width, plane=plane).faces
+
+
+def on_plate(shape, plane="XY", profile=None, change=lambda body: None, reverse=False, width=(0, 40), rule=None,
+             **attrs):
+    """The model of a plate and of the contour flange that goes on from it."""
+    path, side, one, other, _ = ON_PLATE[shape]
+    sketch, curves = profile_sketch(profile or path, plane)
+    after = folded(one, other, 0, 40, plane)
+    change(after)
+    timeline = None
+
+    class Body(NS):
+        """Like a body in Fusion: it has the faces of the timeline's position."""
+        @property
+        def faces(self):
+            return after.faces if timeline.markerPosition == timeline.count else plate_faces(side, width, plane)
+
+    class Component(NS):
+        @property
+        def bRepBodies(self):
+            return [body] if timeline.markerPosition > 1 else []
+
+    body = Body(**vars(fakes.fake_body("Plate", 3.0, 45.4, (2.5, 2.0, 0.075))))
+    component = Component(name="Part", activeSheetMetalRule=rule or sheet_rule(id="Rule1"))
+    design = fakes.fake_design([])
+    design.allComponents = [component]
+    base_sketch = fakes.box_sketch("plate")
+    base = obj("FlangeFeature", definitionType=2, bodies=[body], parentComponent=component,
+               definition=NS(profiles=[fakes.profile_for(base_sketch)], orientation=0), bendRadiusOverride=None)
+    step = contour(curves[::-1] if reverse else curves, body, parentComponent=component, **attrs)
+    design.timeline = timeline = fakes.Timeline([
+        fakes.timeline_object(base_sketch, "Outline"), fakes.timeline_object(base, "Base"),
+        fakes.timeline_object(sketch, "Section"), fakes.timeline_object(step, "Flange1")])
+    model = extract_design(fakes.fake_app(), design)
+    validate(model)
+    return model
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("plane", ["XY", "XZ"])
+@pytest.mark.parametrize("shape", list(ON_PLATE))
+def test_a_contour_flange_on_a_plate_becomes_edge_flanges(shape, plane, reverse):
+    model = on_plate(shape, plane, reverse=reverse)
+    rows = [row for row in model["timeline"] if row["name"].startswith("Flange1")]
+    wanted = ON_PLATE[shape][-1]
+    assert [row["kind"] for row in rows] == ["sheet_flange"] * len(wanted), rows
+    assert [row["name"] for row in rows] == ["Flange1", "Flange1 Bend 2"][:len(wanted)]
+    for row, (height, position, height_from, flip, (x, y)) in zip(rows, wanted):
+        given = row["parameters"]
+        assert given["edges"] == [pytest.approx([x, y, 20] if plane == "XY" else [x, 20, -y])]
+        assert (given["height"], given["angle"], given["radius"]) == pytest.approx((height, 90, 3))
+        assert (given["position"], given["height_from"], given["flip"]) == (position, height_from, flip)
+    assert any("goes on from Plate" in note for note in model["warnings"])
+
+
+@pytest.mark.parametrize("words, change", [
+    ("fit neither side", dict(change=lambda body: body.faces.pop())),
+    ("fit neither side", dict(bendRadiusOverride=NS(isOverridden=True, bendRadius=fakes.param(0.2)))),
+    # Wider than the flange: the plate runs on past the bend.
+    ("doesn't go on from Plate along that whole edge", dict(width=(0, 60))),
+    ("has the same sheet metal rule", dict(rule=sheet_rule())),
+])
+def test_a_contour_flange_on_a_plate_that_isnt_proven_is_refused(words, change):
+    assert any(words in note for note in on_plate("toward", **change)["warnings"])
+
+
+def test_a_plate_is_told_from_other_bodies():
+    faces = contour_flange._finished_faces(NS(faces=plate_faces("left")), {
+        "origin": (0, 0, 0), "x_dir": (1, 0, 0), "y_dir": (0, 1, 0)})
+    along, side, thickness, bottom, top = contour_flange.plate_of(faces, (50, 1.5))
+    assert (along.start, along.end) == (pytest.approx((0, 1.5)), (50, 1.5))
+    assert (side, thickness, bottom, top) == ("right", pytest.approx(1.5), 0, 40)
+    assert contour_flange.plate_of(faces, (50, 0.75)) is None  # in the middle of its end
+    assert contour_flange.plate_of(faces[:5], (50, 0)) is None
+    leaning = [face._replace(corners=[(x + y, y, z) for x, y, z in face.corners]) for face in faces]
+    assert contour_flange.plate_of(leaning, (50, 0)) is None
+
+
+def test_a_sheet_of_its_own_that_only_touches_a_plate_stays_a_contour_flange():
+    straight = [(50, 0), (80, 0)]
+    own = NS(name="Own", faces=folded(straight, [(50, 1.5), (80, 1.5)], 0, 40).faces)
+    row = on_plate("toward", profile=straight, bodies=[own])["timeline"][-1]
+    assert (row["kind"], row["body_name"], row["flip"]) == ("sheet_contour", "Own", True)
+
+
+@pytest.mark.parametrize("profile, words", [
+    ([(50, 0), (80, 0)], "runs straight on from Plate"),
+    ([(50, 0), ((50, 8), (58, 8)), (58, 28)], "its profile has an arc"),
+])
+def test_a_profile_that_edge_flanges_cant_follow_is_refused_on_a_plate(profile, words):
+    assert any(words in note for note in on_plate("toward", profile=profile)["warnings"])

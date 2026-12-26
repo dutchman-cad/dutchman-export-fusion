@@ -316,3 +316,27 @@ def test_the_timeline_reads_the_size_just_after_the_thread(after, kinds):
     assert rows[-1]['name'] == ('Thread1 (cosmetic)' if len(rows) == 2 else 'Thread1')
     if len(rows) == 2:
         assert rows[0]['distance_mm'] == pytest.approx(-.2)
+
+
+@pytest.mark.parametrize('part,x', [('Left', 0), ('Right', 4)])
+def test_shared_thread_keeps_only_its_parts_cylinder(part, x):
+    from extract.common import component_key
+    owners = {key: NS(entityToken=key, name=key) for key in ('Left', 'Right')}
+    def picked(key, radius):
+        value = face('Body1', radius=radius, x=0 if key == 'Left' else 4)
+        value.objectType = 'adsk::fusion::BRepFace'
+        value.body.parentComponent = owners[key]
+        return value
+    ctx = Context()
+    ctx.own_part = component_key(owners[part])
+    item = extract_thread(thread(inputCylindricalFaces=[picked(key, 1) for key in owners]),
+                          't', 'Thread1', False, ctx)
+    row, = settle_thread(NS(faces=[picked(key, 1.1) for key in owners]), item)
+    assert row['faces'][0][0] == pytest.approx((x + 1) * 10)
+    assert row['distance_mm'] == pytest.approx(1)
+
+
+def test_shared_thread_missing_result_keeps_refusal():
+    item = extract(thread())
+    with pytest.raises(Unsupported, match="ThreadFeature Thread1: Fusion doesn't give the cylinders it resized"):
+        settle_thread(NS(faces=[]), item)

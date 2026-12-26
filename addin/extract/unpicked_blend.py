@@ -546,7 +546,7 @@ def _angle(pick, first):
     return math.atan2(b * pick.sine, a - b * pick.cosine)
 
 
-def _chamfer_fields(pick, stated):
+def _chamfer_fields(pick, stated, trial=None):
     """The sizes of one chamfer as the model states them, from the way Fusion states them if it does."""
     high = pick.high
     rows = []  # (which set, the face with the first distance, first distance, second one or angle, key)
@@ -569,8 +569,12 @@ def _chamfer_fields(pick, stated):
         number, _, first, *_ = rows[0] if rows else (None, 0, pick.size[0])
         return number, {"distance_mm": units.cm_to_mm(first)}
     if high is None:
-        _refuse(f"neither face of the edge at {pick.at} faces up more than the other all along it, so SolidCraft "
-                "can't be told which of them gets which distance")
+        why = (f"neither face of the edge at {pick.at} faces up more than the other all along it, so SolidCraft "
+               "can't be told which of them gets which distance")
+        if trial is None or not features._tries(trial[0], trial[1], why):
+            _refuse(why)
+        high = 0
+        pick.try_sides = True
     number, side, first, other, key = rows[0] if rows else (
         None, high, pick.size[high], units.cm_to_mm(pick.size[1 - high]), "distance2_mm")
     # SolidCraft's flip=false puts the first distance on the face that faces up most.
@@ -687,7 +691,7 @@ def _blend_rows(state, after):
                 # The angle between the two ways along the faces is that between the normals, turned over.
                 pick.cosine = -geometry.dot(a, b)
                 pick.sine = math.sqrt(max(0.0, 1 - pick.cosine ** 2))
-                number, fields = _chamfer_fields(pick, state.stated)
+                number, fields = _chamfer_fields(pick, state.stated, getattr(state, "trial", None))
                 used.add(number)
             fields = {key: _tidy(value) for key, value in fields.items()}
             same = next((own for known, own in groups if _alike(known, fields)), None)
@@ -708,6 +712,8 @@ def _blend_rows(state, after):
         for fields, own in groups:
             rows.append(({"kind": "chamfer", **fields, "edges": [_mm(pick.edge.samples[2]) for pick in own]}, name))
             features.name_other_points(rows[-1][0], _other_points(own))
+            if any(getattr(pick, "try_sides", False) for pick in own):
+                rows[-1][0]["_try_sides"] = True
             if features._edges_meet([pick.edge.ends for pick in own], 3):
                 cut = _flat_corners(after[name], own, fields) if name in state.named else None
                 cuts.append((rows[-1][0], cut))
@@ -933,6 +939,8 @@ def settle(entry, state, feature, ctx):
         if step.get("faces") == []:
             step["body"] = changed[0] if len(rows) == 1 else step["body"]  # no picked point tells it
         features._name_ways(step, step.pop("_ways", None))
+        if step.pop("_try_sides", False):
+            step["other_ways"] = [{"steps": [{**step, "reference_flip": not step["reference_flip"]}]}]
         cut = step.pop("_cut", None)
         if cut:
             features.cut_corners(step, *cut, body)
@@ -961,3 +969,35 @@ def check_bodies(entry, known, ctx):
         if ctx.body_copies or step.get("faces") == []:
             raise Unsupported(f"no exported step names the body it works on: {step['body']}")
         del step["body"]
+
+
+def other_part_rounds(before, bodies, size):
+    """Read another part's missing picks with the stated radius, for a checked trial only.
+
+    Shared rounds can represent one tangent-chain seed or every edge. Cover every round
+    with the smallest sets first; the converter checks each resulting part against Fusion.
+    """
+    component = SimpleNamespace(bRepBodies=bodies)
+    after = _bodies(component, True, False)
+    if set(before) != set(after):
+        _refuse("bodies appeared or vanished")
+    picks = []
+    for name, was in before.items():
+        own, _ = _picked_edges(was, after[name], name, "fillet", [size])
+        _check_away(was, after[name], name, own)
+        picks.extend((name, pick) for pick in own)
+    if not picks:
+        raise features.NothingHere("no edge of this part's solid bodies is gone after it")
+    _check_radii([pick for _, pick in picks], [size])
+    # Bound the search rather than lose any of the geometric checks for a large step.
+    if len(picks) > 12:
+        _refuse("too many possible edge sets")
+    rounds = {(name, j) for name, pick in picks for j in pick.new}
+    choices = []
+    for count in range(1, len(picks) + 1):
+        for subset in itertools.combinations(picks, count):
+            if {(name, j) for name, pick in subset for j in pick.new} == rounds:
+                choices.append([{"radius_mm": units.cm_to_mm(size), "edges": [
+                    {"point": _mm(pick.edge.samples[2])} for _, pick in subset]}])
+    row = {"edge_sets": choices[0], "tangent_chain": len(choices[0][0]["edges"]) < len(picks)}
+    return row, [[("p" + str(n), choice)] for n, choice in enumerate(choices[1:], 1)]

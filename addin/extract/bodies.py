@@ -55,7 +55,7 @@ def _bounds(body):
 
 
 def _mesh_center(body, tolerance, most=None, check=lambda: None):
-    """(volume, center) of the body's triangle mesh in cm, in the same space as its mass properties.
+    """(volume, center, area) of the body's triangle mesh in cm, in the same space as its mass properties.
 
     Raises ValueError for a mesh of more than `most` triangles. `check` is called now and then, and
     can raise to stop a long one."""
@@ -72,7 +72,7 @@ def _mesh_center(body, tolerance, most=None, check=lambda: None):
     base = flat[:3]  # near the body, so that a body far from the origin loses no digits
     for k in range(3):
         flat[k::3] = array("d", (value - base[k] for value in flat[k::3]))
-    volume, moment = 0.0, [0.0, 0.0, 0.0]
+    volume, moment, area = 0.0, [0.0, 0.0, 0.0], 0.0
     for i in range(0, len(corners), 3):
         if i % 300_000 == 0:
             check()
@@ -80,14 +80,16 @@ def _mesh_center(body, tolerance, most=None, check=lambda: None):
         part = (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
                 + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
         volume += part
+        u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
+        area += math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2.0
         for k in range(3):
             moment[k] += part * (a[k] + b[k] + c[k]) / 4.0
-    return abs(volume), [base[k] + moment[k] / volume for k in range(3)]
+    return abs(volume), [base[k] + moment[k] / volume for k in range(3)], area
 
 
 class MeshVolumes:
-    """The volumes that fine meshes give for solids with spline faces, where they show that Fusion's own
-    is imprecise. One of these serves a whole export: it measures no shape twice, and stops after
+    """The volume, center, and area that fine meshes give for solids with spline faces, where they show that
+    Fusion's own volume is imprecise. One of these serves a whole export: it measures no shape twice, and stops after
     MESH_SECONDS in all."""
 
     def __init__(self, clock=time.monotonic, seconds=None):
@@ -95,7 +97,7 @@ class MeshVolumes:
         self._known = {}  # component, volume, and area -> what was found
 
     def of(self, body, component, props):
-        """The volume in cm3 to compare with beside the stated one, or None. Never raises an error."""
+        """(volume, center, area) in cm to compare with beside the stated ones, or None. Never raises an error."""
         began = self._clock()
         try:
             stated = float(props.volume)
@@ -119,15 +121,15 @@ class MeshVolumes:
             if self._clock() > until:
                 raise TimeoutError
         coarse, fine = MESH_TOLERANCES
-        first, _ = _mesh_center(body, coarse, MESH_TRIANGLES, check)
+        first, *_ = _mesh_center(body, coarse, MESH_TRIANGLES, check)
         # The number of triangles grows as the tolerance shrinks, and nothing stops Fusion within a mesh.
         now = self._clock()
         if now + (now - began) * coarse / fine > until:
             return None
-        second, _ = _mesh_center(body, fine, check=check)
+        second, *rest = _mesh_center(body, fine, check=check)
         if abs(first - second) > MESHES_AGREE * second or abs(second - stated) <= MESH_MATTERS * stated:
             return None
-        return second
+        return (second, *rest)
 
 
 def _has_spline_face(body):
@@ -153,7 +155,7 @@ def _center(body, props):
     try:
         if not outside and math.dist(_mesh_center(body, 1e-3 * size)[1], stated) <= 1e-2 * size:
             return stated, None
-        volume, center = _mesh_center(body, 1e-5 * size)
+        volume, center, _ = _mesh_center(body, 1e-5 * size)
         # A mesh of another size than the body proves nothing.
         if abs(volume - props.volume) <= 1e-3 * props.volume:
             return center, "Fusion states a center of mass where it can't be; it was measured on a mesh of the body instead"
@@ -282,7 +284,10 @@ def extract_bodies(design, ctx):
                     row["face_colors"] = faces
                 meshed = meshes.of(body, comp, props)
                 if meshed is not None:
-                    row["mesh_volume_mm3"] = meshed * units.CM3_TO_MM3
+                    volume, middle, area = meshed
+                    row["mesh_volume_mm3"] = volume * units.CM3_TO_MM3
+                    row["mesh_center_mm"] = [units.cm_to_mm(v) for v in middle]
+                    row["mesh_area_mm2"] = area * units.CM2_TO_MM2
                 out.append(row)
                 if doubt:
                     ctx.warn(f"Info: {getattr(comp, 'name', 'part')}/{row['name']}: {doubt}")

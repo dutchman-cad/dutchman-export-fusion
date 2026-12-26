@@ -145,6 +145,39 @@ def _leaving(row, at):
     return None
 
 
+def smooth_joint(a, b, at):
+    """Prove opposite outgoing directions at a line/circular-arc joint, without the chain turn allowance."""
+    def direction(row):
+        if _kind(row.edge) == "Line3D":
+            return _leaving(row, at)
+        if _kind(row.edge) not in ("Arc3D", "Circle3D"):
+            return None
+        ev = row.edge.evaluator
+        ok, low, high = ev.getParameterExtents()
+        if not ok:
+            return None
+        samples = [ev.getPointAtParameter(low + t * (high - low)) for t in (0, .5, 1)]
+        if not all(ok for ok, _ in samples):
+            return None
+        p, q, r = [units.vector3(p) for _, p in samples]
+        u, v = [[y - x for x, y in zip(p, tip)] for tip in (q, r)]
+        n = geometry.cross(u, v)
+        nn = geometry.dot(n, n)
+        if nn <= 1e-24:
+            return None
+        # Circumcenter relative to p; circular geometry makes these samples sufficient.
+        x, y = geometry.cross(v, n), geometry.cross(n, u)
+        center = [p[i] + (geometry.dot(u, u) * x[i] + geometry.dot(v, v) * y[i]) / (2 * nn)
+                  for i in range(3)]
+        tangent = geometry.normalize(geometry.cross(n, [at[i] - center[i] for i in range(3)]))
+        return tangent if geometry.close(at, p, _MEET) else geometry.negate(tangent)
+    try:
+        one, other = direction(a), direction(b)
+        return one is not None and other is not None and geometry.dot(one, other) < -1 + 1e-9
+    except (*_UNREADABLE, ZeroDivisionError):
+        return False
+
+
 def _meeting(a, b):
     """The points where two edges with known ends meet."""
     return [at for at in a.ends if any(geometry.close(at, end, _MEET) for end in b.ends)]
@@ -210,8 +243,8 @@ def _flips(rows, label):
     return [None if own is None else not own for own in same]
 
 
-def _groups(rows, label):
-    """[(flip, edges)]: all edges with one `flip`, or two groups that don't meet."""
+def _groups(rows, label, ctx=None, name=None, split=False):
+    """[(flip, edges)]: one reference group, or two with joint proof or trial permission."""
     flips = _flips(rows, label)
     if None not in flips and len(set(flips)) == 1:
         return [(flips[0], rows)]
@@ -239,9 +272,18 @@ def _groups(rows, label):
                        for at in _meeting(rows[i], rows[j])]
             # Between the two there can be an edge that fits both.
             corners += [at for i in unit if flips[i] is not None for at in rows[i].ends]
-            raise Unsupported(f"{label}: mixed reference face ordering: the edges that meet at {_place(corners[0])} mm "
-                              "need the first size on faces that SolidCraft takes in opposite order. One step can't "
-                              "state that, and their corner depends on all of them being cut together")
+            why = (f"{label}: mixed reference face ordering: the edges that meet at {_place(corners[0])} mm "
+                   "need the first size on faces that SolidCraft takes in opposite order. One step can't "
+                   "state that, and their corner depends on all of them being cut together")
+            smooth = all(smooth_joint(rows[i], rows[j], at)
+                         for i in unit for j in unit if flips[i] is not flips[j]
+                         for at in _meeting(rows[i], rows[j]))
+            if not split or (not smooth and not (hasattr(ctx, "tries") and ctx.tries(name, why))):
+                raise Unsupported(why)
+            for i in unit:
+                if flips[i] is None:
+                    flips[i] = first
+            continue
         for i in unit:
             flips[i] = next(iter(wanted), first)
     return [(flip, [row for row, own in zip(rows, flips) if own is flip]) for flip in (first, not first)]
@@ -259,13 +301,13 @@ def _proof(row, distance):
     return SimpleNamespace(at=row.at, faces=faces, points=row.points, sizes=(float(distance), row.second))
 
 
-def parts(edges, label, flipped, distance, second=None, angle=None):
+def parts(edges, label, flipped, distance, second=None, angle=None, ctx=None, name=None):
     """The steps that cut these edges with `distance` on Fusion's first face, and `second` (cm) on the other
     or `angle` (radians) from the first. Gives [(flip, edges, how far each cut reaches, proofs)]. The reach
     is in cm, and None where it isn't known."""
     rows = [_read(edge, label, flipped, distance, second, angle) for edge in edges]
     found = []
-    for flip, own in _groups(rows, label):
+    for flip, own in _groups(rows, label, ctx, name, second is not None):
         reaches = [None if row.second is None else max(float(distance), row.second) for row in own]
         proofs = [proof for proof in (_proof(row, distance) for row in own) if proof is not None]
         found.append((flip, [row.edge for row in own], reaches, proofs))

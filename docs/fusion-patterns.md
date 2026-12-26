@@ -237,3 +237,14 @@ says about path patterns and mirrors.
 
 `scripts/step-facts.py` does the same for path patterns, mirrors, and the other steps whose
 facts are still open. Its first comment lists each case, and which answer proves the exporter right.
+
+`scripts/design-facts.py` makes disposable synthetic designs for the joint cases listed in
+`scripts/probe-joints.py` and for material, parameter, construction, group, view, selection,
+configuration, and image questions. Set its output folder before running it in Fusion.
+It writes `design-facts.json` and a short `design-facts.txt`. Both record member errors.
+The text ends with a source assumption table. Creation calls are hypotheses until run in Fusion; a refused creation is
+recorded rather than replaced with a different case. The table conservatively says "not shown":
+raw member readings alone do not certify exporter coordinate spaces or motion signs.
+A generated two-pixel PPM image tests image creation without an external asset; Fusion may
+refuse that format. Configured-design creation may also be unavailable through the API.
+Neither is evidence that the corresponding design data does not exist.

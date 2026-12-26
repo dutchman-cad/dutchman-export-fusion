@@ -307,3 +307,65 @@ def test_sets_of_different_kinds_are_one_step_each():
     assert (first["name"], first["distance2_mm"], first["reference_flip"]) == ("Step1_s1", pytest.approx(1), True)
     assert (second["name"], second["distance_mm"]) == ("Step1_s2", pytest.approx(2))
     assert "distance2_mm" not in second and "reference_flip" not in second
+
+
+def test_a_real_mixed_corner_is_only_read_in_a_trial():
+    from extract.features import extract_chamfer, Unsupported
+    block = prism(BOX)
+    edges = picked(block, (NEAR_EDGE, TOP), (CAP_TOP, 1), (FAR_EDGE, TOP))
+    feature = obj('ChamferFeature', edgeSets=[two_sizes(edges)])
+    calls = []
+    ctx = NS(split_steps={}, warn=lambda text: None, tries=lambda name, why: calls.append((name, why)) or False)
+    with pytest.raises(Unsupported, match='mixed reference face ordering'):
+        extract_chamfer(feature, 'c', 'Step1', False, ctx)
+    assert calls[0][0] == 'Step1'
+    ctx.tries = lambda name, why: True
+    row = extract_chamfer(feature, 'c', 'Step1', False, ctx)
+    assert len(row['edges']) == 2
+    assert len(row['_more_steps']) == 1
+    assert len(row['_more_steps'][0]['edges']) == 1
+
+
+def test_rounded_outline_with_two_order_flips_keeps_two_groups(monkeypatch):
+    from extract import chamfer_sides as sides
+    from test_unpicked_blend import edge
+    # A line, semicircle, and line form two exactly tangent joints.
+    paths = [lambda t: (-2 + 2*t, 0, 0),
+             lambda t: (math.sin(math.pi*t), 1-math.cos(math.pi*t), 0),
+             lambda t: (-2*t, 2, 0)]
+    rows = []
+    for i, path in enumerate(paths):
+        ends = [path(0), path(1)]
+        e = edge([], path, [NS(geometry=pt(*p)) for p in ends],
+                 kind='Arc3D' if i == 1 else 'Line3D', count=21)
+        rows.append(NS(edge=e, ends=ends, alike=False))
+    monkeypatch.setattr(sides, '_flips', lambda rows, label: [False, True, False])
+    groups = sides._groups(rows, 'chamfer', split=True)
+    assert [(flip, len(own)) for flip, own in groups] == [(False, 2), (True, 1)]
+    assert sides.smooth_joint(rows[0], rows[1], (0, 0, 0))
+    assert sides.smooth_joint(rows[1], rows[2], (0, 2, 0))
+    from extract.features import _mixed_chamfer_steps
+    rows[1].edge.pointOnEdge = pt(0, 0, 0)  # removed by the first cut
+    parts = [({'reference_flip': flip, 'edges': []}, [r.edge for r in own], [.1]*len(own), [])
+             for flip, own in groups]
+    es = two_sizes([r.edge for r in rows])
+    result = _mixed_chamfer_steps(NS(), (es, parts),
+                                  dict(id='c', name='Step1', kind='chamfer'), NS(split_steps={}, warn=lambda text: None))
+    point, = result['_more_steps'][0]['edges']
+    assert point != [0, 0, 0]
+    assert math.hypot(point[0], point[1]) > 1
+    assert math.hypot(point[0], point[1] - 20) > 1
+
+
+def test_circular_arcs_prove_their_shared_tangent():
+    from extract import chamfer_sides as sides
+    from test_unpicked_blend import edge
+    rows = []
+    for offset in (0, math.pi):
+        def path(t, offset=offset):
+            return (math.cos(offset + math.pi*t), math.sin(offset + math.pi*t), 0)
+        ends = [path(0), path(1)]
+        e = edge([], path, [NS(geometry=pt(*p)) for p in ends], kind='Arc3D', count=21)
+        rows.append(NS(edge=e, ends=ends))
+    assert sides.smooth_joint(*rows, (-1, 0, 0))
+    assert sides.smooth_joint(*rows, (1, 0, 0))

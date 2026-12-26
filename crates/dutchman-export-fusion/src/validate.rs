@@ -84,6 +84,67 @@ fn volume_off(expected: &Value, stated: f64, built: f64) -> VolumeOff {
     VolumeOff { stated: off, mesh }
 }
 
+/// How far a built area and center are off the ones of a fine mesh, where only the mesh confirms them.
+#[derive(Default)]
+struct ByMesh {
+    area: Option<f64>,
+    center: Option<f64>,
+}
+
+/// The mesh speaks for the area and the center when it has the built volume. It has to be as close to Fusion's
+/// own numbers as it has to be for the volume.
+fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
+    let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
+    let confirmed = match (
+        number(expected, "mesh_volume_mm3"),
+        number(actual, "volume_mm3"),
+    ) {
+        (Some(mesh), Some(built)) => {
+            mesh > NO_VOLUME_MM3 && rel_error(built, mesh) <= MESH_TOLERANCE
+        }
+        _ => false,
+    };
+    if !confirmed || expected.get("bounds_mm").is_none() {
+        return ByMesh::default();
+    }
+    let area = match (
+        number(expected, "area_mm2"),
+        number(expected, "mesh_area_mm2"),
+        number(actual, "area_mm2"),
+    ) {
+        (Some(stated), Some(mesh), Some(built)) => Some((
+            rel_error(built, stated),
+            rel_error(built, mesh),
+            rel_error(mesh, stated),
+        )),
+        _ => None,
+    };
+    let scale = bbox_diagonal(actual).max(1e-9);
+    let far = |a: [f64; 3], b: [f64; 3]| {
+        (0..3)
+            .map(|k| (a[k] - b[k]).abs() / scale)
+            .fold(0.0, f64::max)
+    };
+    let center = match (
+        vec3(expected.get("center_of_mass_mm")),
+        vec3(expected.get("mesh_center_mm")),
+        vec3(actual.get("center_of_mass")),
+    ) {
+        (Some(stated), Some(mesh), Some(built)) => {
+            Some((far(built, stated), far(built, mesh), far(mesh, stated)))
+        }
+        _ => None,
+    };
+    let only_mesh = |(stated, mesh, between): (f64, f64, f64)| {
+        (stated > TOLERANCE && mesh <= MESH_TOLERANCE && between <= MESH_FROM_STATED)
+            .then_some(mesh)
+    };
+    ByMesh {
+        area: area.and_then(only_mesh),
+        center: center.and_then(only_mesh),
+    }
+}
+
 fn vec3(v: Option<&Value>) -> Option<[f64; 3]> {
     let a = v?.as_array()?;
     if a.len() != 3 {
@@ -184,11 +245,16 @@ fn placed_bodies(
                 body["name"] = json!(format!("{part}/{name}"));
                 body["own_name"] = json!(name);
                 body["part"] = json!(id);
-                if let Some(c) = vec3(body.get("center_of_mass_mm")) {
-                    let at = |r: usize| {
-                        world[r] * c[0] + world[r + 1] * c[1] + world[r + 2] * c[2] + world[r + 3]
-                    };
-                    body["center_of_mass_mm"] = json!([at(0), at(4), at(8)]);
+                for key in ["center_of_mass_mm", "mesh_center_mm"] {
+                    if let Some(c) = vec3(body.get(key)) {
+                        let at = |r: usize| {
+                            world[r] * c[0]
+                                + world[r + 1] * c[1]
+                                + world[r + 2] * c[2]
+                                + world[r + 3]
+                        };
+                        body[key] = json!([at(0), at(4), at(8)]);
+                    }
                 }
                 if let Some(own) = bounds(body.get("bounds_mm")) {
                     body["bounds_mm"] = json!(placed_bounds(own, &world));
@@ -375,6 +441,114 @@ pub fn drop_face_color(script: &mut Value, step: usize, problem: &str) -> Option
     Some(format!(
         "{body}: the color of {faces} single faces couldn't be placed, so they have the body's color: {problem}"
     ))
+}
+
+/// What is hidden, the color of a whole body, a joint, or whether a part is grounded can stop the
+/// script too, and says nothing about a shape. Without this no design at all would be saved, not even
+/// one of finished shapes. Of several hidden things only the one that `problem` names is taken out.
+/// Gives what to say about it, or nothing when the step is another one.
+pub fn drop_extra(script: &mut Value, step: usize, problem: &str) -> Option<String> {
+    let commands = script.get_mut("commands")?.as_array_mut()?;
+    let at = step.checked_sub(1)?;
+    let command = commands.get_mut(at)?;
+    let named = |key: &str| command["params"][key].as_str().unwrap_or("").to_string();
+    let note = match command["command"].as_str()? {
+        "browser.visibility" => {
+            for key in ["items", "features"] {
+                let Some(items) = command["params"][key].as_array_mut() else {
+                    continue;
+                };
+                let is_named = |item: &Value| {
+                    item.as_str()
+                        .is_some_and(|name| problem.contains(&format!("`{name}`")))
+                };
+                let count = items.len();
+                if let Some(item) = items.iter().find(|item| is_named(item)).cloned() {
+                    if count > 1 {
+                        items.retain(|other| *other != item);
+                        return Some(format!(
+                            "{}: it is hidden in Fusion and shown in SolidCraft: {problem}",
+                            item.as_str().unwrap_or("")
+                        ));
+                    }
+                }
+            }
+            "What is hidden in Fusion is partly shown in SolidCraft".to_string()
+        }
+        "appearance.assign" if !command["params"]["faces"].is_array() => {
+            "The color of a body couldn't be set".to_string()
+        }
+        "joint.create" | "joint.as_built" | "joint.motion_link" => format!(
+            "{}: this joint is left out, and its parts stand where they are in Fusion",
+            named("name")
+        ),
+        "occurrence.ground" => "A part that is grounded in Fusion can be moved".to_string(),
+        _ => return None,
+    };
+    commands.remove(at);
+    Some(format!("{note}: {problem}"))
+}
+
+/// Take commands out of `script` with `change`, and keep the places of the others that
+/// `occurrence_visibility` states. The add-in leaves out the commands between two of them. Each command
+/// carries its old place meanwhile, because two that follow each other can look the same.
+pub fn keeping_places<T>(script: &mut Value, change: impl FnOnce(&mut Value) -> T) -> T {
+    const PLACE: &str = "place before";
+    if script.get("occurrence_visibility").is_none() {
+        return change(script);
+    }
+    let commands = script["commands"].as_array_mut();
+    let count = commands.as_ref().map_or(0, |commands| commands.len());
+    for (place, command) in commands.into_iter().flatten().enumerate() {
+        if let Some(command) = command.as_object_mut() {
+            command.insert(PLACE.to_string(), json!(place));
+        }
+    }
+    let changed = change(script);
+    let mut kept = vec![false; count];
+    for command in script["commands"].as_array_mut().into_iter().flatten() {
+        let place = command
+            .as_object_mut()
+            .and_then(|command| command.remove(PLACE))
+            .and_then(|place| usize::try_from(place.as_u64()?).ok());
+        if let Some(kept) = place.and_then(|place| kept.get_mut(place)) {
+            *kept = true;
+        }
+    }
+    // For each old place, how many commands before it are left.
+    let mut left = vec![0];
+    let mut total = 0;
+    for kept in kept {
+        total += usize::from(kept);
+        left.push(total);
+    }
+    let moved = |place: &mut Value| {
+        let at = place.as_u64().and_then(|at| usize::try_from(at).ok());
+        if let Some(new) = at.and_then(|at| left.get(at)) {
+            *place = json!(new);
+        }
+    };
+    let visibility = &mut script["occurrence_visibility"];
+    for key in ["fallback_start", "fallback_end"] {
+        moved(&mut visibility[key]);
+    }
+    for place in visibility["placements"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        moved(place);
+    }
+    for hide in visibility["body_hides"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(place) = hide.get_mut("placement") {
+            moved(place);
+        }
+    }
+    changed
 }
 
 fn remove_thread(command: &mut Value) {
@@ -604,7 +778,11 @@ fn distance(expected: &Value, actual: &Value) -> f64 {
     };
     let volume = volume_off(expected, stated, built);
     let volume = volume.mesh.map_or(volume.stated, |mesh| mesh.built_off);
-    let worst = volume.max(rel_error(built_area, area));
+    let meshed = by_mesh(expected, actual);
+    let worst = volume.max(meshed.area.unwrap_or_else(|| rel_error(built_area, area)));
+    if let Some(center) = meshed.center {
+        return worst.max(center);
+    }
     match (
         vec3(expected.get("center_of_mass_mm")),
         vec3(actual.get("center_of_mass")),
@@ -793,6 +971,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
     let mut notes: Vec<String> = Vec::new();
     // The placed copies of a part say the same about its bodies.
     let mut noted: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    let mut noted_too: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     for (i, (e, a)) in expected.iter().zip(matched.iter()).enumerate() {
         let name = e.get("name").and_then(Value::as_str).unwrap_or("?");
         let part = e.get("part").and_then(Value::as_str);
@@ -817,6 +996,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let mut volume_ok = false;
         let mut mesh = None;
         let mut area_off = None;
+        let meshed = by_mesh(e, a);
         if let (Some(ev), Some(av)) = (ev, av) {
             let off = volume_off(e, ev, av);
             volume_ok = off.stated <= TOLERANCE;
@@ -828,12 +1008,14 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         }
         if let (Some(ea), Some(aa)) = (ea, aa) {
             let err = rel_error(aa, ea);
-            if err > TOLERANCE && err <= STORED_AREA_TOLERANCE && only_stored(model, part) {
+            entry["area_mm2"] = json!({"expected": ea, "actual": aa, "rel_error": err});
+            if let Some(off) = meshed.area {
+                entry["area_mm2"]["mesh_rel_error"] = json!(off);
+            } else if err > TOLERANCE && err <= STORED_AREA_TOLERANCE && only_stored(model, part) {
                 area_off = Some(err);
             } else {
                 body_ok &= err <= TOLERANCE;
             }
-            entry["area_mm2"] = json!({"expected": ea, "actual": aa, "rel_error": err});
         } else {
             body_ok = false;
             problems.push(format!("body {name}: area missing"));
@@ -843,8 +1025,11 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             let err = (0..3)
                 .map(|k| (ac[k] - ec[k]).abs() / scale)
                 .fold(0.0, f64::max);
-            body_ok &= err <= TOLERANCE;
+            body_ok &= err <= TOLERANCE || meshed.center.is_some();
             entry["center_of_mass_mm"] = json!({"expected": ec, "actual": ac, "rel_error": err});
+            if let Some(off) = meshed.center {
+                entry["center_of_mass_mm"]["mesh_rel_error"] = json!(off);
+            }
         } else {
             body_ok = false;
             problems.push(format!("body {name}: center of mass missing"));
@@ -862,6 +1047,23 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
             if noted.insert((part, own)) {
                 notes.push(imprecise_note(model, part, own, &mesh));
+            }
+        }
+        if rest_ok && volume_ok && area_off.is_none() {
+            let too: Vec<&str> = [
+                (meshed.area, "area_mm2", "area"),
+                (meshed.center, "center_of_mass_mm", "center"),
+            ]
+            .into_iter()
+            .filter(|(off, _, _)| off.is_some())
+            .map(|(_, key, label)| {
+                entry[key]["imprecise"] = json!(true);
+                label
+            })
+            .collect();
+            let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+            if !too.is_empty() && noted_too.insert((part, own)) {
+                notes.push(imprecise_too_note(model, part, own, &too));
             }
         }
         if let Some(off) = area_off {
@@ -1029,6 +1231,15 @@ fn imprecise_note(model: &Value, part: Option<&str>, body: &str, mesh: &MeshVolu
     )
 }
 
+/// The same for its area and its center of mass, named in `what`.
+fn imprecise_too_note(model: &Value, part: Option<&str>, body: &str, what: &[&str]) -> String {
+    format!(
+        "Info: {}: Fusion states an imprecise {} for this body, which counts as right: a fine mesh of it agrees with SolidCraft",
+        place_of(model, part, body),
+        what.join(" and ")
+    )
+}
+
 /// What a report says about bodies that are right.
 pub fn notes(report: &Value) -> Vec<String> {
     list(report, "notes")
@@ -1098,7 +1309,7 @@ fn body_differences(body: &Value) -> Vec<String> {
     }
     let center = &body["center_of_mass_mm"];
     if let (Some(_), Some(expected), Some(actual)) = (
-        off(center).filter(|_| !unmeasured),
+        off(center).filter(|_| !unmeasured && center["imprecise"] != json!(true)),
         vec3(center.get("expected")),
         vec3(center.get("actual")),
     ) {
@@ -1513,6 +1724,89 @@ mod tests {
         let note = drop_face_color(&mut script, 2, "no face there").unwrap();
         assert!(note.starts_with("Body1: ") && note.ends_with("no face there"));
         assert_eq!(script, json!({"commands": [color]}));
+    }
+
+    #[test]
+    fn what_changes_no_shape_never_stops_the_design_from_being_saved() {
+        let command = |id: &str, params: Value| json!({"command": id, "params": params});
+        let block = command("solid.box", json!({"name": "Box1"}));
+        let hide = |items: Value| {
+            command(
+                "browser.visibility",
+                json!({"items": items, "visible": false}),
+            )
+        };
+        let after = |second: Value, problem: &str| {
+            let mut script = json!({"commands": [block.clone(), second]});
+            let note = drop_extra(&mut script, 2, problem);
+            (script["commands"].as_array().unwrap()[1..].to_vec(), note)
+        };
+        let (left, note) = after(hide(json!(["Lid", "pan "])), "no body `pan `");
+        assert_eq!(left, [hide(json!(["Lid"]))]);
+        assert!(note.unwrap().starts_with("pan : it is hidden in Fusion"));
+        // The only one, and one that the problem doesn't name.
+        assert!(after(hide(json!(["pan "])), "no body `pan `").0.is_empty());
+        assert!(after(hide(json!(["Lid", "Pin"])), "no").0.is_empty());
+        let color = command(
+            "appearance.assign",
+            json!({"bodies": ["Lid"], "color": [1, 2, 3]}),
+        );
+        assert!(after(color, "no").0.is_empty());
+        for id in ["joint.create", "joint.as_built", "joint.motion_link"] {
+            let (left, note) = after(command(id, json!({"name": "Hinge"})), "no such face");
+            assert!(left.is_empty());
+            assert!(note.unwrap().starts_with("Hinge: this joint is left out"));
+        }
+        assert!(after(command("occurrence.ground", json!({})), "no")
+            .0
+            .is_empty());
+        // A step that makes a shape stays, and so does the color of single faces, which has its own note.
+        let faces = command(
+            "appearance.assign",
+            json!({"body": "Lid", "faces": [[1, 2, 3]]}),
+        );
+        for other in [block.clone(), faces] {
+            assert_eq!(after(other.clone(), "no"), (vec![other], None));
+        }
+        assert_eq!(drop_extra(&mut json!({"commands": []}), 1, "no"), None);
+    }
+
+    #[test]
+    fn the_places_of_hidden_parts_follow_when_a_command_is_taken_out() {
+        let command = |id: &str, name: &str| json!({"command": id, "params": {"name": name}});
+        let label = |name: &str| json!({"command": "solid.thread", "params": {"name": name, "modeled": false}});
+        let hide = |item: &str| json!({"command": "browser.visibility", "params": {"items": [item], "visible": false}});
+        let mut hole = command("solid.hole", "Hole1");
+        hole["params"]["thread"] = json!("M3");
+        let whole = json!({
+            "commands": [command("component.create", "Lid"), label("Thread1"), hole, label("Thread2"),
+                command("occurrence.copy", "Pin"), hide("a sketch"), hide("Lid"), hide("Pin"),
+                command("joint.create", "Hinge")],
+            "occurrence_visibility": {"placements": [4], "body_hides": [{"placement": 0}, {"placement": 4}, {}],
+                "fallback_start": 6, "fallback_end": 8}});
+        let places = |script: &Value| script["occurrence_visibility"].clone();
+        let mut script = whole.clone();
+        keeping_places(&mut script, |_| ());
+        assert_eq!(script, whole);
+        // Both labels before the placement go, and the hole only loses its thread.
+        assert!(keeping_places(&mut script, drop_untried_threads).is_some());
+        assert_eq!(script["commands"].as_array().unwrap().len(), 7);
+        assert_eq!(
+            places(&script),
+            json!({"placements": [2], "body_hides": [{"placement": 0}, {"placement": 2}, {}],
+                "fallback_start": 4, "fallback_end": 6})
+        );
+        // Commands that look alike follow each other here: the range still starts and ends at its own.
+        for (step, start, end) in [(6, 5, 7), (7, 6, 7), (8, 6, 7), (9, 6, 8)] {
+            let mut script = whole.clone();
+            assert!(keeping_places(&mut script, |script| drop_extra(script, step, "no")).is_some());
+            let range = places(&script);
+            assert_eq!(range["fallback_start"], start, "step {step}");
+            assert_eq!(range["fallback_end"], end, "step {step}");
+            let mut left = whole["commands"].as_array().unwrap().clone();
+            left.remove(step - 1);
+            assert_eq!(script["commands"], json!(left));
+        }
     }
 
     #[test]
@@ -2223,6 +2517,76 @@ echo 'MEASURED'
             assert!(!report.ok, "{at}");
             assert!(notes(&report.json).is_empty(), "{at}");
             assert_eq!(report.json["parts"], json!([SINGLE_PART]), "{at}");
+        }
+    }
+
+    /// The mesh has another area and center than Fusion states: 2.6e-4 and 4e-4 of the body's size.
+    fn all_from_the_mesh() -> (Value, Value) {
+        let mut model = meshed_model();
+        model["bodies"][0]["mesh_area_mm2"] = json!(3801.0);
+        model["bodies"][0]["mesh_center_mm"] = json!([20.0, 15.02, 5.0]);
+        let mut built = eval(10005.1);
+        built["bodies"][0]["area_mm2"] = json!(3801.05);
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 15.0205, 5.0]);
+        (model, built)
+    }
+
+    #[test]
+    fn an_area_and_a_center_that_only_a_fine_mesh_confirms_are_right_with_a_note() {
+        let (model, built) = all_from_the_mesh();
+        let report = compare(&model, &built);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(report.json["problems"], json!([]));
+        assert!(differences(&report.json).parts.is_empty());
+        let said = notes(&report.json);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(
+            said[1],
+            "Info: Shell/Body1: Fusion states an imprecise area and center for this body, which counts as right: a fine mesh of it agrees with SolidCraft"
+        );
+        // Placed in an assembly, the mesh's center moves along with the body.
+        let mut whole = assembly(json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+        whole["assembly"]["documents"]["c1"] = model;
+        let own = built["bodies"][0].clone();
+        let far = json!({"volume_mm3": 10005.1, "area_mm2": 3801.05, "center_of_mass": [120.0, 15.0205, 5.0],
+            "bbox": {"min": [100.0, 0.0, 0.0], "max": [140.0, 30.0, 10.0]}});
+        let mut placed = json!({"bodies": [own, far]});
+        let report = compare(&whole, &placed);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(notes(&report.json).len(), 2);
+        placed["bodies"][1]["center_of_mass"] = json!([120.03, 15.0205, 5.0]);
+        assert!(!compare(&whole, &placed).ok);
+    }
+
+    #[test]
+    fn a_mesh_that_disagrees_excuses_no_area_and_no_center() {
+        let (model, built) = all_from_the_mesh();
+        for (at, value) in [
+            ("/bodies/0/area_mm2", json!(3801.5)),
+            ("/bodies/0/center_of_mass", json!([20.0, 15.03, 5.0])),
+            ("/bodies/0/volume_mm3", json!(10003.0)),
+            ("/bodies/0/bbox/max", json!([40.0, 31.0, 10.0])),
+        ] {
+            let mut other = built.clone();
+            *other.pointer_mut(at).unwrap() = value;
+            assert!(!compare(&model, &other).ok, "{at}");
+        }
+        // The mesh is too far from what Fusion states, or says nothing about it, or the box is missing.
+        for (key, value) in [
+            ("area_mm2", json!(3790.0)),
+            ("center_of_mass_mm", json!([20.0, 14.9, 5.0])),
+            ("mesh_area_mm2", Value::Null),
+            ("mesh_center_mm", Value::Null),
+            ("mesh_volume_mm3", Value::Null),
+            ("bounds_mm", Value::Null),
+        ] {
+            let mut other = model.clone();
+            if value.is_null() {
+                other["bodies"][0].as_object_mut().unwrap().remove(key);
+            } else {
+                other["bodies"][0][key] = value;
+            }
+            assert!(!compare(&other, &built).ok, "{key}");
         }
     }
 

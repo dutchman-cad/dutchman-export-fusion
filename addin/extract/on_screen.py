@@ -166,7 +166,8 @@ def settle(part, key, name):
         how = _apart(body, row)
         if how:
             changed.append((name, row["name"], how))
-            row.pop("mesh_volume_mm3", None)  # the mesh shows the body after the change
+            for key in ("mesh_volume_mm3", "mesh_center_mm", "mesh_area_mm2"):  # the mesh shows the body after the change
+                row.pop(key, None)
         row.update(body.row)
         doubt = f"Info: {name}/{row['name']}: {body.doubt}"
         if body.doubt and doubt not in part["warnings"]:

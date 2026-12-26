@@ -947,6 +947,8 @@ def shaped(geometry, at, uv, normal, span, rims=((0, 0), (1, 0), (0, 1), (1, 1))
         getNormalAtPoint=lambda p: (True, pt(*normal(p))),
         parametricRange=lambda: NS(minPoint=NS(x=low[0], y=low[1]), maxPoint=NS(x=high[0], y=high[1]))))
     face.pointOnFace = pt(*at(*((a + b) / 2 for a, b in zip(low, high))))
+    face.area = 1.0
+    face.centroid = face.pointOnFace
     for fixed, end in rims:
         def along(share, fixed=fixed, end=end):
             where = [a + share * (b - a) for a, b in zip(low, high)]
@@ -1014,7 +1016,7 @@ def in_can(x, y, z):
     return math.hypot(x, y) < 1 and 0 < z < 1
 
 
-def offset(source, made, inside, distance=.5, picks=None, later=(), **attrs):
+def offset(source, made, inside, distance=.5, picks=None, later=(), separate=False, **attrs):
     """A solid, from an extrude, whose faces `picks` are offset to the faces `made`. `later(part, solid,
     surface)` gives more steps, each with the bodies it leaves."""
     part = Part()
@@ -1027,8 +1029,12 @@ def offset(source, made, inside, distance=.5, picks=None, later=(), **attrs):
     extrude.inputs = ()
     picks = {"entities": source[:1] if picks is None else picks}
     feature = step("OffsetFeature", part, 2, [solid, surface], distance=param(distance), **{"operation": 3, **picks, **attrs})
+    extra = [body_of("Other", surface.faces[1:], None, part)] if separate else []
+    if separate:
+        surface.faces = surface.faces[:1]
+        feature.made = [solid, *extra, surface]
     more = later(part, solid, surface) if later else []
-    part.stages = [[], [], [solid], [solid, surface], *(bodies for _, bodies in more)]
+    part.stages = [[], [], [solid], [solid, *extra, surface], *(bodies for _, bodies in more)]
     return run(part, sketch, extrude, feature, *(entity for entity, _ in more))
 
 
@@ -1166,7 +1172,8 @@ def test_a_surface_as_the_source_is_refused(adsk_points):
     assert "Block is a surface body" in row["reason"]
 
 
-def test_an_extrude_up_to_the_surface_ends_on_it_by_name(adsk_points):
+@pytest.mark.parametrize("separate", [False, True])
+def test_an_extrude_up_to_the_surface_ends_on_it_by_name(adsk_points, separate):
     def post(part, solid, surface):
         sketch = fakes.box_sketch("sk2", 1.0, 1.0)
         made = body_of("Post", [], in_block, part)
@@ -1175,7 +1182,11 @@ def test_an_extrude_up_to_the_surface_ends_on_it_by_name(adsk_points):
                        extentDefinition=obj("ToEntityExtentDefinition", entity=surface.faces[0]))
         extrude.inputs = ()
         return [(sketch, [solid, surface]), (extrude, [solid, surface, made])]
-    model = offset([block_top()], [block_top(1.5)], in_block, later=post)
+    source, made = [block_top()], [block_top(1.5)]
+    if separate:
+        source.append(flat_piece((6, 0, 1), X, Y, (2, 2)))
+        made.append(flat_piece((6, 0, 1.5), X, Y, (2, 2)))
+    model = offset(source, made, lambda x, y, z: 0 < z < 1, picks=source, later=post, separate=separate)
     row = model["timeline"][-1]
     assert row["kind"] == "extrude", row.get("reason")
     assert row["extent"] == {"type": "to_entity", "point_mm": [20, 15, 15], "extend_to_face": True, "body": "Sheet"}
@@ -1306,3 +1317,99 @@ def test_a_part_of_surfaces_alone_has_a_finished_shape_to_fall_back_on(monkeypat
     part = {"timeline": [{"kind": "surface_extrude"}], "warnings": []}
     attach_stored(part, component)
     assert part["stored"] == stored
+
+
+class PickedPath:
+    objectType = "adsk::fusion::Path"
+
+    def __init__(self, curves):
+        self.entities = path(*curves)
+        self.count = len(self.entities)
+
+    def item(self, index):
+        return self.entities[index]
+
+
+@pytest.mark.parametrize("count, operation", [(1, 0), (2, 1)])
+def test_open_paths_infer_centered_wall_and_groove(count, operation):
+    sketch, lines = line_sketch((0, 0), (3, 4), (6, 8), (9, 12))
+    selected = [lines[0], lines[2]][:count]
+    made = fakes.fake_body("Wall", 1, 10, (1, 1, 1))
+    part = Part([], [], [made])
+    feature = step("ExtrudeFeature", part, 1, [made], profile=[PickedPath([line]) for line in selected],
+                   isSolid=True, isThinExtrude=False, operation=operation, hasTwoExtents=False,
+                   extentDefinition=None, thinExtrudeWallLocationOne=0, taperAngle=param(0))
+    feature.inputs = ()
+    outlines = []
+    for n in range(count):
+        a, b = ((0, 0), (3, 4)) if n == 0 else ((6, 8), (9, 12))
+        outlines.append([(a[0] + .08, a[1] - .06), (b[0] + .08, b[1] - .06),
+                         (b[0] - .08, b[1] + .06), (a[0] - .08, a[1] + .06)])
+    feature.sideFaces = side_faces(part, outlines)
+    feature.startFaces = [obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1)),
+                             body=NS(parentComponent=part))]
+    feature.endFaces = [obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, 1), normal=pt(0, 0, 1)),
+                           body=NS(parentComponent=part))]
+    entry = run(part, sketch, feature)["timeline"][-1]
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert entry["thin"]["thickness_mm"] == pytest.approx(2)
+    assert entry["thin"]["side"] == "center"
+    assert len(entry["curves"]) == count
+    assert entry["extent"]["distance_mm"] == pytest.approx(10)
+
+
+def test_inferred_wall_refuses_disagreeing_side_faces():
+    from extract import thin_walls
+    row = drawn_row([[(0, 0), (30, 40)]])
+    proof = thin_walls.before({"thickness_mm": 1, "side": "center"}, row, ["l1"], [], [None], False)
+    proof.update(infer=True, distance=False)
+    part = NS()
+    feature = NS(sideFaces=side_faces(part, [[(.08, -.06), (3.08, 3.94), (2.84, 4.12), (-.16, .12)]]),
+                 parentComponent=part, bodies=[])
+    with pytest.raises(Exception, match="two flat parallel side faces"):
+        thin_walls.settle(feature, {"operation": "cut", "thin": {}}, proof)
+
+
+@pytest.mark.parametrize("bad", [False, True])
+def test_disconnected_offset_groups_follow_body_order(adsk_points, bad):
+    from extract import surfaces
+    from extract.common import Context
+    from extract.features import Unsupported
+    part = Part()
+    a, b = block_top(), flat_piece((6, 0, 1), X, Y, (2, 2))
+    source = body_of("Block", [a, b], lambda x, y, z: 0 < z < 1, part)
+    part.stages = [[source]]
+    first = body_of("Near", [block_top(1.5)], component=part)
+    second = body_of("Far", [flat_piece((6, 0, 1.5), X, Y, (2, 2))], component=part)
+    feature = NS(entities=[a, b], parentComponent=part, distance=param(.5), operation=3,
+                 bodies=[source, second, first])
+    row = surfaces.extract_offset(feature, "t3", "Offset3", False, Context())
+    if bad:
+        second.faces = first.faces
+        with pytest.raises(Unsupported, match="it leaves 2 new bodies, and only one can be followed"):
+            surfaces.settle(feature, row, Context())
+        return
+    ctx = Context()
+    surfaces.settle(feature, row, ctx)
+    assert row["body_name"] == "Far"
+    assert row["faces"] == [[70, 10, 10]]
+    assert row["_more_steps"][0]["body_name"] == "Near"
+    assert row["_more_steps"][0]["id"] == "t3_offset2"
+    from extract import features
+    assert {"Far", "Near"} <= features.named_bodies([row, *row["_more_steps"]])
+
+
+def test_sharp_offset_is_available_only_in_a_trial(adsk_points):
+    from extract import surfaces
+    from extract.common import Context
+    row = dict(id="t3", name="Offset3", kind="surface_offset", body="Block", body_name=None)
+    top, front = block_top(), flat_piece((0, 0, 0), X, Z, (4, 1))
+    source = body_of("Block", [top, front], in_block)
+    body = body_of("Sheet", [block_top(1.5), flat_piece((0, -.5, 0), X, Z, (4, 1))])
+    check = dict(distance=.5, rows=[dict(surfaces._face_before(face, source), picked=True, sharp=[1 - i])
+                                    for i, face in enumerate([top, front])])
+    ctx = Context()
+    ctx.trying = True
+    surfaces._settle_offset(NS(bodies=[body]), row, check, ctx)
+    assert ctx.tried == ["Offset3"]
+    assert row["body_name"] == "Sheet"

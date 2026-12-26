@@ -521,11 +521,11 @@ def _straight(*stretches):
     return [face for low, high in stretches for face in _walls(lambda z: 0, low, high)]
 
 
-def _halfway(monkeypatch, gone, faces, solid=lambda z: abs(z) < 2, **changes):
+def _halfway(monkeypatch, gone, faces, solid=lambda z: abs(z) < 2, had=(), **changes):
     """The entry of a through-all from a sketch halfway up a block, which reaches from -20 to 20 mm.
 
     `solid` says at which heights in cm the block has material inside the profile, `gone` where the step
-    takes it away, and `faces` are the side faces that it leaves."""
+    takes it away, and `faces` are the side faces that it leaves. `had` are the block's faces before."""
     design, _ = box_design()
     extrude = design.timeline.item(1).entity._feature
     _outlined(extrude).areaProperties = lambda *args: NS(area=12.0, centroid=pt(2.0, 1.5))
@@ -534,7 +534,7 @@ def _halfway(monkeypatch, gone, faces, solid=lambda z: abs(z) < 2, **changes):
     ctx.sketch_entries["t1"] = extract_sketch(extrude.profile.parentSketch, "t1", "Sketch1", False, ctx)
     _ray_setup(monkeypatch, [])
     block = NS(name="Block", parentComponent=home, boundingBox=NS(minPoint=pt(-1, -1, -2), maxPoint=pt(5, 4, 2)),
-               pointContainment=lambda p: 0 if solid(p.z) and not (done and gone(p.z)) else 2)
+               faces=list(had), pointContainment=lambda p: 0 if solid(p.z) and not (done and gone(p.z)) else 2)
     home.bRepBodies = [block]
     vars(extrude).update({"operation": 1, "extentDefinition": obj("ThroughAllExtentDefinition"),
                           "participantBodies": [block], "parentComponent": home, "sideFaces": faces, **changes})
@@ -662,6 +662,19 @@ def test_a_through_all_can_go_the_other_way_from_the_end_of_its_second_side(monk
     # The faces alone prove nothing when the points say something else.
     with pytest.raises(features.Unsupported, match="don't start where the other side ends"):
         cut(lambda z: way * z > .5)
+
+
+def test_a_wall_that_goes_on_from_one_of_the_body_does_not_count(monkeypatch):
+    # The cut runs from 5 mm down through the block. One of its walls is one face with an outer wall, 40 mm high.
+    walls = _on_surface(_straight((-2, .5)))[:3] + _on_surface(_straight((-2, 2)))[3:]
+    more = dict(hasTwoExtents=True, extentOne=_distance(-.5), extentTwo=obj("ThroughAllExtentDefinition"))
+    with pytest.raises(features.Unsupported, match="don't start where the other side ends"):
+        _halfway(monkeypatch, lambda z: z > -.5, walls, **more)
+    walls = _on_surface(_straight((-.5, 2)))[:3] + _on_surface(_straight((-2, 2)))[3:]
+    with pytest.raises(features.Unsupported, match="don't start where the other side ends"):
+        _halfway(monkeypatch, lambda z: z > -.5, walls, **more)
+    entry = _halfway(monkeypatch, lambda z: z > -.5, walls, had=_on_surface(_straight((-2, 2)))[3:], **more)
+    assert entry["extent"] == {"type": "two_sides", "distance_mm": pytest.approx(21), "distance2_mm": pytest.approx(5)}
 
 
 @pytest.mark.parametrize("side", [0, 1])

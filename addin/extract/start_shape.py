@@ -21,7 +21,7 @@ SKIP = object()
 
 # The steps that another component's part can get: each selects its own edges, or cuts its own bodies.
 _SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
-_SHARED_PICKS = _SHARED_EDGES | {"DeleteFaceFeature"}  # each part gets its own selections
+_SHARED_PICKS = _SHARED_EDGES | {"DeleteFaceFeature", "ThreadFeature"}  # each part gets its own selections
 _SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it changes
 _SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
 _SHARED_LOSSES = {"CutPasteBody"}       # worked out from each part's own bodies too
@@ -413,8 +413,19 @@ class StartShapes:
         known = self.named_bodies(timeline + ([start] if start else []))
         unknown = [name for name in _named_inputs(entry) if name not in known]
         if unknown:
+            self._tell_known(entry, known, timeline)
             raise features.Unsupported(f"it works on {', '.join(unknown)}, and neither the shape stored after "
                                        f"{self.cut.name} nor a step after that has a body of that name")
+
+    def _tell_known(self, entry, known, timeline):
+        """Note which bodies the exported steps do name there, and the last steps that make one
+        without a name, so the report shows why the step's body wasn't found."""
+        listed = ", ".join(sorted(known)[:8]) + (", …" if len(known) > 8 else "")
+        silent = [row["name"] for row in timeline[self.cut.row:]
+                  if not row.get("suppressed") and _operation(row) == "new"
+                  and not features.named_bodies([row])]
+        self.ctx.warn(f"Info: {entry['name']}: the bodies known at this step are {listed or 'none'}"
+                      + (f"; no name was read for the body of {', '.join(silent[-4:])}" if silent else ""))
 
     def check_named(self, entry, start, timeline):
         """Refuse a step on a body that no exported step named: SolidCraft couldn't find it."""
@@ -632,7 +643,8 @@ class StartShapes:
                 self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
                                   "the step is exported with that part")
                 return SKIP
-            edges = theirs and kind in ("fillet", "chamfer", "delete_faces")
+            edges = theirs and (kind in ("fillet", "chamfer", "delete_faces")
+                                or type_name(entity) == "ThreadFeature")
             cuts = self.takes_cut(entry)
             moves = theirs and kind == "move" and not entry.get("copy")
             if not used or not (edges or cuts or moves):

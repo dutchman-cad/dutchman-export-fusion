@@ -11,6 +11,7 @@ writes the model that the add-in would write for the design, and lists those que
 
 import collections
 import contextlib
+import gzip
 import json
 import math
 import os
@@ -127,8 +128,20 @@ class Thing:
         raise RuntimeError("a record can't be changed: " + name)
 
 
+def unpacked(record):
+    """A record of format 3 as one of format 2."""
+    keys = []
+    for owner, last in record["keys"]:
+        keys.append(last if owner is None else f"{keys[owner]}.{last}")
+    states = [{**state, "objects": {keys[number]: facts for number, facts in state["objects"]},
+               "gone": [keys[number] for number in state["gone"]]} for state in record["states"]]
+    return {**{part: value for part, value in record.items() if part != "keys"}, "format": 2, "states": states}
+
+
 class Player:
     def __init__(self, record):
+        if record["format"] == 3:
+            record = unpacked(record)
         if record["format"] not in (1, 2):
             raise ValueError(f"record format {record['format']} isn't known here")
         self.record, self.pool = record, record["pool"]
@@ -342,13 +355,17 @@ def with_pool(record, lines):
     return {**record, "pool": pool}
 
 
+def _text(path):
+    return gzip.open(path, "rt", encoding="utf-8") if str(path).endswith(".gz") else open(path, encoding="utf-8")
+
+
 def main(source, target, spool=None):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addin"))
     _without_fusion()
-    with open(source, encoding="utf-8") as file:
+    with _text(source) as file:
         record = json.load(file)
     if spool:
-        with open(spool, encoding="utf-8") as file:
+        with _text(spool) as file:
             record = with_pool(record, file)
     model, player = model_of(record)
     with open(target, "w", encoding="utf-8") as file:

@@ -304,3 +304,163 @@ def test_end_faces_that_say_nothing_are_refused(faces, after, old, why):
 def test_the_faces_of_a_moved_body_have_to_be_readable():
     with pytest.raises(LostInput, match="the faces of its bodies can't be read to check it"):
         unread.body_faces([NS(name="Body1")], LOST)
+
+
+# Lost profiles with only walls are guesses, kept only by the part comparison.
+def walls(z0=0.0, z1=1.0, gap=0.0, lean=0.0):
+    corners = [(1, .5), (2, .5), (2, 2.5), (1, 2.5)]
+    found = []
+    for i, (a, b) in enumerate(zip(corners, corners[1:] + corners[:1])):
+        if i == 3:
+            b = (b[0], b[1] + gap)
+        vertices = [(*a, z0), (*b, z0), (*b, z1), (*a, z1)]
+        edges = [NS(geometry=obj("Line3D", startPoint=pt(*c), endPoint=pt(*d)))
+                 for c, d in zip(vertices, vertices[1:] + vertices[:1])]
+        dx, dy = b[0]-a[0], b[1]-a[1]
+        found.append(obj("BRepFace", geometry=obj("Plane", origin=pt(*a, z0), normal=pt(dy, -dx, lean)),
+                         loops=[NS(edges=edges)]))
+    return found
+
+
+def wall_reading(extent, *, trying=False, sides=None, end=None, operation=1, **changes):
+    from extract.common import Context
+    ctx = Context()
+    ctx.trying = trying
+    ctx.sketch_entries["s1"] = {"plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}}
+    feature = plain_extrude(operation=operation, extentOne=extent, sideFaces=walls() if sides is None else sides,
+                            endFaces=[] if end is None else end, **changes)
+    entry = unread.start_extrude(feature, "t3", "Lost1", LOST, ctx, False)
+    feature.parentComponent = NS(bRepBodies=[joined(PLATE, 2.0, (1.5, 1.5, .5), -1 if operation == 1 else 1)])
+    unread.settle_extrude(feature, entry, LOST)
+    return entry, ctx
+
+
+def test_a_through_cut_with_four_walls_is_only_a_trial():
+    extent = obj("ThroughAllExtentDefinition", direction=0)
+    with pytest.raises(LostInput, match="doesn't state a distance"):
+        wall_reading(extent)
+    row, ctx = wall_reading(extent, trying=True)
+    assert row["targets"] == ["Body1"] and row["operation"] == "cut"
+    assert row["extent"] == {"type": "through_all", "direction": "positive"}
+    assert len(row["_path_sketches"][0]["lines"]) == 4
+    assert ctx.tried == ["Lost1"]
+
+
+def test_a_cut_up_to_a_parallel_face_measures_the_distance_in_a_trial():
+    extent = obj("ToEntityExtentDefinition", entity=flat(0, 4, 0, 3, 1))
+    with pytest.raises(LostInput, match="ToEntityExtentDefinition doesn't state a distance"):
+        wall_reading(extent)
+    row, ctx = wall_reading(extent, trying=True)
+    assert row["extent"] == {"type": "distance", "distance_mm": 10.0, "direction": "positive"}
+    assert ctx.tried == ["Lost1"]
+
+
+def test_a_cut_up_to_a_tilted_face_compares_only_its_walls(monkeypatch):
+    from extract import features
+    target = flat(0, 4, 0, 3, 1)
+    target.geometry.normal = pt(0, 1, 1)
+    # The existing target reader uses a Fusion ray. The section reader doesn't invent one.
+    monkeypatch.setattr(features, "_target_hit", lambda *args: (pt(1.5, 1.5, 1), target, 1))
+    extent = obj("ToEntityExtentDefinition", entity=target)
+    with pytest.raises(LostInput, match="doesn't state a distance"):
+        wall_reading(extent)
+    row, ctx = wall_reading(extent, trying=True, end=[target])
+    assert row["extent"]["type"] == "to_entity"
+    assert row["extent"]["point_mm"] == [15, 15, 10]
+    assert ctx.tried == ["Lost1"]
+
+
+@pytest.mark.parametrize("sides", [walls(gap=.001), walls(lean=.1), walls()[:3], []])
+def test_an_open_or_slanted_wall_outline_stays_refused_in_a_trial(sides):
+    with pytest.raises(LostInput, match="it left no end face"):
+        wall_reading(obj("DistanceExtentDefinition", distance=fakes.param(1)), trying=True, sides=sides)
+
+
+def test_a_wall_section_can_cross_the_start_plane_without_an_edge_on_it():
+    row, _ = wall_reading(obj("DistanceExtentDefinition", distance=fakes.param(1)),
+                           trying=True, sides=walls(-.5, 1))
+    assert row["_path_sketches"][0]["plane"]["origin"] == [0, 0, 0]
+    assert len(row["profiles"][0]["loops"][0]["curves"]) == 4
+
+
+def test_a_distance_cut_without_an_end_face_keeps_its_first_refusal():
+    extent = obj("DistanceExtentDefinition", distance=fakes.param(1))
+    with pytest.raises(LostInput, match="it left no end face"):
+        wall_reading(extent)
+    row, ctx = wall_reading(extent, trying=True)
+    assert row["extent"]["distance_mm"] == 10 and ctx.tried == ["Lost1"]
+
+
+def test_the_timeline_does_not_claim_that_a_wall_guess_proves_the_volume():
+    from extract.model import _extract_part
+    from extract.versions import Reading
+    feature = extrude(1, POCKET[0], 1.0, sideFaces=walls())
+    feature._thing.endFaces = []
+    design = design_with(feature, [PLATE], [joined(PLATE, 2, (1.5, 1.5, .5), -1)])
+    first = Reading()
+    normal = _extract_part(fakes.fake_app(), design, reading=first)
+    assert normal["timeline"][-1]["kind"] == "unsupported"
+    assert first.ctx.tried == ["Lost1"]
+    trial = _extract_part(fakes.fake_app(), design, reading=Reading(trying=True))
+    validate(trial)
+    assert trial["timeline"][-1]["kind"] == "extrude"
+    assert any("most likely reading" in w for w in trial["warnings"])
+    assert not any("agree with the volume" in w for w in trial["warnings"])
+    assert not any(k.startswith("_") for k in trial["timeline"][-1])
+
+
+@pytest.mark.parametrize("trying", [False, True])
+def test_a_stated_taper_on_walls_is_only_tried(trying):
+    import math
+    from extract.wire import cross
+    bottom = [(1, .5, 0), (2, .5, 0), (2, 2.5, 0), (1, 2.5, 0)]
+    top = [(.9, .4, 1), (2.1, .4, 1), (2.1, 2.6, 1), (.9, 2.6, 1)]
+    sides = []
+    for i in range(4):
+        j = (i+1) % 4
+        vertices = [bottom[i], bottom[j], top[j], top[i]]
+        normal = cross([b-a for a, b in zip(bottom[i], bottom[j])],
+                       [b-a for a, b in zip(bottom[i], top[i])])
+        edges = [NS(geometry=obj("Line3D", startPoint=pt(*a), endPoint=pt(*b)))
+                 for a, b in zip(vertices, vertices[1:] + vertices[:1])]
+        sides.append(obj("BRepFace", geometry=obj("Plane", origin=pt(*bottom[i]), normal=pt(*normal)),
+                         loops=[NS(edges=edges)]))
+    extent = obj("DistanceExtentDefinition", distance=fakes.param(1))
+    if not trying:
+        with pytest.raises(LostInput, match="with a taper its end face isn't its profile"):
+            wall_reading(extent, sides=sides, taperAngleOne=fakes.param(math.atan(.1)))
+    else:
+        row, ctx = wall_reading(extent, trying=True, sides=sides, taperAngleOne=fakes.param(math.atan(.1)))
+        assert row["taper_deg"] == pytest.approx(math.degrees(math.atan(.1)))
+        assert ctx.tried == ["Lost1"]
+
+
+
+def test_a_join_whose_end_is_inside_the_body_can_try_its_walls():
+    extent = obj("DistanceExtentDefinition", distance=fakes.param(1))
+    with pytest.raises(LostInput, match="it left no end face"):
+        wall_reading(extent, operation=0)
+    row, _ = wall_reading(extent, trying=True, operation=0)
+    assert row["operation"] == "join" and row["targets"] == ["Body1"]
+
+
+def test_a_parallel_target_with_an_end_face_uses_the_existing_volume_check():
+    extent = obj("ToEntityExtentDefinition", entity=flat(0, 4, 0, 3, 1))
+    row, _ = wall_reading(extent, trying=True, operation=0, end=[flat(1, 2, .5, 2.5, 1)], sides=[])
+    assert row["extent"]["distance_mm"] == 10
+    assert row["_path_sketches"][0]["plane"]["origin"][2] == 0
+
+
+
+def test_a_curved_target_also_uses_the_wall_trial(monkeypatch):
+    from extract import features
+    target = obj("BRepFace", geometry=obj("Cylinder"))
+    monkeypatch.setattr(features, "_target_hit", lambda *args: (pt(1.5, 1.5, 1), target, 1))
+    row, _ = wall_reading(obj("ToEntityExtentDefinition", entity=target), trying=True)
+    assert row["extent"]["type"] == "to_entity"
+
+
+def test_a_refused_wall_property_keeps_the_original_refusal():
+    sides = [Refusing(walls()[0], "loops"), *walls()[1:]]
+    with pytest.raises(LostInput, match="it left no end face"):
+        wall_reading(obj("DistanceExtentDefinition", distance=fakes.param(1)), trying=True, sides=sides)
