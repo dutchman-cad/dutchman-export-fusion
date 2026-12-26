@@ -937,15 +937,22 @@ def extract_offset(feature, tid, name, suppressed, ctx):
         for i, face in enumerate(faces):
             rows[i]["sharp"] = _sharp_beside(face, faces, name)
     # Snapshot adjacency before rolling the timeline; Fusion face objects can change afterward.
+    # Each edge is asked for its key once: comparing every pair takes minutes for a large selection.
+    edges = [{_edge_key(edge) for edge in items(face.edges)} for face in faces]
     for i, face in enumerate(faces):
-        rows[i]["beside"] = [j for j, other in enumerate(faces) if j != i
-                             and any(_same_entity(a, b) for a in items(face.edges) for b in items(other.edges))]
+        rows[i]["beside"] = [j for j, other in enumerate(edges) if j != i and edges[i] & other]
         try:
             rows[i]["flat_measure"] = (float(face.area), units.vector3(face.centroid)) if type_name(face.geometry) == "Plane" else None
         except (AttributeError, RuntimeError, TypeError, ValueError):
             rows[i]["flat_measure"] = None
     return dict(id=tid, name=name, kind="surface_offset", suppressed=suppressed, body=source, body_name=None,
                 faces=[], distance_mm=0.0, _surface=dict(distance=abs(float(distance)), rows=rows))
+
+
+def _edge_key(edge):
+    """What tells an edge from the other edges of its body while the timeline stands still."""
+    number = getattr(edge, "tempId", None)
+    return token(edge) if number is None else (str(getattr(getattr(edge, "body", None), "name", "")), number)
 
 
 def _sharp_beside(face, faces, name):
