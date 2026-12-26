@@ -418,3 +418,15 @@ def test_success_without_a_saved_design_is_not_compared(run):
 def test_unusable_record_returns_three_and_a_json_report(run):
     code, rows, output = run(record={"format": 2, "pool": {}, "states": [{"marker": 0, "objects": {}, "gone": []}]})
     assert code == 3 and rows == [] and "not compared" in output.err
+
+
+def test_a_pool_in_a_file_of_its_own_gives_the_same(run, tmp_path):
+    path = tmp_path / "pool.tsv"
+    record = small_record()
+    other = {"objectType": "adsk::fusion::Sketch", "parentComponent": ["ref", "c"], "profiles": ["list", [], None]}
+    path.write_text("".join(f"{name}\t{json.dumps(facts)}\n"
+                            for name, facts in {**record.pop("pool"), "h_other": other}.items()), encoding="utf-8")
+    # What the tool doesn't measure takes no memory.
+    assert set(tool.with_pool(record, path)["pool"]["h_other"]) == {"objectType", "parentComponent"}
+    code, parts, _ = run("same", "--pool", str(path), record=record)
+    assert code == 0 and parts[0]["status"] == "same"

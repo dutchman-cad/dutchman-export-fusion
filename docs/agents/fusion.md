@@ -163,7 +163,7 @@ With a full record and its matching model, compare an editable part without open
 python3 tools/first_difference.py part.record.json part.model.json --program /path/to/exporter --solidcraft-cli /path/to/cli --out first-difference.json
 ```
 
-It compares the end first, then searches by halves and checks the neighboring steps. A refused step is named separately,
+It compares the end first, searches by halves, and then checks the neighboring steps. A refused step is named separately,
 with whether the body before it matches or where it first differs. Split rows and alternate ways of writing one step count
 as one step. Recorded measurements are used when present; missing numbers come from the recorded STEP body, measured by
 SolidCraft. The JSON lists each sampled marker, both sets of body measurements, and their sources.
@@ -172,6 +172,6 @@ A difference can disappear after a later cut. Halving cannot rule that out: the 
 observed recovery. Add `--steps N` to sample every Nth editable step, or `--steps 1` to check them all and establish the first
 recorded difference. `--part NAME` accepts a unique part name or document key; `--jobs 2` compares two parts at a time.
 Each program start has `--timeout 120` seconds by default; a killed start is not compared. Temporary files are removed,
-including import caches; only `--out` is kept. Exit codes: 0 for matching ends, 1 for a difference or refusal, 3 when a
-comparison could not be made, and 2 for a wrong call. A record with an external pool must first be combined with that pool
-(as with `play_record.with_pool`); missing marker states, ambiguous names, and unproven linked histories are not guessed.
+including import caches; only `--out` is kept. Exit code 0 says that the ends match, and 1 that one differs or is
+refused. A comparison that could not be made gives 3, and a wrong call 2. A record that has its values in a file of their
+own needs that file with `--pool`. Missing marker states, ambiguous names, and unproven linked histories are not guessed.

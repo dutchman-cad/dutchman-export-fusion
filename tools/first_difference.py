@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find the first recorded timeline state that an editable part fails to rebuild.
 
-    python3 tools/first_difference.py RECORD MODEL --program P --solidcraft-cli C
+    python3 tools/first_difference.py RECORD MODEL [--pool POOL] --program P --solidcraft-cli C
 
 The record layout is documented in addin/extract/full_record.py. Formats 1--3
 (including .json.gz) are read through play_record.Player. Only facts active at
@@ -62,6 +62,7 @@ class Refused(Exception):
 
 FIELDS = ("volume_mm3", "area_mm2", "faces", "bbox")
 STORED = {"base_step", "base_mesh", "base_wire", "empty_base"}
+MEASURED = {"Design", "Component", "TimelineObject", "BRepBody", "PhysicalProperties", "BoundingBox3D", "Point3D"}
 GROUP = re.compile(r"^(t\d+)(?:_|$)")
 
 
@@ -69,6 +70,21 @@ def load(path):
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rt", encoding="utf-8") as source:
         return json.load(source)
+
+
+def with_pool(record, path):
+    """The record with what this tool reads of its pool file. A whole pool can take 10 GB of memory."""
+    pool = {}
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as source:
+        for line in source:
+            name, _, text = line.rstrip("\n").partition("\t")
+            facts = json.loads(text)
+            kind = str(facts.get("objectType", "")).rsplit("::", 1)[-1]
+            # Every feature says which component it stands in, so all others keep only that.
+            pool[name] = facts if kind in MEASURED else {
+                key: facts[key] for key in ("objectType", "parentComponent", "component") if key in facts}
+    return {**record, "pool": pool}
 
 
 def write(path, value):
@@ -561,6 +577,7 @@ def main(argv=None):
     parser.add_argument("--program", required=True)
     parser.add_argument("--solidcraft-cli", required=True)
     parser.add_argument("--part")
+    parser.add_argument("--pool", type=Path)
     parser.add_argument("--steps", type=count)
     parser.add_argument("--jobs", type=count, default=2)
     parser.add_argument("--timeout", type=positive, default=120)
@@ -572,10 +589,12 @@ def main(argv=None):
         if found is None:
             parser.error(f"program not found: {name}")
         setattr(args, field, str(Path(found).resolve()))
-    if args.out and args.out.resolve() in (args.model.resolve(), args.record.resolve()):
+    if args.out and args.out.resolve() in [path.resolve() for path in (args.model, args.record, args.pool) if path]:
         parser.error("output would overwrite input")
     try:
-        record, model = Record(load(args.record)), load(args.model)
+        data = load(args.record)
+        record, model = Record(with_pool(data, args.pool) if args.pool else data), load(args.model)
+        del data
         assembly = "assembly" in model
         documents = model["assembly"]["documents"] if assembly else {"root": model}
         parts = [(key, part) for key, part in documents.items() if args.part is None

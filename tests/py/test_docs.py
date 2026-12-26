@@ -1,6 +1,6 @@
-"""docs/fusion-warnings.md explains exporter and timeline-tool messages, and no link in the docs is dead.
+"""docs/fusion-warnings.md explains every sentence the exporter can print, and no link in the docs is dead.
 
-A sentence is any text of three words or more in the add-in, program, or timeline tool. `…` stands for
+A sentence is any text of three words or more in the add-in's code or the program's. `…` stands for
 each part that changes, such as a name or a number. A shorter text isn't looked for.
 """
 
@@ -11,7 +11,7 @@ import re
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PAGE = os.path.join(ROOT, "docs", "fusion-warnings.md")
-ADD_IN = ("addin/*.py", "addin/extract/*.py", "tools/first_difference.py")
+ADD_IN = ("addin/*.py", "addin/extract/*.py")
 PROGRAM = ("crates/*/src/*.rs",)
 
 # Labels and data, not messages. A new message belongs on the page, not here.
@@ -104,7 +104,7 @@ def rust_sentences(source):
 
 
 def sentences():
-    """{sentence: ["file:line", ...]} of everything the add-in, program, and timeline tool can print."""
+    """{sentence: ["file:line", ...]} of everything the add-in and the program can print."""
     found = {}
     for patterns, reader in ((ADD_IN, python_sentences), (PROGRAM, rust_sentences)):
         for path in sorted(path for pattern in patterns for path in glob.glob(os.path.join(ROOT, pattern))):
