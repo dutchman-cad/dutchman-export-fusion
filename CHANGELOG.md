@@ -5,7 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Try an uncertain face offset beside chamfers or rounds in more than one way, including when a nearby hole prevents proving the intermediate shape. Keep a reading only when the part it builds matches the finished shape.
-- Try a lost extrude profile from a closed section of its straight planar walls, including through cuts and ends at objects; keep it only when the trial part matches the finished shape.
+- Try a lost extrude profile from a closed section of its straight planar walls. This also works for a cut through everything or an end at an object; keep it only when the trial part matches the finished shape.
 - Pick sketch profiles away from their borders and holes when their existing point is too close or outside, and report regions too narrow for a safe point.
 - Try the edges of a fillet on another part from its new round faces and stated radius, keeping the original refusal until the rebuilt part matches.
 - Try up to four Offset Faces selections when tangent neighbors split or merge. Each trial must rebuild every body to match the finished shape.

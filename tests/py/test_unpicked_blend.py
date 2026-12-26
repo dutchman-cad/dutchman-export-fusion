@@ -600,8 +600,11 @@ def test_other_parts_rounds_keep_the_known_radius_and_first_refusal(monkeypatch)
     after = prism(*cut(BOX, {2: (.2, .2)}, rounded=True))
     text = "the edges it rounds on this part can't be worked out: the faces of Body1 after it don't prove them"
 
-    def refused(entry, bodies, ctx):
+    asked = []
+
+    def refused(entry, bodies, ctx, trying=True):
         entry.pop('_derived')
+        asked.append(trying)
         raise Unsupported(text)
 
     monkeypatch.setattr(features, '_settle_rounding', refused)
@@ -615,6 +618,8 @@ def test_other_parts_rounds_keep_the_known_radius_and_first_refusal(monkeypatch)
         else:
             features.settle_rounding(entry, [after], ctx)
             assert entry['edge_sets'] == [{'radius_mm': 2, 'edges': [{'point': [20, 30, 10]}]}]
+    # Where the new rounds give no reading, the edges that are gone get their own attempt as before.
+    assert asked == [False, False, True, False]
 
 
 def test_other_parts_untouched_body_has_no_rounding():

@@ -2737,19 +2737,20 @@ def find_rounding(feature, tid, name, kind, bodies):
 def settle_rounding(entry, bodies, ctx=None):
     """Keep the original proof, or offer a reading from new rounds for a checked trial."""
     before = entry.pop("_round_before", None)
-    size = entry["_derived"][0]
+    derived = entry["_derived"]
+    if before is None:
+        return _settle_rounding(entry, bodies, ctx)
     try:
-        _settle_rounding(entry, bodies, ctx)
+        _settle_rounding(entry, bodies, ctx, trying=False)
     except Unsupported as refused:
-        if before is None:
-            raise
         from . import unpicked_blend
         try:
-            row, ways = unpicked_blend.other_part_rounds(before, bodies, size)
+            row, ways = unpicked_blend.other_part_rounds(before, bodies, derived[0])
         except NothingHere:
             raise
         except (Unsupported, ImportError, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
-            raise refused
+            entry["_derived"] = derived
+            return _settle_rounding(entry, bodies, ctx)  # the edges that are gone can still be tried
         if not _tries(ctx, entry["name"], str(refused)):
             raise refused
         entry.update(row)
@@ -2763,7 +2764,7 @@ def settle_rounding(entry, bodies, ctx=None):
                     step["tangent_chain"] = len(step["edge_sets"][0]["edges"]) < most
 
 
-def _settle_rounding(entry, bodies, ctx=None):
+def _settle_rounding(entry, bodies, ctx=None, trying=True):
     """The edges that are gone from the part's `bodies` just after the step are the ones it rounded,
     if its new faces prove it: as many as edges, each where one edge's round or flat belongs."""
     size, found, meet = entry.pop("_derived")
@@ -2786,7 +2787,7 @@ def _settle_rounding(entry, bodies, ctx=None):
             if (not gone or len(faces) - before != len(gone) or any(len(hit) != 1 for hit in hits)
                     or len(set().union(*hits)) != len(gone)):
                 said = f"{why}the faces of {name} after it don't prove them"
-                if kind == "fillet" or not gone or not _tries(ctx, entry["name"], said):
+                if not trying or not gone or not _tries(ctx, entry["name"], said):
                     raise Unsupported(said)
             points += [point for point, _, _ in gone]
     except ImportError:
