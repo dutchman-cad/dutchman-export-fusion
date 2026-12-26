@@ -60,3 +60,18 @@ def test_line_and_curve_share_whole_chain_length():
     assert sum(row.length for row in chain) == pytest.approx(2 * (500 ** .5))
     step = dict(id='v', name='Round', kind='fillet', edge_sets=[dict(radius_mm=1, edges=[])])
     assert len(_curve_law_ways(step, [(0, 1), (.5, 3), (1, 2)], chain)) == 2
+
+
+@pytest.mark.parametrize('joined', [True, False])
+def test_fusion_says_whether_a_curve_goes_on_from_a_line(joined):
+    # The curve starts about one degree beside the line, more than two edges measured exactly may differ.
+    edge = curve()
+    line = _straight_edge((-2, -1.05, 0), (0, 0, 0))
+    line.geometry = obj('Line3D')
+    line.tangentiallyConnectedEdges = [line, edge] if joined else [line]
+    edge.tangentiallyConnectedEdges = [line, edge] if joined else [edge]
+    if joined:
+        assert len(trial([line, edge])) == 2
+    else:
+        with pytest.raises(Unsupported, match='meet at a corner'):
+            trial([line, edge])

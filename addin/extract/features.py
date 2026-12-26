@@ -3160,6 +3160,15 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
     return found
 
 
+def _one_tangent_chain(chain):
+    """Whether Fusion itself says that these edges continue each other smoothly. It only knows the edge
+    between a flat face and a round about another axis as a curve close to it, so that its ends can point
+    a little beside the next edge."""
+    return all(any(geometry.close(units.point3_mm(near.pointOnEdge), units.point3_mm(other.edge.pointOnEdge))
+                   for near in items(getattr(one.edge, "tangentiallyConnectedEdges", None)))
+               for one, other in zip(chain, chain[1:]))
+
+
 def _chain_proof(chain, radii, several, suppressed, ctx, trial=False):
     """What `settle_variable_fillets` needs for this chain: (radii, chain, whether the step can't go
     without the proof). None for an edge whose round can't show anything and doesn't have to."""
@@ -3174,7 +3183,8 @@ def _chain_proof(chain, radii, several, suppressed, ctx, trial=False):
         return None
     if not trial and any(edge.kind not in ("Line3D", "Arc3D") for edge in chain):
         raise Unsupported(_VARIABLE + "where its radii are can only be proven along straight edges and arcs")
-    if any(math.dist(one.at(1)[1], other.at(0)[1]) > _SMOOTH for one, other in zip(chain, chain[1:])):
+    if (any(math.dist(one.at(1)[1], other.at(0)[1]) > _SMOOTH for one, other in zip(chain, chain[1:]))
+            and not (trial and _one_tangent_chain(chain))):
         raise Unsupported(_VARIABLE + "its edges meet at a corner, and SolidCraft runs the radii only along edges "
                           "that continue each other smoothly")
     if len(chain) > 1:

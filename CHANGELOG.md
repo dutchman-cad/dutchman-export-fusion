@@ -21,6 +21,7 @@ All notable changes to this project are listed here.
 - Try that S also where the face in front of the step or behind it is larger than the step, such as a mounting plate.
 - Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
 - Say what stopped a variable radius fillet along free curves from being tried. The note only gave the general reason.
+- Try a variable radius fillet whose edges Fusion lists as one tangent chain, even when a free curve among them ends a little beside the next edge. It was refused as a corner.
 - Write sketch points without the last digits of calculation noise. Two lines on top of each other could differ by less than a millionth of a millimeter, and SolidCraft then found no profile between them.
 - Let hinge, slider, cylindrical, and pin-slot joints about X or Y move when they have an offset. The part swings around the origin of the other side, as in Fusion. They came over held in place.
 - Keep a fillet or chamfer whose edge SolidCraft has in several pieces. It is written once more with its tangent chain, and kept only when the rebuilt part matches.
