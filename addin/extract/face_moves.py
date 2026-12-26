@@ -1055,6 +1055,47 @@ def with_chamfers(before, after, distance, picked, point, certain=True):
     return [own, *rows] if distance > 0 else [*rows, own]
 
 
+def offset_blend_ways(before, after, distance, picked, point):
+    """Unproven readings of one picked wall and its traveling blends.
+
+    Reintersecting the picked wall alone is the smallest reading. The other readings explicitly
+    move the chamfers, or remove and remake the blends at the new edge. These are only trials;
+    none of the intermediate-solid checks in with_chamfers are changed.
+    """
+    changed, _ = _changes(before, after)
+    name, key = picked
+    was = before.get(name)
+    index = was.keys.get(key) if was is not None else None
+    top = next((c for c in changed if c.body == name and c.index == index), None)
+    if (top is None or top.a.kind != "Plane" or top.motion[0] != "offset"
+            or abs(top.motion[1] - distance) > 1e-5):
+        raise Unsupported(NO_STEP)
+    way = [distance * n for n in top.a.normal]
+    blends = [c for c in changed if c is not top]
+    if not blends or any(c.body != name or c.index not in top.a.beside or not _goes_along(c, way)
+                         for c in blends):
+        raise Unsupported(NO_STEP)
+    ways = []
+    if all(c.motion[0] == "offset" and c.a.kind in ("Plane", "Cone") for c in blends):
+        # The measured distance already includes the real angle of each chamfer.
+        groups = []
+        for c in blends:
+            same = next((g for g in groups if abs(g[0].motion[1] - c.motion[1]) <= _LENGTH), None)
+            if same is None:
+                groups.append([c])
+            else:
+                same.append(c)
+        rows = [(_offset_row(group[0].motion[1], group), name) for group in groups]
+        own = ({"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance), "faces": [_mm(point)]}, name)
+        ways.append([own, *rows] if distance > 0 else [*rows, own])
+    again, covered = _with_blends([top], changed, was)
+    if len(covered) == len(changed):
+        ways.append([(row, name) for row in again])
+    if not ways:
+        raise Unsupported(NO_STEP)
+    return ways
+
+
 def inner_points(entry, bodies):
     """Move the picked points of a face move well inside their faces, with the marker just before it."""
     faces = [face for body in bodies for face in items(body.faces)]
