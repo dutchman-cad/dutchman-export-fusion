@@ -530,10 +530,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         n -= 1
                         continue
                     shows = entry.pop("_shows", None)
-                    ctx.warn(f"Info: {name}: {lost}; its sketch is taken from the faces it left, which agree "
-                             "with the volume and the center of its body"
-                             + (f". Only {shows:g} mm of its length show, so it starts at the face of the body "
-                                "there" if shows else ""))
+                    profile_try = entry.pop("_profile_try", False)
+                    if not profile_try:
+                        ctx.warn(f"Info: {name}: {lost}; its sketch is taken from the faces it left, which agree "
+                                 "with the volume and the center of its body"
+                                 + (f". Only {shows:g} mm of its length show, so it starts at the face of the body "
+                                    "there" if shows else ""))
                     if not _roll(tl, tobj, True, marker):
                         raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
                                                    "this feature")
