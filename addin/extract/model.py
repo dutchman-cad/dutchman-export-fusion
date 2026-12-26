@@ -199,7 +199,16 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="patter
     earlier = [(made_by, native(made_by.entity), entry) for made_by, _, entry in earlier]
     moved = ctx.offset_makers if ctx is not None and what == "mirror" else None
     behind, rest = features.before_offsets(earlier, faces, moved) if moved else ([], faces)
-    makers = features.face_makers(rest, earlier, what, tries) if rest else []
+    try:
+        makers = features.face_makers(rest, earlier, what) if rest else []
+    except features.Unsupported as refusal:
+        from . import selected_volume
+        recovered = selected_volume.read(rest, f"t{ctx.place + 1}_faces") if ctx is not None and not behind else None
+        if recovered is not None and tries(str(refusal)):
+            rows, seed = recovered
+            ctx.face_volume_rows = rows
+            return [seed]
+        makers = features.face_makers(rest, earlier, what, tries) if rest else []
     for _, movers in behind:
         for step in movers:
             if all(step[2] is not known[2] for known, _ in makers):
@@ -432,6 +441,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
                 options = {}
+                ctx.face_volume_rows = []
                 if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
                         and not suppressed and not (ftype == "MirrorFeature" and unpicked_mirror.missing(entity))):
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
@@ -439,6 +449,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                                    lambda why, name=name: ctx.tries(name, why), ctx)
                     if options["seeds"]:
                         entity = native(tobj.entity)
+                timeline.extend(ctx.face_volume_rows)
                 try:
                     entry = (unread.start_extrude(features.Reads(entity), tid, name, lost, ctx, share is not None)
                              if lost else

@@ -5,9 +5,10 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Offer checked trial readings of variable fillets along sampled curves.
-- Measure distance holes from their flat mouths when sketch points lie before the part, shortening blind and counterbore depths.
+- Measure a hole with a depth from the face it starts on when its sketch point lies in the air before the part. The hole no longer comes out too deep.
 - Keep disconnected flat surface offset groups editable with unique area and center matches and separate body names.
 - Give shared threads and asymmetric chamfers to each part whose cylinders or edges they change.
+- Try a closed straight pocket or blind hole selected from a stored shape or a larger step as a separate extrusion seed for a face pattern or mirror. Keep it only when the rebuilt part matches.
 
 - Try an uncertain face offset beside chamfers or rounds in more than one way, including when a nearby hole prevents proving the intermediate shape. Keep a reading only when the part it builds matches the finished shape.
 - Try a lost extrude profile from a closed section of its straight planar walls. This also works for a cut through everything or an end at an object; keep it only when the trial part matches the finished shape.
