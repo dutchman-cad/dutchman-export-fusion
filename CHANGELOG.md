@@ -4,13 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
+- Keep a hole editable when Fusion doesn't give its position: it is read from the faces that the hole made. When they don't prove it fully, it is only kept when the rebuilt part matches.
+- Try a sweep along model edges whose cut runs out of the material, so that an end face is missing. Its side faces show the path. It is only kept when the rebuilt part matches.
 - Try to rebuild an extrude that Fusion never computed in the other part that it changes. The part's new walls and end faces show its length, for profiles of lines, arcs, and circles. It is only kept when the rebuilt part matches.
-- Recover missing hole placements from their own cut faces, with uncertain readings checked as whole-part trials.
-- Try translated tangent sweep cuts from matching side planes and cylinders when a cap is missing.
-- Try uncomputed extrudes with several profiles, including arcs and circles, using their new walls and measured ends.
-
-- Offer a checked trial of an uncomputed extrude from the single body it changes and straight profile walls.
-
 - Leave a step that Fusion never computed, or that failed there, out of a part whose bodies it doesn't change, also when it changes another part's. The part it stands in lost all the steps before it.
 - Offer checked trial readings of variable fillets along sampled curves.
 - Measure a hole with a depth from the face it starts on when its sketch point lies in the air before the part. The hole no longer comes out too deep.
