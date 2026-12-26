@@ -2974,7 +2974,7 @@ fn linked_designs_with_one_name_for_two_parameters_keep_both() {
     ]);
     let emitted = emit(&model).unwrap();
     let (names, distances) = parameters_and_distances(&emitted.script);
-    // `wall` has the same text in both, but another width. `spare` is the same in both.
+    // `spare` is equal in both, but each design has its own, as in Fusion.
     assert_eq!(
         names,
         [
@@ -2982,13 +2982,14 @@ fn linked_designs_with_one_name_for_two_parameters_keep_both() {
             "spare",
             "wall",
             "width_Side_plate",
+            "spare_Side_plate",
             "wall_Side_plate"
         ]
     );
     assert_eq!(distances, ["wall * 2", "wall_Side_plate * 2"]);
     let written = commands_named(&emitted.script, "parameters.add");
     assert_eq!(
-        written[4],
+        written[5],
         json!({"name": "wall_Side_plate", "expression": "width_Side_plate / 8"})
     );
 }
@@ -3006,7 +3007,7 @@ fn a_part_alone_or_stored_has_the_parameter_names_of_the_whole_design() {
     ]);
     let alone = solidcraft_emit::emit_alone(&model, &Default::default(), "c2").unwrap();
     let (names, distances) = parameters_and_distances(&alone.script);
-    assert_eq!(names, ["width_Side", "spare", "wall_Side"]);
+    assert_eq!(names, ["width_Side", "spare_Side", "wall_Side"]);
     assert_eq!(distances, ["wall_Side * 2"]);
 
     // The first part as its finished shape still brings the parameters under the same names.
