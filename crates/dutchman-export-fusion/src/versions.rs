@@ -461,6 +461,8 @@ impl Versions {
         self.ways_tried.extend(other.ways_tried);
         self.points.extend(other.points);
         self.points_tried.extend(other.points_tried);
+        self.chains.extend(other.chains);
+        self.chains_tried.extend(other.chains_tried);
         self.reports.extend(other.reports);
     }
 
@@ -469,11 +471,13 @@ impl Versions {
         let failures = self.failures.values_mut().flatten();
         let ways = self.ways.values_mut().flatten();
         let points = self.points.values_mut().flatten();
+        let chains = self.chains.values_mut().flatten();
         let reports = self.reports.values_mut().flatten();
         for why in failures
             .map(|failure| &mut failure.why)
             .chain(ways.map(|way| &mut way.why))
             .chain(points.map(|point| &mut point.why))
+            .chain(chains.map(|(_, why)| why))
             .chain(reports.map(|report| &mut report.why))
         {
             *why = change(why);
@@ -1206,6 +1210,13 @@ mod tests {
         assert_eq!(turn, Turn::Point);
         let used = versions.applied(&part);
         assert_eq!(used["timeline"][2]["tangent_chain"], json!(true));
+
+        // What a part found out on its own counts in the whole design too.
+        let mut whole = Versions::default();
+        whole.add(versions);
+        assert_eq!(whole.applied(&part), used);
+        let turn = whole.next(&part, "part", Some("Chamfer1 (Block)"), goes_on, "x");
+        assert_eq!(turn, Turn::Version);
 
         // Without a comparison nothing shows that the chain is right.
         part["timeline"][1]["tangent_chain"] = json!(false);
