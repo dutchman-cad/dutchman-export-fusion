@@ -414,3 +414,5 @@ These come up when a `model.json` was changed by hand, is cut off, or was writte
 | What it says | What it means | What you can do |
 | --- | --- | --- |
 | `thin extrude: missing wall values need two flat parallel side faces per line`<br>`thin extrude: its side faces disagree about wall thickness`<br>`thin extrude: its end faces don't show the missing distance` | The finished open wall doesn't show a single centered thickness or a flat depth. | Draw both sides as a closed profile, or state the wall thickness and distance. |
+
+| `where the hole starts`<br>`a countersink starts in the air and its size at the mouth can't be proven`<br>`a hole starts in the air and has no remaining depth at its mouth`<br>`a counterbore starts in the air and has no remaining counterbore depth` | The hole starts before the material and its remaining cut cannot be represented safely. | Place the sketch on the mouth and set the remaining depth. |

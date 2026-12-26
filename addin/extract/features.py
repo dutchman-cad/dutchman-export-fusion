@@ -3737,6 +3737,109 @@ def _check_hole_by_offsets(definition, position, direction, refuse, feature, ctx
         check("second", second, stated("the distance from its second edge", "offsetTwo"))
 
 
+def _hole_on_sketch_face(points):
+    """Prove the sketch points already lie on their flat supporting face."""
+    if not points:
+        return False
+    try:
+        for raw in points:
+            point = native(raw)
+            face = point.parentSketch.referencePlane
+            plane = face.geometry
+            if type_name(face) != "BRepFace" or type_name(plane) != "Plane":
+                return False
+            normal = geometry.normalize(units.vector3(plane.normal))
+            if abs(geometry.dot(_sub(units.point3_mm(point.worldGeometry),
+                                     units.point3_mm(plane.origin)), normal)) > 1e-6:
+                return False
+            ok, parameter = face.evaluator.getParameterAtPoint(point.worldGeometry)
+            if not ok or not face.evaluator.isParameterOnFace(parameter):
+                return False
+        return True
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def settle_hole_mouth(feature, entry, ctx, name=None):
+    """Read only this step's coaxial cylinders and flat rims, just after the cut."""
+    rows = [entry, *entry.get("_more_steps", [])]
+    made = []
+    changed = False
+    for row in rows:
+        for position in row["positions"]:
+            mouths = []
+            try:
+                for face in items(feature.sideFaces):
+                    cylinder = face.geometry
+                    # The mouth is on the widest face: below a head, the narrow cylinder starts later.
+                    if type_name(cylinder) != ("Cone" if row["hole_type"] == "countersink" else "Cylinder"):
+                        continue
+                    if row["hole_type"] == "counterbore" and abs(
+                            units.cm_to_mm(2 * cylinder.radius) - row["counterbore_diameter_mm"]) > 1e-6:
+                        continue
+                    axis = geometry.normalize(units.vector3(cylinder.axis))
+                    direction = row["direction"]
+                    if abs(geometry.dot(axis, direction)) < 1 - 1e-9:
+                        continue
+                    offset = _sub(position, units.point3_mm(cylinder.origin))
+                    along = geometry.dot(offset, direction)
+                    if math.hypot(*_sub(offset, [along * v for v in direction])) > 1e-6:
+                        continue
+                    rims = []
+                    for edge in items(face.edges):
+                        points, _ = _edge_line(edge)
+                        heights = [geometry.dot(_sub(p, position), direction) for p in points]
+                        rims.append((min(heights), max(heights)))
+                    if row["hole_type"] == "countersink" and len(rims) < 2:
+                        continue  # the drill's tip, which has one rim
+                    if rims:
+                        low, high = min(rims)
+                        # A slanted entrance is deliberately left to the existing reading.
+                        if high - low > 1e-6:
+                            mouths.append(0.0)
+                        else:
+                            mouths.append(low)
+            except (AttributeError, RuntimeError, TypeError, ValueError, Unsupported):
+                mouths = []
+            gap = min(mouths) if mouths else 0.0
+            fields = {"positions": [position], "extent": dict(row["extent"])}
+            if gap > 1e-6:
+                changed = True
+                if row["hole_type"] == "countersink":
+                    raise Unsupported("a countersink starts in the air and its size at the mouth can't be proven")
+                depth = row["extent"]["distance_mm"] - gap
+                if depth <= 1e-6:
+                    raise Unsupported("a hole starts in the air and has no remaining depth at its mouth")
+                fields["extent"]["distance_mm"] = depth
+                fields["positions"] = [[p + gap * v for p, v in zip(position, row["direction"])]]
+                if row["hole_type"] == "counterbore":
+                    remaining = row["counterbore_depth_mm"] - gap
+                    if remaining <= 1e-6:
+                        raise Unsupported("a counterbore starts in the air and has no remaining counterbore depth")
+                    fields["counterbore_depth_mm"] = remaining
+            else:
+                fields.update({k: row[k] for k in ("counterbore_depth_mm",) if k in row})
+            made.append(fields)
+    if not changed:
+        return entry
+    groups = []
+    for fields in sorted(made, key=lambda f: f["extent"]["distance_mm"]):
+        if groups and {k: v for k, v in fields.items() if k != "positions"} == {
+                k: v for k, v in groups[-1].items() if k != "positions"}:
+            groups[-1]["positions"].extend(fields["positions"])
+        else:
+            groups.append(fields)
+    base = {k: v for k, v in entry.items() if k != "_more_steps"}
+    if name is not None:
+        base["name"] = name
+    if len(groups) == 1:
+        if len(rows) > 1:
+            ctx.split_steps[base["name"]] = [base["name"]]
+        return {**base, **groups[0]}
+    return _split_steps(base, [(f"d{i}", fields) for i, fields in enumerate(groups, 1)], ctx,
+                        plural=[i for i, fields in enumerate(groups, 1) if len(fields["positions"]) > 1])
+
+
 def extract_hole(feature, tid, name, suppressed, ctx):
     hole_type = _HOLE_TYPES.get(int(feature.holeType))
     if hole_type is None:
@@ -3881,6 +3984,10 @@ def extract_hole(feature, tid, name, suppressed, ctx):
         # Fusion ignores holeDiameter under a thread; the timeline reader takes this out again
         # and reads the diameter it cut.
         item["_tapped"] = tapped
+    if (not suppressed and not getattr(ctx, "read_only", False)
+            and all(depth["type"] == "distance" for depth, _group in extents)
+            and not _hole_on_sketch_face(sketch_points)):
+        item["_hole_mouth"] = name
     return item
 
 
