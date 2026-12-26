@@ -3024,14 +3024,16 @@ class _SampledRoundedEdge(_RoundedEdge):
 
 
 def _curve_trial(chain, radii, ctx):
-    """Keep the existing chain checks; sampling never replaces the first-pass refusal."""
+    """Keep the existing chain checks. A chain that can't be tried says what stopped it."""
     try:
         sampled = [(_SampledRoundedEdge(edge) if edge.kind not in ("Line3D", "Arc3D") else edge)
                    for edge in chain]
         _chain_proof(sampled, radii, False, False, ctx, trial=True)
         return sampled
-    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
-        raise Unsupported(_VARIABLE + "where its radii are can only be proven along straight edges and arcs") from None
+    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError) as why:
+        said = str(why).removeprefix(_VARIABLE) if isinstance(why, Unsupported) else type(why).__name__
+        raise Unsupported(_VARIABLE + "where its radii are can only be proven along straight edges and arcs, and "
+                          f"it can't be tried along its curves: {said}") from None
 
 
 def _open_chains(edges):

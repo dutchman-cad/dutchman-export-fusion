@@ -38,8 +38,17 @@ def test_curve_trials_offer_both_ends_and_parameter_positions(middle):
 def test_unreadable_curve_keeps_refusal():
     edge = curve()
     edge.evaluator = NS(getParameterExtents=lambda: (False, 0, 1))
-    with pytest.raises(Unsupported, match='where its radii are can only be proven along straight edges and arcs'):
+    with pytest.raises(Unsupported, match='along straight edges and arcs, and it can\'t be tried along its curves: '):
         trial([edge])
+
+
+def test_a_curve_that_cannot_be_tried_says_why():
+    edge = curve()
+    edge.tangentiallyConnectedEdges = None
+    line = _straight_edge((-2, -1, 0), (0, 0, 0))
+    line.geometry, line.tangentiallyConnectedEdges = obj('Line3D'), None
+    with pytest.raises(Unsupported, match="its tangent chain can't be read"):
+        trial([line, edge])
 
 
 def test_line_and_curve_share_whole_chain_length():
