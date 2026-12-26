@@ -7,6 +7,7 @@ All notable changes to this project are listed here.
 - Try a pattern whose picked faces are the walls of whole round holes. The holes are cut once more and repeated, and the pattern stays editable when the rebuilt part matches Fusion's. Before, it was refused because only some faces of the step that made the holes were picked.
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
 - Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
+- Export a region where two sketch lines that continue each other make one straight side. Fusion gives that side as one piece, and the step was refused because no single line holds it.
 - Keep the right commands when the design has hidden parts and a color, a thread label, or a constraint was left out. Another command near the end, such as a joint, could get lost in the saved design.
 - Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
 - Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
@@ -15,6 +16,7 @@ All notable changes to this project are listed here.
 - Export a pattern of a Move as a pattern of the bodies that it moved, when Fusion makes new bodies with it. Later steps on the copies find them now. When Fusion makes none, the part is kept as a finished shape.
 - Export a step that moves a whole end of a body along straight walls. Everything on that end goes along. The step becomes a cut, a move, and a join, and that only happens when all faces before and after the step show it.
 - Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
+- Try a pattern or mirror of the faces of a pocket that is round about one axis, such as a seat for a ball, by cutting the pocket once more as a revolution. A straight pocket already gets such a cut. A flat face that was selected with the pocket and touches none of its faces is left out.
 - Try a fillet on both edges of a step that is lower than the radius. Fusion makes an S of two rounds there, SolidCraft another one. The S is built from a sketch with the two rounds of the finished part, and kept only when the rebuilt part matches Fusion's.
 - Try that S also where the face in front of the step or behind it is larger than the step, such as a mounting plate.
 - Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.

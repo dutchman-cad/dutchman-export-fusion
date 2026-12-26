@@ -93,3 +93,57 @@ def test_larger_hole_step_does_not_supply_its_other_faces(outline):
     assert len(seeds[0].faces) == len(faces)
     assert all(a is b for a, b in zip(seeds[0].faces, faces))
     assert other not in seeds[0].faces
+
+
+def turned_pocket(*sizes, sphere=None):
+    """A floor and walls about the z axis through the (radius, height) circles in `sizes` (cm)."""
+    body, faces, edges = NS(name='Body1'), [], []
+    for n, (radius, height) in enumerate(sizes):
+        edges.append(NS(entityToken=f'edge{n}', faces=[], geometry=NS(
+            objectType='Circle3D', center=point(1, 2, height), normal=point(0, 0, 1), radius=radius)))
+    def face(token, surface, *own):
+        made = NS(objectType='BRepFace', entityToken=token, body=body, edges=list(own), geometry=surface)
+        for edge in own:
+            edge.faces.append(made)
+        faces.append(made)
+    face('floor', NS(objectType='Plane', origin=point(1, 2, 0), normal=point(0, 0, 1)), edges[0])
+    for n in range(len(edges) - 1):
+        surface = NS(objectType='Cone', axis=point(0, 0, 1))
+        if n == sphere:
+            surface = NS(objectType='Sphere', origin=point(1, 2, 0), radius=.5)
+        face(f'wall{n}', surface, edges[n], edges[n + 1])
+    return faces
+
+
+def test_round_pocket_supplies_a_revolved_cut():
+    rows, seed = selected_volume.read(turned_pocket((.5, 0), (.4, .3), (.4, .5), sphere=0), 't5_faces')
+    sketch, cut = rows
+    assert cut['kind'] == 'revolve' and cut['operation'] == 'cut' and cut['targets'] == ['Body1']
+    assert cut['axis']['point'] == [10, 20, 0] and cut['axis']['direction'] == [0, 0, 1]
+    assert cut['profiles'][0]['loops'][0]['curves'] == ['l1', 'a1', 'l2', 'l3', 'l4']
+    arc = sketch['arcs'][0]
+    assert arc['center'] == [0, 0] and arc['radius_mm'] == 5 and arc['start'] == [5, 0]
+    assert arc['end'] == pytest.approx([4, 3]) and arc['sweep_deg'] == pytest.approx(36.8698976)
+    assert [line['end'] for line in sketch['lines']] == [[5, 0], [4, 5], [0, 5], [0, 0]]
+    assert seed.objectType == 'RevolveFeature' and seed.name == cut['name']
+
+
+def test_a_flat_face_beside_the_pocket_is_left_out():
+    faces = turned_pocket((.5, 0), (.6, .3))
+    beside = NS(objectType='BRepFace', entityToken='beside', body=faces[0].body, geometry=NS(
+        objectType='Plane', origin=point(0, 0, 1), normal=point(0, 0, 1)))
+    beside.edges = [NS(entityToken='far', faces=[beside], geometry=NS(objectType='Line3D'))]
+    rows, seed = selected_volume.read([*faces, beside], 't5_faces')
+    assert rows[1]['kind'] == 'revolve' and beside not in seed.faces
+
+
+@pytest.mark.parametrize('change', ['boss', 'off the axis', 'free wall'])
+def test_what_is_no_round_pocket_supplies_nothing(change):
+    faces = turned_pocket((.5, 0), (.6, .3))
+    if change == 'boss':
+        faces[0].geometry.normal = point(0, 0, -1)
+    elif change == 'off the axis':
+        faces[1].edges[1].geometry.center = point(1, 2.01, .3)
+    else:
+        faces[1].geometry = NS(objectType='NurbsSurface')
+    assert selected_volume.read(faces, 't5_faces') is None

@@ -184,6 +184,27 @@ def test_a_piece_that_no_exported_curve_holds_is_refused():
     assert 'lies on none of the curves' in reason
 
 
+def split_side(*parts):
+    """The square with its lower side made of several lines, and Fusion's outline with one piece there."""
+    extra = [line(a, b, f'part{n}') for n, (a, b) in enumerate(parts)]
+    sketch = square(extra)
+    whole, b, c, d, *extra = sketch.sketchCurves.sketchLines
+    del sketch.sketchCurves.sketchLines[0]
+    return sketch, [NS(sketchEntity=extra[0], geometry=whole.geometry), piece(b), piece(c), piece(d)]
+
+
+def test_a_piece_along_two_lines_that_continue_each_other_lists_both():
+    sketch, pieces = split_side(((3, 0), (0, 0)), ((3, 0), (4, 0)))
+    assert outline(model(sketch, region(sketch, pieces, area=12))) == ['l4', 'l5', 'l1', 'l2', 'l3']
+
+
+@pytest.mark.parametrize('parts', [(((0, 0), (2, 0)), ((3, 0), (4, 0))), (((0, 0), (3, 0)), ((2, 0), (4, 0))),
+                                   (((0, 0), (2, 0)), ((2, 0), (3, 0)))])
+def test_a_piece_along_lines_with_a_gap_or_an_overlap_is_refused(parts):
+    sketch, pieces = split_side(*parts)
+    assert 'lies on none of the curves' in refused(model(sketch, region(sketch, pieces)))
+
+
 def test_a_construction_line_named_for_a_piece_is_replaced_by_the_line_that_bounds():
     guide = line((-1, 0), (5, 0), 'guide', isConstruction=True)
     sketch = square([guide])
