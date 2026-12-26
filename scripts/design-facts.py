@@ -51,7 +51,8 @@ def plain(value):
         return value
     if hasattr(value, "asArray"):
         return list(value.asArray())
-    return {"type": type(value).__name__, "name": getattr(value, "name", None)}
+    name = getattr(value, "name", None)
+    return {"type": type(value).__name__, "name": name if isinstance(name, str) else None}
 
 
 def read(fn):
@@ -197,7 +198,7 @@ def joint_case(c, name):
     a, b = c.occurrence(owner), c.occurrence(owner, 4)
     c.block(a.component)
     c.block(b.component, True)
-    a.isGrounded = True
+    b.isGrounded = True  # Fusion moves the first part of a joint, and refuses when that one is grounded
     kind = "slider" if name.startswith("slider") else "pin" if name.startswith("pin") else (
         "ball" if name.startswith("ball") else "planar" if name.startswith("planar") else "revolute")
     axis = "YAxisJointDirection" if name in ("pin-slot-y", "planar-primary-y") else "XAxisJointDirection"
@@ -233,7 +234,7 @@ def joint_case(c, name):
     if name.startswith("link"):
         third = c.occurrence(owner, 8)
         c.block(third.component)
-        other = c.joint(owner, a, third)
+        other = c.joint(owner, third, b)
         def link():
             made = owner.motionLinks.createInput(joint, other)
             made.motionOne = val(math.pi / 2)
