@@ -2005,6 +2005,8 @@ echo '{"bodies":['"$bodies"']}'
     #[test]
     fn a_part_alone_counts_its_steps_as_in_the_whole_design_when_it_shares_parameters() {
         let mut part = offset_block();
+        // Both are parts of the open Fusion design, which has one list of parameters.
+        part["source"]["app"] = json!("fusion");
         // Only the first part has them in the whole design, and each one has them alone.
         part["parameters"] = json!([
             {"name": "wall", "kind": "user", "expression": "4 mm", "unit": "mm", "quantity": "length", "value": 4},

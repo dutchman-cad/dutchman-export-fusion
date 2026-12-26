@@ -41,12 +41,38 @@ impl PartialEq for Row<'_> {
     }
 }
 
-/// A parameter and all that it depends on, by their names. Two parameters with one name are the same
-/// when these are.
+/// A parameter and all that it depends on, by their names. Two parameters of one design with one name
+/// are the same when these are.
 type Meaning<'a> = BTreeMap<&'a str, Row<'a>>;
 
-/// The parts that bring the same list of parameters.
+/// Which design a part was made in.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin<'a> {
+    /// The open design.
+    Open,
+    /// A linked design, by its name.
+    Linked(&'a str),
+    /// A file of its own, as each part of Inventor is, by its document key.
+    Own(&'a str),
+}
+
+impl<'a> Origin<'a> {
+    fn of(key: &'a str, document: &'a Value) -> Self {
+        let source = &document["source"];
+        if str_of(source, "app") != Some("fusion") {
+            return Origin::Own(key);
+        }
+        match str_of(source, "design") {
+            Some(name) => Origin::Linked(name),
+            None if source["linked"] == true => Origin::Own(key),
+            None => Origin::Open,
+        }
+    }
+}
+
+/// The parts of one design that bring the same list of parameters.
 struct Design<'a> {
+    origin: Origin<'a>,
     parameters: &'a [Value],
     rows: HashMap<&'a str, &'a Value>,
     /// What the names became, once a part of the design was reached.
@@ -62,8 +88,9 @@ fn words(expression: &str) -> impl Iterator<Item = &str> {
 }
 
 impl<'a> Design<'a> {
-    fn new(parameters: &'a [Value]) -> Self {
+    fn new(origin: Origin<'a>, parameters: &'a [Value]) -> Self {
         Design {
+            origin,
             parameters,
             rows: parameters
                 .iter()
@@ -100,6 +127,7 @@ impl<'a> Design<'a> {
 
 /// A parameter that has its name in the script. One without a meaning belongs to a single part.
 struct Named<'a> {
+    origin: Origin<'a>,
     meaning: Option<Meaning<'a>>,
     written: String,
 }
@@ -113,11 +141,17 @@ struct Given<'a> {
 }
 
 impl<'a> Given<'a> {
-    fn name(&mut self, name: &'a str, meaning: Option<Meaning<'a>>, design: &str) -> String {
+    fn name(
+        &mut self,
+        name: &'a str,
+        origin: Origin<'a>,
+        meaning: Option<Meaning<'a>>,
+        design: &str,
+    ) -> String {
         let known = self.known.entry(name).or_default();
         let same = known
             .iter()
-            .find(|other| meaning.is_some() && other.meaning == meaning);
+            .find(|other| meaning.is_some() && other.origin == origin && other.meaning == meaning);
         if let Some(same) = same {
             return same.written.clone();
         }
@@ -137,6 +171,7 @@ impl<'a> Given<'a> {
             }
         }
         known.push(Named {
+            origin,
             meaning,
             written: written.clone(),
         });
@@ -236,8 +271,10 @@ fn has_listed_size(dimension: &Value, parameter: &Value) -> bool {
 /// The names of the parameters of every part of an assembly. None for a single part, which keeps its
 /// own names.
 ///
-/// Parameters are the same when their name, expression, and unit are, and so is everything they depend
-/// on. The first one with a name keeps it. Another one gets the name of its design as well.
+/// Parameters are the same when they come from one design and their name, expression, and unit are
+/// equal, and so is everything they depend on. Equal parameters of two designs stay two, because
+/// changing one of them never changed the other. The first one with a name keeps it. Another one gets
+/// the name of its design as well.
 pub fn parameter_names(model: &Value) -> ParameterNames {
     let Some(assembly) = model.get("assembly") else {
         return ParameterNames::new();
@@ -269,12 +306,13 @@ pub fn parameter_names(model: &Value) -> ParameterNames {
             continue;
         };
         let parameters = arr_of(document, "parameters");
+        let origin = Origin::of(key, document);
         let known = designs
             .iter()
-            .position(|design| design.parameters == parameters);
+            .position(|design| design.origin == origin && design.parameters == parameters);
         let at = known.unwrap_or(designs.len());
         if known.is_none() {
-            designs.push(Design::new(parameters));
+            designs.push(Design::new(origin, parameters));
         }
         parts.push((key, document, at, dimensions_of(document)));
     }
@@ -297,6 +335,7 @@ pub fn parameter_names(model: &Value) -> ParameterNames {
     for (key, document, at, dimensions) in parts {
         let suffix = design_suffix(model, document);
         let design = &mut designs[at];
+        let origin = design.origin;
         let mut names = design.names.take().unwrap_or_else(|| {
             design
                 .parameters
@@ -304,7 +343,7 @@ pub fn parameter_names(model: &Value) -> ParameterNames {
                 .filter(|p| str_of(p, "kind") == Some("user"))
                 .filter_map(|p| str_of(p, "name"))
                 .map(|name| {
-                    let written = given.name(name, Some(design.meaning(name)), &suffix);
+                    let written = given.name(name, origin, Some(design.meaning(name)), &suffix);
                     (name.to_string(), written)
                 })
                 .collect()
@@ -323,9 +362,9 @@ pub fn parameter_names(model: &Value) -> ParameterNames {
         let mut own = Vec::new();
         for (name, shared) in shared {
             if !shared {
-                own.push((name.to_string(), given.name(name, None, &suffix)));
+                own.push((name.to_string(), given.name(name, origin, None, &suffix)));
             } else if !names.contains_key(name) {
-                let written = given.name(name, Some(design.meaning(name)), &suffix);
+                let written = given.name(name, origin, Some(design.meaning(name)), &suffix);
                 names.insert(name.to_string(), written);
             }
         }
@@ -416,14 +455,54 @@ mod tests {
             part("Lid v3", list("5 mm * 2", 10.0), json!([])),
         ]);
         assert_eq!(found[0]["depth"], "depth");
-        // Only what uses the other dimension is another parameter, in both parts of that design.
+        // Both parts of the linked design use one set. Nothing is shared with the other design.
         for part in &found[1..] {
             assert_eq!(part["depth"], "depth_Lid");
-            assert_eq!(part["wall"], "wall");
-            assert_eq!(part["rim"], "rim");
+            assert_eq!(part["wall"], "wall_Lid");
+            assert_eq!(part["rim"], "rim_Lid");
         }
+        // In one design, only what uses the other dimension is another parameter.
+        let found = names(&[
+            part("Top", list("10 mm", 10.0), json!([])),
+            part("Top", list("5 mm * 2", 10.0), json!([])),
+        ]);
+        assert_eq!(found[1]["depth"], "depth_Top");
+        assert_eq!(found[1]["wall"], "wall");
+        assert_eq!(found[1]["rim"], "rim");
         // Dimensions that nobody named are never written.
         assert!(!found[0].contains_key("d1"));
+    }
+
+    #[test]
+    fn equal_parameters_of_two_designs_stay_two() {
+        let list = || vec![length("L", "user", "40 mm", 40.0)];
+        let from = |source: Value| json!({"source": source, "parameters": list(), "timeline": []});
+        let written = |parts: &[Value]| -> Vec<String> {
+            names(parts).iter().map(|part| part["L"].clone()).collect()
+        };
+        // Two linked designs, one of them with two parts, beside the open design.
+        assert_eq!(
+            written(&[
+                from(json!({"app": "fusion", "document": "Plate"})),
+                part("Lid v3", list(), json!([])),
+                part("Box v1", list(), json!([])),
+                part("Lid v3", list(), json!([])),
+                from(json!({"app": "fusion", "document": "Rail"})),
+            ]),
+            ["L", "L_Lid", "L_Box", "L_Lid", "L"]
+        );
+        // Each part of Inventor is a file with a list of its own.
+        let ipt = |name: &str| from(json!({"app": "inventor", "document": name}));
+        assert_eq!(
+            written(&[ipt("Plate.ipt"), ipt("Rail.ipt")]),
+            ["L", "L_Rail"]
+        );
+        // One file that is placed twice has one parameter.
+        let twice = json!({"source": {"app": "inventor", "document": "Top.iam"}, "assembly": {
+            "documents": {"c1": ipt("Plate.ipt")},
+            "occurrences": [{"document": "c1"}, {"document": "c1"}]}});
+        let found = parameter_names(&twice);
+        assert_eq!((found.len(), found["c1"]["L"].as_str()), (1, "L"));
     }
 
     #[test]
