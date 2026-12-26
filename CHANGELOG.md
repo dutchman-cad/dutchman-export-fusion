@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Add a disposable-design Fusion script that records joint and design data questions, member errors, and unproven exporter assumptions.
+
 - Try a full round fillet on the flat floor of a slot as two rounds of half the slot's width. It is only kept when the finished step has that round and the part it builds matches Fusion's finished shape.
 - Try a sweep whose flat path doesn't touch its profile, with the path moved to where the finished end faces show it. A mirror of faces also follows several offsets in a row, and an offset that is exported as several steps. Both are only kept when the part they build matches Fusion's finished shape.
 - Try a fillet whose rounds overlap on a low wall and use it up, or meet in a corner, in more than one way: all edges at once, in the order in which they were picked, and one pick at a time. A way is only kept when the part it builds matches Fusion's finished shape. Until now such a fillet was refused.

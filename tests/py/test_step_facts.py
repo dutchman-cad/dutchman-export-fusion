@@ -132,3 +132,74 @@ def test_results_of_another_fusion_are_kept_apart(facts, tmp_path):
     assert facts.start(str(path), "2")["cases"] == {}
     kept = list(tmp_path.iterdir())
     assert len(kept) == 1 and kept[0].name.startswith("step-facts-until-")
+
+
+@pytest.fixture
+def design_facts(monkeypatch):
+    adsk = MagicMock()
+    for name, module in (("adsk", adsk), ("adsk.core", adsk.core), ("adsk.fusion", adsk.fusion)):
+        monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.spec_from_file_location("design_facts", SCRIPT.with_name("design-facts.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_design_members_fail_independently(design_facts):
+    class Example:
+        good = 2
+
+        @property
+        def bad(self):
+            raise ValueError("unavailable")
+
+    result = design_facts.members(Example())
+    assert result["good"] == 2
+    assert result["bad"] == {"error": "ValueError: unavailable"}
+
+
+def test_design_cases_close_and_continue(design_facts, monkeypatch, tmp_path):
+    documents = []
+    app = MagicMock(version="synthetic")
+
+    def add(_kind):
+        documents.append(Document())
+        return documents[-1]
+
+    app.documents.add = add
+    design_facts.adsk.core.Application.get.return_value = app
+    monkeypatch.setattr(design_facts, "OUTPUT", str(tmp_path))
+    monkeypatch.setattr(design_facts, "RUN", ("parameters", "views"))
+    seen = []
+
+    def data(case, name):
+        seen.append(name)
+        if name == "parameters":
+            raise ValueError("synthetic failure")
+        case.result["size"] = 2
+
+    monkeypatch.setattr(design_facts, "data_case", data)
+    design_facts.run(None)
+    result = json.loads((tmp_path / "design-facts.json").read_text())
+    assert seen == ["parameters", "views"]
+    assert "synthetic failure" in result["cases"]["parameters"]["why"]
+    assert result["cases"]["views"]["size"] == 2
+    assert all(document.closed == [False] for document in documents)
+    assert "not shown" in (tmp_path / "design-facts.txt").read_text()
+
+
+def test_design_failed_close_stops_new_documents(design_facts, monkeypatch, tmp_path):
+    app = MagicMock(version="synthetic")
+    app.documents.add.return_value.close.return_value = False
+    design_facts.adsk.core.Application.get.return_value = app
+    monkeypatch.setattr(design_facts, "OUTPUT", str(tmp_path))
+    monkeypatch.setattr(design_facts, "RUN", ("parameters", "views"))
+    monkeypatch.setattr(design_facts, "data_case", lambda *_: None)
+    design_facts.run(None)
+    assert app.documents.add.call_count == 1
+
+
+def test_design_script_never_reads_existing_document():
+    tree = ast.parse(SCRIPT.with_name("design-facts.py").read_text())
+    used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    assert not used & {"activeDocument", "activeProduct", "save", "saveAs", "messageBox", "userInterface"}
