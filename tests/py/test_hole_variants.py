@@ -607,3 +607,44 @@ def test_lost_definition_without_evaluated_direction_requires_trial():
     ctx.trying = True
     result = settle_lost_hole_position(feature, entry, ctx, entry.pop('_lost_hole_position'))
     assert result['positions'] == [[0, 0, 0]]
+
+
+def edge_drill(whole, **fields):
+    from extract import edge_holes
+    face = mouth_face(0, .4, .8)
+    for edge in face.edges:
+        edge.geometry = obj('Circle3D' if whole else 'Arc3D')
+    entry = dict(id='t1', name='Drill', kind='hole', suppressed=False, hole_type='simple', direction=[0, 0, 1],
+                 positions=[[0, 0, 0]], diameter_mm=4, extent={'type': 'distance', 'distance_mm': 8},
+                 tip_angle_deg=118, **fields)
+    edge_holes.settle(NS(sideFaces=[face]), entry)
+    return entry
+
+
+def test_a_hole_across_the_edge_of_a_plate_is_also_a_turned_cut():
+    way, = edge_drill(False)['other_ways']
+    sketch, cut = way['steps']
+    assert way['if_shape_differs'] and cut['name'] == 'Drill' and cut['operation'] == 'cut'
+    corners = [line['start'] for line in sketch['lines']]
+    # The tip is a cone of 118 degrees below the full depth of 8 mm.
+    assert corners[1] == pytest.approx([8 + 2 / math.tan(math.radians(59)), 0])
+    assert corners[2:] == [[8, 2], [0, 2]]
+    plane = sketch['plane']
+    assert plane['origin'] == [0, 0, 0] and plane['x_dir'] == [0, 0, 1]
+    assert sum(a * b for a, b in zip(plane['x_dir'], plane['y_dir'])) == 0
+    assert cut['axis']['entity'] == 'l1' and cut['axis']['direction'] == [0, 0, 1]
+
+
+def test_a_hole_with_a_whole_mouth_needs_no_other_way():
+    assert 'other_ways' not in edge_drill(True)
+
+
+def test_two_holes_across_an_edge_are_a_cut_each():
+    from extract import edge_holes
+    steps = edge_drill(False)
+    steps = {**{k: v for k, v in steps.items() if k != 'other_ways'}, 'positions': [[0, 0, 0], [0, 0, 1]]}
+    face = mouth_face(0, .4, .8)
+    for edge in face.edges:
+        edge.geometry = obj('Arc3D')
+    edge_holes.settle(NS(sideFaces=[face]), steps)
+    assert [s['name'] for s in steps['other_ways'][0]['steps'] if s['kind'] == 'revolve'] == ['Drill_1', 'Drill_2']

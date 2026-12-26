@@ -742,6 +742,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 hole_name = entry.pop("_hole_mouth", None)
                 if hole_name is not None:
                     entry = features.settle_hole_mouth(finished("where the hole starts"), entry, ctx, hole_name)
+                # A sketch on a face proves that the hole starts on it, so only a trial looks there too.
+                if (entry["kind"] == "hole" and not suppressed and not read_only and "thread" not in entry
+                        and (hole_name is not None or getattr(ctx, "trying", False))):
+                    from . import edge_holes
+                    try:
+                        made = finished("where the hole starts")
+                    except features.Unsupported:
+                        pass
+                    else:
+                        edge_holes.settle(made, entry)
                 moved = entry.pop("_moved_faces", None)
                 if moved:
                     features.check_moved_faces(finished("where it moved the faces"), moved)
