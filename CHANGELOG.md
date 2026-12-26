@@ -13,6 +13,7 @@ All notable changes to this project are listed here.
 - Leave out the first direction of a rectangular pattern when it has one instance and no length. SolidCraft refused it.
 - Export a pattern of a Move as a pattern of the bodies that it moved, when Fusion makes new bodies with it. Later steps on the copies find them now. When Fusion makes none, the part is kept as a finished shape.
 - Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
+- Try a fillet on both edges of a step that is lower than the radius. Fusion makes an S of two rounds there, SolidCraft another one. The S is built from a sketch with the two rounds of the finished part, and kept only when the rebuilt part matches Fusion's.
 - Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
 - Say what stopped a variable radius fillet along free curves from being tried. The note only gave the general reason.
 - Write sketch points without the last digits of calculation noise. Two lines on top of each other could differ by less than a millionth of a millimeter, and SolidCraft then found no profile between them.

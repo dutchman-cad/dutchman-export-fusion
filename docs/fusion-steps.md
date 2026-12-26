@@ -224,10 +224,23 @@ between the two sides gives the radius, so the round follows the wall when its t
 
 ## Fillets that SolidCraft refuses
 
-When SolidCraft refuses a fillet with constant radii, the export writes it in up to two other ways:
+When SolidCraft refuses a fillet with constant radii, the export first tries these other ways:
 
 1. As two steps. The edges that go in come first, then those that stick out.
 2. As one step for each edge set.
+
+For a convex and a concave edge on a low flat wall, a further trial reads the two axes from
+the finished cylinders, never from a predicted position. Each cylinder must have its picked radius,
+touch its own flat outer face, and touch the other cylinder, with exactly one matching pair for
+every wall. The outer faces may be nonparallel, and the wall may lean. All three faces must be
+single rectangular strips between the same flat end planes square to the edges. Tangent points
+must fit on the original outer faces. Exact line-circle intersections split the S-curve and the
+old outline into closed profiles: a join and a cut on the pair's body, omitting regions with
+next to no area. Several independent pairs and ordinary free edges can share one step; no new
+offer is made for a shared picked edge or corner, for different ends, or when a cylinder is missing or not clear.
+This is only tried, never used on the first reading of the part. Measured in Fusion, on a step 3 mm high
+with a radius of 8 mm: the concave round is tangent to the lower face and passes through the step's upper edge, and the
+convex round is tangent to the upper face and to the concave one.
 
 A way is only kept when the finished bodies match Fusion's volume, area, and box. The report then names
 the new steps and SolidCraft's reason. When no way works, the part goes on as for any

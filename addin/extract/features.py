@@ -3534,6 +3534,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             "fillet_type" in fields or getattr(es, "isChordLength", False) for es, fields in separate):
         ordered = _in_pick_order(feature, separate, entry, ctx)
         if ordered is not None:
+            from . import step_rounds
+            step_rounds.prepare(feature, separate, ordered, ctx)
             return ordered
         from . import full_round
         rounded = full_round.of_two_rounds(feature, separate, entry, ctx)
@@ -3546,6 +3548,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                 for es, fields in separate]))
         except (AttributeError, RuntimeError, TypeError, Unsupported):
             pass  # the step has only this one way
+        from . import step_rounds
+        step_rounds.prepare(feature, separate, entry, ctx)
     if len(sets) == 1:
         options.update(separate[0][1])
     return {
