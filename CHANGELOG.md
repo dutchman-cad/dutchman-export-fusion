@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
+- Try to rebuild an extrude that Fusion never computed in the other part that it changes. The part's new walls and end faces show its length, for profiles of lines, arcs, and circles. It is only kept when the rebuilt part matches.
 - Recover missing hole placements from their own cut faces, with uncertain readings checked as whole-part trials.
 - Try translated tangent sweep cuts from matching side planes and cylinders when a cap is missing.
 - Try uncomputed extrudes with several profiles, including arcs and circles, using their new walls and measured ends.
