@@ -59,12 +59,17 @@ def test_without_solidcraft_the_report_says_once_that_the_steps_were_not_checked
         return NS(returncode=0, stdout="", stderr="warning: x skipped\n"
                   "warning: The steps weren't checked against Fusion, because no SolidCraft was given.\n")
 
+    def describing(model, notes):
+        return {"about": "a test", "steps": [{"number": 1}]}
+
     script = str(tmp_path / "part.solidcraft.json")
-    result = runner.export_files({}, script, runner=fake_run, environ={},
+    result = runner.export_files({}, script, runner=fake_run, environ={}, describing=describing,
                                  which={"dutchman-export-fusion": "/bin/dxf"}.get)
     assert result["emitted"] is True and result["validated"] is None
-    assert result["messages"] == ["warning: x skipped",
-                                  "The steps weren't checked against Fusion, because solidcraft-cli was not found."]
+    assert result["messages"][:2] == ["warning: x skipped",
+                                      "The steps weren't checked against Fusion, because solidcraft-cli was not found."]
+    # The steps that the exporter itself refused are described all the same.
+    assert os.path.exists(result["steps_path"]) and "1 step couldn't stay editable" in result["messages"][2]
 
 
 def test_a_failed_emit_is_reported(tmp_path):

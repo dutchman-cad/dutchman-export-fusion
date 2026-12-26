@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 
-from extract import full_record  # noqa: E402
+from extract import full_record, progress  # noqa: E402
 from extract.model import extract_design  # noqa: E402
 from play_record import Player, _on_spline, finished_shapes  # noqa: E402
 
@@ -105,6 +105,52 @@ def test_a_stopped_reading_puts_the_marker_back():
     with pytest.raises(TimeoutError):
         full_record.record_design(design, "2.0.0", check=stop)
     assert design.timeline.markerPosition == 2
+
+
+@pytest.mark.parametrize("canceled", [False, True])
+def test_a_move_that_was_never_captured_is_put_back_or_named(canceled):
+    def at(x):
+        return fakes.NS(asArray=lambda: [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+
+    class Part:
+        name, locked, place = "Pin:1", False, at(6)
+
+        @property
+        def transform2(self):
+            return self.place
+
+        @transform2.setter
+        def transform2(self, value):
+            if self.locked:
+                raise RuntimeError("3 : not now")
+            self.place = value
+    design, part = box(), Part()
+
+    class Rolling(type(design.timeline)):
+        __slots__ = ()
+
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if name == "markerPosition":
+                part.place = at(0)
+    design.timeline.__class__ = Rolling
+    design.rootComponent.allOccurrences = [part]
+
+    def check():
+        if canceled and design.timeline.markerPosition == 1:
+            raise progress.Canceled
+    for part.locked in (False, True):
+        part.place, stopped, record = at(6), None, {}
+        try:
+            record = full_record.record_design(design, "2.0.0", check=check)
+        except progress.Canceled as error:
+            stopped = error
+        assert (stopped is not None) == canceled
+        assert part.place.asArray()[3] == (0 if part.locked else 6)
+        if canceled:
+            assert stopped.unchanged != part.locked and ("Pin:1" in str(stopped)) == part.locked
+        else:
+            assert record.get("left moved") == (["Pin:1"] if part.locked else None)
 
 
 def test_evaluators_are_worked_out_from_the_recorded_shapes():

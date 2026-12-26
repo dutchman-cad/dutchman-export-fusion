@@ -412,6 +412,7 @@ fn complete_with(
         .as_object_mut()
         .is_some_and(|fields| fields.remove(CHECK).is_some());
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
+    surfaces::save_marks(model_path, &model)?;
     let trials = trials::settle(&mut model, output, cli, &forced, runs.max(1));
     let start = || Found {
         forced: forced.clone(),

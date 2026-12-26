@@ -42,7 +42,7 @@ fn drop_refused(
             .unwrap_or("the design")
             .to_string();
         let mut gone: Vec<String> = Vec::new();
-        let mut check_step = |step: &mut Value| {
+        let mut check_step = |step: &mut Value, gone: &mut Vec<String>| {
             let Some(bodies) = step.get_mut("step_bodies").and_then(Value::as_array_mut) else {
                 return;
             };
@@ -96,7 +96,9 @@ fn drop_refused(
                 step["kind"] = json!("empty_base");
             }
         };
-        // Before the part's own rows, which a version can name in place of a text.
+        // Before the part's own rows, which a version can name in place of a text. A surface that only a
+        // version can't have is not gone from the part.
+        let mut of_versions = Vec::new();
         let other = document.as_object_mut().and_then(|d| d.remove("other"));
         if let Some(mut other) = other {
             for version in versions::of_mut(&mut other) {
@@ -108,7 +110,7 @@ fn drop_refused(
                     .as_array_mut()
                     .into_iter()
                     .flatten()
-                    .for_each(&mut check_step);
+                    .for_each(|step| check_step(step, &mut of_versions));
             }
             document["other"] = other;
         }
@@ -118,10 +120,10 @@ fn drop_refused(
             .into_iter()
             .flatten()
         {
-            check_step(step);
+            check_step(step, &mut gone);
         }
         if let Some(stored) = document.get_mut("stored") {
-            check_step(stored);
+            check_step(stored, &mut gone);
         }
         // The comparison must not take another surface for one that is left out.
         for row in document
@@ -165,6 +167,50 @@ fn drop_refused(
         add_notes(version, &notes);
     }
     add_notes(model, &notes);
+}
+
+/// Put the marks of the surfaces that [`drop_unreadable`] left out into the model's file, which the
+/// comparison of the whole design reads. Nothing else in the file changes.
+pub fn save_marks(path: &Path, model: &Value) -> Result<(), String> {
+    fn copy(from: &Value, to: &mut Value) -> bool {
+        let rows = from["surface_bodies"].as_array().into_iter().flatten();
+        let Some(copies) = to.get_mut("surface_bodies").and_then(Value::as_array_mut) else {
+            return false;
+        };
+        let mut any = false;
+        for (row, copy) in rows.zip(copies) {
+            if row.get(LEFT_OUT).is_some() && copy.get(LEFT_OUT).is_none() {
+                copy[LEFT_OUT] = json!(true);
+                any = true;
+            }
+        }
+        any
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut saved: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+    let mut any = copy(model, &mut saved);
+    for (key, document) in model["assembly"]["documents"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        let own = saved
+            .pointer_mut("/assembly/documents")
+            .and_then(|all| all.get_mut(key));
+        if let Some(own) = own {
+            any |= copy(document, own);
+        }
+    }
+    if !any {
+        return Ok(());
+    }
+    // In one step, so that a reader never sees half of the file.
+    let staged = path.with_extension("json.marks-tmp");
+    std::fs::write(&staged, saved.to_string())
+        .and_then(|()| std::fs::rename(&staged, path))
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
 fn add_notes(model: &mut Value, notes: &[String]) {
@@ -310,6 +356,45 @@ mod tests {
         );
         assert_eq!(model["warnings"].as_array().unwrap().len(), 1);
         assert_eq!(model["other"]["warnings"], model["warnings"]);
+    }
+
+    #[test]
+    fn a_surface_that_only_a_version_cannot_have_stays_in_the_comparison() {
+        let good = "#1=SHELL_BASED_SURFACE_MODEL('Sheet',(#2));";
+        let bad = "#1=SHELL_BASED_SURFACE_MODEL('Sheet',(#3));";
+        let mut model = json!({"source": {"document": "Clip"}, "warnings": [],
+            "surface_bodies": [{"name": "Sheet"}],
+            "timeline": [{"id": "t1", "kind": "base_step", "step_bodies": [body("Sheet", good)]}],
+            "other": {"without": ["Offset1"], "warnings": [], "timeline": [
+                {"id": "t1", "kind": "base_step", "step_bodies": [body("Sheet", bad)]}]}});
+        drop_refused(
+            &mut model,
+            |_, _| None,
+            |text| (text == bad).then(|| "no bodies".to_string()),
+        );
+        assert_eq!(model["surface_bodies"], json!([{"name": "Sheet"}]));
+        assert_eq!(model["warnings"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_marks_of_surfaces_that_are_left_out_reach_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.model.json");
+        let rows = |marked: bool| {
+            let mut gone = json!({"name": "Gone"});
+            if marked {
+                gone[LEFT_OUT] = json!(true);
+            }
+            json!({"note": "kept", "surface_bodies": [gone, {"name": "Good"}],
+                "assembly": {"documents": {"a": {"surface_bodies": [{"name": "Good"}, gone]},
+                    "b": {"timeline": []}}}})
+        };
+        std::fs::write(&path, rows(false).to_string()).unwrap();
+        let mut model = rows(true);
+        model["note"] = json!("changed since");
+        save_marks(&path, &model).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved, rows(true));
     }
 
     /// The STEP file of one surface, as the add-in takes it out of a shared one.

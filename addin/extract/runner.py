@@ -421,6 +421,8 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
         model.update(json.load(saved))
     _say(result, "\n".join(line for line in (done.stderr or "").splitlines() if NOT_CHECKED not in line))
     result["messages"].append(unchecked)
+    # Without a check these are the steps that the exporter itself refused.
+    write_steps(result, model, describing)
     return result
 
 
@@ -958,6 +960,8 @@ def reading_steps(app, design, open_linked=False):
             told = extract_preserving_design(app, design, read, first=False)
             if told.get("error"):
                 raise RuntimeError(told["error"])
+            # What this look at the design couldn't put back, the user has to know.
+            notes += [text for text in told.get("warnings", []) if text not in notes]
         for name, component, count in describe.linked_designs(design, model):
             if report.full():
                 report.late += count

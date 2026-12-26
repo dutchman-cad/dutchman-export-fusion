@@ -699,10 +699,13 @@ fn in_model_order(
     let mut order: Vec<Option<Value>> = vec![None; expected.len()];
     // Exact matches first, so that one wrong body does not take a right one's partner. Then the
     // bodies of the same part, so that it doesn't take another wrong body's partner either.
-    for (pass, own) in [
-        (TOLERANCE, false),
-        (f64::INFINITY, true),
-        (f64::INFINITY, false),
+    // A surface that is left out of the finished shape can still come from the part's steps. Then it's an
+    // exact match that no other body needs.
+    for (pass, own, left_out) in [
+        (TOLERANCE, false, false),
+        (TOLERANCE, false, true),
+        (f64::INFINITY, true, false),
+        (f64::INFINITY, false, false),
     ] {
         let parts: Vec<Option<&str>> = actual
             .iter()
@@ -711,7 +714,7 @@ fn in_model_order(
             .collect();
         let mut left: Vec<usize> = (0..actual.len()).collect();
         for (slot, e) in order.iter_mut().zip(expected) {
-            if slot.is_some() || e.get(LEFT_OUT).is_some() {
+            if slot.is_some() || e.get(LEFT_OUT).is_some() != left_out {
                 continue;
             }
             let part = e.get("part").and_then(Value::as_str);
@@ -910,6 +913,11 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 problems.push(format!("{named}: area missing"));
             }
             body_ok &= check_box(&named, e, a, &mut entry, &mut problems);
+            // Only the box speaks for such an area, so there has to be one.
+            if body_ok && imprecise.is_some() && entry.get("bounds_mm").is_none() {
+                body_ok = false;
+                problems.push(format!("{named}: area differs from Fusion (tolerance {TOLERANCE}); see body comparison"));
+            }
             if let (true, Some(off)) = (body_ok, imprecise) {
                 entry["area_mm2"]["imprecise"] = json!(true);
                 let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
@@ -2055,6 +2063,28 @@ echo 'MEASURED'
         assert!(notes(&report.json)[0].contains("0.0500% off"));
         assert!(!compared(&model, vec![surface(1000.5, 25.0)]).ok);
         assert!(!compared(&model, vec![surface(1002.0, 20.0)]).ok);
+    }
+
+    #[test]
+    fn a_surface_without_a_box_has_to_have_the_exact_area() {
+        let mut model = surface_model();
+        model["timeline"] = json!([{"id": "t1", "name": "Body", "kind": "base_step"}]);
+        model["surface_bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("bounds_mm");
+        assert!(compared(&model, vec![surface(1000.0, 20.0)]).ok);
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        assert!(!report.ok);
+        assert_eq!(report.json["parts"], json!([SINGLE_PART]));
+    }
+
+    #[test]
+    fn a_surface_that_is_left_out_but_built_by_the_steps_is_found() {
+        let mut model = surface_model();
+        model["surface_bodies"][0][LEFT_OUT] = json!(true);
+        assert!(compared(&model, vec![surface(1000.0, 20.0)]).ok);
+        assert!(!compared(&model, vec![surface(1000.5, 20.0)]).ok);
     }
 
     #[test]

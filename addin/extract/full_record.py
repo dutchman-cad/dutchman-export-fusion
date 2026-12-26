@@ -333,12 +333,16 @@ class Recorder:
 
 
 def record_design(design, version="", write=None, check=lambda: None, spool=None):
-    """The full record of `design`. The marker visits each place once and goes back to where it was. With
-    `spool`, an open text file, the pool goes there while it is read."""
+    """The full record of `design`. The marker visits each place once and goes back to where it was, and so
+    does what a roll moved: a move that was never captured is lost then. With `spool`, an open text file, the
+    pool goes there while it is read."""
+    from . import progress
     from .common import timeline_of
+    from .runner import UNRESTORED, joint_poses, placements, put_back
     timeline = timeline_of(design)
     recorder = Recorder(design, version, check, spool)
     marker, count = timeline.markerPosition, getattr(timeline, "count", 0)
+    stands, left, stopped = (joint_poses(design), placements(design)), [], None
 
     def here(place, entities):
         recorder.state(place, [design] + list(design.allComponents) + entities, end=place == marker)
@@ -360,6 +364,17 @@ def record_design(design, version="", write=None, check=lambda: None, spool=None
                     except (RuntimeError, AttributeError):
                         pass
             here(place, near)
+    except progress.Canceled as canceled:
+        stopped = canceled
+        raise
     finally:
         timeline.markerPosition = marker
-    return recorder.record()
+        left = put_back(*stands)
+        if left and stopped is not None:
+            stopped.unchanged = False
+            stopped.notes.append(UNRESTORED + ", ".join(left))
+        stopped = None
+    record = recorder.record()
+    if left:
+        record["left moved"] = left
+    return record

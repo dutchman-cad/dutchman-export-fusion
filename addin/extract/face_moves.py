@@ -947,6 +947,17 @@ def _with_blends(offsets, changed, was):
     return rows, covered
 
 
+def _pushed(c, offsets, was, now):
+    """Whether a round only went along with the faces beside it that moved, as it does in SolidCraft then.
+    A hole that moved sideways while the flat face around it was offset did not."""
+    c.still = [(was.faces[n],) * 2 for n in c.a.beside if any(_same_surface(was.faces[n], face) for face in now.faces)]
+    beside = [top for top in offsets if top.a.kind == "Plane" and c.index in top.a.beside]
+    way = _translation(beside) if beside else None
+    if way is not None and (_near(_translation([c]), way) if c.a.kind == "Sphere" else _goes_along(c, way)):
+        return True
+    return _slid(c, offsets) or _slid_by_cylinder(c, offsets)
+
+
 def likely_moves(before, after):
     """The rows (fields, body name) of the most likely move of faces, without a proof that they give what
     Fusion made: the faces that grow the body go first, all that go equally far in one step. A flat face that
@@ -960,6 +971,11 @@ def likely_moves(before, after):
                 and _near(was.box[0], now.box[0]) and _near(was.box[1], now.box[1])):
             continue
         changed, _ = _loose_pairs(was, now)
+        # A surface that no move leads to would be missing, and the sizes of the body needn't show that.
+        known = [*was.faces, *(c.b for c in changed)]
+        if any(face.kind in ("Plane", "Cylinder", "Cone", "Sphere", "Torus")
+               and not any(_same_surface(face, one) for one in known) for face in now.faces):
+            raise Unsupported(NO_STEP)
         offsets = [c for c in changed if c.motion[0] == "offset"]
         for c in changed:
             c.body = name
@@ -974,10 +990,8 @@ def likely_moves(before, after):
             else:
                 groups.append([c])
         steps = [(_offset_row(group[0].motion[1], group), name) for group in groups]
-        # A round that goes with a flat face beside it moves on its own then.
-        pushed = {n for c in offsets for n in c.a.beside}
         steps += [({"kind": "move_face", "face": _mm(c.a.point), "translate": _mm(_translation([c]))}, name)
-                  for c in travel if c.index not in pushed]
+                  for c in travel if not _pushed(c, offsets, was, now)]
         if not steps and not again:
             raise Unsupported(NO_STEP)
         rows += steps

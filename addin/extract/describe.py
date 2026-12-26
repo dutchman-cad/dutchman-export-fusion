@@ -190,9 +190,14 @@ def linked_designs(design, model):
     return found
 
 
-# A file name or a relative path: what ends in a dot and a known ending.
-_FILE = re.compile(r"\b[A-Za-z_][\w.-]*(?:[\\/][\w.-]+)+|[^\s\"'<>|:;,()]+\.(?:f3d|f3z|f2d|json|sc|step|stp|stl|3mf|iges|igs|sat|smt|dxf|svg|obj|ipt|iam|"
-                   r"sldprt|sldasm|py|txt|log|tmp)\b", re.IGNORECASE)
+# Folder names can have spaces, and nothing says where such a path ends. So everything from its start to the
+# next quote or the end of the text is taken for it.
+_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|(?<![\w.)])(?:~[\\/]|/(?=[^\s/\"])))[^\"<>|“”]*")
+# Names of files can have them too: everything from the last punctuation before one.
+_NAMED = re.compile(r"[^\"'<>|:;,()“”]*\.(?:f3d|f3z|f2d|json|sc|step|stp|stl|3mf|iges|igs|sat|smt|dxf|svg|obj|ipt|iam|"
+                    r"sldprt|sldasm|py|txt|log|tmp)\b", re.IGNORECASE)
+# A relative path.
+_FILE = re.compile(r"\b[A-Za-z_][\w.-]*(?:[\\/][\w.-]+)+")
 
 
 class _Names:
@@ -236,8 +241,8 @@ class _Names:
         self._found = re.compile("|".join(rf"(?<!\w){re.escape(n)}(?!\w)" for n in ordered)) if ordered else None
 
     def hide(self, text):
-        text = re.sub(r"(?:[A-Za-z]:[\\/]|\\\\|/(?=\w+/))[^\s\"'<>|]*", "<path>", " ".join(str(text).split()))
-        text = _FILE.sub("<path>", text)
+        text = _PATH.sub("<path>", " ".join(str(text).split()))
+        text = _FILE.sub("<path>", " ".join(_NAMED.sub(" <path>", text).split()))
         if self._found:
             text = self._found.sub(lambda hit: self._known[hit[0]], text)
         # A name can be given in quotes that isn't in the design any more.

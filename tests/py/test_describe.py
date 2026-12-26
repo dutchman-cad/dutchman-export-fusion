@@ -143,6 +143,17 @@ def test_no_name_text_or_path_of_the_design_is_in_the_file(design):
     assert max(map(len, text.splitlines()[2:])) < 400
 
 
+@pytest.mark.parametrize("said", [
+    r"3 : no guide in C:\Users\Jane Mary Smith\client.f3d", r"3 : no guide in C:\work\Jane Mary Smith's order\part",
+    "3 : no guide in /home/Jane Mary Smith/part", "3 : no guide: Jane Mary Smith.f3d", r"3 : no guide in \\Jane\Mary Smith",
+    r"3 : no guide in D:\O'Brien Smith, Jane (Mary)\part.step is there", "3 : no guide in ~/Jane Mary/Smith's part"])
+def test_a_path_with_spaces_is_hidden_as_a_whole(design, said):
+    hidden = describe._Names(design).hide(said)
+    assert hidden.startswith("3 : ") and "<path>" in hidden
+    for secret in ("Jane", "Mary", "Smith", "Brien", "work", "part"):
+        assert secret not in hidden, hidden
+
+
 def test_a_step_that_the_exporter_refused_is_described_until_it_is_editable(design):
     describe.begin()
     describe.note(design, 1, "Rounding of the lid", "PuffFeature", "PuffFeature Rounding of the lid: its guide is unknown")
@@ -153,6 +164,20 @@ def test_a_step_that_the_exporter_refused_is_described_until_it_is_editable(desi
     assert described(design, model("Base", "Rounding of the lid")) is None
     describe.begin()
     assert described(design, model("Base")) is None
+
+
+def test_what_the_look_at_the_design_could_not_put_back_is_told(design, monkeypatch):
+    describe.begin()
+    describe.learn(model("Base", refused=["Rounding of the lid"]))
+    app, guard, notes = fakes.fake_app(), runner.extract_preserving_design, ["said before"]
+
+    def moved(*args, **changes):
+        told = guard(*args, **changes)
+        told["warnings"] += ["said before", "Undo in Fusion to bring Pin:1 back."]
+        return told
+    monkeypatch.setattr(runner, "extract_preserving_design", moved)
+    assert runner.reading_steps(app, design)(model("Base"), notes)["steps"]
+    assert notes == ["said before", "Undo in Fusion to bring Pin:1 back."]
 
 
 def test_steps_that_are_not_found_or_take_too_long_are_counted(design):

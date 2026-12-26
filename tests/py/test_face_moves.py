@@ -136,6 +136,25 @@ def likely(before, after):
     return face_moves.likely_moves(*(face_moves.shapes_of([one]) for one in (before, after)))
 
 
+def test_a_hole_that_moves_sideways_under_a_raised_top_is_never_left_out():
+    # Both holes go from the x axis to the y axis: volume, area, center, and box don't show whether they did.
+    size = dict(x0=-4, x1=4, y0=-3, y1=3)
+    rows = likely(block(z1=1, holes=[(-2, 0, .2), (2, 0, .2)], **size), block(z1=1.5, holes=[(0, -2, .2), (0, 2, .2)], **size))
+    moves = [row for row, _ in rows if row['kind'] == 'move_face']
+    assert len(moves) == 2
+    assert all(sorted(map(abs, row['translate'])) == pytest.approx([0, 20, 20]) for row in moves)
+
+
+def test_a_round_that_goes_along_with_the_side_beside_it_gets_no_step_of_its_own():
+    rows = likely(rounded(), rounded(width=4.5, depth=3.25))
+    assert sorted(row['distance_mm'] for row, _ in rows) == pytest.approx([2.5, 5])
+
+
+def test_a_surface_that_no_move_leads_to_is_refused():
+    with pytest.raises(Unsupported):
+        likely(block(), tilted(5))
+
+
 @pytest.mark.parametrize('drop', [.4, .02, -.2])
 def test_the_likely_move_of_a_chamfered_top_is_made_without_the_chamfer_which_comes_back(drop):
     *gone, (move, _), (chamfer, _) = likely(post(), post(drop=drop))
