@@ -468,3 +468,8 @@ A displaced tangent sweep cut can be tried when each line or arc has a side plan
 cylinder at the same offset from the path and at the profile’s distance. A missing
 cap allows a straight continuation past the path end. This reading is kept only
 when the rebuilt part matches the finished bodies.
+
+When several chamfer edge sets can't be proven to leave each other's edges unchanged, they can
+be tried as separate steps in definition order, including sets that share a vertex. This reading
+is only kept when the rebuilt part matches the finished bodies. Unreadable sizes, sides, or edges
+remain refused.

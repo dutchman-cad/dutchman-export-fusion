@@ -6584,6 +6584,47 @@ def test_chamfer_sets_that_may_change_each_other_stay_out(second, reason):
     assert entry['kind'] == 'unsupported' and reason in entry['reason']
 
 
+
+@pytest.mark.parametrize('case', ['curved', 'vertex', 'far', 'unreadable'])
+def test_chamfer_set_separation_trial(case):
+    from extract.features import extract_chamfer, Unsupported
+    second = _chamfer_box_edge((0, .4, 1), (4, .4, 1))
+    if case == 'vertex':
+        second = _chamfer_box_edge((4, 0, 1), (4, 3, 1))
+    elif case == 'far':
+        second = _chamfer_box_edge((0, 3, 1), (4, 3, 1))
+    feature = _two_set_chamfer(second)
+    if case == 'curved':
+        for edge_set in feature.edgeSets:
+            edge_set.edges[0].geometry = obj('Arc3D')
+    elif case == 'unreadable':
+        del second.startVertex
+    calls = []
+    ctx = NS(split_steps={}, warn=lambda text: None,
+             tries=lambda name, why: calls.append((name, why)) or False)
+    if case == 'far':
+        first = extract_chamfer(feature, 'c', 'Step1', False, ctx)
+        assert not calls
+    else:
+        with pytest.raises(Unsupported):
+            extract_chamfer(feature, 'c', 'Step1', False, ctx)
+        assert bool(calls) == (case != 'unreadable')
+    ctx.tries = lambda name, why: calls.append((name, why)) or True
+    if case == 'unreadable':
+        with pytest.raises(Unsupported, match="its edges can't be read"):
+            extract_chamfer(feature, 'c', 'Step1', False, ctx)
+        assert not calls
+        return
+    result = extract_chamfer(feature, 'c', 'Step1', False, ctx)
+    rows = [result, *result['_more_steps']]
+    assert [row['name'] for row in rows] == ['Step1_s1', 'Step1_s2']
+    assert [row['distance_mm'] for row in rows] == [2, 3]
+    if case == 'far':
+        assert result == first and not calls
+    else:
+        assert calls and all(name == 'Step1' for name, _ in calls)
+
+
 def _two_body_paste(second_copy_x=8.0, second_source_x=8.0, second_copy_volume=6.0):
     """Two bodies made by the extrude, both pasted in place in one step."""
     design, _ = box_design()

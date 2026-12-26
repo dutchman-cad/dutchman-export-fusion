@@ -5833,7 +5833,8 @@ def _chamfer_parts(edge_set, label, sized, ctx, name=None):
 
 def _split_chamfer_sets(feature, sets, entry, ctx):
     """Edge sets as one step for each of their parts: `sets` holds (edge set, its parts). Fusion makes them
-    together, so this needs proof from the edges that no chamfer changes an edge of another step."""
+    together, so this needs proof from the edges that no chamfer changes an edge of another step.
+    Without that proof, only a trial may keep the readable sets in definition order."""
     if len(sets) == 1 and type_name(sets[0][0]) == "TwoDistancesChamferEdgeSet":
         try:
             special = _mixed_chamfer_steps(feature, sets[0], entry, ctx)
@@ -5841,6 +5842,10 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
             special = None
         if special is not None:
             return special
+    def unproven(why):
+        if len(sets) < 2 or not _tries(ctx, entry["name"], why):
+            raise Unsupported(why)
+
     steps, made = [], []
     for number, (edge_set, parts) in enumerate(sets, 1):
         label = f"chamfer set {number}"
@@ -5852,25 +5857,28 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
             if None in reaches:
                 raise Unsupported(f"{label}: how far its angle cuts along the second face can't be worked out, "
                                   "so the sets can't be made one by one")
-            try:
-                shapes = [(*_chamfer_edge(edge), reach) for edge, reach in zip(edges, reaches)]
-            except (AttributeError, RuntimeError, TypeError) as exc:
-                raise Unsupported(f"{label}: its edges can't be read, so the sets can't be made one by one") from exc
-            except Unsupported as why:
-                raise Unsupported(f"{label} has {why}, so it isn't proven that it leaves the other sets' "
-                                  "edges unchanged") from None
+            shapes = []
+            for edge, reach in zip(edges, reaches):
+                try:
+                    shapes.append((*_chamfer_edge(edge), reach))
+                except (AttributeError, RuntimeError, TypeError) as exc:
+                    raise Unsupported(f"{label}: its edges can't be read, so the sets can't be made one by one") from exc
+                except Unsupported as why:
+                    unproven(f"{label} has {why}, so it isn't proven that it leaves the other sets' "
+                             "edges unchanged")
             for other, known in made:
                 for (ends, box, reach), (others, their_box, their_reach) in itertools.product(shapes, known):
                     if any(geometry.close(a, b, 1e-6) for a in ends for b in others):
-                        raise Unsupported(f"chamfer edge sets {other} and {number} share a vertex; "
-                                          "their corner depends on both being made together")
+                        unproven(f"chamfer edge sets {other} and {number} share a vertex; "
+                                 "their corner depends on both being made together")
                     if _box_gap(box, their_box) > reach + their_reach + 1e-6:
                         continue
                     if other == number:
-                        raise Unsupported(f"{label}: its edges need opposite reference faces and are too close together "
-                                          "to be cut one after the other")
-                    raise Unsupported(f"chamfer edge sets {other} and {number} are too close together "
-                                      "to prove that neither changes an edge of the other")
+                        unproven(f"{label}: its edges need opposite reference faces and are too close together "
+                                 "to be cut one after the other")
+                    else:
+                        unproven(f"chamfer edge sets {other} and {number} are too close together "
+                                 "to prove that neither changes an edge of the other")
             made.append((number, shapes))
             steps.append((f"s{len(steps) + 1}", fields))
     return _split_steps(entry, steps, ctx)
