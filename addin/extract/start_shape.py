@@ -627,6 +627,11 @@ class StartShapes:
         if elsewhere:
             used = [body for body in used if not any(body is other for other in elsewhere)]
             names = ", ".join(sorted({_name(body) for body in elsewhere}))
+            if not used and theirs and self.key in share.changed:
+                # Its own list names only bodies of other parts, but this part's changed at the step too.
+                mine = ", ".join(sorted(share.changed[self.key]))
+                raise features.Unsupported(f"it stands in component {share.where} and also changes {mine} of this "
+                                           "part, but Fusion doesn't list that body among the ones it works on")
             if not used and _only_uses(entry):
                 return SKIP
             home = self.given.get(id(tobj))

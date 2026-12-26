@@ -1416,6 +1416,23 @@ def test_a_move_of_bodies_of_two_components_is_divided_between_them(arm_goes, ke
         assert any("the faces of Body1 aren't where its matrix puts them" in note for note in arm['warnings'])
 
 
+def test_a_move_that_takes_a_body_along_without_listing_it_is_not_left_out():
+    """Fusion names only the Plate's body, but the Arm's stands elsewhere after the step. Left out of the
+    Arm, its body would silently stay where it was before."""
+    sketch, extrude = own_box()
+    matrix = [[1, 0, 0, 5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    move = lambda body: Late('MoveFeature', inputEntities=lambda: [body('Body1')()],
+                             transform=NS(getCell=lambda row, column: matrix[row][column]))
+    design = plate(lambda body: sketch, lambda body: extrude,
+                   lambda body: ('Move1', move(body), 'Plate', {('Plate', 'Body1'): At(1, 5), ('Arm', 'Body1'): At(2, 5)}),
+                   first=('Extrude1', elsewhere(), 'Arm', {('Arm', 'Body1'): At(2, 0)}))
+    arm = exported(design, 'Arm')
+    assert volumes(arm['timeline'][-1]) == [('Body1', '2 at 5')]
+    assert any("also changes Body1 of this part, but Fusion doesn't list that body" in note
+               for note in arm['warnings']), arm['warnings']
+    assert not any('only changes bodies of other components' in note for note in arm['warnings'])
+
+
 def test_a_body_that_a_step_of_another_component_moves_is_stored_where_it_moved_to():
     design = moved_there(At(1, 5))
     arm = exported(design, 'Arm')
