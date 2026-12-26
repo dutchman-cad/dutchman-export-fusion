@@ -5842,9 +5842,14 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
             special = None
         if special is not None:
             return special
+    noted = []
+
     def unproven(why):
+        if noted:  # one note for the step says enough
+            return
         if len(sets) < 2 or not _tries(ctx, entry["name"], why):
             raise Unsupported(why)
+        noted.append(why)
 
     steps, made = [], []
     for number, (edge_set, parts) in enumerate(sets, 1):

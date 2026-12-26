@@ -5,7 +5,6 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Try readable chamfer edge sets in definition order when their separation is unproven, keeping them only when the rebuilt part matches.
-
 - Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
 - Keep a hole editable when Fusion doesn't give its position: it is read from the faces that the hole made. When they don't prove it fully, it is only kept when the rebuilt part matches.
 - Try a sweep along model edges whose cut runs out of the material, so that an end face is missing. Its side faces show the path. It is only kept when the rebuilt part matches.
