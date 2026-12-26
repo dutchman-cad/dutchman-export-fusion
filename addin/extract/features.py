@@ -8539,7 +8539,7 @@ def extract_press_pull(feature, tid, name, suppressed, ctx):
 # Fusion sheet metal. FlangeFeature covers three definitions (adsk.fusion
 # FlangeFeatureDefinitionTypes). The base flange maps onto the shared sheet_face
 # kind, the edge flange onto sheet_flange, and contour flanges onto
-# sheet_contour (contour_flange.py). Unsupported sheet metal features are refused by name.
+# sheet_contour, or sheet_flange on a plate (contour_flange.py). Unsupported sheet metal features are refused by name.
 _FLANGE_EDGE, _FLANGE_BASE, _FLANGE_CONTOUR = 1, 2, 3
 _FLANGE_NAMES = {_FLANGE_EDGE: 'edge flange', _FLANGE_BASE: 'base flange', _FLANGE_CONTOUR: 'contour flange'}
 # FlangeHeightDatumTypes: inner faces, outer faces, tangent to bend.

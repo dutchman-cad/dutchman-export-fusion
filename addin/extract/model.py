@@ -515,7 +515,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                 ctx.step_files += sum(len(row.get("step_bodies", ())) for row in (entry, *entry.get("_more_steps", [])))
-                changed, operand = None, entry.pop("_operand", None)
+                changed, operand = [entry["_on_body"]] if "_on_body" in entry else None, entry.pop("_operand", None)
                 if ftype == "CombineFeature" and not suppressed:
                     part = combine_across.divide(starts, entity, entry, share, ctx, ctx.named_bodies)
                     if part is None:
