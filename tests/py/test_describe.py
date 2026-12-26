@@ -88,7 +88,7 @@ def design():
     component = NS(objectType="adsk::fusion::Component", name="Clip arm", bRepBodies=[Body(lambda: made["design"])])
     first = fakes.timeline_object(obj("ExtrudeFeature", parentComponent=component), "Base")
     puff = fakes.timeline_object(Picks(lambda: made["design"], component), "Rounding of the lid")
-    puff.healthState, puff.errorOrWarningMessage = 1, "Rounding of the lid: 1 Reference is lost in Lid<br>"
+    puff.healthState, puff.errorOrWarningMessage = 1, "Rounding of the lid: 1 Reference is lost in Lid<br>Failed to get transformRounding of the lidand more"
     made["design"] = NS(timeline=fakes.Timeline([first, puff]), allComponents=[component], rootComponent=component,
                         allParameters=[NS(name="depth_of_lid")], userParameters=[],
                         parentDocument=NS(name="Secret bracket", dataFile=None))
@@ -129,7 +129,7 @@ def test_a_step_is_described_with_its_settings_picks_and_what_it_did(design):
     assert (body["before"], body["after"]["volume"]) == ({"volume": 16000.0, "area": 4800.0, "faces": 2}, 19200.0)
     assert body["faces that are gone"][0]["pointOnFace"] == [0.0, 0.0, 0.0]
     assert body["faces that are new"][0]["pointOnFace"] == [0.0, 0.0, 2.0]
-    assert step["Fusion"] == {"state": "warning", "said": "<step>: 1 Reference is lost in <body>"}
+    assert step["Fusion"] == {"state": "warning", "said": "<step>: 1 Reference is lost in <body> Failed to get transform<step>and more"}
     assert list(step["settings that Fusion doesn't give"]) == ["never"]
 
 

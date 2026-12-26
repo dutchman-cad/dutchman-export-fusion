@@ -242,13 +242,16 @@ class _Names:
         self._known = known
         ordered = sorted(known, key=len, reverse=True)
         self._found = re.compile("|".join(rf"(?<!\w){re.escape(n)}(?!\w)" for n in ordered)) if ordered else None
+        # Fusion's own messages put a name right behind a word, without a space.
+        glued = [rf"(?<!\w){re.escape(n)}(?!\w)" if len(n) < 4 else re.escape(n) for n in ordered]
+        self._glued = re.compile("|".join(glued)) if ordered else None
 
-    def hide(self, text):
+    def hide(self, text, by_fusion=False):
         text = _PATH.sub("<path>", " ".join(str(text).split()))
         text = _FILE.sub(" <path>", " ".join(_NAMED.sub(" <path>", text).split()))
         text = " ".join(text.split())
         if self._found:
-            text = self._found.sub(lambda hit: self._known[hit[0]], text)
+            text = (self._glued if by_fusion else self._found).sub(lambda hit: self._known[hit[0]], text)
         # A name can be given in quotes that isn't in the design any more.
         return re.sub(r"\"([^\"]*)\"|“([^”]*)”", _unquoted, text)[:600]
 
@@ -627,7 +630,7 @@ def _health(item, names):
             said["state"] = {1: "warning", 2: "error", 3: "unknown", 4: "not computed", 5: "suppressed"}.get(state, state)
         text = re.sub(r"<[^<>]*>", " ", str(item.errorOrWarningMessage or ""))
         if text.strip():
-            said["said"] = names.hide(text)
+            said["said"] = names.hide(text, by_fusion=True)
     except (AttributeError, RuntimeError, TypeError, ValueError):
         pass
     return said
