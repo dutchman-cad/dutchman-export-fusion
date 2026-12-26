@@ -205,6 +205,7 @@ class Context:
         self.cut_bodies = None
         # Name of an offset of faces -> the rows of `done` whose faces it moved, only in a trial (see `tries`).
         self.offset_makers = {}
+        self.offset_rows = {}  # {id of an offset: all rows it is exported as}
         # The entries of the offsets that the mirror being read has to repeat.
         self.repeated_offsets = []
         # Fusion feature name -> the names of the steps it was split into, or None when a

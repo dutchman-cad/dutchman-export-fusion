@@ -377,10 +377,13 @@ fn drop_label(
     problem: &str,
     failed: &mut BTreeSet<(String, usize)>,
 ) -> Option<String> {
-    validate::drop_face_color(script, step, problem)
-        .or_else(|| validate::drop_hole_thread(script, step, problem))
-        .or_else(|| validate::drop_thread_label(script, step, problem))
-        .or_else(|| validate::drop_sketch_relation(script, step, problem, failed))
+    validate::keeping_places(script, |script| {
+        validate::drop_face_color(script, step, problem)
+            .or_else(|| validate::drop_hole_thread(script, step, problem))
+            .or_else(|| validate::drop_thread_label(script, step, problem))
+            .or_else(|| validate::drop_sketch_relation(script, step, problem, failed))
+            .or_else(|| validate::drop_extra(script, step, problem))
+    })
 }
 
 /// Emit and validate, switching wrong parts to another version of their steps, and then to their
@@ -657,10 +660,12 @@ fn run_rounds(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Resul
                 let untried = report.json["compared"] == json!(false)
                     && report.json.get("failed_step").is_none();
                 if untried {
-                    let untried = [
-                        validate::drop_untried_threads(&mut emitted.script),
-                        validate::drop_untried_relations(&mut emitted.script),
-                    ];
+                    let untried = validate::keeping_places(&mut emitted.script, |script| {
+                        [
+                            validate::drop_untried_threads(script),
+                            validate::drop_untried_relations(script),
+                        ]
+                    });
                     if untried.iter().any(Option::is_some) {
                         notes.extend(
                             untried
@@ -2005,6 +2010,8 @@ echo '{"bodies":['"$bodies"']}'
     #[test]
     fn a_part_alone_counts_its_steps_as_in_the_whole_design_when_it_shares_parameters() {
         let mut part = offset_block();
+        // Both are parts of the open Fusion design, which has one list of parameters.
+        part["source"]["app"] = json!("fusion");
         // Only the first part has them in the whole design, and each one has them alone.
         part["parameters"] = json!([
             {"name": "wall", "kind": "user", "expression": "4 mm", "unit": "mm", "quantity": "length", "value": 4},

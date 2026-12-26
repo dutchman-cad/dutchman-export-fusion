@@ -5,12 +5,18 @@ middle of the wall and leave nothing of it. SolidCraft's `solid.fillet` with `ty
 flat faces: a side, the wall, and the parallel side. The sides give the radius. The wall needs four straight
 edges, and the two faces at its ends have to be flat and square to the edges that are rounded.
 
+Other outlines are offered only as trials, with every straight piece bordering the sides picked.
+
 The faces are read just before the step. The finished step then has to show a cylinder of that radius with
 its axis in the middle between the sides, on both halves of the round, or the step is refused.
 
 Fusion lists the faces of its own full round in `fullRoundFilletFaceSets`, one set for each round, and gives them
 only just before the step. `edgeSets` of such a fillet has an entry too, but reading it raises an error. An older
 Fusion without these names has its step refused with the name that is missing.
+
+A rectangular slot floor between parallel walls is tried as two ordinary edge rounds of half the width.
+The finished cylinder must prove their radius, axis, and inward normals. Only a trial of the part gets this
+reading, and it is kept only when SolidCraft builds bodies matching Fusion's volume, area, and place.
 """
 
 import itertools
@@ -31,6 +37,8 @@ _REPEATS = ("MirrorFeature", "RectangularPatternFeature", "CircularPatternFeatur
 
 # What a pattern or mirror of such a step is refused with, behind "it repeats Fillet1, ".
 NOT_REPEATED = "which is exported as a full round, and SolidCraft can't repeat a full round"
+_SLOT = ("full round fillet: its side faces look at each other, and SolidCraft can only round "
+         "the end of a wall, not the floor of a slot")
 
 
 # The shape
@@ -51,9 +59,9 @@ def _plane(face, what):
     return (normal, at) if geometry.dot(normal, _way(outward)) > 0 else (geometry.negate(normal), -at)
 
 
-def shape_of(one, wall, other):
+def shape_of(one, wall, other, allow_slot=False, trial_outline=False):
     """Where the full round of `wall` between the sides `one` and `other` has to be. The marker is just before
-    the step. Refused with the reason when SolidCraft's full round can't make it."""
+    the step. `allow_slot` also reads a square slot floor for a trial with two edge rounds."""
     (a, a_at), (b, b_at) = _plane(one, "its first side face"), _plane(other, "its second side face")
     up, top = _plane(wall, "the face to round")
     if math.hypot(*geometry.cross(a, b)) > _TURN:
@@ -62,12 +70,14 @@ def shape_of(one, wall, other):
     if geometry.dot(a, b) > 0:
         raise Unsupported("full round fillet: its two side faces look the same way, so there is no wall between them")
     width = a_at + b_at  # b looks the other way, so the second side is at -b_at along a
-    if width <= _NEAR:
-        raise Unsupported("full round fillet: its side faces look at each other, and SolidCraft can only round "
-                          "the end of a wall, not the floor of a slot")
+    slot = width < -_NEAR
+    if width <= _NEAR and not (slot and allow_slot):
+        raise Unsupported(_SLOT)
+    if slot and abs(geometry.dot(a, up)) > _TURN:
+        raise Unsupported(_SLOT)
     edges = items(wall.edges)
-    if len(items(wall.loops)) != 1 or len(edges) != 4 or any(
-            type_name(getattr(edge, "geometry", None)) != "Line3D" for edge in edges):
+    if not trial_outline and (len(items(wall.loops)) != 1 or len(edges) != 4 or any(
+            type_name(getattr(edge, "geometry", None)) != "Line3D" for edge in edges)):
         raise Unsupported("full round fillet: the face to round doesn't have exactly four straight edges, which "
                           "SolidCraft's full round needs")
     beside, ends = {}, []
@@ -78,33 +88,67 @@ def shape_of(one, wall, other):
         side = next((key for key, face in (("one", one), ("other", other)) if _same_entity(found[0], face)), None)
         if side is None:
             ends.append(found[0])
+        elif trial_outline:
+            if type_name(getattr(edge, "geometry", None)) != "Line3D":
+                raise Unsupported("full round fillet: the face to round doesn't meet each side face along one whole edge")
+            ends_at = _ends(edge)
+            direction = geometry.normalize(_sub(*ends_at))
+            if math.hypot(*geometry.cross(direction, geometry.normalize(geometry.cross(a, up)))) > _TURN:
+                raise Unsupported("full round fillet: the face to round doesn't meet each side face along one whole edge")
+            beside[(side, len(beside))] = edge
         elif side in beside:
             raise Unsupported("full round fillet: a side face meets the face to round along two edges")
         else:
             beside[side] = edge
     lean = geometry.dot(a, up)
-    if len(beside) != 2 or len(ends) != 2 or _same_entity(*ends) or abs(lean) > 1 - _TURN:
+    if (abs(lean) > 1 - _TURN or
+            (trial_outline and {key[0] for key in beside} != {"one", "other"}) or
+            (not trial_outline and (len(beside) != 2 or len(ends) != 2 or _same_entity(*ends)))):
         raise Unsupported("full round fillet: the face to round doesn't meet each side face along one whole edge")
     along = geometry.normalize(geometry.cross(a, up))
-    for face in ends:
+    for face in ([] if trial_outline else ends):
         if type_name(getattr(face, "geometry", None)) != "Plane" or math.hypot(
                 *geometry.cross(_plane_of(face)[0], along)) > _TURN:
             raise Unsupported("full round fillet: a face at the end of the round isn't flat and square to it, which "
                               "SolidCraft's full round needs")
-    # The axis is where the middle plane of the sides meets the wall moved in by the radius.
-    radius = width / 2
-    middle, height = a_at - radius, top - radius
+    # Move the wall in by the radius for a wall end, or out toward the opening for a slot floor.
+    radius = abs(width) / 2
+    sense = -1 if slot else 1
+    middle, height = a_at - sense * radius, top - sense * radius
     share = (height - lean * middle) / (1 - lean * lean)
     foot = [(middle - share * lean) * p + share * q for p, q in zip(a, up)]
     points = [units.point3_mm(edge.pointOnEdge) for edge in beside.values()]
-    halfway = sum(geometry.dot(point, along) for point in points) / 2
+    halfway = sum(geometry.dot(point, along) for point in points) / len(points)
     return SimpleNamespace(
-        radius=radius, along=along, axis=[f + halfway * t for f, t in zip(foot, along)],
+        radius=radius, along=along, axis=[f + halfway * t for f, t in zip(foot, along)], slot=slot,
         # The middle of each half of the round: between the direction of a side and that of the wall.
-        halves=[geometry.normalize([p + q for p, q in zip(side, up)]) for side in (a, b)],
+        halves=[geometry.normalize([sense * (p + q) for p, q in zip(side, up)]) for side in (a, b)],
         # A round takes r tan(t / 2) of a side, where t is the angle between the normals of the side and the wall.
         reach=max(radius * math.dist(side, up) / math.hypot(*[p + q for p, q in zip(side, up)]) for side in (a, b)),
-        edges=beside)
+        edges=beside, trial_outline=trial_outline)
+
+
+def _reading(faces, ctx, name):
+    """Keep the strict refusal; only a trial may use a different outline."""
+    try:
+        return shape_of(*faces, allow_slot=True)
+    except Unsupported as exc:
+        why = str(exc)
+        if not any(text in why for text in (
+                "full round fillet: the face to round doesn't have exactly four straight edges, which "
+                "SolidCraft's full round needs",
+                "full round fillet: a face at the end of the round isn't flat and square to it, which "
+                "SolidCraft's full round needs",
+                "full round fillet: a side face meets the face to round along two edges")):
+            raise
+        # Read the geometry before offering it: every strip must still be readable.
+        try:
+            shape = shape_of(*faces, allow_slot=True, trial_outline=True)
+        except Unsupported:
+            raise Unsupported(why) from None
+        if not features._tries(ctx, name, why):
+            raise Unsupported(why) from None
+        return shape
 
 
 def _room(shapes):
@@ -121,6 +165,12 @@ def _fields(one, wall, other, room):
         raise Unsupported("full round fillet: no point of a side face is clearly on it before and after the "
                           "other rounds of the step") from None
     return {"fillet_type": "full_round", "faces": [[float(v) for v in units.point3_mm(point)] for point in points]}
+
+
+def _slot_fields(shape):
+    """Two floor edges with exactly half the slot width as their common radius."""
+    points = [{"point": units.point3_mm(edge.pointOnEdge)} for edge in shape.edges.values()]
+    return {"tangent_chain": False, "edge_sets": [{"radius_mm": shape.radius, "edges": points}]}
 
 
 # Fusion's own full round
@@ -171,8 +221,11 @@ def extract(feature, tid, name, suppressed, ctx):
     if not walls:
         raise features.NothingHere("it rounds no face of this part")
     try:
-        shapes = [shape_of(*faces) for faces in walls]
-        rows = [_fields(*faces, _room(shapes)) for faces in walls]
+        shapes = [_reading(faces, ctx, name) for faces in walls]
+        if any(shape.slot for shape in shapes) and not features._tries(ctx, name, _SLOT):
+            raise Unsupported(_SLOT)
+        rows = [(_slot_fields(shape) if shape.slot else _fields(*faces, _room(shapes)))
+                for faces, shape in zip(walls, shapes)]
         bodies = {str(faces[1].body.name) for faces in walls}
     except _UNREADABLE as exc:
         raise Unsupported(f"full round fillet: the faces it was made on can't be read: {exc}") from exc
@@ -181,9 +234,23 @@ def extract(feature, tid, name, suppressed, ctx):
         entry.update(rows[0])
     else:
         entry = features._split_steps(entry, [(f"s{n}", row) for n, row in enumerate(rows, 1)], ctx)
+    for step, shape in zip([entry, *entry.get("_more_steps", [])], shapes):
+        if shape.trial_outline and not shape.slot:
+            fields = _slot_fields(shape)
+            step["other_ways"] = [{"if_shape_differs": True, "steps": [
+                {**{key: step[key] for key in ("id", "name", "kind", "suppressed")}, **fields}]}]
+        if shape.slot:
+            # The second edge still lies on the floor after the first round. Both radii stay exactly
+            # half the width; a smaller radius would leave a flat strip and change the shape.
+            edge_set = step["edge_sets"][0]
+            features._name_ways(step, [[(f"e{n}", [{**edge_set, "edges": [point]}])
+                                       for n, point in enumerate(edge_set["edges"], 1)]])
+            step["other_ways"][0]["if_shape_differs"] = True
     entry["_full_round"] = SimpleNamespace(
         name=name, shapes=shapes, bodies=bodies, own=True,
-        note=f"Info: {name}: it's exported as a full round, and only SolidCraft 0.71 and newer has that")
+        note=(f"Info: {name}: the slot floor is tried as two rounds of half its width"
+              if any(shape.slot for shape in shapes) else
+              f"Info: {name}: it's exported as a full round, and only SolidCraft 0.71 and newer has that"))
     return entry
 
 
@@ -303,9 +370,23 @@ def settle(feature, entry, ctx):
         explained = set()
         for shape in state.shapes:
             round_ones = [i for i, face in enumerate(faces) if _fits(face, shape)]
+            if shape.slot and not round_ones:
+                differences = []
+                for face in faces:
+                    if type_name(getattr(face, "geometry", None)) == "Cylinder":
+                        axis, origin, radius = features._cylinder_of(face)
+                        differences.append((radius - shape.radius,
+                                            math.hypot(*geometry.cross(_sub(origin, shape.axis), shape.along)),
+                                            math.hypot(*geometry.cross(axis, shape.along))))
+                if differences:
+                    radius, offset, turn = min(differences, key=lambda row: sum(abs(v) for v in row))
+                    raise Unsupported(
+                        f"full round fillet: the slot's finished cylinder differs by {radius:g} mm in radius, "
+                        f"{offset:g} mm in axis position, and {turn:g} in axis direction")
             for half in shape.halves:
                 point = [p + shape.radius * v for p, v in zip(shape.axis, half)]
-                hits = [i for i in round_ones if _on_face(faces[i], point, half)]
+                normal = geometry.negate(half) if shape.slot else half
+                hits = [i for i in round_ones if _on_face(faces[i], point, normal)]
                 if not hits:
                     raise Unsupported(
                         f"full round fillet: the finished body has no cylinder of radius {shape.radius:g} mm in the "

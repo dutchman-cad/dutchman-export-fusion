@@ -34,7 +34,8 @@ STEP_PEOPLE = re.compile(r"/\* (author|organization) \*/ \((?!''\))")
 MODEL = {"schema", "source", "units", "parameters", "timeline", "bodies", "warnings", "assembly"}
 SOURCE = {"app", "app_version", "document"}
 PARAMETER = {"name", "kind", "expression", "unit", "quantity", "value"}
-BODY = {"name", "visible", "volume_mm3", "mesh_volume_mm3", "area_mm2", "center_of_mass_mm", "bounds_mm", "color"}
+BODY = {"name", "visible", "volume_mm3", "mesh_volume_mm3", "mesh_center_mm", "mesh_area_mm2",
+        "area_mm2", "center_of_mass_mm", "bounds_mm", "color"}
 ASSEMBLY = {"documents", "occurrences", "refusals", "joints"}
 OCCURRENCE = {"name", "suppressed", "visible", "grounded", "matrix_mm", "document", "children"}
 STEP = {

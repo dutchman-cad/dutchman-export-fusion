@@ -510,6 +510,8 @@ def test_a_name_that_no_kept_row_gives_moves_the_cut_behind_the_step():
     assert volumes(part['timeline'][0]) == [('Body1', '2'), ('Body2', '1')]
     assert any('Cut1: ' in note and 'it works on Body2, and neither the shape stored after Odd1 nor a step after '
                'that has a body of that name' in note for note in part['warnings'])
+    assert any(note.startswith('Info: Cut1: the bodies known at this step are ') and 'Body2' not in note
+               for note in part['warnings'])
 
 
 def test_a_hem_on_a_stored_shape_moves_the_cut_behind_it(monkeypatch):
@@ -659,11 +661,34 @@ def test_a_failed_step_is_kept_when_a_body_cannot_be_read(missing):
                                'measured just before it: ') for note in part['warnings'])
 
 
-@pytest.mark.parametrize('health', [0, 1, 4])
+@pytest.mark.parametrize('health', [0, 1])
 def test_an_unreadable_step_without_an_error_in_fusion_is_not_left_out(health):
     part = exported(with_failed(failing(), health=health))
     assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
     assert not any('it failed in Fusion' in note for note in part['warnings'])
+
+
+def test_a_step_that_fusion_never_computed_is_left_out_when_it_changes_nothing():
+    said = 'Info: Failed1: Fusion never computed it and it changes no body of this part there, so it is left out'
+    part = exported(with_failed(failing(), health=4))
+    assert (rows(part), part['warnings']) == (AROUND, [said])
+    part = exported(with_failed(failing(volume=At(.8, 5)), health=4))
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
+    assert "Info: Failed1: Fusion never computed it, but it can't be left out: it changes Body1" in part['warnings']
+
+
+def test_a_step_that_fusion_computes_just_after_it_is_not_left_out():
+    design = with_failed(failing(), health=4)
+    step = next(item for item in map(design.timeline.item, range(design.timeline.count)) if item.name == 'Failed1')
+    roll = step.rollTo
+
+    def computed(before):
+        step.healthState = 4 if before else 0
+        return roll(before)
+    step.rollTo = computed
+    part = exported(design)
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
+    assert any('Fusion computes it once the timeline stands just after it' in note for note in part['warnings'])
 
 
 def test_a_pattern_of_a_failed_step_is_refused():
@@ -1205,6 +1230,12 @@ def test_a_trial_is_read_again_from_behind_a_step_that_solidcraft_refuses(looked
     assert any('keeps 3 more step(s) editable' in line for line in made.result['messages'])
 
 
+def test_a_trial_may_always_take_longer_than_the_first_reading():
+    # A part that took ten minutes to read had only five for its trial, which could never be done.
+    limits = [(0.1, 4), (10, 40), (75, 300), (100, 300), (110, 330), (576, 1728), (700, 1800)]
+    assert [(took, versions._trial_time(took)) for took, _ in limits] == limits
+
+
 def endings():
     """Each way in which the reading for a trial can go, and what the part then says."""
     def raising(error):
@@ -1735,6 +1766,28 @@ def test_a_rounding_of_the_other_part_only_is_left_to_that_part():
     arm = exported(design, 'Arm')
     assert kinds(arm) == ['sketch', 'extrude']
     assert any('Step1' in note and 'exported with' in note for note in arm['warnings'])
+
+
+@pytest.mark.parametrize('health, said', [(2, 'it failed in Fusion'), (4, 'Fusion never computed it')])
+def test_an_uncomputed_step_costs_only_the_part_that_it_changes(health, said):
+    design = two_parts(lambda body: failing()(body)[1], arm_after=None)
+    for name in ('Plate', 'Arm'):
+        design.body(name, 'Body1').boundingBox = NS(minPoint=pt(0, -1, -1), maxPoint=pt(10, 1, 1))
+        design.body(name, 'Body1').vertices = Counted(8)
+        design.shapes[name, 'Body1'] = lambda marker: (Counted(12), Counted(6))
+    for *_, changes in design.steps:
+        changes.update({key: At(volume, 5) for key, volume in changes.items()})
+    marked(design, 'Step1', health)
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch', 'extrude']
+    assert arm['warnings'] == [f'Info: Step1: {said} and changes no body of this part there, so it is left out'
+                               if health == 2 else
+                               f'Info: Step1: {said} and it changes no body of this part there, so it is left out']
+    plate = exported(design)
+    assert kinds(plate) == ['base_step']
+    assert volumes(plate['timeline'][0]) == [('Body1', str(At(3.9, 5)))]
+    assert any(f"{said}, but it can't be left out: it changes bodies of several components" in note
+               for note in plate['warnings'])
 
 
 def through(body):

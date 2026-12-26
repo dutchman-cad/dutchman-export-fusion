@@ -643,3 +643,72 @@ def test_the_notes_of_one_export_are_gone_after_it(noted):
     apart = noted(arm=(5, 1), plate=(2, 2))
     stray.forget()
     assert not apart("arm", "plate")
+
+
+@pytest.mark.parametrize("direction, matrices, accepted", [
+    (True, [[1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0] for x in (0, 20)], True),
+    (False, [features._IDENTITY] * 2, True),
+    (False, [features._IDENTITY] * 7, True),
+])
+def test_matching_occurrences_can_prove_a_placement(monkeypatch, direction, matrices, accepted):
+    beside = Beside()
+    monkeypatch.setattr(places, "placed", lambda root, component: [
+        (str(i), matrix) for i, matrix in enumerate(matrices)])
+    monkeypatch.setattr(stray, "apart", lambda *args: False)
+    raw = obj("ConstructionAxis", component=beside.other)
+    profile = NS(parentComponent=beside.root)
+    assert features._from_other_component(raw, profile, True, "direction", direction=direction) is None
+
+
+@pytest.mark.parametrize("count, mirrored", [(2, False), (7, False), (2, True)])
+def test_distinct_occurrences_need_bounded_trials(monkeypatch, count, mirrored):
+    beside = Beside()
+    matrices = [[-1 if mirrored else 1, 0, 0, x * 20, 0, 1, 0, 0, 0, 0, 1, 0]
+                for x in range(count)]
+    monkeypatch.setattr(places, "placed", lambda root, component: [
+        (str(i), matrix) for i, matrix in enumerate(matrices)])
+    monkeypatch.setattr(stray, "apart", lambda *args: False)
+    raw, profile = beside.sketch(), NS(parentComponent=beside.root)
+    with pytest.raises(features.Unsupported, match="mirror image" if mirrored else "no single placement"):
+        features._from_other_component(raw, profile, True, "sketch")
+    choices = []
+    def choose(found, why):
+        choices.extend(found)
+        return found[0]
+    if count > 6 or mirrored:
+        with pytest.raises(features.Unsupported):
+            features._from_other_component(raw, profile, True, "sketch", choose=choose)
+        assert not choices
+    else:
+        assert features._from_other_component(raw, profile, True, "sketch", choose=choose) is None
+        assert choices == matrices
+
+
+@pytest.mark.parametrize("trying", [False, True])
+def test_ambiguous_profile_sketch_is_only_written_in_a_trial(monkeypatch, trying):
+    beside = Beside()
+    matrices = [list(features._IDENTITY), [1, 0, 0, 20, 0, 1, 0, 0, 0, 0, 1, 0]]
+    monkeypatch.setattr(places, "placed", lambda root, component: [
+        (str(i), matrix) for i, matrix in enumerate(matrices)])
+    monkeypatch.setattr(stray, "apart", lambda *args: False)
+    monkeypatch.setattr(features, "_copy_sketch", lambda *args: {
+        "id": "s1", "name": "Guide", "kind": "sketch",
+        "plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}})
+    ctx = NS(resolve=lambda *args: None, sketch_ids={}, copied_sketches={}, copied_sources={},
+             checked_sketches=set(), home=None, tries=lambda *args: trying, warn=lambda *args: None)
+    sketch = beside.sketch()
+    feature = NS(parentComponent=beside.root)
+    if not trying:
+        with pytest.raises(features.Unsupported, match="no single placement"):
+            features.input_sketch(feature, sketch, sketch, "s1", "Raise", "profile", ctx, False, False)
+        assert not getattr(ctx, "placement_ways", None)
+        return
+    row = features.input_sketch(feature, sketch, sketch, "s1", "Raise", "profile", ctx, False, False)
+    entry = {"id": "t1", "name": "Raise", "kind": "extrude", "sketch": "s1"}
+    features.placement_ways(entry, ctx)
+    way = entry["other_ways"][0]
+    assert way["if_shape_differs"]
+    other, step = way["steps"]
+    assert row["plane"]["origin"] == [0, 0, 0]
+    assert other["plane"]["origin"] == [20, 0, 0]
+    assert other["id"] == step["sketch"] != row["id"]

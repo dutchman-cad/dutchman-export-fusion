@@ -108,7 +108,13 @@ def _check(feature, entry, asked, ctx, made, known, faces):
     if path.closed:
         raise Unsupported("its path is closed, so it has no end face to compare")
     normal = geometry.normalize(geometry.cross(plane["x_dir"], plane["y_dir"]))
-    at = _profile_station(path, plane["origin"], normal)
+    try:
+        at = _profile_station(path, plane["origin"], normal)
+    except Unsupported as why:
+        if "doesn't meet" not in str(why):
+            raise
+        return SimpleNamespace(displaced=True, path=path, plane=plane, asked=asked,
+                               sketches=sketches, reason=str(why))
     if at > path.length - JOINT:
         path.reverse()
         at = 0.0
@@ -463,6 +469,8 @@ def _by_sides(check, candidates, feature):
 def settle(feature, entry, check, ctx):
     """Write into the entry what the end faces of the finished sweep show, or refuse it. Returns the
     sketches for the parts of its path. `feature` is the step as it reads just after it."""
+    if getattr(check, "displaced", False):
+        return _carried_path(feature, entry, check, ctx)
     asked, name = check.asked, entry["name"]
     faces = _faces(feature) if check.regions else None
     fits = [c for c in check.candidates if _shown(check, c, faces)] if faces else []
@@ -493,6 +501,165 @@ def settle(feature, entry, check, ctx):
         ctx.warn(f"Info: {name}: SolidCraft's sweep always follows its whole path, so the swept part of the "
                  f"path, {chosen.high - chosen.low:.6g} of {check.path.length:.6g} mm, is exported as a path of its own")
     return sketches
+
+
+
+def _carried_path(feature, entry, check, ctx):
+    """A translated whole planar path is only a trial, even when both caps agree."""
+    reason = "sweep: its end faces don't show a whole flat path carried to its profile"
+    try:
+        path, asked = check.path, check.asked
+        if asked.twist or asked.taper or asked.rail or asked.two is not None:
+            raise Unsupported(reason)
+        if path.length * asked.one <= JOINT:
+            raise Unsupported(reason)
+        planes = [piece.plane for piece in path.pieces]
+        normal = geometry.normalize(geometry.cross(planes[0]["x_dir"], planes[0]["y_dir"]))
+        if any(abs(geometry.dot(sub(point, planes[0]["origin"]), normal)) > JOINT
+               for _, point in path.samples()):
+            raise Unsupported(reason)
+        if (not items(getattr(feature, "startFaces", None))
+                or not items(getattr(feature, "endFaces", None))):
+            return _carried_sides(feature, entry, check, ctx, reason)
+        ends = []
+        for key in ("startFaces", "endFaces"):
+            caps = items(getattr(feature, key, None))
+            if len(caps) != 1:
+                raise Unsupported(reason)
+            cap = native(caps[0])
+            if not object_end._of_the_step(cap, feature):
+                raise Unsupported(reason)
+            surface = cap.geometry
+            if type_name(surface) != "Plane":
+                raise Unsupported(reason)
+            ends.append((units.point3_mm(cap.centroid), geometry.normalize([surface.normal.x, surface.normal.y, surface.normal.z])))
+        profile_normal = geometry.normalize(geometry.cross(check.plane["x_dir"], check.plane["y_dir"]))
+        start, start_normal = ends[0]
+        regions = [_region(profile, feature, ctx) for profile in items(feature.profile)]
+        area = sum(part.area for part in regions)
+        middle = [sum(part.middle[i] * part.area for part in regions) / area for i in range(3)]
+        if math.dist(start, middle) > _NEAR:
+            raise Unsupported(reason)
+        end, end_normal = ends[1]
+        if (abs(geometry.dot(sub(start, check.plane["origin"]), profile_normal)) > JOINT
+                or abs(abs(geometry.dot(start_normal, profile_normal)) - 1) > _SQUARE):
+            raise Unsupported(reason)
+        shift = sub(start, path.point(0))
+        expected = add(path.point(path.length * asked.one), shift)
+        if (math.dist(expected, end) > _NEAR
+                or abs(abs(geometry.dot(end_normal, path.direction(path.length * asked.one))) - 1) > _SQUARE):
+            raise Unsupported(reason)
+        if not ctx.tries(entry["name"], check.reason):
+            raise Unsupported("sweep: " + check.reason)
+        snapshots, refs = [], []
+        left = path.length * asked.one
+        for i, piece in enumerate(path.pieces, 1):
+            if left <= JOINT:
+                break
+            source = check.sketches[piece.sketch]
+            row = {**source, "id": f"{entry['id']}_carried{i}",
+                   "name": f"{entry['name']} carried path {i}",
+                   "plane": {**source["plane"], "origin": add(source["plane"]["origin"], shift)},
+                   "constraints": [], "dimensions": []}
+            for kind in ("lines", "arcs", "splines", "circles", "points"):
+                row[kind] = []
+            row[piece.kind] = [{**piece.cut(0, min(left, piece.length)), "id": piece.row["id"]}]
+            left -= piece.length
+            snapshots.append(row)
+            refs.append({"sketch": row["id"], "curve": piece.row["id"]})
+        entry["path"] = refs
+        return snapshots
+    except (AttributeError, RuntimeError, TypeError, ValueError, KeyError, ZeroDivisionError):
+        raise Unsupported(reason) from None
+
+
+def _carried_sides(feature, entry, check, ctx, reason):
+    """A cut that runs out of stock: require every tangent piece at one wall offset.
+
+    This is evidence for a trial only. The body's mass properties still decide whether
+    the translation and the straight continuation are the reading Fusion used.
+    """
+    path, asked = check.path, check.asked
+    if entry.get("operation") != "cut" or len(path.pieces) < 3:
+        raise Unsupported(reason)
+    if any(p.kind not in ("lines", "arcs") for p in path.pieces):
+        raise Unsupported(reason)
+    if any(math.dist(a.at(a.length)[1], b.at(0)[1]) > _SQUARE
+           for a, b in zip(path.pieces, path.pieces[1:])):
+        raise Unsupported(reason)
+    # A translation along the common plane normal preserves the axes of its arcs.
+    normal = geometry.normalize(geometry.cross(path.pieces[0].plane["x_dir"],
+                                                path.pieces[0].plane["y_dir"]))
+    regions = [_region(profile, feature, ctx) for profile in items(feature.profile)]
+    area = sum(p.area for p in regions)
+    middle = [sum(p.middle[i] * p.area for p in regions) / area for i in range(3)]
+    reverse = bool(getattr(feature, "isDirectionFlipped", False))
+    if reverse:
+        path = Path(path.refs(), check.sketches)
+        path.reverse()
+    profile_normal = geometry.normalize(geometry.cross(check.plane["x_dir"], check.plane["y_dir"]))
+    if abs(abs(geometry.dot(profile_normal, path.direction(0))) - 1) > _SQUARE:
+        raise Unsupported(reason)
+    shift = sub(middle, path.point(0))
+    if math.dist(shift, [v * geometry.dot(shift, normal) for v in normal]) > JOINT:
+        raise Unsupported(reason)
+    surfaces = [native(face).geometry for face in items(getattr(feature, "sideFaces", None))
+                if object_end._of_the_step(native(face), feature)]
+    offsets = None
+    for piece in path.pieces:
+        found = []
+        for surface in surfaces:
+            kind = type_name(surface)
+            if piece.kind == "lines" and kind == "Plane":
+                out = geometry.normalize(units.vector3(surface.normal))
+                if (abs(geometry.dot(out, piece.at(0)[1])) > _SQUARE
+                        or abs(geometry.dot(out, normal)) > _SQUARE):
+                    continue
+                side = geometry.normalize(geometry.cross(normal, piece.at(0)[1]))
+                found.append(geometry.dot(sub(units.point3_mm(surface.origin),
+                                               add(piece.at(0)[0], shift)), side))
+            elif piece.kind == "arcs" and kind == "Cylinder":
+                axis = geometry.normalize(units.vector3(surface.axis))
+                center = add(world(piece.plane, piece.row["center"]), shift)
+                delta = sub(units.point3_mm(surface.origin), center)
+                if (abs(abs(geometry.dot(axis, normal)) - 1) > _SQUARE
+                        or math.dist(delta, [v * geometry.dot(delta, axis) for v in axis]) > JOINT):
+                    continue
+                sign = math.copysign(1, piece.row["sweep_deg"]) * (-1 if piece.flipped else 1)
+                found.append(sign * (piece.row["radius_mm"] - units.cm_to_mm(surface.radius)))
+        offsets = found if offsets is None else [d for d in offsets if any(abs(d - f) <= JOINT for f in found)]
+        if not offsets:
+            raise Unsupported(reason)
+    corners, _sides, circles = _outline(feature, entry, check.sketches[entry["sketch"]])
+    side = geometry.normalize(geometry.cross(normal, path.direction(0)))
+    reaches = [geometry.dot(sub(p, middle), side) for p in corners]
+    reaches += [geometry.dot(sub(c, middle), side) + sign * r for c, r in circles for sign in (-1, 1)]
+    if not any(abs(d - r) <= JOINT for d in offsets for r in reaches):
+        raise Unsupported(reason)
+    if not ctx.tries(entry["name"], reason):
+        raise Unsupported(reason)
+    refs, rows = path.cut(0, path.length * asked.one, entry["id"], entry["name"], {})
+    # Copy whole curves too; none of the source body's sketches may move.
+    moved, result = [], []
+    sources = {**check.sketches, **{row["id"]: row for row in rows}}
+    for i, ref in enumerate(refs, 1):
+        source = sources[ref["sketch"]]
+        sid = f"{entry['id']}_carried{i}"
+        moved.append({**source, "id": sid, "constraints": [], "dimensions": [],
+                      "plane": {**source["plane"], "origin": add(source["plane"]["origin"], shift)}})
+        result.append({"sketch": sid, "curve": ref["curve"]})
+    extra = max(0, asked.shares[0] - 1) * path.length
+    if extra > JOINT:
+        start = add(path.point(path.length), shift)
+        sid = f"{entry['id']}_continued"
+        moved.append({"id": sid, "name": entry["name"] + " continuation", "kind": "sketch",
+                      "suppressed": False, "plane": {"origin": start, "x_dir": path.direction(path.length),
+                                                       "y_dir": normal},
+                      "lines": [{"id": "line", "start": [0, 0], "end": [extra, 0]}],
+                      "arcs": [], "circles": [], "points": [], "constraints": [], "dimensions": []})
+        result.append({"sketch": sid, "curve": "line"})
+    entry["path"] = result
+    return moved
 
 
 def _unproven(entry, check, ctx, faces, fits):

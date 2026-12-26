@@ -756,6 +756,53 @@ def offset_faces(before, after, distance, picked, made=None):
     return [(where[0], _mm(faces[where].a.point)) for where in chosen + others]
 
 
+def offset_readings(before, after, distance, picked):
+    """Up to four trial selections, smallest first. These are never geometric proof.
+
+    A surviving surface can suggest an offset even when its trimmed faces split or
+    merge. Only edge neighbors connected tangentially to a pick are candidates.
+    The converter must compare every body before accepting any of these readings.
+    """
+    chosen = [(name, before[name].keys[key]) for name, key in picked
+              if name in before and key in before[name].keys]
+    if len(chosen) != len(picked):
+        return []
+    candidates = []
+    for name, was in before.items():
+        if name not in after:
+            return []
+        connected = {i for body, i in chosen if body == name}
+        pending = list(sorted(connected))
+        while pending:
+            i = pending.pop(0)
+            a = was.faces[i]
+            for j in sorted(a.beside - connected):
+                b = was.faces[j]
+                tangent = (_same_surface(a, b) or
+                           a.kind == "Plane" and _touches(b, a) or
+                           b.kind == "Plane" and _touches(a, b))
+                if not tangent:
+                    continue
+                connected.add(j)
+                pending.append(j)
+                if any(_reaches(b, end, distance) for end in after[name].faces):
+                    candidates.append((name, j))
+    candidates = sorted(set(candidates) - set(chosen))
+    # Avoid an exponential search. Single neighbors and the whole supported chain
+    # give distinct readings, all ordered by how many faces they explicitly move.
+    selections = [chosen, *[chosen + [one] for one in candidates]]
+    if candidates:
+        selections.append(chosen + candidates)
+    unique = []
+    for selection in sorted(selections, key=len):
+        if selection not in unique:
+            unique.append(selection)
+        if len(unique) == 4:
+            break
+    return [[(name, _mm(before[name].faces[i].point)) for name, i in selection]
+            for selection in unique]
+
+
 def lands_on(faces, picked, distance):
     """Whether a flat face reaches the plane of another face that looks the same way."""
     level = picked.level + distance
@@ -1053,6 +1100,47 @@ def with_chamfers(before, after, distance, picked, point, certain=True):
     rows = [(_offset_row(group[0].motion[1], group), name) for group in groups]
     own = ({"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance), "faces": [_mm(point)]}, name)
     return [own, *rows] if distance > 0 else [*rows, own]
+
+
+def offset_blend_ways(before, after, distance, picked, point):
+    """Unproven readings of one picked wall and its traveling blends.
+
+    Reintersecting the picked wall alone is the smallest reading. The other readings explicitly
+    move the chamfers, or remove and remake the blends at the new edge. These are only trials;
+    none of the intermediate-solid checks in with_chamfers are changed.
+    """
+    changed, _ = _changes(before, after)
+    name, key = picked
+    was = before.get(name)
+    index = was.keys.get(key) if was is not None else None
+    top = next((c for c in changed if c.body == name and c.index == index), None)
+    if (top is None or top.a.kind != "Plane" or top.motion[0] != "offset"
+            or abs(top.motion[1] - distance) > 1e-5):
+        raise Unsupported(NO_STEP)
+    way = [distance * n for n in top.a.normal]
+    blends = [c for c in changed if c is not top]
+    if not blends or any(c.body != name or c.index not in top.a.beside or not _goes_along(c, way)
+                         for c in blends):
+        raise Unsupported(NO_STEP)
+    ways = []
+    if all(c.motion[0] == "offset" and c.a.kind in ("Plane", "Cone") for c in blends):
+        # The measured distance already includes the real angle of each chamfer.
+        groups = []
+        for c in blends:
+            same = next((g for g in groups if abs(g[0].motion[1] - c.motion[1]) <= _LENGTH), None)
+            if same is None:
+                groups.append([c])
+            else:
+                same.append(c)
+        rows = [(_offset_row(group[0].motion[1], group), name) for group in groups]
+        own = ({"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance), "faces": [_mm(point)]}, name)
+        ways.append([own, *rows] if distance > 0 else [*rows, own])
+    again, covered = _with_blends([top], changed, was)
+    if len(covered) == len(changed):
+        ways.append([(row, name) for row in again])
+    if not ways:
+        raise Unsupported(NO_STEP)
+    return ways
 
 
 def inner_points(entry, bodies):

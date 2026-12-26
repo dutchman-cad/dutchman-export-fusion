@@ -9,6 +9,10 @@ them. That also proves the thickness, the bend radius, the width, and the curves
 Offsets across the chain are positive to the left of its travel, seen against the sketch's normal.
 SolidCraft puts the material on the right, or on the left with `flip`. It runs the chain from the
 free end of the first curve in the list, and a single arc counterclockwise.
+
+A chain of lines that starts at a corner of a plain plate goes on from that plate. SolidCraft has no
+contour flange on an existing edge, but an edge flange at each corner of the chain makes the same
+sheet. The finished body then has to be exactly the sheet along the plate and the chain together.
 """
 
 import math
@@ -22,6 +26,7 @@ _MEET = 1e-5    # mm between two curve ends that are one, as in SolidCraft
 _SMOOTH = 1e-6  # radians of turn up to which SolidCraft runs the sheet on without a bend
 _ON = 1e-4      # mm between a corner of the finished sheet and where it has to be
 _ROLL_K = 0.5   # SolidCraft lays a drawn arc out at the middle of the thickness
+_MIN_GAP = 0.01  # mm, the smallest gap that SolidCraft takes in a rule
 
 
 class Piece(NamedTuple):
@@ -42,6 +47,15 @@ class Face(NamedTuple):
     center: Optional[Tuple[float, float]] = None
     radius: float = 0.0
     inside: Optional[Tuple[float, float]] = None  # a point on the face
+
+
+class Plate(NamedTuple):
+    """The plain plate that a chain goes on from, read just before the step."""
+    name: str
+    along: Piece  # from its far end to the corner where the chain starts, on the face with that corner
+    side: str     # where the rest of its thickness is, seen along it: "left" or "right"
+    bottom: float
+    top: float
 
 
 def _shift(point, way, by):
@@ -282,6 +296,12 @@ def _lead(kind, name):
     return f"{kind} {name}: contour flange: "
 
 
+def _named(why, lead):
+    """The refusal with the step's name in front. Its type stays: it says whether Fusion's own problem
+    with the step is worth telling."""
+    return type(why)(lead + str(why))
+
+
 def _profile_curves(definition):
     """The sketch curves that the definition names, whole."""
     curves = []
@@ -297,7 +317,7 @@ def _profile_curves(definition):
         else:
             raise Unsupported(f"its profile has a {kind or 'piece of an unknown kind'}, not sketch curves")
     if not curves:
-        raise Unsupported("Fusion doesn't list the curves of its profile")
+        raise features.LostInput("Fusion doesn't list the curves of its profile")
     return curves
 
 
@@ -329,20 +349,99 @@ def _read(feature, ctx):
 
 
 def read(feature, tid, name, suppressed, ctx):
-    """The step with its chain of curves, read just before it. `settle` reads the rest just after it."""
+    """The step with its chain of curves, and the plate that it goes on from, read just before it.
+    `settle` reads the rest just after it."""
     lead = _lead(type_name(feature), name)
     if suppressed:
         raise Unsupported(lead + "it is suppressed, so no finished face shows which side its sheet is on")
     try:
         sketch, chain, bends = _read(feature, ctx)
+        plate, chain = _plate_before(feature, chain, ctx.sketch_entries[sketch]["plane"], ctx)
     except Unsupported as why:
-        raise Unsupported(lead + str(why)) from why
-    return {"id": tid, "name": name, "kind": "sheet_contour", "suppressed": False, "sketch": sketch,
-            "curves": [piece.curve for piece in chain], "_contour": (lead, chain, bends)}
+        raise _named(why, lead) from why
+    entry = {"id": tid, "name": name, "kind": "sheet_contour", "suppressed": False, "sketch": sketch,
+             "curves": [piece.curve for piece in chain], "_contour": (lead, chain, bends, plate)}
+    if plate:
+        # Until the finished body shows that it isn't a sheet of its own, it works on the plate.
+        entry.update(kind="sheet_flange", _on_body=plate.name)
+    return entry
+
+
+def plate_of(faces, corner):
+    """(the line along the plate to `corner`, the side of its thickness, bottom, top) when the faces
+    are those of a plain plate that stands along the normal of the sketch and has that corner. The
+    line starts at the plate's far end. None for any other body. `corner` is in the sketch."""
+    points = []
+    for at in (at for face in faces for at in face.corners):
+        if all(math.dist(at, other) > _ON for other in points):
+            points.append(at)
+    heights = sorted(at[2] for at in points)
+    if len(faces) != 6 or any(face.kind != "Plane" or len(face.corners) != 4 for face in faces) or len(points) != 8:
+        return None
+    ends = [[at[:2] for at in points if abs(at[2] - height) <= 2 * _ON] for height in (heights[0], heights[-1])]
+    if any(len(end) != 4 for end in ends) or any(
+            min(math.dist(at, other) for other in ends[1]) > 2 * _ON for at in ends[0]):
+        return None
+    here = [at for at in ends[0] if math.dist(at, corner) <= 2 * _ON]
+    if len(here) != 1:
+        return None
+    # The nearest of the others is across the thickness, and the farthest is across the corner.
+    across, far, opposite = sorted((at for at in ends[0] if at != here[0]), key=lambda at: math.dist(at, here[0]))
+    along = Piece(None, far, corner)
+    way, width = _way(along, True), (across[0] - corner[0], across[1] - corner[1])
+    square = abs(width[0] * way[0] + width[1] * way[1]) <= 3 * _ON
+    whole = math.dist((far[0] + width[0], far[1] + width[1]), opposite) <= 4 * _ON
+    if not square or not whole:
+        return None
+    left = _left(way)
+    side = "left" if width[0] * left[0] + width[1] * left[1] > 0 else "right"
+    return along, side, math.hypot(*width), heights[0], heights[-1]
+
+
+def _plate_before(feature, chain, plane, ctx):
+    """(the plate that the chain goes on from or None, the chain running away from it)."""
+    if getattr(ctx, "read_only", False):
+        return None, chain  # its bodies are the finished ones
+    bases = {base["body_name"]: base for base in ctx.sheet_bases if base.get("body_name")}
+    bodies = []
+    for body in features.part_bodies(feature, ctx):
+        try:
+            bodies.append((str(body.name), _finished_faces(body, plane)))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue  # not a plate; the finished body shows whether the step changed it
+    found = []
+    for name, faces in bodies:
+        for way in (chain, [_reversed(piece) for piece in reversed(chain)]):
+            plate = plate_of(faces, way[0].start) if name in bases else None
+            if plate and abs(plate[2] - bases[name]["thickness_mm"]) <= 3 * _ON:
+                found.append((name, plate, way))
+    if not found:
+        return None, chain
+    if len(found) > 1:
+        raise Unsupported("its profile touches more than one corner of a plate, so it isn't certain where it starts")
+    name, (along, side, _, bottom, top), way = found[0]
+    corner = [(*along.end, height) for height in (bottom, top)]
+    if ctx.body_copies or any(math.dist(at, other) <= 3 * _ON for body, faces in bodies if body != name
+                              for face in faces for other in face.corners for at in corner):
+        raise Unsupported(f"another body may touch the edge of {name} where it starts, and SolidCraft finds that "
+                          "edge by a point")
+    if ctx.starts.active():
+        raise Unsupported(f"it starts at {name}, and an earlier step couldn't be exported, so that body may be "
+                          "stored without its sheet metal rule")
+    return Plate(name, along, side, bottom, top), way
 
 
 def _rule(feature, bends):
     """(the rule for the emitter, the bend radius of this step)."""
+    try:
+        return _rule_values(feature, bends)
+    except Unsupported:
+        raise
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        raise Unsupported(f"its sheet metal rule can't be read: {exc}") from exc
+
+
+def _rule_values(feature, bends):
     rule = features._sheet_rule(feature)
     if rule is None:
         raise Unsupported("its sheet metal rule is unavailable")
@@ -352,9 +451,14 @@ def _rule(feature, bends):
                               ("K-factor", k, lambda v: 0 <= v <= 1)):
         if value is None or not math.isfinite(value) or not good(value):
             raise Unsupported(f"the {what} of its sheet metal rule is unavailable or out of range ({value})")
+    if radius == 0:
+        raise Unsupported("the bend radius of its sheet metal rule is zero, and SolidCraft takes no such rule")
     values = {"thickness": thickness, "bend_radius": radius, "k_factor": float(k), "unfold_method": "k_factor"}
     gap = features._rule_mm(rule, "gap")
-    if gap is not None and math.isfinite(gap) and gap >= 0:
+    if gap is not None and math.isfinite(gap):
+        if gap < _MIN_GAP:
+            raise Unsupported(f"the gap of its sheet metal rule is {gap:g} mm, and SolidCraft takes no rule with "
+                              f"less than {_MIN_GAP:g} mm")
         values["gap"] = gap
     # This sheet has no relief of its own. The rule states it for the flanges that are added later,
     # which refuse a shape that isn't stated here.
@@ -401,11 +505,11 @@ def _finished_faces(body, plane):
     return found
 
 
-def _sheet_body(feature, ctx):
+def _sheet_body(feature, ctx, plate):
     bodies = items(_get(feature, "bodies"))
     if len(bodies) != 1 or not getattr(bodies[0], "name", None):
         raise Unsupported(f"it needs one finished body with a name, and Fusion lists {len(bodies)}")
-    if str(bodies[0].name) in ctx.named_bodies:
+    if str(bodies[0].name) in ctx.named_bodies and (plate is None or bodies[0].name != plate.name):
         raise Unsupported(f"it is built onto {bodies[0].name}, a body from an earlier step, and how Fusion "
                           "joins it to the edge there isn't proven")
     return bodies[0]
@@ -430,9 +534,72 @@ def _sketch_at(sketch, entry, chain, height):
     return row
 
 
-def _settle(feature, entry, chain, bends, ctx):
+def bend_flanges(chain, side, bottom, top):
+    """[what SolidCraft's edge flange needs, without its radius] for each corner of a chain of lines,
+    with the picked point in the sketch's axes.
+
+    Each one stands on the far edge of the line before it, on the face with the chain. It turns
+    toward that face, or with `flip` toward the thickness. Then the chain is on the outside of the
+    bend, so the outer faces meet at the corner; otherwise the inner ones do."""
+    made = []
+    for before, after in zip(chain, chain[1:]):
+        turn = _turn(before, after)
+        toward = (turn > 0) == (side == "left")
+        made.append({"edges": [(*before.end, (bottom + top) / 2)], "height": math.dist(after.start, after.end),
+                     "angle": abs(math.degrees(turn)), "position": "inside" if toward else "material_outside",
+                     "height_from": "outer" if toward else "inner", "flip": toward})
+    return made
+
+
+def _settle_on_plate(feature, entry, chain, plate, body, plane, ctx):
+    """Turn the entry into the edge flanges that go on from the plate."""
+    if any(piece.center for piece in chain):
+        raise Unsupported(f"it goes on from {plate.name}, and its profile has an arc. SolidCraft's edge flange "
+                          "only bends at a corner of two lines")
+    values, radius = _rule(feature, True)
+    base = next(row for row in ctx.sheet_bases if row.get("body_name") == plate.name)
+    signature = features._rule_signature(features._sheet_rule(feature))
+    if signature[0] is None or getattr(ctx, "sheet_rule_records", {}).get(base["id"]) != signature:
+        raise Unsupported(f"it isn't certain that {plate.name} has the same sheet metal rule, and SolidCraft bends "
+                          "an existing sheet by the rule of that sheet")
+    if abs(_turn(plate.along, chain[0])) <= _SMOOTH:
+        raise Unsupported(f"its profile runs straight on from {plate.name}, and SolidCraft needs a bend there")
+    whole = _joined([plate.along, *chain])
+    check_corners(whole)
+    try:
+        faces = _finished_faces(body, plane)
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        raise Unsupported(f"the faces of its finished sheet can't be read: {exc}") from exc
+    side, _, bottom, top = fit(whole, faces, values["thickness"], radius)
+    if side != plate.side or abs(bottom - plate.bottom) > 2 * _ON or abs(top - plate.top) > 2 * _ON:
+        raise Unsupported(f"its finished sheet doesn't go on from {plate.name} along that whole edge")
+    x, y = geometry.normalize(plane["x_dir"]), geometry.normalize(plane["y_dir"])
+    normal = geometry.cross(x, y)
+    steps = []
+    for number, bend in enumerate(bend_flanges(whole, side, bottom, top), 1):
+        name = entry["name"] if number == 1 else f"{entry['name']} Bend {number}"
+        points = [[o + u * a + v * b + h * c for o, a, b, c in zip(plane["origin"], x, y, normal)]
+                  for u, v, h in bend["edges"]]
+        steps.append({"id": entry["id"] if number == 1 else f"{entry['id']}_b{number}", "name": name,
+                      "suppressed": False, "kind": "sheet_flange",
+                      "parameters": {**bend, "type": "edge", "name": name, "edges": points, "radius": radius,
+                                     "bend_relief_shape": "tear"}})
+    entry.clear()
+    entry.update(steps[0])
+    if len(steps) > 1:
+        entry["_more_steps"] = steps[1:]
+        ctx.split_steps[entry["name"]] = [step["name"] for step in steps]
+    ctx.warn(f"Info: {entry['name']}: it goes on from {plate.name}, so it is exported as "
+             f"{'an edge flange' if len(steps) == 1 else f'{len(steps)} edge flanges'} with the sizes of its profile. "
+             "A later change of its sketch doesn't change them")
+
+
+def _settle(feature, entry, chain, bends, plate, ctx):
+    body = _sheet_body(feature, ctx, plate)
+    if plate and body.name == plate.name:
+        return _settle_on_plate(feature, entry, chain, plate, body, ctx.sketch_entries[entry["sketch"]]["plane"], ctx)
+    entry["kind"] = "sheet_contour"
     values, radius = _rule(feature, bends)
-    body = _sheet_body(feature, ctx)
     sketch = ctx.sketch_entries[entry["sketch"]]
     try:
         faces = _finished_faces(body, sketch["plane"])
@@ -463,8 +630,9 @@ def _settle(feature, entry, chain, bends, ctx):
 def settle(feature, entry, ctx):
     """Fill in the side, width, and rule from the finished sheet, read just after the step. Returns
     the row of a sketch to write before it, or None."""
-    lead, chain, bends = entry.pop("_contour")
+    lead, chain, bends, plate = entry.pop("_contour")
+    entry.pop("_on_body", None)
     try:
-        return _settle(feature, entry, chain, bends, ctx)
+        return _settle(feature, entry, chain, bends, plate, ctx)
     except Unsupported as why:
-        raise Unsupported(lead + str(why)) from why
+        raise _named(why, lead) from why

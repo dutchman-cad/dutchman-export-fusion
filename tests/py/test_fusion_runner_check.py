@@ -904,6 +904,24 @@ def test_a_mesh_excuses_nothing_but_the_stated_volume(built, change):
     assert states(built, **change)[0] != ["right"]
 
 
+MESH = {"mesh_area_mm2": 3801.0, "mesh_center_mm": [20.0, 15.02, 5.0]}
+
+
+def test_an_area_and_a_center_that_only_a_fine_mesh_confirms_are_right():
+    assert states(block(area=3801.05, center=(20.0, 15.0205, 5.0)), **MESH)[0] == ["right"]
+
+
+@pytest.mark.parametrize("built, change", [
+    (block(area=3801.5, center=(20.0, 15.02, 5.0)), {}),
+    (block(area=3801.0, center=(20.0, 15.05, 5.0)), {}),
+    (block(area=3801.0, center=(20.0, 15.02, 5.0)), {"area_mm2": 3790.0}),
+    (block(area=3801.0, center=(20.0, 15.02, 5.0)), {"center_of_mass_mm": [20.0, 14.9, 5.0]}),
+    (block(area=3801.0, center=(20.0, 15.02, 5.0)), {"bounds_mm": None}),
+], ids=["another area", "another center", "a mesh far from the area", "a mesh far from the center", "no box"])
+def test_a_mesh_that_disagrees_excuses_no_area_and_no_center(built, change):
+    assert states(built, **{**MESH, **change})[0] != ["right"]
+
+
 def test_separate_lumps_with_the_volume_of_the_mesh():
     lumps = [{**block(5002.55, 1900.0, (x, 15.0, 5.0)), "box": [[x - 10, 0.0, 0.0], [x + 10, 30.0, 10.0]]} for x in (10.0, 30.0)]
     state, said = states(*lumps)

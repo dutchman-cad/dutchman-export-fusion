@@ -658,6 +658,21 @@ def spread_offset(row, shift):
     row.update({name: v for name, v in zip(('offset_x', 'offset_y'), along) if v})
 
 
+def turn_with_offset(row, shift):
+    """Let a joint turn about the fixed side's origin when its offset lies across the axis.
+
+    Fusion turns the offset along with the moving part, which swings around that origin. SolidCraft
+    keeps an offset still and would turn the part about the shifted point. So the moving side's
+    origin takes the offset instead: the point of that part that stays on the axis.
+    """
+    fixed, moving = row['a'], row['b']
+    z, turn = fixed['z'], math.radians(row['values'][0])
+    across, along = _cross(z, shift), _dot(z, shift)
+    now = [math.cos(turn)*s + math.sin(turn)*c + (1 - math.cos(turn))*along*n for s, c, n in zip(shift, across, z)]
+    moving['point'] = [p - s for p, s in zip(moving['point'], now)]
+    row['offset'] = 0.0
+
+
 def check_flipped_origin(row, geometry, across, readings):
     """Refuse a joint origin with a flip or an angle where that leaves the motion open.
 
@@ -725,15 +740,20 @@ def set_axes(row, motion, turn, sides, geometry, top, shift):
             return  # its offset is along the slide already
         spread_offset(row, shift)
         return
-    if axis != 2 and (abs(angle) > 1e-9 or (kind != 'planar' and abs(offset) > 1e-9)):
-        raise ValueError(f"{_said(kind)} joint about another axis than Z with an offset or an angle: Fusion "
-                         "doesn't say through which of its two points that axis runs")
+    if axis != 2 and abs(angle) > 1e-9:
+        raise ValueError(f"{_said(kind)} joint about another axis than Z with an angle: "
+                         "the direction of that angle has not been measured")
+    if axis == CUSTOM and abs(offset) > 1e-9:
+        raise ValueError('custom rotation axis with an offset: the position of that axis has not been measured')
     if kind == 'planar':
         if axis != 2 or math.dist(shift, [offset*v for v in fixed['z']]) > 1e-9:
             spread_offset(row, shift)
         return
     if kind in ('revolute', 'cylindrical'):
         settle_turn(row, readings)
+    if axis != 2:
+        # The plain offset follows the geometry's primary axis, even when the motion doesn't.
+        turn_with_offset(row, shift)
 
 
 def hold_as_it_stands(row, joint, notes):

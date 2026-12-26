@@ -238,7 +238,14 @@ fn build_alone(
     if let Some(said) = found.versions.fell_back(key) {
         return Some(Came::Lost(said));
     }
-    let why = found.forced.get(key)?;
+    let stored = || done.emitted.stored.iter().find(|part| part.key == key);
+    let problem = crate::last_problem(&done.report.json);
+    let why = found
+        .forced
+        .get(key)
+        .cloned()
+        .or_else(|| stored().map(|part| part.reason.clone()))
+        .or_else(|| (!problem.is_empty()).then(|| problem.to_string()))?;
     Some(Came::Lost(json!({"part": key, "refused": [], "why": why})))
 }
 

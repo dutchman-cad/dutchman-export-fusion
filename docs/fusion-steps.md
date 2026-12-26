@@ -29,9 +29,15 @@ Every step also has these limits:
 
 The exporter needs SolidCraft 0.62 or newer.
 
+When a face offset beside chamfers or rounds can't be proven, it can be tried with the picked wall
+alone, then with separate offsets of the chamfers by their measured distances. A round whose travel
+is known can also be removed and rebuilt at the new edge. These readings are only used when the
+whole part built from them matches the finished bodies. The first reading keeps its refusal,
+including when a hole is too close to prove that the solid between two offsets exists.
+
 | Fusion step | Comes over editable when | Stays finished shape when | Needs |
 | --- | --- | --- | --- |
-| Extrude (`ExtrudeFeature`) | The profile is from one sketch, is sketch text, or is flat faces in one plane. It starts at its sketch, at an offset from it, or at a flat object parallel to it. It goes one side, two sides, symmetric, through all, or to an object, also with an offset. The object is a body, a plane, a point, or a face: flat, cylinder, cone, sphere, or torus. One side of two may end on a slanted or curved face. An end at the surface of an exported Offset follows that offset. A through-all that adds material may end on the last such face of the model. A through-all cut in the middle of a body goes the way that its side faces and the material left inside its profile show, also when Fusion doesn't say it. One side of a through-all cut may start away from the sketch, where its second side ends. A taper on a through-all, or on two sides that end on one side of the sketch, comes over when the side faces prove it. A surface extrude of curves or regions of one sketch by distances comes over as a new surface body. A thin extrude has its wall in the middle of its curves or on one side of them. The curves are the outline of a region, or open ones. The side faces of the finished step have to show the side, and for open curves also the middle. If Fusion has lost the profile, a new body, join, or cut by one distance takes it from the end face. A join that Fusion left as a body of its own becomes a new body. A join or cut that Fusion couldn't make is skipped. | The profile is lost, and the end face doesn't prove what it was. A thin extrude has different walls on its two sides, follows sketch text, or has a taper with its wall on one side or along open curves. Its side faces don't show where its wall is. It starts at a slanted or curved object. It ends on a spline face. Both sides end on slanted or curved faces. The last face that a through-all ends on isn't under the whole profile. The finished faces and the material left don't agree on which way a through-all cut goes. The outline of a taper on a through-all, or on two sides that end on one side of the sketch, has a spline, or it closes on the way. A surface extrude has a taper, goes through all, ends at an object, or joins another surface. Fusion doesn't give the object it ends at, and no flat end over the whole profile, on a body of its own component, proves the distance. | Open linked designs (for a linked part that starts or ends at another component). |
+| Extrude (`ExtrudeFeature`) | The profile is from one sketch, is sketch text, or is flat faces in one plane. It starts at its sketch, at an offset from it, or at a flat object parallel to it. It goes one side, two sides, symmetric, through all, or to an object, also with an offset. The object is a body, a plane, a point, or a face: flat, cylinder, cone, sphere, or torus. One side of two may end on a slanted or curved face. An end at the surface of an exported Offset follows that offset. A through-all that adds material may end on the last such face of the model. A through-all cut in the middle of a body goes the way that its side faces and the material left inside its profile show, also when Fusion doesn't say it. One side of a through-all cut may start away from the sketch, where its second side ends. A taper on a through-all, or on two sides that end on one side of the sketch, comes over when the side faces prove it. A surface extrude of curves or regions of one sketch by distances comes over as a new surface body. A thin extrude has its wall in the middle of its curves or on one side of them. The curves are the outline of a region, or open ones. The side faces of the finished step have to show the side, and for open curves also the middle. If Fusion has lost the profile, a new body, join, or cut by one distance takes it from the end face. A join that Fusion left as a body of its own becomes a new body. A join or cut that Fusion couldn't make is skipped. | The profile is lost, and neither the end faces nor a trial from the side walls can recover it. A thin extrude has different walls on its two sides, follows sketch text, or has a taper with its wall on one side or along open curves. Its side faces don't show where its wall is. It starts at a slanted or curved object. It ends on a spline face. Both sides end on slanted or curved faces. The last face that a through-all ends on isn't under the whole profile. The finished faces and the material left don't agree on which way a through-all cut goes. The outline of a taper on a through-all, or on two sides that end on one side of the sketch, has a spline, or it closes on the way. A surface extrude has a taper, goes through all, ends at an object, or joins another surface. Fusion doesn't give the object it ends at, and no flat end over the whole profile, on a body of its own component, proves the distance. | Open linked designs (for a linked part that starts or ends at another component). |
 | Revolve (`RevolveFeature`) | The profile is from one sketch, or is flat faces in one plane. The axis is a sketch line, or a straight edge or axis in the profile's plane. It turns by angles, a full turn, or up to a vertex, face, or construction plane. A surface revolve by angles about a line of its own sketch comes over as a new surface body. | It has an offset from its object. It meets a construction plane at more than one angle, or with a curved profile. A surface revolve crosses its axis or goes up to an object. | |
 | Sweep (`SweepFeature`) | The profile is from one sketch, or is flat faces in one plane. The path is sketch curves or model edges that a sketch can hold exactly. Orientation is Perpendicular or Parallel. Twist is up to 1440 degrees. It may cover only a part of its path, also when it goes both ways from the profile. A taper works for one circle around a straight path, or for straight sides all equally far from it. One straight guide rail works beside a straight path. Fusion's end faces have to confirm each of these. [More](#sweep). | It has a guide surface. It has a taper and a twist. It has a guide rail and also a twist, a taper, or only a part of its path. The path is a 3D sketch or a curve that can't be held. A twisted profile stands part way along its path. | Open linked designs (for a linked part with a taper, a guide rail, or a part of its path). |
 | Loft (`LoftFeature`) | It joins two or more sketch profiles or flat faces with free ends. It may have two or more guide rails, or one center line. An end may be tangent or have a direction, also between sections at an angle to each other, as described in [fusion-loft-ends.md](fusion-loft-ends.md). | A tangent or direction end leaves in another way than SolidCraft can. Straight-sided sections at an angle join corners that can't be proven or stated. Such an end is on a loft with a third section, a center line, or guide rails. An end is smooth. The loft has one guide rail. It is closed, makes a surface, or makes a new component. | Open linked designs (for a tangent or direction end in a linked part). |
@@ -64,7 +70,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | Remove (`RemoveFeature`) | It removes bodies that an exported step names. | A body has no name that an earlier step gave it. | |
 | Copy and Paste of a body (`CopyPasteBody`) | A solid body is pasted in place. From another component it arrives as a stored body. [More](fusion-copied-bodies.md). | It can't be told which body was copied. | Open linked designs (for a linked part). |
 | Cut and Paste of a body (`CutPasteBody`) | Within one component the body gets its new name. In another component it's stored as finished shape. [More](fusion-copied-bodies.md). | The bodies before and after don't show which one moved. A surface comes from another component. | Open linked designs. |
-| Rectangular Pattern (`RectangularPatternFeature`) | It repeats features or bodies, or all the faces of earlier features. It runs along a line, straight edge, or axis. It can be symmetric in one direction or both. Copies can be suppressed. [More](fusion-patterns.md). | Fusion doesn't show which copies are suppressed. Bodies and features are picked together. Only some faces of a feature are picked. Components are patterned: [their copies come over as parts](#components). | Open linked designs (for a pattern of faces). |
+| Rectangular Pattern (`RectangularPatternFeature`) | It repeats features or bodies, or all the faces of earlier features. A pattern of a Move repeats the bodies that it moved. It runs along a line, straight edge, or axis. It can be symmetric in one direction or both. Copies can be suppressed. [More](fusion-patterns.md). | Fusion doesn't show which copies are suppressed. Bodies and features are picked together. Only some faces of a feature are picked. Components are patterned: [their copies come over as parts](#components). | Open linked designs (for a pattern of faces). |
 | Circular Pattern (`CircularPatternFeature`) | It repeats features, bodies, or all the faces of earlier features, full, partial, or symmetric. Copies can be suppressed. | Fusion doesn't show where the copies are. Bodies and features are picked together. Only some faces of a feature are picked. Components are patterned: [their copies come over as parts](#components). | Open linked designs (for a pattern of faces). |
 | Pattern on Path (`PathPatternFeature`) | It repeats features or bodies along lines, arcs, circles, ellipses, splines, or edges that meet end to end. It goes one way or is symmetric. The copies keep their direction or turn with the path. [More](fusion-patterns.md#patterns-on-a-path). | Neither the length along the path nor Fusion's placement of the copies matches the faces after the step. Copies are suppressed, and the faces don't show which ones. Bodies and features are picked together. Faces are patterned. Components are patterned: [their copies come over as parts](#components). | |
 | Mirror (`MirrorFeature`) | It mirrors bodies, features, both, or all the faces of earlier features across a flat face or plane. [More](fusion-patterns.md#mirrors). | Only some faces of a feature are picked. With both bodies and features, a feature makes a body, or the finished bodies don't show which is mirrored first. | Open linked designs (never for faces, or for bodies with features). |
@@ -76,7 +82,7 @@ The exporter needs SolidCraft 0.62 or newer.
 | Base feature, imported body (`BaseFeature`) | Never: it has no steps. Its bodies come over as they are, and later steps stay editable. A base feature of loose curves comes over as sketch curves. | Always. | |
 | Construction plane (`ConstructionPlane`) | Sketches on it keep their place. SolidCraft gets no plane object. | | |
 | Flange (`FlangeFeature`) | A base flange with its thickness to one side. An edge flange on straight edges, with any width and [bend position](fusion-bend-positions.md), and with a distance for its height. [Every option](#flange-options). | The thickness is centered. The height goes to an object. A bend relief or [corner relief](fusion-corner-reliefs.md) that isn't supported. | |
-| Contour flange (`ContourFlangeFeature`) | A sheet of its own along an open chain of lines and tangent arcs. The profile is on either face of the sheet or in its middle. Any width works. The faces of the finished sheet have to prove the side. [More](fusion-contour-flange.md). | It is built onto an existing body. An arc meets a line at an angle. The finished faces fit no side. The step is suppressed. | Open linked designs (when later steps change the sheet). |
+| Contour flange (`ContourFlangeFeature`) | A sheet of its own along an open chain of lines and tangent arcs. The profile is on either face of the sheet or in its middle. Any width works. On the whole edge of a plain plate, a profile of lines becomes edge flanges. The faces of the finished sheet have to prove the side. [More](fusion-contour-flange.md). | It is built onto any other existing body. An arc meets a line at an angle. The finished faces fit no side. The step is suppressed. | Open linked designs (when later steps change the sheet). |
 | Hem (`HemFeature`) | Not yet. | Always. It isn't proven how the size and position of a hem map. | |
 | Bend (`BendFeature`) | Never. SolidCraft has no such step. | Always. | |
 | Unfold (`UnfoldFeature`) | Never. | Always. | |
@@ -96,6 +102,14 @@ shape up to there. An extrude with straight sides is recognized by its side face
 For a revolve, sweep, loft, or drafted or thin extrude, only Fusion's message says so, and it's
 understood only when Fusion is set to English. In another language, such a step comes over with the
 profiles that are left, so repair steps with a warning before you export.
+
+When a lost extrude profile leaves only straight planar walls, a closed section of those walls on
+one earlier exported sketch plane can be tried. The walls must stand square to that plane or show
+the stated taper, and their section must close with the existing curve joining tolerance. Several
+usable start planes are refused. A parallel target gives a distance through the usual target reader;
+a tilted or curved target uses that reader without a volume proof from end faces. These readings
+are only kept when the trial part matches Fusion. Curved walls, multiple outlines, and starts at
+objects are not recovered this way.
 
 ## Failed steps
 
@@ -186,8 +200,15 @@ between the two sides gives the radius, so the round follows the wall when its t
 
 - It needs SolidCraft 0.71 or newer. When SolidCraft refuses the full round that stands for two rounds,
   the export writes the two rounds instead.
-- The floor of a slot stays finished shape. So does a wall that isn't flat, has more than four edges, or
-  has sides that aren't parallel.
+- A flat slot floor between parallel flat walls is tried as two edge rounds with half the slot's width as
+  radius. They are made together or one after the other. The floor needs four straight edges and has to be square to
+  the walls. The faces at its ends have to be flat and square to the round. The step is kept when the
+  finished round has that radius and place, and the part matches Fusion's finished shape. Other slots
+  stay finished shape.
+- A strip with split long edges, a notch, or slanted or curved ends can also be tried. The sides must
+  still be flat and parallel, and the finished cylinder must prove the half-width round. Every straight
+  edge piece bordering a side is picked for the edge-round alternative. Each strip in a step must be
+  readable, and the reading is kept only when all rebuilt bodies match Fusion.
 - SolidCraft can't repeat a full round. A full round that a pattern or mirror repeats makes that step stay
   finished shape. Two rounds that a later pattern or mirror repeats stay two rounds.
 - When Fusion doesn't give the picked faces, the step stays finished shape. The export list then says what
@@ -322,8 +343,11 @@ one, it stays visible, and a note names it.
   sketches follow them. See [Formulas](#formulas).
 - **Splines, ellipses, and conics:** a whole ellipse and a conic come over as such, and every other
   one as an exact spline with control points. A spline keeps its fit points only when SolidCraft draws
-  the same curve through them. One that SolidCraft can't hold, such as a closed (periodic) spline, is
+  the same curve through them. One with two control points in one place gets one more knot, which leaves
+  the curve as it is. One that SolidCraft can't hold, such as a closed (periodic) spline, is
   left out of the sketch, and a step that uses it stays finished shape.
+- **Names:** SolidCraft drops a space at the start or end of a name. Names of bodies and steps come
+  over without it. A second one of the same name gets a number, such as `Plate (2)`.
 - **Center lines:** they stay center lines, unless one may bound a region.
 - **Faces as a profile:** an extrude, revolve, sweep, or loft of a flat model face gets a sketch of
   its own with the outline of the face. Splines and ellipses in it are exact. The step stays finished
@@ -342,8 +366,8 @@ A step size that uses a user parameter keeps its formula, such as `depth / 2`, s
 parameter in SolidCraft changes the step.
 
 - **Assemblies:** all parts of a design share its parameters, so changing one changes every part, as in
-  Fusion. When a linked design has another parameter with the same name, that one gets the name of its
-  design as well, such as `wall_Bracket`.
+  Fusion. A linked design keeps its own parameters, also when they are equal. Where a name is taken, it
+  gets the name of its design as well, such as `wall_Bracket`.
 - **Which sizes:** the distances, start, taper, and wall of an extrude; the angles of a revolve;
   the sizes of a fillet, chamfer, hole, shell, thicken, face offset, draft, scale, coil, emboss, rib,
   web, edge flange, or contour flange; the twist and end scale of a sweep; the length and offset of a
@@ -433,3 +457,22 @@ Fusion's switch for an extended tool decides what cuts:
 | Sketch arc | The arc and its tangents at both ends. | The arc as it is drawn. |
 
 A construction plane, or a flat face that is extended, cuts along the whole plane. A flat face that isn't extended is written as its plane where the boxes of the pieces show that this cuts the same, and as the face itself where they don't. A tool that the split uses up is removed after it. A flat face of an exported Offset surface is always written as that face, so the split follows the offset.
+
+Offset Faces trials can include up to four selections, with fewer explicitly moved faces first.
+Surviving offset surfaces and tangent edge neighbors suggest these selections; they do not
+prove a split, a merge, or a consumed face. The first reading keeps its refusal, and a trial
+is accepted only after every rebuilt body matches the finished shape.
+
+Variable fillets along evaluable open curves can be tried in both directions, using length shares and, for a single edge, parameter shares when these differ. These sampled readings are never proof: they are kept only after the whole part matches. Tangent chains keep the existing completeness and smoothness checks.
+
+A closed selection with a flat floor, straight walls (planar or cylindrical), and one flat mouth can be tried as a separate cut for a face pattern or mirror, including faces from a stored base shape. The first reading keeps its refusal. The extrusion seed cuts the original pocket again before its copies; this reading is kept only if SolidCraft builds every body to match. Threads and other changed faces retain their existing checks.
+
+A displaced tangent sweep cut can be tried when each line or arc has a side plane or
+cylinder at the same offset from the path and at the profile’s distance. A missing
+cap allows a straight continuation past the path end. This reading is kept only
+when the rebuilt part matches the finished bodies.
+
+When several chamfer edge sets can't be proven to leave each other's edges unchanged, they can
+be tried as separate steps in definition order, including sets that share a vertex. This reading
+is only kept when the rebuilt part matches the finished bodies. Unreadable sizes, sides, or edges
+remain refused.

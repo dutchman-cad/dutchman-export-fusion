@@ -80,9 +80,34 @@ def before(feature, ctx, profiles, start_offset, worked, zones, tapered, lead):
                       for level in _levels(low, high, tapered) for base in bases]
             spots[zone] = [point for point in points if _INSIDE in _codes(worked, point)
                            and all(code == _OUTSIDE for code in _codes(others, point))]
-        return {"frame": _frame(profiles[0]), "start": start_offset, "spots": spots}
+        return {"frame": _frame(profiles[0]), "start": start_offset, "spots": spots, "walls": _surfaces(
+            face for body in worked for face in items(getattr(body, "faces", None)))}
     except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
         raise Unsupported(lead + "the material at its profile can't be read") from None
+
+
+def _surfaces(faces):
+    """What each face lies on, without those that can't be read."""
+    from .face_moves import _face
+    found = []
+    for face in faces:
+        try:
+            found.append(_face(face))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass  # it only can't show that a new wall goes on from it
+    return found
+
+
+def _own_walls(spans, walls):
+    """The side faces that the step made alone. One that goes on from a wall the body had before is one
+    face with it, so its height says nothing about the step. Without any other, all of them count."""
+    from .face_moves import _same_surface
+    own = []
+    for face, low, high in spans:
+        surface = _surfaces([face])
+        if not (surface and any(_same_surface(surface[0], wall) for wall in walls)):
+            own.append((face, low, high))
+    return own or spans
 
 
 def _left(feature, ctx, proof, lead):
@@ -189,7 +214,7 @@ def settle_start(feature, entry, proof, ctx):
     """Refuse a cut whose two sides go the same way, unless it starts exactly where its second side ends
     and goes through all from there. It can also go the other way from there, across its sketch."""
     lead, way, near = SAME_WAY + ", and ", proof["way"], proof["near"]
-    spans = _spans(feature, ctx, proof, lead)
+    spans = _own_walls(_spans(feature, ctx, proof, lead), proof["walls"])
     lows = [min(way * low, way * high) for _face, low, high in spans]
     highs = [max(way * low, way * high) for _face, low, high in spans]
     if (abs(max(highs) - near) <= _LEVEL and min(lows) < -_LEVEL

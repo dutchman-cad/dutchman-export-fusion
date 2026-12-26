@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 
 from extract import full_record, progress  # noqa: E402
 from extract.model import extract_design  # noqa: E402
-from play_record import Player, _on_spline, finished_shapes  # noqa: E402
+from play_record import Player, _on_spline, finished_shapes, model_of, unpacked  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -94,6 +94,29 @@ def test_objects_that_lead_back_to_their_owner_end_there():
     assert record["kinds"]["BRepCoEdge"] <= 12 * len(record["states"])
     again = Player(json.loads(json.dumps(record))).design.allComponents[0].bRepBodies[0].faces[0]
     assert (len(again.loops[0].coEdges), again.loops[0].isOuter, again.loops[0].face.area) == (12, True, 1.0)
+
+
+def test_the_timeline_is_read_once_at_a_place_however_many_objects_lead_to_it():
+    design = box()
+
+    class Again:
+        """Another object for the same timeline, as Fusion gives each time."""
+        objectType, count, asked = "adsk::fusion::Timeline", 1, 0
+
+        def __eq__(self, other):
+            return isinstance(other, Again)
+
+        def item(self, at):
+            Again.asked += 1
+            return at
+    for number in range(20):
+        body = fakes.obj("BRepBody", name=f"Body{number}", isSolid=True, revisionId="r1", faces=[], edges=[], vertices=[],
+                         timeline=Again())
+        design.allComponents[0].bRepBodies.append(body)
+    record = full_record.record_design(design, "2.0.0")
+    assert 0 < Again.asked <= len(record["states"])
+    bodies = Player(json.loads(json.dumps(record))).design.allComponents[0].bRepBodies
+    assert [body.timeline.count for body in list(bodies)[1:]] == [1] * 20
 
 
 def test_a_stopped_reading_puts_the_marker_back():
@@ -261,3 +284,83 @@ def test_a_pool_in_a_file_plays_back_like_one_in_the_record():
     design = box()
     record, whole = (full_record.record_design(design, "2.0.0", spool=each) for each in (spool, None))
     assert record["pool"] == {} and with_pool(record, spool.getvalue().splitlines())["pool"] == whole["pool"]
+
+
+def test_a_packed_record_plays_back_like_the_whole_one_and_has_each_key_once():
+    record = full_record.record_design(box(), "2.0.0")
+    small = json.loads(json.dumps(full_record.packed(record)))
+    assert unpacked(small) == {**json.loads(json.dumps(record)), "format": 2}
+    assert len({json.dumps(each) for each in small["keys"]}) == len(small["keys"])
+    assert model_of(small)[0] == model_of(record)[0]
+
+
+def test_a_timeline_met_first_below_a_step_is_whole_and_ends_at_itself():
+    class Kept:
+        """An object of the timeline. Each leads back to the timeline and to the group it is in."""
+        objectType = "adsk::fusion::TimelineObject"
+
+        def __init__(self, name, timeline, group=None):
+            self.name, self.timeline, self.parentGroup = name, timeline, group
+
+    class Items(Kept):
+        def __init__(self, kind, name, timeline=None, group=None):
+            super().__init__(name, timeline or self, group)
+            self.objectType, self.inside = "adsk::fusion::" + kind, []
+
+        @property
+        def count(self):
+            return len(self.inside)
+
+        def item(self, at):
+            return self.inside[at]
+    line = Items("Timeline", "all")
+    outer = Items("TimelineGroup", "outer", line)
+    inner = Items("TimelineGroup", "inner", line, outer)
+    outer.inside, inner.inside = [Kept("a", line, outer), inner], [Kept("b", line, inner)]
+    line.inside = [outer, Kept("c", line)]
+    recorder = full_record.Recorder(fakes.NS())
+    first = Kept("c", line)
+    objects = recorder.walk([first])
+    said = recorder.pool[objects["start0"]]["timeline"]
+    assert said[0] == "list"
+    assert [each[0] for each in said[1]] == ["list", "ref"]
+    group = said[1][0]
+    assert [each[0] for each in group[1]] == ["ref", "list"]
+    assert group[1][1][1][0][0] == "ref"
+
+
+def test_sketches_that_are_not_there_yet_are_read_flat():
+    """All their points lead to each other. Read again wherever they're met, they never came to an end."""
+    design = box()
+    timeline = design.timeline
+
+    class Later:
+        """A sketch, or a point of one, whose token Fusion refuses until the marker is past it."""
+
+        def __init__(self, kind, name):
+            self.objectType, self.name, self.sketchPoints, self.others = "adsk::fusion::" + kind, name, [], []
+            self.timeline = timeline
+
+        def __getattr__(self, name):
+            if name != "entityToken":
+                raise AttributeError(name)
+            if timeline.markerPosition < 2:
+                raise RuntimeError("2 : InternalValidationError : token")
+            return self.name
+    sketches = [Later("Sketch", f"S{number}") for number in range(12)]
+    kinds = ("SketchPoint", "SketchLine", "SketchArc", "SketchCircle", "OffsetConstraint")
+    points = [Later(kinds[number % 5], f"P{number}") for number in range(12)]
+    for sketch in sketches:
+        sketch.sketchPoints = points
+    for point in points:
+        point.others = sketches + points
+    for item in timeline._items:
+        item.made = points[0]  # what leads to them at every place
+        item.first = sketches[0]
+    record = full_record.record_design(design, "2.0.0")
+    assert len(record["states"]) == 3
+    assert record["kinds"]["Sketch"] < 40 and record["kinds"]["SketchLine"] < 40, record["kinds"]
+    player = Player(json.loads(json.dumps(record)))
+    items = player.design.timeline
+    assert items.count == 2  # also where such an object leads to it first
+    assert {each.name for each in items.item(0).made.others} == {f"{kind}{number}" for kind in "SP" for number in range(12)}

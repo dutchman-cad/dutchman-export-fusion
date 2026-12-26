@@ -283,8 +283,6 @@ def free_curve(edge, curve, project, axes, reach, eid):
         degree, knots, points, weights = _ellipse(edge, curve, kind, project, axes, reach)
     else:
         degree, knots, points, weights = _spline(edge, curve, kind, project, reach)
-    if any(math.dist(a, b) < 1e-9 for a, b in zip(points, points[1:])):
-        _refuse(kind, "two control points in a row are in one place, which sketch.spline.control_knots doesn't take")
     # The same limits as for a spline that is drawn in a sketch.
     stated = SimpleNamespace(
         objectType="adsk::core::NurbsCurve3D", degree=degree, knots=knots, isPeriodic=False,

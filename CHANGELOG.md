@@ -4,6 +4,52 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
+- Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
+- Keep the right commands when the design has hidden parts and a color, a thread label, or a constraint was left out. Another command near the end, such as a joint, could get lost in the saved design.
+- Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
+- Leave out the first direction of a rectangular pattern when it has one instance and no length. SolidCraft refused it.
+- Export a pattern of a Move as a pattern of the bodies that it moved. Later steps on the copies find them now.
+- Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
+- Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
+- Say what stopped a variable radius fillet along free curves from being tried. The note only gave the general reason.
+- Write sketch points without the last digits of calculation noise. Two lines on top of each other could differ by less than a millionth of a millimeter, and SolidCraft then found no profile between them.
+- Let hinge, slider, cylindrical, and pin-slot joints about X or Y move when they have an offset. The part swings around the origin of the other side, as in Fusion. They came over held in place.
+- Finish the full record of a part with many linked sketches. Sketches that aren't there yet at a step are read once and flat.
+- Write a thicken to both sides as thick as the body that Fusion made. It came out half as thick, so the part was kept as a finished shape.
+- Try readable chamfer edge sets in definition order when their separation is unproven, keeping them only when the rebuilt part matches.
+- Store a pasted solid that differs from its source as a finished shape. Later steps stay editable, and a note says that the copy no longer follows its source.
+- Prove shared occurrence placements for sketches and pattern directions, and try up to six distinct sketch placements against the finished part.
+- Try tangent lofts whose sections are bounded by pieces of longer sketch curves, keeping them only when the rebuilt part matches.
+- Keep a step whose new body has the name of another body. The body gets a numbered name until its own is free.
+- Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
+- Keep a hole editable when Fusion doesn't give its position: it is read from the faces that the hole made. When they don't prove it fully, it is only kept when the rebuilt part matches.
+- Try a sweep along model edges whose cut runs out of the material, so that an end face is missing. Its side faces show the path. It is only kept when the rebuilt part matches.
+- Try to rebuild an extrude that Fusion never computed in the other part that it changes. The part's new walls and end faces show its length, for profiles of lines, arcs, and circles. It is only kept when the rebuilt part matches.
+- Leave a step that Fusion never computed, or that failed there, out of a part whose bodies it doesn't change, also when it changes another part's. The part it stands in lost all the steps before it.
+- Offer checked trial readings of variable fillets along sampled curves.
+- Measure a hole with a depth from the face it starts on when its sketch point lies in the air before the part. The hole no longer comes out too deep.
+- Keep disconnected flat surface offset groups editable with unique area and center matches and separate body names.
+- Give shared threads and asymmetric chamfers to each part whose cylinders or edges they change.
+- Try a closed straight pocket or blind hole selected from a stored shape or a larger step as a separate extrusion seed for a face pattern or mirror. Keep it only when the rebuilt part matches.
+- Try an uncertain face offset beside chamfers or rounds in more than one way, including when a nearby hole prevents proving the intermediate shape. Keep a reading only when the part it builds matches the finished shape.
+- Try a lost extrude profile from a closed section of its straight planar walls. This also works for a cut through everything or an end at an object; keep it only when the trial part matches the finished shape.
+- Pick sketch profiles away from their borders and holes when their existing point is too close or outside, and report regions too narrow for a safe point.
+- Try the edges of a fillet on another part from its new round faces and stated radius, keeping the original refusal until the rebuilt part matches.
+- Try up to four Offset Faces selections when tangent neighbors split or merge. Each trial must rebuild every body to match the finished shape.
+- Try a mirror whose selections or plane Fusion no longer gives: the bodies before and after the step show them. It is only kept when the part it builds matches Fusion's finished shape.
+- Retry disposable step probes with target bodies, surface inputs, rule discovery, timeline editing, owner contexts, and verified thread hands.
+
+- Add a disposable-design Fusion script that records joint and design data questions, member errors, and unproven exporter assumptions.
+
+- Try a full round fillet on the flat floor of a slot as two rounds of half the slot's width. It is only kept when the finished step has that round and the part it builds matches Fusion's finished shape.
+- Try a sweep whose flat path doesn't touch its profile, with the path moved to where the finished end faces show it. A mirror of faces also follows several offsets in a row, and an offset that is exported as several steps. Both are only kept when the part they build matches Fusion's finished shape.
+- Try a fillet whose rounds overlap on a low wall and use it up, or meet in a corner, in more than one way: all edges at once, in the order in which they were picked, and one pick at a time. A way is only kept when the part it builds matches Fusion's finished shape. Until now such a fillet was refused.
+- Keep a chamfer with two distances editable when its longer side changes from one face to the other along the edges. It becomes two chamfers. Where the change is at a corner, the two steps are only kept when the part they build matches Fusion's finished shape.
+- Keep a thin wall or groove along open sketch lines editable, also when it runs along several lines that don't touch. A thickness or depth that Fusion doesn't give is measured on the finished step's faces. Such a step was refused because its profile "is a Path".
+- Leave out a step that Fusion never computed when it changes no body of the part, as is done for a step that failed. Fusion gives almost nothing of such a step. It couldn't be exported, and that cost the part all the steps before it.
+- Don't call a body with spline faces different when the area or the center of mass that Fusion states is imprecise too. The two fine meshes that already confirm such a body's volume now also confirm these. A lead screw nut read as wrong because Fusion places its center of mass 0.03 mm beside where it is.
+- Keep the parameters of two designs apart, even when they are equal. Two linked designs that both had `L = 40 mm` shared one parameter, so changing it changed the parts of both. The second one gets the name of its design as well, such as `L_Bracket`. Parts of one design still share theirs.
 - Name the body in every step that picks a face: deleted, offset, and moved faces, shells, drafts, and split faces. A flange and a hem name their sheet, and other parts stand out of the way while an extrude ends at a face. Where two bodies or parts touched, SolidCraft changed the first one, and only a warning said so. The check against Fusion's shape found that, but the part then lost its steps, and an export without SolidCraft installed wasn't checked.
 - Keep a cut editable whose second side has a negative distance next to a through-all, when the cut runs from that distance across its sketch. The finished step's side faces and points inside its profile both have to show it.
 - Keep an extrude editable when a line of its sketch ends inside the region. Fusion lists such a line, and a hole that it leads to, with the outline, and the step was refused because "a curve is missing".
@@ -11,7 +57,8 @@ All notable changes to this project are listed here.
 - Describe every step that couldn't stay editable in a file of its own, `<design>.steps-to-report.json`: its settings, the picked faces, edges, and profiles as geometry, and what it did to the bodies. You get it without SolidCraft installed too. The file holds no names, texts, or paths of the design, and nothing is sent by itself.
 - Try a move of a flat face that takes the chamfers or rounds beside it along, such as a screw made shorter. SolidCraft moves one face at a time, so the part gets three steps: the chamfers and rounds are deleted, the face moves, and they come back on its new edges. Two steps are enough when the move cuts them off anyway.
 - Keep a cut editable that goes through several parts which don't stand together, and deleted faces of several parts. Each part gets its own step, with the sketch moved to where the part stood.
-- Try steps that Fusion says too little about to be certain of them. The part is read once more with the most likely step, SolidCraft builds it, and the step is only kept when every body matches Fusion's in volume, area, place, and box, and no point of its surface is more than 0.003 mm away from Fusion's finished shape. That covers moved faces, offsets of faces that end at a chamfer, fillets with changing radii, rounds that overlap, rounds in several parts, and surface offsets across a sharp edge. It also covers a pattern or mirror of single faces of a step, a mirror of faces that an offset moved, and a revolve whose axis lies beside the plane of its profile. When SolidCraft refuses an earlier step of such a part, it is read again from behind that step, and the report names the step and the reason.
+- Try the uncertain steps of large parts too. The try had five minutes at most, and a part that takes longer than that to read could never finish one. It now gets up to three times what the first reading took, and 30 minutes at most.
+- Try steps that Fusion says too little about to be certain of them. The part is read once more with the most likely step, SolidCraft builds it, and the step is only kept when every body matches Fusion's in volume, area, place, and box, and SolidCraft measures no more than 0.003 mm between its surface and Fusion's finished shape. Surface bodies are compared by area and box only. That covers moved faces, offsets of faces that end at a chamfer, fillets with changing radii, rounds that overlap, rounds in several parts, and surface offsets across a sharp edge. It also covers a pattern or mirror of single faces of a step, a mirror of faces that an offset moved, and a revolve whose axis lies beside the plane of its profile. When SolidCraft refuses an earlier step of such a part, it is read again from behind that step, and the report names the step and the reason.
 - Compare a surface body only with its own shape when SolidCraft can't read another one of the part. The report named a wrong surface before. A surface of a finished shape may be off by 0.1% in area only when its box was compared.
 - Keep a sweep that is set to more than its whole path, when its end faces show where it stops.
 - Give a part its steps back when Fusion lists the same bodies in another order the second time.

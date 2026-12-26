@@ -14,11 +14,16 @@ The record is a dict:
   cost                    seconds and counts by kind of work
   seconds                 what Fusion took for each property, slowest first
 
+`packed` makes a small one of it to write to a file (format 3): each key is there once.
+  keys                    [n, text]: the key number n, a dot, and the text; n is null for a key without a dot
+  states                  "objects": [[number of the key, hash]], "gone": [number of the key]
+
 A value is a plain JSON value, or a list with a word in front:
   ["ref", key]            another object of the same state
   ["list", [values], own] a collection; `own` holds the hash of the collection's own properties
   ["error", text]         Fusion refused the property
-  ["back", kind]          an object without a token that leads back to one like its owner
+  ["back", kind]          an object without a token that leads back to one like its owner, or one that Fusion
+                          can't name at this place, met inside another such one
 A key is the object's token; a face, edge, or vertex has its body's key and its number in the body.
 An object without a token, such as an extent, has its owner's key and the property's name."""
 
@@ -57,13 +62,20 @@ _ELSEWHERE = ("Component", "Occurrence", "Design", "Sketch", "Parameter", "Featu
 _CHANGING = {"Component": ("objectType", "entityToken", "name", "bRepBodies", "parentDesign", "occurrences"),
              "Design": ("objectType", "rootComponent", "designType", "allComponents")}
 # Worked out by Fusion over the whole assembly, and slow in a big one.
-_SLOW = {"Component": {"physicalProperties"}, "Occurrence": {"physicalProperties"}, "Design": {"physicalProperties"}}
+_EXACT = {"orientedMinimumBoundingBox", "preciseBoundingBox"}
+_SLOW = {"Component": {"physicalProperties", *_EXACT}, "Occurrence": {"physicalProperties", *_EXACT},
+         "Design": {"physicalProperties"}, "BRepBody": _EXACT}
+# Lists without a token that very many objects lead to. Each is read once at a place.
+_ONCE = {"Timeline", "TimelineGroups", "TimelineGroup"}
 # Left out: a part of a body leads back to the whole shell that it is in, and Fusion measures that one anew each
 # time. In a part with 182 faces this took 13 minutes. A profile's face is a copy that no other object leads to.
 _LEFT_OUT = {"BRepFace": {"shell", "lump"}, "BRepEdge": {"shell", "lump"}, "BRepVertex": {"shell", "lump"},
              "BRepCoEdge": {"body"}, "BRepLoop": {"body"}, "Profile": {"face"}}
 # Of these only their number and kind matter. Their faces are the body's.
 _ONLY = {"BRepShell": ("objectType", "isClosed", "isVoid"), "BRepLump": ("objectType", "isClosed")}
+# What is read of a sketch that isn't there yet at a place. All its curves lead to each other, and without
+# tokens each would be read again wherever it's met: in a part with 31 sketches that never came to an end.
+_UNNAMED = {"Sketch": ("objectType", "name", "revisionId")}
 _PLAIN = (bool, int, float, str, type(None))
 _names = {}
 
@@ -116,8 +128,12 @@ class Recorder:
         self._bodies = {}  # body key: (revision, {key: hash}) of its last full reading
         self._parts, self._settled = {}, {}  # what is read of each body at this place, and whether it's unchanged
         self._objects = None
+        self._known = []  # (list, its value) of the lists in _ONCE that were read at this place
+        self._open = []   # those that are being read now, one inside the other
         self._queue = None
         self._above = frozenset()
+        self._refused_token = False  # whether Fusion had a token to give, but not at this place
+        self._unnamed = False        # whether an object with such a token is being read
         self._at, self._home = "", None  # the key of the object that is read now, and of the body it is on
 
     # --- one value ---------------------------------------------------------------------------------
@@ -156,7 +172,7 @@ class Recorder:
         try:
             token = getattr(obj, "entityToken", None)
         except RuntimeError:
-            token = None
+            token, self._refused_token = None, True
         if not token and kind in _NAMED:
             return self._name_of(obj, kind)
         return token + where if token else None
@@ -188,13 +204,46 @@ class Recorder:
         kind = _kind(found)
         if _is_closed(found, kind):
             return ["closed", kind]
+        self._refused_token = False
         key = self._timed("keys", self._key_at, found, kind, path)
         if key is not None:
             if key not in self._objects and (self.end or not kind.endswith(_ELSEWHERE)):
                 self._queue.append((key, found))
             return ["ref", key]
+        if kind in _ONCE:
+            # Fusion gives another object for the same list each time, but the two are equal.
+            def same(known):
+                return known is found or (type(found).__name__ != "SimpleNamespace" and known == found)
+            for known, said in self._known:
+                if same(known):
+                    return said
+            if any(same(each) for each in self._open):  # met again inside itself
+                return ["back", kind]
+            # Every later place gets this reading, so it's whole wherever it is met first: below a step, too.
+            above, self._above = self._above, frozenset({kind})
+            unnamed, self._unnamed = self._unnamed, False
+            self._open.append(found)
+            try:
+                said = self._inside(found, path, depth)
+            finally:
+                self._above, self._unnamed = above, unnamed
+                self._open.pop()
+            self._known.append((found, said))
+            return said
         if kind in self._above and kind != "SimpleNamespace":  # that one is a stand-in without a kind
             return ["back", kind]
+        if not self._refused_token or kind.startswith("BRep"):  # a body's loops never have a token
+            return self._inside(found, path, depth)
+        if self._unnamed:
+            return ["back", kind]
+        self._unnamed = True
+        try:
+            return self._inside(found, path, depth)
+        finally:
+            self._unnamed = False
+
+    def _inside(self, found, path, depth):
+        """The value of an object without a key: what it holds is written where it's met."""
         if hasattr(found, "count") and hasattr(found, "item"):
             try:
                 inside = [self.value(found.item(at), f"{path}[{at}]", depth + 1) for at in range(found.count)]
@@ -222,6 +271,8 @@ class Recorder:
         plain, asked = _properties(obj)
         slow = _SLOW.get(kind, ())
         left_out, only = _LEFT_OUT.get(kind, ()), _ONLY.get(kind, plain)
+        if self._unnamed:
+            only = _UNNAMED.get(kind, only)
         plain = [n for n in plain if n not in slow and n not in left_out and n in only
                  and (self.end or n in _CHANGING.get(kind, plain))]
         facts = {}
@@ -260,7 +311,7 @@ class Recorder:
     # --- one place of the marker -------------------------------------------------------------------
     def walk(self, starts):
         """Read `starts` and everything they lead to, at the place where the marker is now."""
-        self._objects, self._queue = {}, []
+        self._objects, self._queue, self._known = {}, [], []
         self._parts, self._settled = {}, {}
         for obj in starts:
             key = self.key_of(obj)
@@ -330,6 +381,26 @@ class Recorder:
         return {"format": FORMAT, "fusion": self.version, "pool": self.pool, "states": self.states, "steps": self.steps,
                 "cost": self.cost, "kinds": self.kinds, "refused": self.refused,
                 "seconds": dict(sorted(self.seconds.items(), key=lambda each: -each[1]))}
+
+
+def packed(record):
+    """The record with each key written once. A key has its owner's in front, and Fusion's tokens are long."""
+    numbers, keys = {}, []
+
+    def number(key):
+        open_ = []
+        while key is not None and key not in numbers:
+            owner, dot, last = key.rpartition(".")
+            open_.append((key, owner if dot else None, last))
+            key = owner if dot else None
+        for each, owner, last in reversed(open_):
+            numbers[each] = len(keys)
+            keys.append([numbers.get(owner), last])
+        return numbers[open_[0][0] if open_ else key]
+
+    states = [{**state, "objects": [[number(key), facts] for key, facts in state["objects"].items()],
+               "gone": [number(key) for key in state["gone"]]} for state in record["states"]]
+    return {**record, "format": 3, "keys": keys, "states": states}
 
 
 def record_design(design, version="", write=None, check=lambda: None, spool=None):

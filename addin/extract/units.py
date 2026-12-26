@@ -8,6 +8,8 @@ from . import formulas
 CM_TO_MM = 10.0
 CM2_TO_MM2 = 100.0
 CM3_TO_MM3 = 1000.0
+# A millionth of a micrometer: far below what any check here looks at.
+POINT_DIGITS = 9
 
 LENGTH_UNITS = {"mm", "cm", "m", "um", "in", "ft", "yd", "mil"}
 ANGLE_UNITS = {"deg", "rad", "grad"}
@@ -27,8 +29,11 @@ def point3_mm(p):
 
 
 def point2_mm(p):
-    """A sketch-space point in cm to [x, y] in mm."""
-    return [cm_to_mm(p.x), cm_to_mm(p.y)]
+    """A sketch-space point in cm to [x, y] in mm, without the noise of Fusion's own arithmetic.
+
+    Two lines that lie on each other in Fusion can differ by 1e-13 mm. A SolidCraft that takes them
+    for two different lines finds no closed profile between them."""
+    return [round(cm_to_mm(p.x), POINT_DIGITS) + 0.0, round(cm_to_mm(p.y), POINT_DIGITS) + 0.0]
 
 
 def vector3(v):
