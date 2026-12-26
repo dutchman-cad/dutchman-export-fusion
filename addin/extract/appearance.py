@@ -136,7 +136,20 @@ def _property_color(entry):
     several = {_rgb(color) for color in _list(_get(entry, "values"))} - {None}
     if len(several) > 1:
         return None
-    return _rgb(_get(entry, "value")) or (several.pop() if several else None)
+    color = _rgb(_get(entry, "value")) or (several.pop() if several else None)
+    # Fusion uses black when the picture, rather than this property, supplies the color.
+    return None if color == (0, 0, 0) and _has_texture(entry) else color
+
+
+def _has_texture(entry):
+    return (_get(entry, "hasConnectedTexture") is True
+            or _get(entry, "connectedTexture") is not None)
+
+
+def _textured(appearance):
+    """Whether a picture gives the color. One that only gives the roughness or a relief doesn't count."""
+    return any(_has_texture(entry) and (_is_color(entry) or str(_get(entry, "id")) in _COLOR_PROPERTIES)
+               for entry in _list(_get(appearance, "appearanceProperties")))
 
 
 def _is_color(entry):
@@ -174,6 +187,8 @@ def _base_and_shown(appearance):
     it gives off. Both are None when they can't be told."""
     entries = _list(_get(appearance, "appearanceProperties"))
     by_id = {str(_get(entry, "id") or ""): entry for entry in entries}
+    # When a picture gives the base, no other property stands in for it: Fusion's woods state pure white
+    # for their clear coat.
     chosen = next((by_id[name] for name in _COLOR_PROPERTIES if name in by_id), None)
     if chosen is None:
         colored = [entry for entry in entries if _is_color(entry)]
@@ -249,7 +264,7 @@ def _overrides_key(overrides, colors):
                  for look in overrides)
 
 
-def _shown_color(body, view, overrides, component, faces, known):
+def _shown_color(body, view, overrides, component, faces, known, fallback=False):
     """The color Fusion shows `view` with: `body` itself, or as a placement with `overrides` has it.
 
     What all or nearly all faces have comes first, then the body in the context
@@ -278,7 +293,9 @@ def _shown_color(body, view, overrides, component, faces, known):
         if look is None:
             continue
         if str(_get(look, "name")) != plain:
-            return _appearance_color(look, known, placed)
+            color = _appearance_color(look, known, placed)
+            if color is not None or not fallback or not _textured(look):
+                return color
         if placed and _appearance_color(look, known, True) not in (None, own()):
             return _appearance_color(look, known, True)
     return own()
@@ -411,8 +428,13 @@ def face_looks(body, component, color, opacity, opacities, colors, placements=No
         else:
             others.append(face)
     lost, looks = Counter(), {}
-    # A body whose faces all look alike has one color, which is the body's.
-    if not own or not colored_faces(body):
+    if not own:
+        return [], lost, 0, unsaid
+    # A body whose faces all look alike needs no face colors, but can still lose a picture.
+    if not colored_faces(body):
+        look = _get(own[0], "appearance")
+        if _appearance_color(look, colors) is None and _textured(look):
+            lost["their color comes from a texture; its picture isn't exported"] += len(own)
         return [], lost, 0, unsaid
     stated = (None if color is None else tuple(color)), opacity
     plain = _look_name(_get(body, "appearance"))
@@ -424,7 +446,9 @@ def face_looks(body, component, color, opacity, opacities, colors, placements=No
         shown = None if look is None else _appearance_color(look, colors)
         if shown is None:
             if look is not None and _look_name(look) != plain:
-                lost["their color can't be told"] += 1
+                reason = ("their color comes from a texture; its picture isn't exported" if _textured(look)
+                          else "their color can't be told")
+                lost[reason] += 1
             continue
         key = shown, _shown_opacity(seen, look, component, opacities)
         if key == stated:
@@ -434,7 +458,7 @@ def face_looks(body, component, color, opacity, opacities, colors, placements=No
     if others and alike >= len(faces) - len(faces) // _ODD_FACES:
         view, occurrence = views[0] if views else (body, None)
         overrides = list(_overrides(occurrence))
-        shown = _shown_color(body, view, overrides, component, (None, False), colors)
+        shown = _shown_color(body, view, overrides, component, (None, False), colors, fallback=True)
         key = shown, _shown_opacity(view, _get(view, "appearance"), component, opacities,
                                     any(look is not None for look in overrides))
         if shown is None:
@@ -472,29 +496,55 @@ def body_look(body, component, opacities, colors, placements=None):
     A part has one color for all its placements, so the most frequent one wins."""
     known = {}
 
-    def shown(view, occurrence):
+    def shown(view, occurrence, fallback=False):
         overrides = list(_overrides(occurrence))
         overridden = any(look is not None for look in overrides)
         faces = _faces_look(view, known, _overrides_key(overrides, colors) if overridden else ())
         look = faces[0] if faces[0] is not None else _get(view, "appearance")
         opacity = _shown_opacity(view, look, component, opacities, overridden)
-        return opacity, _shown_color(body, view, overrides, component, faces, colors)
+        return opacity, _shown_color(body, view, overrides, component, faces, colors, fallback)
 
     every = _look_of_every_face(body)
     if every is not None:
         # An appearance on a face wins over those of the placements, so they all look alike.
         seen = _display_view(body, _placed(body, component, placements), component)
-        return _shown_opacity(seen, every, component, opacities), _appearance_color(every, colors), False
+        color = _appearance_color(every, colors)
+        if color is not None or not _textured(every):
+            return _shown_opacity(seen, every, component, opacities), color, False
 
     placed = _placed(body, component, placements)
     views = [shown(view, occurrence) for view, occurrence in placed]
     alike = {opacity for opacity, _ in views}
     votes = Counter()
-    for (_, color), copies in zip(views, _copies_like(placements, [occurrence for _, occurrence in placed])):
+    copies_like = _copies_like(placements, [occurrence for _, occurrence in placed])
+    for (_, color), copies in zip(views, copies_like):
         if color is not None:
             votes[color] += copies
-    own = shown(body, None) if len(alike) != 1 or not views else None
+    # A known placement color wins over copies whose only color comes from a fallback.
+    if not votes:
+        for (view, occurrence), copies in zip(placed, copies_like):
+            color = shown(view, occurrence, fallback=True)[1]
+            if color is not None:
+                votes[color] += copies
+    own = shown(body, None, fallback=True) if len(alike) != 1 or not views else None
     # Placements that differ in opacity can't all be followed, so the part's own look is kept.
     opacity = alike.pop() if len(alike) == 1 else own[0]
     color = votes.most_common(1)[0][0] if votes else (own[1] if not views else None)
     return opacity, color, len(votes) > 1
+
+
+def body_texture_note(body, component, placements=None):
+    """A lost-picture note when an appearance already considered for this body has a texture."""
+    def looks():
+        yield _get(component, "appearance")
+        yield _get(_get(body, "material"), "appearance")
+        for view, occurrence in [(body, None), *_placed(body, component, placements)]:
+            yield _get(view, "appearance")
+            yield from _overrides(occurrence)
+            for face in _as_placed(_get(view, "faces")):
+                yield _get(face, "appearance")
+
+    if any(_textured(look) for look in looks() if look is not None):
+        return (f"Info: {_get(body, 'name') or 'body'}: no plain color could be read; "
+                "texture pictures aren't exported")
+    return None

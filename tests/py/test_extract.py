@@ -6861,7 +6861,8 @@ def test_placements_that_look_alike_read_all_faces_once():
 
 def test_a_color_that_cannot_be_told_is_left_out():
     textured = _painted("Wood", None, connectedTexture=NS())
-    assert _color(_steel_body(appearance=textured)) is None
+    assert _color(_steel_body(appearance=textured)) == [160, 160, 160]
+    assert _color(_steel_body(appearance=textured, material=None)) is None
     several = _painted("Two tone", None, values=[_rgb(1, 2, 3), _rgb(4, 5, 6)])
     assert _color(_steel_body(appearance=several)) is None
     based = _painted("Printed", (5, 6, 7), connectedTexture=NS())
@@ -6869,6 +6870,84 @@ def test_a_color_that_cannot_be_told_is_left_out():
     other = NS(name="Odd", appearanceProperties=[NS(id="odd_color", name="Color", value=_rgb(9, 8, 7))])
     assert _color(_steel_body(appearance=other)) == [9, 8, 7]
     assert _color(_steel_body(appearance=_look("Plain"), material=None)) is None
+
+
+@pytest.mark.parametrize('texture', [dict(connectedTexture=NS()), dict(hasConnectedTexture=True)])
+def test_textured_black_uses_a_stated_color_instead(texture):
+    textured = _painted("Grain", (0, 0, 0), **texture)
+    assert _color(_steel_body(appearance=textured)) == [160, 160, 160]
+    assert _color(_steel_body(appearance=textured), appearance=_GREEN) == [0, 200, 0]
+    assert _color(_steel_body(appearance=textured, material=NS(appearance=_GREEN))) == [0, 200, 0]
+    assert _color(_steel_body(appearance=textured, material=None)) is None
+
+
+@pytest.mark.parametrize('base', [None, (0, 0, 0)])
+def test_the_clear_coat_of_a_textured_appearance_is_not_its_color(base):
+    # Fusion's woods give no base color, and pure white for the coat above the picture.
+    grain = _painted("Grain", base, hasConnectedTexture=True)
+    grain.appearanceProperties[0].id = "opaque_albedo"
+    grain.appearanceProperties.append(NS(id="surface_albedo", name="Color", objectType="adsk::core::ColorProperty",
+                                         value=_rgb(255, 255, 255)))
+    assert _color(_steel_body(appearance=grain)) == [160, 160, 160]
+    assert _color(_steel_body(appearance=grain, material=None)) is None
+
+
+@pytest.mark.parametrize('textured, body_color, face_colors', [(True, None, [[9, 9, 9]]), (False, (0, 0, 0), [[0, 0, 0], [9, 9, 9]])])
+def test_black_from_the_file_with_the_colors_on_screen_is_no_color_of_a_picture(textured, body_color, face_colors):
+    from extract import bodies
+    look = _painted("Grain", (0, 0, 0), hasConnectedTexture=textured)
+    screen = NS(unsure=lambda *_: True, look=lambda *_: ((0, 0, 0), [((0, 0, 0), [[1, 1, 1]]), ((9, 9, 9), [[2, 2, 2]])], [], False))
+    body = _steel_body(appearance=look, material=None)
+    _, color, _, faces, notes, read = bodies._look(body, fakes.obj("Component", name="Panel"), {}, {}, None, screen)
+    assert (color, [face["color"] for face in faces], read) == (body_color, face_colors, True)
+    assert len(notes) == (1 if textured else 0)
+
+
+def test_a_black_body_with_a_picture_for_its_roughness_stays_black():
+    from extract import appearance
+    rough = _painted("Rubber", (0, 0, 0))
+    rough.appearanceProperties.append(NS(id="surface_roughness", name="Roughness", value=0.2, hasConnectedTexture=True,
+                                         objectType="adsk::core::FloatProperty"))
+    assert _color(_steel_body(appearance=rough)) == [0, 0, 0]
+    assert not appearance._textured(rough)
+
+
+def test_a_plain_black_body_stays_black():
+    plain = _painted("Plain black", (0, 0, 0), hasConnectedTexture=False, connectedTexture=None)
+    assert _color(_steel_body(appearance=plain)) == [0, 0, 0]
+
+
+def test_a_textured_color_that_is_almost_black_stays_the_color():
+    textured = _painted("Printed", (0, 0, 1), connectedTexture=NS())
+    assert _color(_steel_body(appearance=textured)) == [0, 0, 1]
+
+
+@pytest.mark.parametrize('flag', [None, True])
+def test_an_unreadable_texture_does_not_stop_the_export(flag):
+    class Unreadable(NS):
+        @property
+        def connectedTexture(self):
+            raise RuntimeError("texture unavailable")
+
+        @property
+        def hasConnectedTexture(self):
+            if flag is None:
+                raise RuntimeError("texture flag unavailable")
+            return flag
+
+    look = _painted("Paint", (0, 0, 0))
+    look.appearanceProperties[0] = Unreadable(**vars(look.appearanceProperties[0]))
+    assert _color(_steel_body(appearance=look)) == ([0, 0, 0] if flag is None else [160, 160, 160])
+
+
+def test_a_textured_body_without_a_plain_color_names_the_lost_picture():
+    textured = _painted("Grain", (0, 0, 0), connectedTexture=NS())
+    body = _steel_body(appearance=textured, material=None)
+    component = fakes.obj("Component", name="Panel", bRepBodies=[body])
+    context = Context()
+    row = extract_bodies(fakes.obj("Design", allComponents=[component]), context)[0]
+    assert "color" not in row
+    assert context.warnings == ["Info: Panel: no plain color could be read; texture pictures aren't exported"]
 
 
 def _placed_color(*overrides, around=None):
@@ -6892,6 +6971,15 @@ def test_the_most_frequent_color_of_the_placements_wins():
     color, notes = _placed_color(_GREEN, _BLACK, _BLACK)
     assert color == [10, 10, 10]
     assert len(notes) == 1 and notes[0].startswith("Info: Door: ") and "Panel" in notes[0]
+
+
+def test_textured_black_copies_do_not_outvote_a_known_color():
+    textured = _painted("Grain", (0, 0, 0), connectedTexture=NS())
+    assert _placed_color(textured, textured, _GREEN) == ([0, 200, 0], [])
+    assert _placed_color(*[textured] * 9, _GREEN) == ([0, 200, 0], [])
+    assert _placed_color(textured, textured) == ([160, 160, 160], [])
+    plain = _painted("Plain black", (0, 0, 0))
+    assert _placed_color(plain, plain, _GREEN)[0] == [0, 0, 0]
 
 
 def test_a_placement_shows_its_own_body_appearance():
