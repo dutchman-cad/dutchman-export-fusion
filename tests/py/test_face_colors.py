@@ -116,6 +116,38 @@ def test_a_face_color_that_cannot_be_told_is_named():
                      "their color can't be told"]
 
 
+def test_a_textured_black_face_keeps_the_body_color():
+    textured = paint("Grain", (0, 0, 0))
+    textured.appearanceProperties[0].connectedTexture = NS()
+    row, notes = painted(face(), face(), face(textured, OVERRIDE))
+    assert row["color"] == [40, 40, 40] and "face_colors" not in row
+    assert notes == ["Info: Body1: the colors of 1 face with an appearance of their own are not exported: "
+                     "their color comes from a texture; its picture isn't exported"]
+
+
+def test_textured_black_on_every_face_does_not_hide_the_body_color():
+    textured = paint("Grain", (0, 0, 0))
+    textured.appearanceProperties[0].hasConnectedTexture = True
+    row, notes = painted(*[face(textured, OVERRIDE) for _ in range(6)])
+    assert row["color"] == [40, 40, 40] and "face_colors" not in row
+    assert notes == ["Info: Body1: the colors of 6 faces with an appearance of their own are not exported: "
+                     "their color comes from a texture; its picture isn't exported"]
+
+
+def test_a_textured_face_with_a_base_color_keeps_it():
+    textured = paint("Printed", (5, 6, 7))
+    textured.appearanceProperties[0].connectedTexture = NS()
+    row, notes = painted(face(), face(), face(textured, OVERRIDE))
+    assert row["face_colors"] == [{"color": [5, 6, 7], "points_mm": [[0.0, 0.0, 0.0]]}]
+    assert notes == []
+
+
+def test_a_plain_black_face_keeps_its_color():
+    row, notes = painted(face(), face(), face(paint("Plain black", (0, 0, 0)), OVERRIDE))
+    assert row["face_colors"] == [{"color": [0, 0, 0], "points_mm": [[0.0, 0.0, 0.0]]}]
+    assert notes == []
+
+
 def test_the_faces_of_one_body_are_limited(monkeypatch):
     monkeypatch.setattr(appearance, "MAX_FACE_COLORS", 3)
     row, notes = painted(*[face() for _ in range(8)], *[face(WHITE, OVERRIDE) for _ in range(4)],
@@ -271,6 +303,22 @@ def test_a_lit_display_gets_the_color_of_its_light():
 ])
 def test_an_unlit_look_keeps_its_base_color(look):
     assert appearance._appearance_color(look, {}) == (25, 25, 25)
+
+
+@pytest.mark.parametrize('glow', [(0, 0, 0), (30, 180, 30)])
+def test_a_textured_glow_only_uses_a_nonblack_base_color(glow):
+    look = lit((180, 30, 30), glow, 200.0)
+    expected = appearance._appearance_color(look, {})
+    look.appearanceProperties[-1].connectedTexture = NS()
+    assert appearance._appearance_color(look, {}) == expected
+    if glow == (0, 0, 0):
+        assert appearance._property_color(look.appearanceProperties[-1]) is None
+
+
+def test_a_glow_does_not_supply_a_missing_base_color():
+    look = lit((0, 0, 0), (30, 180, 30), 200.0)
+    look.appearanceProperties[0].connectedTexture = NS()
+    assert appearance._base_and_shown(look) == (None, None)
 
 
 def corners(size, at=(0, 0, 0)):

@@ -237,3 +237,18 @@ def test_uncertain_overlap_tries_all_edges_before_separate_steps(height, corner)
     # In the order of the picks the corner's edge goes with the first round.
     assert said == ([alone] if not corner else [[[(10, [alone[0][0][1][0], alone[2][0][1][0]])], alone[1]], alone])
     assert ctx.tried == ["Round"]
+
+
+@pytest.mark.parametrize("height, corner, reason", [
+    (1, False, "the rounds of two edges overlap on the wall between them, and the first one uses up the whole wall"),
+    (1.8, True, "the rounds of two edges overlap on the wall between them, and one of these edges meets another "
+     "edge of the step in a corner; the corner needs both in one step, and the overlap needs them one after the other"),
+])
+def test_overlap_refusals_keep_their_exact_words(height, corner, reason):
+    from extract.common import Context
+    from extract.features import Unsupported, extract_fillet
+    block = Step(height)
+    edges = [block.concave, block.convex] + ([block.corner] if corner else [])
+    with pytest.raises(Unsupported) as refused:
+        extract_fillet(obj("FilletFeature", edgeSets=[constant(1, *edges)]), "t3", "Round", False, Context())
+    assert str(refused.value) == reason
