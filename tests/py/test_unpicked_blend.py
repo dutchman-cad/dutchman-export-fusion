@@ -592,3 +592,45 @@ def test_a_suppressed_step_keeps_its_own_reason():
     with pytest.raises(Unsupported) as why:
         unpicked_blend.extract_chamfer(chamfer(equal(.2)), 't3', 'Step1', True, NS())
     assert 'around the step' not in str(why.value)
+
+
+def test_other_parts_rounds_keep_the_known_radius_and_first_refusal(monkeypatch):
+    from extract import features
+    before = unpicked_blend._bodies(NS(bRepBodies=[prism(BOX)]), True, True)
+    after = prism(*cut(BOX, {2: (.2, .2)}, rounded=True))
+    text = "the edges it rounds on this part can't be worked out: the faces of Body1 after it don't prove them"
+
+    def refused(entry, bodies, ctx):
+        entry.pop('_derived')
+        raise Unsupported(text)
+
+    monkeypatch.setattr(features, '_settle_rounding', refused)
+    for trying, size in [(False, .2), (True, .3), (True, .2)]:
+        entry = dict(id='t3', name='Step1', kind='fillet', suppressed=False,
+                     _derived=(size, [], 0), _round_before=before)
+        ctx = NS(tries=lambda name, why: trying)
+        if not trying or size != .2:
+            with pytest.raises(Unsupported, match="don't prove them"):
+                features.settle_rounding(entry, [after], ctx)
+        else:
+            features.settle_rounding(entry, [after], ctx)
+            assert entry['edge_sets'] == [{'radius_mm': 2, 'edges': [{'point': [20, 30, 10]}]}]
+
+
+def test_other_parts_untouched_body_has_no_rounding():
+    from extract import features
+    before = unpicked_blend._bodies(NS(bRepBodies=[prism(BOX)]), True, True)
+    with pytest.raises(features.NothingHere):
+        unpicked_blend.other_part_rounds(before, [prism(BOX)], .2)
+
+
+def test_other_part_tangent_chain_choices_start_with_one_edge(monkeypatch):
+    picks = [NS(new=[0], size=.2, edge=NS(samples=[[n, 0, 0]] * 5)) for n in (1, 2)]
+    shape = NS()
+    monkeypatch.setattr(unpicked_blend, '_bodies', lambda *args: {'Body1': shape})
+    monkeypatch.setattr(unpicked_blend, '_picked_edges', lambda *args: (picks, False))
+    monkeypatch.setattr(unpicked_blend, '_check_away', lambda *args: None)
+    row, ways = unpicked_blend.other_part_rounds({'Body1': shape}, [], .2)
+    assert row['tangent_chain'] is True
+    assert len(row['edge_sets'][0]['edges']) == 1
+    assert [len(way[0][1][0]['edges']) for way in ways] == [1, 2]

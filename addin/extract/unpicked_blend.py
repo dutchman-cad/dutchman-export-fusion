@@ -961,3 +961,35 @@ def check_bodies(entry, known, ctx):
         if ctx.body_copies or step.get("faces") == []:
             raise Unsupported(f"no exported step names the body it works on: {step['body']}")
         del step["body"]
+
+
+def other_part_rounds(before, bodies, size):
+    """Read another part's missing picks with the stated radius, for a checked trial only.
+
+    Shared rounds can represent one tangent-chain seed or every edge. Cover every round
+    with the smallest sets first; the converter checks each resulting part against Fusion.
+    """
+    component = SimpleNamespace(bRepBodies=bodies)
+    after = _bodies(component, True, False)
+    if set(before) != set(after):
+        _refuse("bodies appeared or vanished")
+    picks = []
+    for name, was in before.items():
+        own, _ = _picked_edges(was, after[name], name, "fillet", [size])
+        _check_away(was, after[name], name, own)
+        picks.extend((name, pick) for pick in own)
+    if not picks:
+        raise features.NothingHere("no edge of this part's solid bodies is gone after it")
+    _check_radii([pick for _, pick in picks], [size])
+    # Bound the search rather than lose any of the geometric checks for a large step.
+    if len(picks) > 12:
+        _refuse("too many possible edge sets")
+    rounds = {(name, j) for name, pick in picks for j in pick.new}
+    choices = []
+    for count in range(1, len(picks) + 1):
+        for subset in itertools.combinations(picks, count):
+            if {(name, j) for name, pick in subset for j in pick.new} == rounds:
+                choices.append([{"radius_mm": units.cm_to_mm(size), "edges": [
+                    {"point": _mm(pick.edge.samples[2])} for _, pick in subset]}])
+    row = {"edge_sets": choices[0], "tangent_chain": len(choices[0][0]["edges"]) < len(picks)}
+    return row, [[("p" + str(n), choice)] for n, choice in enumerate(choices[1:], 1)]

@@ -2703,10 +2703,46 @@ def find_rounding(feature, tid, name, kind, bodies):
         entry.update(edge_sets=[{"radius_mm": units.cm_to_mm(size), "edges": []}], tangent_chain=False)
     else:
         entry.update(distance_mm=units.cm_to_mm(size), edges=[])
+    if kind == "fillet":
+        from . import unpicked_blend
+        from types import SimpleNamespace
+        try:
+            entry["_round_before"] = unpicked_blend._bodies(SimpleNamespace(bRepBodies=bodies), True, True)
+        except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+            pass  # The existing proof can still work when the fuller snapshot cannot be read.
     return entry
 
 
 def settle_rounding(entry, bodies, ctx=None):
+    """Keep the original proof, or offer a reading from new rounds for a checked trial."""
+    before = entry.pop("_round_before", None)
+    size = entry["_derived"][0]
+    try:
+        _settle_rounding(entry, bodies, ctx)
+    except Unsupported as refused:
+        if before is None:
+            raise
+        from . import unpicked_blend
+        try:
+            row, ways = unpicked_blend.other_part_rounds(before, bodies, size)
+        except NothingHere:
+            raise
+        except (Unsupported, ImportError, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+            raise refused
+        if not _tries(ctx, entry["name"], str(refused)):
+            raise refused
+        entry.update(row)
+        _name_ways(entry, ways)
+        alternatives = entry.get("other_ways", [])
+        if alternatives:
+            most = max(len(step["edge_sets"][0]["edges"])
+                       for way in alternatives for step in way["steps"])
+            for way in alternatives:
+                for step in way["steps"]:
+                    step["tangent_chain"] = len(step["edge_sets"][0]["edges"]) < most
+
+
+def _settle_rounding(entry, bodies, ctx=None):
     """The edges that are gone from the part's `bodies` just after the step are the ones it rounded,
     if its new faces prove it: as many as edges, each where one edge's round or flat belongs."""
     size, found, meet = entry.pop("_derived")
@@ -2729,7 +2765,7 @@ def settle_rounding(entry, bodies, ctx=None):
             if (not gone or len(faces) - before != len(gone) or any(len(hit) != 1 for hit in hits)
                     or len(set().union(*hits)) != len(gone)):
                 said = f"{why}the faces of {name} after it don't prove them"
-                if not gone or not _tries(ctx, entry["name"], said):
+                if kind == "fillet" or not gone or not _tries(ctx, entry["name"], said):
                     raise Unsupported(said)
             points += [point for point, _, _ in gone]
     except ImportError:
