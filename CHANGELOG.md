@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep a thin wall or groove along open sketch lines editable, also when it runs along several lines that don't touch. Where Fusion leaves out the thickness or the depth, the side and end faces of the finished step show them. Such a step was refused because its profile "is a Path".
 - Leave out a step that Fusion never computed when it changes no body of the part, as is done for a step that failed. Fusion gives almost nothing of such a step. It couldn't be exported, and that cost the part all the steps before it.
 - Don't call a body with spline faces different when the area or the center of mass that Fusion states is imprecise too. The two fine meshes that already confirm such a body's volume now also confirm these. A lead screw nut read as wrong because Fusion places its center of mass 0.03 mm beside where it is.
 - Name the body in every step that picks a face: deleted, offset, and moved faces, shells, drafts, and split faces. A flange and a hem name their sheet, and other parts stand out of the way while an extrude ends at a face. Where two bodies or parts touched, SolidCraft changed the first one, and only a warning said so. The check against Fusion's shape found that, but the part then lost its steps, and an export without SolidCraft installed wasn't checked.

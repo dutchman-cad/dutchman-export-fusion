@@ -1306,3 +1306,54 @@ def test_a_part_of_surfaces_alone_has_a_finished_shape_to_fall_back_on(monkeypat
     part = {"timeline": [{"kind": "surface_extrude"}], "warnings": []}
     attach_stored(part, component)
     assert part["stored"] == stored
+
+
+class PickedPath:
+    objectType = "adsk::fusion::Path"
+
+    def __init__(self, curves):
+        self.entities = path(*curves)
+        self.count = len(self.entities)
+
+    def item(self, index):
+        return self.entities[index]
+
+
+@pytest.mark.parametrize("count, operation", [(1, 0), (2, 1)])
+def test_open_paths_infer_centered_wall_and_groove(count, operation):
+    sketch, lines = line_sketch((0, 0), (3, 4), (6, 8), (9, 12))
+    selected = [lines[0], lines[2]][:count]
+    made = fakes.fake_body("Wall", 1, 10, (1, 1, 1))
+    part = Part([], [], [made])
+    feature = step("ExtrudeFeature", part, 1, [made], profile=[PickedPath([line]) for line in selected],
+                   isSolid=True, isThinExtrude=False, operation=operation, hasTwoExtents=False,
+                   extentDefinition=None, thinExtrudeWallLocationOne=0, taperAngle=param(0))
+    feature.inputs = ()
+    outlines = []
+    for n in range(count):
+        a, b = ((0, 0), (3, 4)) if n == 0 else ((6, 8), (9, 12))
+        outlines.append([(a[0] + .08, a[1] - .06), (b[0] + .08, b[1] - .06),
+                         (b[0] - .08, b[1] + .06), (a[0] - .08, a[1] + .06)])
+    feature.sideFaces = side_faces(part, outlines)
+    feature.startFaces = [obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, 0), normal=pt(0, 0, 1)),
+                             body=NS(parentComponent=part))]
+    feature.endFaces = [obj("BRepFace", geometry=obj("Plane", origin=pt(0, 0, 1), normal=pt(0, 0, 1)),
+                           body=NS(parentComponent=part))]
+    entry = run(part, sketch, feature)["timeline"][-1]
+    assert entry["kind"] == "extrude", entry.get("reason")
+    assert entry["thin"]["thickness_mm"] == pytest.approx(2)
+    assert entry["thin"]["side"] == "center"
+    assert len(entry["curves"]) == count
+    assert entry["extent"]["distance_mm"] == pytest.approx(10)
+
+
+def test_inferred_wall_refuses_disagreeing_side_faces():
+    from extract import thin_walls
+    row = drawn_row([[(0, 0), (30, 40)]])
+    proof = thin_walls.before({"thickness_mm": 1, "side": "center"}, row, ["l1"], [], [None], False)
+    proof.update(infer=True, distance=False)
+    part = NS()
+    feature = NS(sideFaces=side_faces(part, [[(.08, -.06), (3.08, 3.94), (2.84, 4.12), (-.16, .12)]]),
+                 parentComponent=part, bodies=[])
+    with pytest.raises(Exception, match="two flat parallel side faces"):
+        thin_walls.settle(feature, {"operation": "cut", "thin": {}}, proof)

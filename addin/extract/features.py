@@ -1428,7 +1428,24 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
         ctx.warn("Info: linked extrude participant geometry check skipped; reading stated feature definitions without rollback")
         ctx.linked_extrude_note = True
     from . import thin_walls
-    thin = thin_walls.read(feature) if bool(getattr(feature, "isThinExtrude", False)) else None
+    inferred_wall = thin_walls.is_open(feature) and getattr(feature, "isSolid", True) is not False
+    thin = None
+    if bool(getattr(feature, "isThinExtrude", False)):
+        try:
+            thin = thin_walls.read(feature)
+            inferred_wall = False
+        except Unsupported as exc:
+            missing = ("thin extrude: evaluated wall location one is unavailable",
+                       "thin extrude: evaluated wall thickness is missing or nonpositive",
+                       "thin extrude: evaluated wall location one is not a recognized Fusion enum value",
+                       "thin extrude: Fusion wall-location enum is unavailable")
+            if not inferred_wall or str(exc) not in missing:
+                raise
+            thin = {"thickness_mm": 1.0, "side": "center"}
+    elif inferred_wall and any(type_name(piece) == "Path" for piece in items(feature.profile)):
+        thin = {"thickness_mm": 1.0, "side": "center"}
+    else:
+        inferred_wall = False
     wall = wall_curves = None  # what shows where a thin wall is, and the curves of an open one
     face_sketch = None
     texts = []
@@ -1464,6 +1481,8 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
     if thin and (wall_curves or thin["side"] != "center" or getattr(feature, "isSolid", True) is False):
         wall = thin_walls.before(thin, face_sketch or ctx.sketch_entries[sketch_id], refs, profiles, wall_curves,
                                  suppressed)
+    if inferred_wall:
+        wall.update(infer=True, ctx=ctx, distance=False)
     # From here on the profiles are only read for their place, which is the sketch row's.
     profiles = [_in_feature_space(p, feature, ctx) for p in profiles]
     operation = _operation(feature, ctx, name)
@@ -1566,6 +1585,9 @@ def extract_extrude(feature, tid, name, suppressed, ctx):
                     # The finished step shows the way. Until then it is written as one that goes ahead.
                     open_side, behind = (ahead, behind), 0.0
                 extent = extrude_ends.through_cut(defn, two, ahead, behind)
+    if extent is None and inferred_wall:
+        wall["distance"] = True
+        extent = geometry.extrude_extent("one_side", 1.0)
     if extent is None:
         raise Unsupported("extrude extent " + type_name(getattr(feature, "extentOne", None)) +
                           (" / " + type_name(feature.extentTwo) if two else "") +
