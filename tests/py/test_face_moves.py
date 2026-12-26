@@ -1231,3 +1231,45 @@ def test_a_face_without_a_moved_chamfer_is_not_taken_along(picked, why):
     was, now = face_moves.shapes_of([block()]), face_moves.shapes_of([block(z1=1.5)])
     with pytest.raises(Unsupported, match=why):
         face_moves.with_chamfers(was, now, .5, ('Body1', picked), [2, 1.5, 1])
+
+
+def test_offset_readings_follow_split_cylinder_surface_neighbors():
+    was = face_moves.shapes_of([rounded()])
+    shape = was['Body1']
+    round_index = next(i for i, f in enumerate(shape.faces) if f.kind == 'Cylinder')
+    original = shape.faces[round_index]
+    # Two trimmed halves of the same cylinder; the result has one round.
+    half = NS(**{**vars(original), 'area': original.area / 2,
+                 'beside': set(original.beside) | {round_index}})
+    original.area /= 2
+    original.beside = set(original.beside) | {len(shape.faces)}
+    shape.faces.append(half)
+    shape.keys[99] = len(shape.faces) - 1
+    now = face_moves.shapes_of([rounded()])
+    now['Body1'].faces[round_index].radius += .2
+    readings = face_moves.offset_readings(was, now, .2, [('Body1', round_index)])
+    assert len(readings) == 2
+    assert list(map(len, readings)) == [1, 2]
+    assert readings[1][0] == readings[0][0]
+
+
+def test_offset_readings_do_not_guess_an_unexplained_surface_change():
+    was = face_moves.shapes_of([block()])
+    now = face_moves.shapes_of([block(holes=[(2, 1, .2)])])
+    assert len(face_moves.offset_readings(was, now, .1, [('Body1', 1)])) == 1
+    with pytest.raises(Unsupported, match='faces appeared or vanished'):
+        face_moves.offset_faces(was, now, .1, [('Body1', 1)])
+
+
+def test_offset_readings_are_bounded_and_smallest_first():
+    was = face_moves.shapes_of([rounded()])
+    shape = was['Body1']
+    index = next(i for i, f in enumerate(shape.faces) if f.kind == 'Cylinder')
+    for n in range(6):
+        shape.faces.append(NS(**{**vars(shape.faces[index]), 'beside': {index}}))
+        shape.faces[index].beside.add(len(shape.faces) - 1)
+    now = face_moves.shapes_of([rounded()])
+    now['Body1'].faces[index].radius += .2
+    readings = face_moves.offset_readings(was, now, .2, [('Body1', index)])
+    assert len(readings) == 4
+    assert [len(row) for row in readings] == sorted(len(row) for row in readings)

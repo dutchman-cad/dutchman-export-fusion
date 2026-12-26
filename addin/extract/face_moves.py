@@ -756,6 +756,53 @@ def offset_faces(before, after, distance, picked, made=None):
     return [(where[0], _mm(faces[where].a.point)) for where in chosen + others]
 
 
+def offset_readings(before, after, distance, picked):
+    """Up to four trial selections, smallest first. These are never geometric proof.
+
+    A surviving surface can suggest an offset even when its trimmed faces split or
+    merge. Only edge neighbors connected tangentially to a pick are candidates.
+    The converter must compare every body before accepting any of these readings.
+    """
+    chosen = [(name, before[name].keys[key]) for name, key in picked
+              if name in before and key in before[name].keys]
+    if len(chosen) != len(picked):
+        return []
+    candidates = []
+    for name, was in before.items():
+        if name not in after:
+            return []
+        connected = {i for body, i in chosen if body == name}
+        pending = list(sorted(connected))
+        while pending:
+            i = pending.pop(0)
+            a = was.faces[i]
+            for j in sorted(a.beside - connected):
+                b = was.faces[j]
+                tangent = (_same_surface(a, b) or
+                           a.kind == "Plane" and _touches(b, a) or
+                           b.kind == "Plane" and _touches(a, b))
+                if not tangent:
+                    continue
+                connected.add(j)
+                pending.append(j)
+                if any(_reaches(b, end, distance) for end in after[name].faces):
+                    candidates.append((name, j))
+    candidates = sorted(set(candidates) - set(chosen))
+    # Avoid an exponential search. Single neighbors and the whole supported chain
+    # give distinct readings, all ordered by how many faces they explicitly move.
+    selections = [chosen, *[chosen + [one] for one in candidates]]
+    if candidates:
+        selections.append(chosen + candidates)
+    unique = []
+    for selection in sorted(selections, key=len):
+        if selection not in unique:
+            unique.append(selection)
+        if len(unique) == 4:
+            break
+    return [[(name, _mm(before[name].faces[i].point)) for name, i in selection]
+            for selection in unique]
+
+
 def lands_on(faces, picked, distance):
     """Whether a flat face reaches the plane of another face that looks the same way."""
     level = picked.level + distance
