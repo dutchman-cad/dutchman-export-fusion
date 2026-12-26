@@ -8,6 +8,7 @@ All notable changes to this project are listed here.
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
 - Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
 - Keep the right commands when the design has hidden parts and a color, a thread label, or a constraint was left out. Another command near the end, such as a joint, could get lost in the saved design.
+- Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
 - Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
 - Leave out the first direction of a rectangular pattern when it has one instance and no length. SolidCraft refused it.
 - Export a pattern of a Move as a pattern of the bodies that it moved, when Fusion makes new bodies with it. Later steps on the copies find them now. When Fusion makes none, the part is kept as a finished shape.
