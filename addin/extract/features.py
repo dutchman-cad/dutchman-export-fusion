@@ -5825,12 +5825,13 @@ def face_makers(faces, earlier, what="pattern", tries=lambda why: False):
         raise Unsupported(f"{what} of faces: Fusion doesn't give the shape of the selected faces") from None
 
 
-def makers_of(faces, earlier):
+def makers_of(faces, earlier, offsets=False):
     """The earlier steps that can be repeated and have one of `faces` among theirs."""
     found = []
     for step in earlier:
         entry = step[2]
-        if entry.get("kind") not in _FACE_MAKERS.values() or entry.get("operation", "cut") not in ("join", "cut"):
+        makes = entry.get("kind") in _FACE_MAKERS.values() or (offsets and entry.get("kind") == "offset_faces")
+        if not makes or entry.get("operation", "cut") not in ("join", "cut"):
             continue
         own = _feature_faces(step[1]) or ()
         if any(_same_entity(face, other) for face in faces for other in own):
@@ -5841,19 +5842,31 @@ def makers_of(faces, earlier):
 def before_offsets(earlier, picked, moved):
     """Look behind the offsets that made a face of `picked`: the steps in `earlier` without them, the faces
     to look for, and the offsets' entries. `moved` holds the steps whose faces each offset moved."""
-    offsets, faces = [], list(picked)
-    for step in earlier:
-        makers = moved.get(step[2]["name"]) if step[2].get("kind") == "offset_faces" else None
-        own = _feature_faces(step[1]) if makers else None
-        mine = [face for face in faces if own and any(_same_entity(face, other) for other in own)]
-        if mine:
-            offsets.append((step[2], makers))
+    offsets, faces, needed = [], list(picked), set()
+    for step in reversed(earlier):
+        entry = step[2]
+        makers = (moved.get(entry["id"]) or moved.get(entry["name"])) if entry.get("kind") == "offset_faces" else None
+        if not makers:
+            continue
+        # Fusion can give a moved face to the step that made it, and then lists none for the offset.
+        own = _feature_faces(step[1]) or [face for maker in makers for face in _feature_faces(maker[1]) or ()]
+        mine = [face for face in faces if any(_same_entity(face, other) for other in own)]
+        if mine or entry["name"] in needed:
+            offsets.append((entry, makers))
+            needed.update(maker[2]["name"] for maker in makers)
             faces = [face for face in faces if face not in mine]
-    return offsets, faces
+    offsets.reverse()
+    leaves = []
+    for entry, makers in offsets:
+        for maker in makers:
+            if maker[2].get("kind") != "offset_faces" and all(maker[2] is not old[2] for old in leaves):
+                leaves.append(maker)
+    return [(entry, leaves) for entry, _ in offsets], faces
 
 
 def mirror_offsets(entry, offsets):
     """Move the images of the faces that the offsets moved too, as further steps of the mirror."""
+    offsets = [row for offset in offsets for row in (offset, *offset.get("_more_steps", []))]
     plane = entry["plane"]
     def image(point):
         reach = 2 * geometry.dot([a - b for a, b in zip(point, plane["origin"])], plane["normal"])

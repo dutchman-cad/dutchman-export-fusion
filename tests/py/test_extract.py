@@ -8191,3 +8191,26 @@ def test_a_direct_design_names_the_left_out_bodies_and_stops_without_any(monkeyp
     part = model_module._extract_part(fakes.fake_app(), design)
     assert [e['name'] for row in part['timeline'] for e in row['step_bodies']] == ['Body1']
     assert any('Plate: Body2 is left out' in note for note in part['warnings'])
+
+
+def test_mirror_offset_history_keeps_consecutive_and_split_steps():
+    face = _hole_wall(1)
+    seed = (None, _made_hole([face]), {"id": "h", "name": "Hole", "kind": "hole"})
+    def offset(key):
+        return (None, obj("OffsetFacesFeature", faces=[face]), {
+            "id": key, "name": key, "kind": "offset_faces", "distance_mm": 1,
+            "faces": [[10, 0, 0]], "suppressed": False})
+    first, last = offset("a"), offset("b")
+    last[2]["_more_steps"] = [{**last[2], "id": "b2", "name": "b2", "body": "Other"}]
+    for picked in ([face],):
+        behind, rest = features.before_offsets([seed, first, last], picked, {"a": [seed], "b": [first]})
+        assert not rest
+        assert [row["id"] for row, _ in behind] == ["a", "b"]
+        assert all(makers == [seed] for _, makers in behind)
+        entry = {"id": "m", "name": "Mirror", "plane": {"origin": [20, 0, 0], "normal": [1, 0, 0]}}
+        features.mirror_offsets(entry, [row for row, _ in behind])
+        assert len(entry["_more_steps"]) == 3
+        assert entry["_more_steps"][-1]["body"] == "Other"
+    # Missing provenance stays refused by the normal face-maker reader.
+    behind, rest = features.before_offsets([last], [face], {})
+    assert not behind and rest == [face]

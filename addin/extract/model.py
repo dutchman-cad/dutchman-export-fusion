@@ -205,7 +205,8 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="patter
             if all(step[2] is not known[2] for known, _ in makers):
                 makers.append(((step[0], None, step[2]), []))
     if behind:
-        ctx.repeated_offsets = [entry for entry, _ in behind]
+        ctx.repeated_offsets = [row for entry, _ in behind
+                                for row in ctx.offset_rows.get(entry["id"], [entry])]
     for (made_by, _, entry), now in makers:
         _roll_after(timeline, made_by, marker, f"the faces {entry['name']} made")
         try:
@@ -443,8 +444,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              if lost else
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
                     if ctx.trying and entry.get("kind") == "offset_faces":
-                        ctx.offset_makers[name] = features.makers_of(
-                            [native(face) for face in features._picked_faces(entity) or ()], done)
+                        ctx.offset_makers[tid] = features.makers_of(
+                            [native(face) for face in features._picked_faces(entity) or ()], done, offsets=True)
                     if ctx.repeated_offsets:
                         features.mirror_offsets(entry, ctx.repeated_offsets)
                         ctx.repeated_offsets = []
@@ -803,6 +804,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     if row and features.side_without_curve(finished("the faces it made"), entry, row):
                         raise _lost_profile(troubles[i])
                 more_steps = entry.pop("_more_steps", [])
+                if ctx.trying and entry.get("kind") == "offset_faces":
+                    ctx.offset_rows[entry["id"]] = [entry, *more_steps]
                 if not suppressed:
                     for row in (entry, *more_steps, *others):
                         features.check_mirror_links(row, ctx)

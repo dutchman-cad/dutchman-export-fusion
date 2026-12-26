@@ -108,7 +108,13 @@ def _check(feature, entry, asked, ctx, made, known, faces):
     if path.closed:
         raise Unsupported("its path is closed, so it has no end face to compare")
     normal = geometry.normalize(geometry.cross(plane["x_dir"], plane["y_dir"]))
-    at = _profile_station(path, plane["origin"], normal)
+    try:
+        at = _profile_station(path, plane["origin"], normal)
+    except Unsupported as why:
+        if "doesn't meet" not in str(why):
+            raise
+        return SimpleNamespace(displaced=True, path=path, plane=plane, asked=asked,
+                               sketches=sketches, reason=str(why))
     if at > path.length - JOINT:
         path.reverse()
         at = 0.0
@@ -463,6 +469,8 @@ def _by_sides(check, candidates, feature):
 def settle(feature, entry, check, ctx):
     """Write into the entry what the end faces of the finished sweep show, or refuse it. Returns the
     sketches for the parts of its path. `feature` is the step as it reads just after it."""
+    if getattr(check, "displaced", False):
+        return _carried_path(feature, entry, check, ctx)
     asked, name = check.asked, entry["name"]
     faces = _faces(feature) if check.regions else None
     fits = [c for c in check.candidates if _shown(check, c, faces)] if faces else []
@@ -493,6 +501,73 @@ def settle(feature, entry, check, ctx):
         ctx.warn(f"Info: {name}: SolidCraft's sweep always follows its whole path, so the swept part of the "
                  f"path, {chosen.high - chosen.low:.6g} of {check.path.length:.6g} mm, is exported as a path of its own")
     return sketches
+
+
+
+def _carried_path(feature, entry, check, ctx):
+    """A translated whole planar path is only a trial, even when both caps agree."""
+    reason = "sweep: its end faces don't show a whole flat path carried to its profile"
+    try:
+        path, asked = check.path, check.asked
+        if asked.twist or asked.taper or asked.rail or asked.two is not None:
+            raise Unsupported(reason)
+        if path.length * asked.one <= JOINT:
+            raise Unsupported(reason)
+        planes = [piece.plane for piece in path.pieces]
+        normal = geometry.normalize(geometry.cross(planes[0]["x_dir"], planes[0]["y_dir"]))
+        if any(abs(geometry.dot(sub(point, planes[0]["origin"]), normal)) > JOINT
+               for _, point in path.samples()):
+            raise Unsupported(reason)
+        ends = []
+        for key in ("startFaces", "endFaces"):
+            caps = items(getattr(feature, key, None))
+            if len(caps) != 1:
+                raise Unsupported(reason)
+            cap = native(caps[0])
+            if not object_end._of_the_step(cap, feature):
+                raise Unsupported(reason)
+            surface = cap.geometry
+            if type_name(surface) != "Plane":
+                raise Unsupported(reason)
+            ends.append((units.point3_mm(cap.centroid), geometry.normalize([surface.normal.x, surface.normal.y, surface.normal.z])))
+        profile_normal = geometry.normalize(geometry.cross(check.plane["x_dir"], check.plane["y_dir"]))
+        start, start_normal = ends[0]
+        regions = [_region(profile, feature, ctx) for profile in items(feature.profile)]
+        area = sum(part.area for part in regions)
+        middle = [sum(part.middle[i] * part.area for part in regions) / area for i in range(3)]
+        if math.dist(start, middle) > _NEAR:
+            raise Unsupported(reason)
+        end, end_normal = ends[1]
+        if (abs(geometry.dot(sub(start, check.plane["origin"]), profile_normal)) > JOINT
+                or abs(abs(geometry.dot(start_normal, profile_normal)) - 1) > _SQUARE):
+            raise Unsupported(reason)
+        shift = sub(start, path.point(0))
+        expected = add(path.point(path.length * asked.one), shift)
+        if (math.dist(expected, end) > _NEAR
+                or abs(abs(geometry.dot(end_normal, path.direction(path.length * asked.one))) - 1) > _SQUARE):
+            raise Unsupported(reason)
+        if not ctx.tries(entry["name"], check.reason):
+            raise Unsupported("sweep: " + check.reason)
+        snapshots, refs = [], []
+        left = path.length * asked.one
+        for i, piece in enumerate(path.pieces, 1):
+            if left <= JOINT:
+                break
+            source = check.sketches[piece.sketch]
+            row = {**source, "id": f"{entry['id']}_carried{i}",
+                   "name": f"{entry['name']} carried path {i}",
+                   "plane": {**source["plane"], "origin": add(source["plane"]["origin"], shift)},
+                   "constraints": [], "dimensions": []}
+            for kind in ("lines", "arcs", "splines", "circles", "points"):
+                row[kind] = []
+            row[piece.kind] = [{**piece.cut(0, min(left, piece.length)), "id": piece.row["id"]}]
+            left -= piece.length
+            snapshots.append(row)
+            refs.append({"sketch": row["id"], "curve": piece.row["id"]})
+        entry["path"] = refs
+        return snapshots
+    except (AttributeError, RuntimeError, TypeError, ValueError, KeyError, ZeroDivisionError):
+        raise Unsupported(reason) from None
 
 
 def _unproven(entry, check, ctx, faces, fits):
