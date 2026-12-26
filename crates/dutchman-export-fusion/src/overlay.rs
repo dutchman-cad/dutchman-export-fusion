@@ -161,7 +161,9 @@ fn compared(script: &Path, document: &Value, cli: &Path) -> Option<Option<String
         .flat_map(|row| row["created_bodies"].as_array().into_iter().flatten())
         .filter_map(|name| name.as_str().map(str::to_string))
         .collect();
-    let eval: Value = serde_json::from_slice(&run(&["eval", "overlay.sc", "--quiet"])?).ok()?;
+    run(&["eval", "overlay.sc", "--json-out", "eval.json", "--quiet"])?;
+    let eval = std::fs::read_to_string(folder.join("eval.json")).ok()?;
+    let eval: Value = serde_json::from_str(&eval).ok()?;
     // An open body has no volume: a surface body is compared by its area and box.
     let solids: Vec<Value> = eval["bodies"]
         .as_array()?
