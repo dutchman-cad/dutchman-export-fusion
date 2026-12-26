@@ -463,3 +463,8 @@ is accepted only after every rebuilt body matches the finished shape.
 Variable fillets along evaluable open curves can be tried in both directions, using length shares and, for a single edge, parameter shares when these differ. These sampled readings are never proof: they are kept only after the whole part matches. Tangent chains keep the existing completeness and smoothness checks.
 
 A closed selection with a flat floor, straight walls (planar or cylindrical), and one flat mouth can be tried as a separate cut for a face pattern or mirror, including faces from a stored base shape. The first reading keeps its refusal. The extrusion seed cuts the original pocket again before its copies; this reading is kept only if SolidCraft builds every body to match. Threads and other changed faces retain their existing checks.
+
+A displaced tangent sweep cut can be tried when each line or arc has a side plane or
+cylinder at the same offset from the path and at the profile’s distance. A missing
+cap allows a straight continuation past the path end. This reading is kept only
+when the rebuilt part matches the finished bodies.

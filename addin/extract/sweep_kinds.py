@@ -518,6 +518,9 @@ def _carried_path(feature, entry, check, ctx):
         if any(abs(geometry.dot(sub(point, planes[0]["origin"]), normal)) > JOINT
                for _, point in path.samples()):
             raise Unsupported(reason)
+        if (not items(getattr(feature, "startFaces", None))
+                or not items(getattr(feature, "endFaces", None))):
+            return _carried_sides(feature, entry, check, ctx, reason)
         ends = []
         for key in ("startFaces", "endFaces"):
             caps = items(getattr(feature, key, None))
@@ -568,6 +571,95 @@ def _carried_path(feature, entry, check, ctx):
         return snapshots
     except (AttributeError, RuntimeError, TypeError, ValueError, KeyError, ZeroDivisionError):
         raise Unsupported(reason) from None
+
+
+def _carried_sides(feature, entry, check, ctx, reason):
+    """A cut that runs out of stock: require every tangent piece at one wall offset.
+
+    This is evidence for a trial only. The body's mass properties still decide whether
+    the translation and the straight continuation are the reading Fusion used.
+    """
+    path, asked = check.path, check.asked
+    if entry.get("operation") != "cut" or len(path.pieces) < 3:
+        raise Unsupported(reason)
+    if any(p.kind not in ("lines", "arcs") for p in path.pieces):
+        raise Unsupported(reason)
+    if any(math.dist(a.at(a.length)[1], b.at(0)[1]) > _SQUARE
+           for a, b in zip(path.pieces, path.pieces[1:])):
+        raise Unsupported(reason)
+    # A translation along the common plane normal preserves the axes of its arcs.
+    normal = geometry.normalize(geometry.cross(path.pieces[0].plane["x_dir"],
+                                                path.pieces[0].plane["y_dir"]))
+    regions = [_region(profile, feature, ctx) for profile in items(feature.profile)]
+    area = sum(p.area for p in regions)
+    middle = [sum(p.middle[i] * p.area for p in regions) / area for i in range(3)]
+    reverse = bool(getattr(feature, "isDirectionFlipped", False))
+    if reverse:
+        path = Path(path.refs(), check.sketches)
+        path.reverse()
+    profile_normal = geometry.normalize(geometry.cross(check.plane["x_dir"], check.plane["y_dir"]))
+    if abs(abs(geometry.dot(profile_normal, path.direction(0))) - 1) > _SQUARE:
+        raise Unsupported(reason)
+    shift = sub(middle, path.point(0))
+    if math.dist(shift, [v * geometry.dot(shift, normal) for v in normal]) > JOINT:
+        raise Unsupported(reason)
+    surfaces = [native(face).geometry for face in items(getattr(feature, "sideFaces", None))
+                if object_end._of_the_step(native(face), feature)]
+    offsets = None
+    for piece in path.pieces:
+        found = []
+        for surface in surfaces:
+            kind = type_name(surface)
+            if piece.kind == "lines" and kind == "Plane":
+                out = geometry.normalize(units.vector3(surface.normal))
+                if (abs(geometry.dot(out, piece.at(0)[1])) > _SQUARE
+                        or abs(geometry.dot(out, normal)) > _SQUARE):
+                    continue
+                side = geometry.normalize(geometry.cross(normal, piece.at(0)[1]))
+                found.append(geometry.dot(sub(units.point3_mm(surface.origin),
+                                               add(piece.at(0)[0], shift)), side))
+            elif piece.kind == "arcs" and kind == "Cylinder":
+                axis = geometry.normalize(units.vector3(surface.axis))
+                center = add(world(piece.plane, piece.row["center"]), shift)
+                delta = sub(units.point3_mm(surface.origin), center)
+                if (abs(abs(geometry.dot(axis, normal)) - 1) > _SQUARE
+                        or math.dist(delta, [v * geometry.dot(delta, axis) for v in axis]) > JOINT):
+                    continue
+                sign = math.copysign(1, piece.row["sweep_deg"]) * (-1 if piece.flipped else 1)
+                found.append(sign * (piece.row["radius_mm"] - units.cm_to_mm(surface.radius)))
+        offsets = found if offsets is None else [d for d in offsets if any(abs(d - f) <= JOINT for f in found)]
+        if not offsets:
+            raise Unsupported(reason)
+    corners, _sides, circles = _outline(feature, entry, check.sketches[entry["sketch"]])
+    side = geometry.normalize(geometry.cross(normal, path.direction(0)))
+    reaches = [geometry.dot(sub(p, middle), side) for p in corners]
+    reaches += [geometry.dot(sub(c, middle), side) + sign * r for c, r in circles for sign in (-1, 1)]
+    if not any(abs(d - r) <= JOINT for d in offsets for r in reaches):
+        raise Unsupported(reason)
+    if not ctx.tries(entry["name"], reason):
+        raise Unsupported(reason)
+    refs, rows = path.cut(0, path.length * asked.one, entry["id"], entry["name"], {})
+    # Copy whole curves too; none of the source body's sketches may move.
+    moved, result = [], []
+    sources = {**check.sketches, **{row["id"]: row for row in rows}}
+    for i, ref in enumerate(refs, 1):
+        source = sources[ref["sketch"]]
+        sid = f"{entry['id']}_carried{i}"
+        moved.append({**source, "id": sid, "constraints": [], "dimensions": [],
+                      "plane": {**source["plane"], "origin": add(source["plane"]["origin"], shift)}})
+        result.append({"sketch": sid, "curve": ref["curve"]})
+    extra = max(0, asked.shares[0] - 1) * path.length
+    if extra > JOINT:
+        start = add(path.point(path.length), shift)
+        sid = f"{entry['id']}_continued"
+        moved.append({"id": sid, "name": entry["name"] + " continuation", "kind": "sketch",
+                      "suppressed": False, "plane": {"origin": start, "x_dir": path.direction(path.length),
+                                                       "y_dir": normal},
+                      "lines": [{"id": "line", "start": [0, 0], "end": [extra, 0]}],
+                      "arcs": [], "circles": [], "points": [], "constraints": [], "dimensions": []})
+        result.append({"sketch": sid, "curve": "line"})
+    entry["path"] = result
+    return moved
 
 
 def _unproven(entry, check, ctx, faces, fits):
