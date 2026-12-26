@@ -266,6 +266,32 @@ def test_the_rule_of_a_contour_flange(change, stated):
         {k: v for k, v in stated.items() if not isinstance(v, str)})
 
 
+def test_a_rule_that_solidcraft_refuses_is_refused():
+    """SolidCraft makes no rule with a bend radius of zero or a gap under 0.01 mm, whatever the sheet needs."""
+    straight = [(0, 0), (30, 0)]
+    both = (straight, [(0, 1.5), (30, 1.5)])
+    assert "bend radius of its sheet metal rule is zero" in refusal(
+        straight, *both, rule=sheet_rule(bendRadius=fakes.param(0)))
+    path, one, other, _, _ = SHEETS["L", "left"]
+    own = NS(isOverridden=True, bendRadius=fakes.param(0.3))
+    assert "bend radius of its sheet metal rule is zero" in refusal(
+        path, one, other, rule=sheet_rule(bendRadius=fakes.param(0)), bendRadiusOverride=own)
+    assert "gap of its sheet metal rule is 0 mm" in refusal(path, one, other, rule=sheet_rule(gap=fakes.param(0)))
+
+
+def test_a_refused_contour_flange_tells_what_fusion_says():
+    """The curves of a broken step are empty, and Fusion says why."""
+    path, one, other, _, _ = SHEETS["L", "left"]
+    sketch, curves = profile_sketch(path)
+    step = contour(curves, folded(one, other, 0, 40))
+    step.definition.profiles = []
+    objects = [fakes.timeline_object(sketch, "Section"), fakes.timeline_object(step, "Flange1")]
+    objects[1].healthState, objects[1].errorOrWarningMessage = 2, "Lost profile"
+    reason = extract_design(fakes.fake_app(), box_design(objects)[0])["timeline"][-1]["reason"]
+    assert reason.startswith("FlangeFeature Flange1: contour flange: Fusion doesn't list the curves")
+    assert "Lost profile" in reason
+
+
 def refusal(path, one, other, change=lambda body: None, **attrs):
     sketch, curves = profile_sketch(path)
     body = folded(one, other, 0, 40)

@@ -22,6 +22,7 @@ _MEET = 1e-5    # mm between two curve ends that are one, as in SolidCraft
 _SMOOTH = 1e-6  # radians of turn up to which SolidCraft runs the sheet on without a bend
 _ON = 1e-4      # mm between a corner of the finished sheet and where it has to be
 _ROLL_K = 0.5   # SolidCraft lays a drawn arc out at the middle of the thickness
+_MIN_GAP = 0.01  # mm, the smallest gap that SolidCraft takes in a rule
 
 
 class Piece(NamedTuple):
@@ -282,6 +283,12 @@ def _lead(kind, name):
     return f"{kind} {name}: contour flange: "
 
 
+def _named(why, lead):
+    """The refusal with the step's name in front. Its type stays: it says whether Fusion's own problem
+    with the step is worth telling."""
+    return type(why)(lead + str(why))
+
+
 def _profile_curves(definition):
     """The sketch curves that the definition names, whole."""
     curves = []
@@ -297,7 +304,7 @@ def _profile_curves(definition):
         else:
             raise Unsupported(f"its profile has a {kind or 'piece of an unknown kind'}, not sketch curves")
     if not curves:
-        raise Unsupported("Fusion doesn't list the curves of its profile")
+        raise features.LostInput("Fusion doesn't list the curves of its profile")
     return curves
 
 
@@ -336,13 +343,22 @@ def read(feature, tid, name, suppressed, ctx):
     try:
         sketch, chain, bends = _read(feature, ctx)
     except Unsupported as why:
-        raise Unsupported(lead + str(why)) from why
+        raise _named(why, lead) from why
     return {"id": tid, "name": name, "kind": "sheet_contour", "suppressed": False, "sketch": sketch,
             "curves": [piece.curve for piece in chain], "_contour": (lead, chain, bends)}
 
 
 def _rule(feature, bends):
     """(the rule for the emitter, the bend radius of this step)."""
+    try:
+        return _rule_values(feature, bends)
+    except Unsupported:
+        raise
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        raise Unsupported(f"its sheet metal rule can't be read: {exc}") from exc
+
+
+def _rule_values(feature, bends):
     rule = features._sheet_rule(feature)
     if rule is None:
         raise Unsupported("its sheet metal rule is unavailable")
@@ -352,9 +368,14 @@ def _rule(feature, bends):
                               ("K-factor", k, lambda v: 0 <= v <= 1)):
         if value is None or not math.isfinite(value) or not good(value):
             raise Unsupported(f"the {what} of its sheet metal rule is unavailable or out of range ({value})")
+    if radius == 0:
+        raise Unsupported("the bend radius of its sheet metal rule is zero, and SolidCraft takes no such rule")
     values = {"thickness": thickness, "bend_radius": radius, "k_factor": float(k), "unfold_method": "k_factor"}
     gap = features._rule_mm(rule, "gap")
-    if gap is not None and math.isfinite(gap) and gap >= 0:
+    if gap is not None and math.isfinite(gap):
+        if gap < _MIN_GAP:
+            raise Unsupported(f"the gap of its sheet metal rule is {gap:g} mm, and SolidCraft takes no rule with "
+                              f"less than {_MIN_GAP:g} mm")
         values["gap"] = gap
     # This sheet has no relief of its own. The rule states it for the flanges that are added later,
     # which refuse a shape that isn't stated here.
@@ -467,4 +488,4 @@ def settle(feature, entry, ctx):
     try:
         return _settle(feature, entry, chain, bends, ctx)
     except Unsupported as why:
-        raise Unsupported(lead + str(why)) from why
+        raise _named(why, lead) from why
