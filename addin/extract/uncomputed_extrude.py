@@ -1,9 +1,10 @@
 """A trial of an uncomputed extrude, measured in the part it changes."""
 
+import itertools
 import math
 
-from . import extrude_taper, features, geometry, units, unread
-from .common import items, native, token
+from . import extrude_ends, extrude_taper, features, geometry, units
+from .common import items, native, token, type_name
 from .object_end import _flat_height
 from .shared_steps import _read, _unchanged
 
@@ -31,12 +32,10 @@ def measured(feature, tid, name, ctx, starts, tobj):
     profiles = items(feature.profile)
     sid, refs = features._profile_refs(profiles, ctx)
     profiles = [features._in_feature_space(p, feature, ctx) for p in profiles]
-    if len(profiles) != 1:
-        raise features.Unsupported("only one profile can be measured")
+    outlines = [extrude_taper.region_of(profile, None, None) for profile in profiles]
+    if not profiles:
+        raise features.Unsupported("its new faces don't show side walls")
     profile = profiles[0]
-    outline = extrude_taper.region_of(profile, None, None)
-    if any("center" in piece for _, loop in outline for piece in loop):
-        raise features.Unsupported("only a profile of lines can be measured")
     raw_origin, x, y, _normal = features._profile_frame(profile)
     frame = {"origin": units.point3_mm(raw_origin),
              "x_dir": units.vector3(x), "y_dir": units.vector3(y)}
@@ -46,9 +45,9 @@ def measured(feature, tid, name, ctx, starts, tobj):
         raise features.Unsupported("the bodies before it can't be measured")
     before = read[0]
     old = {token(face) for body in starts._present() for face in items(body.faces)}
-    if not starts.roll(tobj, False):
-        raise features.Unsupported("the bodies after it can't be measured")
     try:
+        if not starts.roll(tobj, False):
+            raise features.Unsupported("the bodies after it can't be measured")
         read = _read(starts.component, {})
         if read is None:
             raise features.Unsupported("the bodies after it can't be measured")
@@ -61,56 +60,105 @@ def measured(feature, tid, name, ctx, starts, tobj):
             if height is None:
                 walls.append(face)
             else:
-                # Every vertex must project inside the profile, including its boundary.
-                for vertex in items(face.vertices):
-                    delta = [a-b for a, b in zip(units.point3_mm(vertex.geometry), origin)]
-                    point = [geometry.dot(delta, frame[key]) for key in ("x_dir", "y_dir")]
-                    if not _inside(outline, point):
-                        raise features.Unsupported("its end faces lie outside the profile")
                 caps.append(height)
         if not walls:
             raise features.Unsupported("its new faces don't show side walls")
-        # Reuse the bounded-wall section reader, at a height inside the walls.
-        heights = [geometry.dot([a-b for a, b in zip(units.point3_mm(v.geometry), origin)], normal)
-                   for face in walls for v in items(face.vertices)]
+        heights = []
+        for face in walls:
+            spots = [units.point3_mm(v.geometry) for v in items(face.vertices)]
+            # Curved closed faces may have no vertices. Their box still bounds travel.
+            if not spots:
+                box = face.boundingBox
+                spots = list(itertools.product(*zip(units.point3_mm(box.minPoint),
+                                                     units.point3_mm(box.maxPoint))))
+            heights.extend(geometry.dot([a-b for a, b in zip(p, origin)], normal) for p in spots)
+            if not _fits(face, outlines, frame, normal, spots):
+                raise features.Unsupported("its side faces don't fit the profile")
         low, high = min(heights), max(heights)
         if any(min(abs(h-low), abs(h-high)) > 1e-4 for h in caps):
             raise features.Unsupported("its new faces don't show the ends of a join")
-        plane = {**frame, "origin": [o + (low+high)/2*n for o, n in zip(origin, normal)]}
-        section = unread._side_section(walls, plane, 0.0)
-        for one, other in ((section, outline), (outline, section)):
-            if any(extrude_taper._off(other, piece[end]) > extrude_taper._SAME
-                   for _, loop in one for piece in loop for end in ("a", "b")):
-                raise features.Unsupported("its side faces don't fit the profile")
-        if not caps and op != "cut":
+        ends = [any(abs(h-end) <= 1e-4 for h in caps) for end in (low, high)]
+        if op == "join" and not all(ends):
             raise features.Unsupported("its new faces don't show the ends of a join")
-        # Wall bounds supply the start and end, including a cut with no new cap.
         if high-low <= 1e-4:
             raise features.Unsupported("its side walls have no travel")
-        if not caps:
-            low, high = low - 1.0, high + 1.0
+        alternatives = []
+        if not all(ends):
+            ahead, behind = extrude_ends._reach_of(bodies, profile, 0.0)
+            bounds = (-behind-1.0, ahead+1.0)
+            if not any(ends):
+                if abs(low) <= 1e-4:
+                    alternatives.append(bounds)
+                    low, high = 0.0, bounds[1]
+                elif abs(high) <= 1e-4:
+                    alternatives.append(bounds)
+                    low, high = bounds[0], 0.0
+                else:
+                    low, high = bounds
+            elif ends[0]:
+                high = 0.0 if high >= -1e-4 and low < -1e-4 else bounds[1]
+                if high == 0.0:
+                    alternatives.append((low, bounds[1]))
+            else:
+                low = 0.0 if low <= 1e-4 and high > 1e-4 else bounds[0]
+                if low == 0.0:
+                    alternatives.append((bounds[0], high))
         extent = geometry.extrude_extent("one_side", high-low)
-        return {"id": tid, "name": name, "kind": "extrude", "suppressed": False,
+        row = {"id": tid, "name": name, "kind": "extrude", "suppressed": False,
                 "sketch": sid, "profiles": refs, "operation": op, "extent": extent,
                 "start_offset_mm": low, "taper_deg": 0.0,
                 "body_name": None, "targets": [body_name]}
+        if alternatives:
+            row["other_ways"] = [{"steps": [{**row, "start_offset_mm": a,
+                "extent": geometry.extrude_extent("one_side", b-a)}]} for a, b in alternatives]
+        return row
     finally:
         if not starts.roll(tobj, True):
             raise features.Unsupported("the timeline couldn't return to before it")
 
 
-def _inside(outline, point):
-    if extrude_taper._off(outline, point) <= extrude_taper._SAME:
-        return True
-    crossings = 0
-    x, y = point
-    for _, loop in outline:
-        for piece in loop:
-            ax, ay = piece["a"]
-            bx, by = piece["b"]
-            if (ay > y) != (by > y) and x < ax + (y-ay)*(bx-ax)/(by-ay):
-                crossings += 1
-    return crossings % 2 == 1
+def _fits(face, outlines, frame, normal, spots):
+    """Compare a wall's carrier and bounded points with individual outline curves."""
+    shape = face.geometry
+    kind = type_name(shape)
+    origin = frame["origin"]
+    def flat(p):
+        delta = [a-b for a, b in zip(p, origin)]
+        return [geometry.dot(delta, frame[k]) for k in ("x_dir", "y_dir")]
+    if kind == "Plane":
+        if abs(geometry.dot(geometry.normalize(units.vector3(shape.normal)), normal)) > 1e-6:
+            return False
+    elif kind == "Cylinder":
+        if abs(abs(geometry.dot(geometry.normalize(units.vector3(shape.axis)), normal))-1) > 1e-8:
+            return False
+    else:
+        return False
+    for outline in outlines:
+        for _, loop in outline:
+            for piece in loop:
+                if ("center" in piece) != (kind == "Cylinder"):
+                    continue
+                if kind == "Cylinder" and (
+                        math.dist(flat(units.point3_mm(shape.origin)), piece["center"]) > extrude_taper._SAME
+                        or abs(units.cm_to_mm(shape.radius)-piece["radius"]) > extrude_taper._SAME):
+                    continue
+                # Box corners are only travel bounds, never points on a cylinder.
+                points = [units.point3_mm(v.geometry) for v in items(face.vertices)]
+                sample = getattr(face, "pointOnFace", None)
+                if sample is not None:
+                    points.append(units.point3_mm(sample))
+                for edge in items(getattr(face, "edges", None)):
+                    sample = getattr(edge, "pointOnEdge", None)
+                    if sample is not None:
+                        points.append(units.point3_mm(sample))
+                if not points:
+                    return False
+                if kind == "Plane":
+                    points = spots
+                if all(extrude_taper._off([(True, [piece])], flat(p)) <= extrude_taper._SAME
+                       for p in points):
+                    return True
+    return False
 
 
 def read(entity, tid, name, ctx, starts, tobj, share, refused):
@@ -118,9 +166,10 @@ def read(entity, tid, name, ctx, starts, tobj, share, refused):
             or starts.key == share.owner or starts.key not in share.changed
             or len(share.changed) != 1 or share.gained or share.blind):
         raise refused
-    if not ctx.tries(name, str(refused)):
-        raise refused
     try:
-        return measured(features.Reads(native(entity)), tid, name, ctx, starts, tobj)
+        row = measured(features.Reads(native(entity)), tid, name, ctx, starts, tobj)
     except _UNREAD:
         raise refused from None
+    if not ctx.tries(name, str(refused)):
+        raise refused
+    return row

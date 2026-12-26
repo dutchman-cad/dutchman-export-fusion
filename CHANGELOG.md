@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try uncomputed extrudes with several profiles, including arcs and circles, using their new walls and measured ends.
+
 - Offer a checked trial of an uncomputed extrude from the single body it changes and straight profile walls.
 
 - Leave a step that Fusion never computed, or that failed there, out of a part whose bodies it doesn't change, also when it changes another part's. The part it stands in lost all the steps before it.

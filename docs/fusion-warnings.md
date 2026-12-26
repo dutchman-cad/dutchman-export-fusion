@@ -424,8 +424,6 @@ These come up when a `model.json` was changed by hand, is cut off, or was writte
 | `the bodies don't show one existing body changing` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `its volume doesn't show a cut or a join` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `only a solid, one-sided extrude can be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
-| `only one profile can be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
-| `only a profile of lines can be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `the bodies before it can't be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `the bodies after it can't be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `its new faces don't show side walls` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
@@ -433,4 +431,4 @@ These come up when a `model.json` was changed by hand, is cut off, or was writte
 | `its side walls have no travel` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `the timeline couldn't return to before it` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `its side faces don't fit the profile` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
-| `its end faces lie outside the profile` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+An uncomputed extrude can be tried with several profiles from one sketch, including lines, arcs, and circles. Each new wall must fit an outline curve; a profile may miss the body. Missing cut ends extend past the changed body, and joins require both ends. These readings are kept only after the rebuilt part matches.
